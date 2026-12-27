@@ -9,9 +9,9 @@ import {
   SuggestedOperation as SuggestedOperationSchema,
 } from "~/public-http/declarations";
 
-export const CurrentSuggestionCaller = Context.Reference<
+export const CurrentCaller = Context.Reference<
   Readonly<{ accessCaller: OperationAccessCaller; tier: AccessTier }>
->("@fidy/cloudflare/CurrentSuggestionCaller", {
+>("@fidy/cloudflare/CurrentCaller", {
   defaultValue: () => ({
     accessCaller: OperationAccessCaller.PAT({ capabilities: [] }),
     tier: "free",

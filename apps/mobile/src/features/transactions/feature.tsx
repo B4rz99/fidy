@@ -2,7 +2,7 @@ import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import type { TransactionId } from "@fidy/server/client";
 import { Effect, Option, Predicate } from "effect";
 import { Atom } from "effect/reactivity";
-import { type JSX, useState } from "react";
+import { type JSX, type ReactNode, useState } from "react";
 import { BackHandler, View } from "react-native";
 import { appLockAtom } from "@/features/app-lock/model";
 import type { Detail, DraftChanges } from "@/features/quick-record/contract";
@@ -78,13 +78,17 @@ const retry = (): void => run(withCorrection((model) => model.retry));
 
 const hideFailure = (key: string): void => run(withCorrection((model) => model.hideFailure(key)));
 
-export const HistoryFeature = (): JSX.Element => {
+export const HistoryFeature = ({
+  notice,
+  onRefresh,
+}: Readonly<{ notice: ReactNode; onRefresh: () => void }>): JSX.Element => {
   const [refreshing, setRefreshing] = useState(false);
 
   useAtomMount(historyLoadAtom);
 
   const refresh = (): void => {
     setRefreshing(true);
+    onRefresh();
     run(
       withHistory((model) => model.refresh).pipe(
         Effect.ensuring(Effect.sync(() => setRefreshing(false)))
@@ -94,6 +98,7 @@ export const HistoryFeature = (): JSX.Element => {
 
   return (
     <HistoryScreen
+      notice={notice}
       history={useAtomValue(historyAtom)}
       rows={useAtomValue(historyRowsAtom)}
       filters={useAtomValue(historyFiltersAtom)}
@@ -184,6 +189,7 @@ export const CorrectionToastFeature = (): JSX.Element => {
         count,
         title: outcome === "Deleted" ? "Movimiento eliminado" : "Cambios guardados",
       }}
+      undo={Option.none()}
       failure={Option.map(nextUnsavedCorrection(corrections), ({ key, original, status }) => ({
         id: key,
         title: status === "Gone" ? "Este movimiento ya no existe" : "No se guardaron los cambios",

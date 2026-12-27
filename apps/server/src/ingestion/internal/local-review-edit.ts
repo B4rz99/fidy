@@ -38,18 +38,21 @@ const reviewCapture = Effect.fn(function* (command: ReviewCommand, user: UserId,
   );
 });
 
+type Editor = Readonly<{ user: UserId; current: number; isWebSession: boolean }>;
+
 const reviewStatements = Effect.fn(function* (
   refs: ReadonlyArray<{ id: string; revision: number }>,
-  user: UserId,
-  { current, expected }: { current: number; expected: string }
+  { user, current, isWebSession }: Editor,
+  expected: string
 ) {
   const sql = yield* SqliteClient;
+  const allowedOrigin = isWebSession ? sql`1=1` : sql`s.hosted_session_id IS NULL`;
 
   const rows = yield* Effect.forEach(
     refs,
     Effect.fnUntraced(function* (ref) {
       const [row] =
-        yield* sql`SELECT r.statement_submission_id FROM ingestion_review_items r LEFT JOIN statement_submissions s ON s.id=r.statement_submission_id AND s.user_id=r.user_id WHERE r.id=${ref.id} AND r.user_id=${user} AND coalesce(r.workspace_state,'pending')=${expected} AND coalesce(r.workspace_revision,0)=${ref.revision} AND r.evidence_expires_at_ms>${current} AND s.hosted_session_id IS NULL AND (s.id IS NULL OR s.clarification_state!='abandoned')`;
+        yield* sql`SELECT r.statement_submission_id FROM ingestion_review_items r LEFT JOIN statement_submissions s ON s.id=r.statement_submission_id AND s.user_id=r.user_id WHERE r.id=${ref.id} AND r.user_id=${user} AND coalesce(r.workspace_state,'pending')=${expected} AND coalesce(r.workspace_revision,0)=${ref.revision} AND r.evidence_expires_at_ms>${current} AND ${allowedOrigin} AND (s.id IS NULL OR s.clarification_state!='abandoned')`;
 
       return yield* Effect.fromNullishOr(row);
     })
@@ -94,18 +97,15 @@ const capturedTransaction = Effect.fnUntraced(function* (
   return decoded.data.id;
 });
 
-export const prepareLocalReviewEdit = Effect.fn(function* (
-  command: ReviewCommand,
-  user: UserId,
-  current: number
-) {
+export const prepareLocalReviewEdit = Effect.fn(function* (command: ReviewCommand, editor: Editor) {
   const sql = yield* SqliteClient;
+  const { user, current } = editor;
   const refs = "items" in command ? command.items : [command];
 
   if (new Set(refs.map((ref) => ref.id)).size !== refs.length) return yield* invalid();
   const expected = Predicate.isTagged(command, "Restore") ? "skipped" : "pending";
   const targets = refs.map((ref) => "review:" + ref.id);
-  const eligible = yield* reviewStatements(refs, user, { current, expected });
+  const eligible = yield* reviewStatements(refs, editor, expected);
 
   if (Option.isNone(eligible)) return yield* invalid();
   const statements = eligible.value;

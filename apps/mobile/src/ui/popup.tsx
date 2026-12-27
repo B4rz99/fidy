@@ -115,11 +115,14 @@ const DialogWindow = ({
   </Modal>
 );
 
-export const Popup = (props: PopupProps): JSX.Element => (
+export const Popup = ({
+  onDone,
+  ...props
+}: PopupProps & Readonly<{ onDone: () => void }>): JSX.Element => (
   <DialogWindow
     {...props}
     action={
-      <Link accessibilityRole="button" onPress={props.onClose}>
+      <Link accessibilityRole="button" onPress={onDone}>
         Listo
       </Link>
     }

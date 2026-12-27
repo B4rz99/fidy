@@ -8,6 +8,9 @@ screens only render them and call the models. This slice also owns the rows and 
 list that Inicio shares; the paging they share is in `src/session/ledger-client.ts`. Inicio writes
 `historyFiltersAtom` when a bar opens Movimientos.
 
+The route puts a `notice` above the list: the movements waiting for review, from the
+[needs-review feature](../needs-review/FEATURE.md).
+
 ## Finding
 
 - The history reads `GET /transactions`, or `GET /transactions/search` with two or more characters of

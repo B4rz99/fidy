@@ -329,8 +329,13 @@ and verbally distinct. Retain loaded content during refreshes and pagination;
 pending reads do not introduce skeletons or placeholder layouts. Preserve an
 accessible pending status. Action submissions and external approvals keep their
 own feedback. Never present an unconfirmed result as success, except when the app
-records a Transaction by hand or corrects one: it confirms at once, keeps sending in
-the background, and shows an error with "Reintentar" if that fails.
+records a Transaction by hand, corrects one, or resolves a Needs Review item: it
+confirms at once, keeps sending in the background, and shows an error with
+"Reintentar" if that fails. Skipping an item can be undone for four seconds.
+
+In Inicio, Movimientos, "Registrar" and "Por revisar", toasts appear below the header so its controls stay
+usable. "Registrar" keeps them over the header on short phones and with large text, where they would hide
+the amount.
 
 The Agent conversation uses a floating nonmodal surface. User messages have lime
 emphasis; assistant text stays plain and readable. Separate the composer from the

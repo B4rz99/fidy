@@ -10,12 +10,12 @@ them. The screen only renders the state and calls the model.
 - The amount is typed with the screen's own keypad, groups thousands while typing, and takes up to
   twelve digits and the decimals of its Currency.
 - Each detail opens in a centered pop-up over the dimmed screen. "Listo" or a tap outside closes it
-  and keeps what was entered; choosing a Category closes it.
+  and keeps what was entered; choosing a Category closes it. "Listo" in "Fecha" accepts the day shown.
 - Days are calendar days of the User's time zone. A Transaction is recorded at the start of its day
   there. iOS shows the system calendar; Android shows Fidy's own (`calendar.android.tsx`), because
   the system one follows the phone's language instead of Spanish.
 - Recording is optimistic: it clears the draft, stays on "+" and confirms at once with a one-second
-  toast at the top, on any tab. The User can record the next Transaction meanwhile. Recording again
+  toast on any tab, placed as `DESIGN.md` says. The User can record the next Transaction meanwhile. Recording again
   before an edit does nothing.
 - Each recording waits in `pending` as `Sending` until the server answers. Its `retryKey` goes with
   every attempt, so attempts leave one Transaction for the 24 hours the server remembers the key. A

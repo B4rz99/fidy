@@ -35,6 +35,7 @@ export const RecordingToast = ({
       count: state.confirmations,
       title: "Movimiento registrado",
     }}
+    undo={Option.none()}
     failure={Option.map(latestFailed(state), ({ retryKey, draft }) => ({
       id: retryKey,
       title: `No se registró ${amountShown({

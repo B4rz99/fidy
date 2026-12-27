@@ -235,6 +235,8 @@ export { BudgetMonth } from "~/budgets/model.pure";
 
 export { Currency, currencyMetadata } from "~/kernel/money.pure";
 
+export { NormalizedSearchText } from "~/search/model.pure";
+
 export {
   CategoryTotal,
   CurrencyTotals,
@@ -286,7 +288,7 @@ export {
   RecurringMonth,
 } from "~/recurring-plans/model.pure";
 
-export { ReviewCommand, ReviewDraft } from "~/ingestion/model.pure";
+export { NeedsReviewItemId, ReviewCommand, ReviewDraft } from "~/ingestion/model.pure";
 
 export { telemetryTraceHeader } from "~/browser-transport/declarations";
 

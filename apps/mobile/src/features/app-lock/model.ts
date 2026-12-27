@@ -19,6 +19,7 @@ import {
 } from "@/features/authentication/model";
 import type { DashboardState } from "@/features/dashboard/contract";
 import { DashboardModel, dashboardAtom, feedAtom } from "@/features/dashboard/model";
+import { NeedsReviewModel } from "@/features/needs-review/model";
 import { QuickRecordModel } from "@/features/quick-record/model";
 import { CorrectionModel } from "@/features/transactions/model";
 import { Navigator } from "@/navigation/navigator";
@@ -134,6 +135,7 @@ type Deps = Readonly<{
   dashboard: DashboardModel["Service"];
   quickRecord: QuickRecordModel["Service"];
   corrections: CorrectionModel["Service"];
+  reviews: NeedsReviewModel["Service"];
   navigator: Navigator["Service"];
   prompt: FiberHandle.FiberHandle<void, Unconfirmed>;
   presence: Ref.Ref<Presence>;
@@ -276,6 +278,7 @@ const passWith = (deps: Deps, registry: Registry): Effect.Effect<boolean> =>
     yield* deps.dashboard.clearFocus;
     yield* deps.quickRecord.openDetail(Option.none());
     yield* deps.corrections.followRoute(Inicio.make({}));
+    yield* deps.reviews.followRoute(Inicio.make({}));
     yield* publishTo(deps, registry, {});
     yield* deps.quickRecord.resume;
     yield* deps.navigator.observe(Inicio.make({}));
@@ -371,7 +374,9 @@ const comeBackWith = (deps: Deps): Effect.Effect<void> =>
 
     if ((yield* Ref.get(deps.presence)) !== "active") return;
 
-    if (yield* Ref.get(deps.owesPrompt)) yield* unlockWith(deps);
+    if (yield* Ref.get(deps.owesPrompt)) return yield* unlockWith(deps);
+
+    yield* deps.reviews.reread;
   });
 
 const isNoticeInView = (deps: Deps): Effect.Effect<boolean> =>
@@ -403,6 +408,7 @@ const changePresenceWith = (deps: Deps): ((presence: Presence) => Effect.Effect<
     if (previous === "background") {
       yield* deps.quickRecord.revealFailures;
       yield* deps.corrections.revealFailures;
+      yield* deps.reviews.revealFailures;
     }
 
     if (presence === "active") return yield* comeBackWith(deps);
@@ -434,6 +440,7 @@ export class AppLockModel extends Context.Service<
       dashboard: yield* DashboardModel,
       quickRecord: yield* QuickRecordModel,
       corrections: yield* CorrectionModel,
+      reviews: yield* NeedsReviewModel,
       navigator: yield* Navigator,
       prompt: yield* FiberHandle.make<void, Unconfirmed>(),
       presence: yield* Ref.make<Presence>("active"),

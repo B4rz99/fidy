@@ -1,4 +1,4 @@
-import { Effect, Layer, Predicate, Schema } from "effect";
+import { Effect, Layer, Schema } from "effect";
 import Constants from "expo-constants";
 import { router } from "expo-router";
 import type { HttpClient } from "effect/http";
@@ -21,7 +21,7 @@ import { nativeAppleSignIn } from "@/features/authentication/apple-sign-in.adapt
 import { nativeProviderSheet } from "@/features/authentication/provider-sheet.adapter";
 import type { WhatsApp } from "@/features/authentication/whatsapp";
 import { Navigator } from "@/navigation/navigator";
-import { routeHref } from "@/navigation/routes";
+import { isAboveTabs, routeHref } from "@/navigation/routes";
 import { ApiOrigin } from "@/session/owner";
 import { nativeSecureStorage } from "@/session/secure-storage.adapter";
 import { fetchHttpClient } from "@/transport/http";
@@ -52,10 +52,7 @@ const httpClient: Layer.Layer<HttpClient.HttpClient> = fetchHttpClient(globalThi
 
 const routerNavigator = Navigator.layer((route) =>
   Effect.sync(() => {
-    const isAboveTabs =
-      Predicate.isTagged(route, "ajustes") || Predicate.isTagged(route, "correccion");
-
-    if (!isAboveTabs && router.canDismiss()) router.dismissAll();
+    if (!isAboveTabs(route) && router.canDismiss()) router.dismissAll();
 
     router.navigate(routeHref(route));
   })

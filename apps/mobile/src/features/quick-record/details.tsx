@@ -141,8 +141,18 @@ const detailBodies: Readonly<Record<Detail, (props: DetailBodyProps) => JSX.Elem
 export const DetailPopup = ({
   covered,
   ...props
-}: DetailBodyProps & Readonly<{ covered: boolean }>): JSX.Element => (
-  <Popup title={detailLabels[props.detail]} covered={covered} onClose={props.onClose}>
-    {detailBodies[props.detail](props)}
-  </Popup>
-);
+}: DetailBodyProps & Readonly<{ covered: boolean }>): JSX.Element => {
+  const { detail, draft, today, onEdit, onClose } = props;
+
+  const acceptShown = (): void => {
+    if (detail === "day" && Option.isNone(draft.day)) onEdit({ day: Option.some(today) });
+
+    onClose();
+  };
+
+  return (
+    <Popup title={detailLabels[detail]} covered={covered} onDone={acceptShown} onClose={onClose}>
+      {detailBodies[detail](props)}
+    </Popup>
+  );
+};

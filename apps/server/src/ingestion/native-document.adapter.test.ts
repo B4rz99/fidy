@@ -282,7 +282,12 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
         yield* owner.exec("DELETE FROM ingestion_review_items WHERE evidence_expires_at_ms=1");
         const material = yield* api("/ingestion/review-workspace/" + item.id + "/material");
         expect(material.status).toBe(200);
-        expect(yield* native(() => material.json())).toMatchObject({ data: { available: true } });
+
+        const original = yield* Schema.decodeUnknownEffect(
+          Schema.Struct({ data: Schema.Struct({ text: Schema.String }) })
+        )(yield* native(() => material.json()));
+
+        expect(original.data.text).toMatch(/^encabezado: \S+\nvalor: \S+$/u);
 
         const resolve = (): Effect.Effect<Awaited<ReturnType<typeof runtime.dispatchFetch>>> =>
           api("/ingestion/needs-review/" + item.id + "/resolve", "POST", {
@@ -541,12 +546,12 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
     const { owner, runtime, deliver, user } = yield* documentJourney();
     expect((yield* deliver()).status).toBe(202);
 
-    const [item] = yield* settledCount(2)(
+    const [item, other] = yield* settledCount(2)(
       user,
       "SELECT r.id,s.id AS submission,s.hosted_session_id,s.hosted_turn_id,s.hosted_expires_at_ms FROM ingestion_review_items r JOIN statement_submissions s ON s.id=r.statement_submission_id"
     );
 
-    if (item === undefined) return yield* Effect.die("Missing hosted row");
+    if (item === undefined || other === undefined) return yield* Effect.die("Missing hosted row");
 
     const [reply] = yield* settledCount(1)(
       user,
@@ -596,16 +601,29 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
     expect(
       (yield* invoke("ingestion/statements/" + storedText(item.submission) + "/abandon")).status
     ).toBe(404);
-    expect(
-      (yield* invoke(
-        "ingestion/review-workspace/edits",
-        ReviewWire.Skip({ items: [{ id: storedText(item.id), revision: 0 }] })
-      )).status
-    ).toBeGreaterThanOrEqual(400);
-    expect(
-      yield* owner.exec("SELECT workspace_revision FROM ingestion_review_items WHERE id=?", item.id)
-    ).toEqual([{ workspace_revision: null }]);
+
+    const recording = ReviewWire.Create({
+      id: storedText(other.id),
+      revision: 0,
+      extraction: {
+        money: { amount: "8.50", currency: "USD" },
+        occurredAt: "2025-11-01T18:00:00.000Z",
+        direction: "outflow",
+      },
+    });
+
+    expect((yield* invoke("ingestion/review-workspace/edits", recording)).status).toBe(200);
+    expect((yield* invoke("ingestion/review-workspace/edits", recording)).status).toBe(400);
+    expect(yield* owner.exec("SELECT review_item_id FROM source_attestations")).toEqual([
+      { review_item_id: other.id },
+    ]);
+    expect(yield* owner.exec("SELECT clarification_state FROM statement_submissions")).toEqual([
+      { clarification_state: "awaiting" },
+    ]);
     yield* completeHostedClarification(runtime, owner, { item: storedText(item.id), batched });
+    expect(yield* owner.exec("SELECT clarification_state FROM statement_submissions")).toEqual([
+      { clarification_state: "completed" },
+    ]);
   });
 
   test.effect("ties statement decisions to the originating Hosted Agent Session and Turn", () =>

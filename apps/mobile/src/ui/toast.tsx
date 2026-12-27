@@ -12,7 +12,6 @@ import Animated, {
   useSharedValue,
   withTiming,
 } from "react-native-reanimated";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useEntering } from "./entering";
 import { scheduleOnRN } from "react-native-worklets";
 import { AnnouncedOnIos } from "./announced-on-ios";
@@ -150,13 +149,17 @@ const Message = ({
 
 const tickSize = 24;
 
-const Confirmed = ({ title }: Readonly<{ title: string }>): JSX.Element => {
+const Confirmed = ({
+  title,
+  ...actions
+}: Readonly<{ title: string }> &
+  Pick<ViewProps, "accessibilityActions" | "onAccessibilityAction">): JSX.Element => {
   const color = usePalette().successForeground;
 
   return (
     <>
       <TickIcon size={tickSize} color={color} />
-      <Message title={title} body={Option.none()} color={color} />
+      <Message {...actions} title={title} body={Option.none()} color={color} />
     </>
   );
 };
@@ -189,17 +192,53 @@ const Failed = ({ title, body, retry, onHide }: ToastFailure): JSX.Element => (
   </>
 );
 
+export type ToastUndo = Readonly<{
+  id: string;
+  title: string;
+  testID: string;
+  onPress: () => void;
+}>;
+
+const Undoable = ({ title, testID, onPress }: ToastUndo): JSX.Element => (
+  <>
+    <Confirmed
+      title={title}
+      accessibilityActions={[{ name: "undo", label: "Deshacer" }]}
+      onAccessibilityAction={onPress}
+    />
+    <Link
+      testID={testID}
+      onPress={onPress}
+      accessibilityRole="button"
+      maxFontSizeMultiplier={largestToastScale}
+    >
+      Deshacer
+    </Link>
+  </>
+);
+
 type ToastProps = Readonly<{
+  undo: Option.Option<ToastUndo>;
   confirmation: Readonly<{ kind: string; count: number; title: string }>;
   failure: Option.Option<ToastFailure>;
   hiddenFailures: number;
 }>;
 
-export const Toast = ({ confirmation, failure, hiddenFailures }: ToastProps): JSX.Element => {
+export const Toast = ({ confirmation, undo, failure, hiddenFailures }: ToastProps): JSX.Element => {
   const { kind, count, title } = confirmation;
   const palette = usePalette();
   const elapsed = AsyncResult.isSuccess(useAtomValue(confirmationElapsedAtom(`${kind} ${count}`)));
   const confirming = count > 0 && !elapsed;
+
+  if (!confirming && Option.isSome(undo)) {
+    return (
+      <Slide key={undo.value.id}>
+        <Card fill={palette.successSubtle}>
+          <Undoable {...undo.value} />
+        </Card>
+      </Slide>
+    );
+  }
 
   if (!confirming && Option.isNone(failure)) return <></>;
 
@@ -217,24 +256,5 @@ export const Toast = ({ confirmation, failure, hiddenFailures }: ToastProps): JS
         </SwipedUp>
       )}
     </Slide>
-  );
-};
-
-export const ToastArea = ({ children }: Readonly<{ children: ReactNode }>): JSX.Element => {
-  const insets = useSafeAreaInsets();
-
-  return (
-    <View
-      style={{
-        position: "absolute",
-        top: insets.top + spacing.xs,
-        left: spacing.sm + spacing.xs,
-        right: spacing.sm + spacing.xs,
-        gap: spacing.sm,
-        pointerEvents: "box-none",
-      }}
-    >
-      {children}
-    </View>
   );
 };

@@ -2,7 +2,7 @@
 import { BunRuntime, BunServices } from "@effect/platform-bun";
 import { Array as Arr, Config, Console, Effect, Layer, Option, Predicate, Schema } from "effect";
 import { FetchHttpClient, HttpClient } from "effect/http";
-import { CategoryId, DashboardPeriod, TransactionId } from "@fidy/server/client";
+import { CategoryId, DashboardPeriod, NeedsReviewItemId, TransactionId } from "@fidy/server/client";
 import {
   type AppCommand,
   Continue,
@@ -44,6 +44,18 @@ import {
   RefreshDashboard,
   SelectPeriod,
 } from "@/features/dashboard/contract";
+import {
+  ConfirmReview,
+  EditReview,
+  FactChanges,
+  HideReviewFailure,
+  OpenReviewFact,
+  RetryReview,
+  ReviewFact,
+  SearchCurrency,
+  SkipReview,
+  UndoSkip,
+} from "@/features/needs-review/contract";
 import {
   Detail,
   DraftChanges,
@@ -89,7 +101,7 @@ const usage = `Usage:
   fidy-app [--remote] recover
   fidy-app [--remote] copy-recovery-code
   fidy-app [--remote] saved
-  fidy-app [--remote] open <inicio|movimientos|registrar|presupuestos|asistente|ajustes>
+  fidy-app [--remote] open <inicio|movimientos|registrar|presupuestos|asistente|ajustes|por-revisar>
   fidy-app [--remote] period <this-week|this-month|last-week|last-month|last-7-days|last-30-days>
   fidy-app [--remote] focus <Currency> <CategoryId>
   fidy-app [--remote] category <CategoryId>
@@ -113,12 +125,23 @@ const usage = `Usage:
   fidy-app [--remote] record
   fidy-app [--remote] retry-recording
   fidy-app [--remote] hide-failure <retryKey>
+  fidy-app [--remote] review [--amount <45.000,50>] [--currency <Currency>]
+    [--direction <outflow|inflow>] [--day <YYYY-MM-DD>] [--category <CategoryId|automatic>]
+    [--counterparty <text>]
+  fidy-app [--remote] review-fact <amount|currency|direction|day|category|counterparty|close>
+  fidy-app [--remote] search-currency <text>
+  fidy-app [--remote] confirm
+  fidy-app [--remote] skip
+  fidy-app [--remote] undo-skip
+  fidy-app [--remote] retry-review
+  fidy-app [--remote] hide-review-failure <NeedsReviewItemId>
   fidy-app [--remote] unlock
   fidy-app [--remote] offer <accept|decline>
   fidy-app [--remote] protection <on|off>
   fidy-app [--remote] presence <active|inactive|background>
   fidy-app sensor <match|mismatch|cancel|wait|unenrolled>
   fidy-app seed --as <alice|bob> --ledger <full|worst-case|history>
+  fidy-app seed --as <alice|bob> --reviews <full|worst-case|many>
 
 --remote drives the development build running in a simulator instead of the headless host.`;
 
@@ -219,6 +242,29 @@ const commandParsers = new Map<string, CommandParser>([
       Option.map(argument(Schema.Literals(["accept", "cancel"]), value), (answer) =>
         AnswerQuestion.make({ accepted: answer === "accept" })
       ),
+  ],
+  ["confirm", always(ConfirmReview.make({}))],
+  ["skip", always(SkipReview.make({}))],
+  ["undo-skip", always(UndoSkip.make({}))],
+  ["retry-review", always(RetryReview.make({}))],
+  [
+    "hide-review-failure",
+    ([, value]): Option.Option<AppCommand> =>
+      Option.map(argument(NeedsReviewItemId, value), (id) => HideReviewFailure.make({ id })),
+  ],
+  [
+    "review-fact",
+    ([, value]): Option.Option<AppCommand> =>
+      value === "close"
+        ? Option.some(OpenReviewFact.make({ fact: Option.none() }))
+        : Option.map(argument(ReviewFact, value), (fact) =>
+            OpenReviewFact.make({ fact: Option.some(fact) })
+          ),
+  ],
+  [
+    "search-currency",
+    ([, value]): Option.Option<AppCommand> =>
+      Option.map(Option.fromUndefinedOr(value), (text) => SearchCurrency.make({ text })),
   ],
   ["record", always(RecordDraft.make({}))],
   ["retry-recording", always(RetryRecording.make({}))],
@@ -331,6 +377,15 @@ const unsetDraftValues: Readonly<Partial<Record<keyof DraftChanges, string>>> = 
   category: "automatic",
 };
 
+const factFlags = new Map<string, keyof FactChanges>([
+  ["--amount", "amount"],
+  ["--currency", "currency"],
+  ["--direction", "direction"],
+  ["--day", "day"],
+  ["--category", "category"],
+  ["--counterparty", "counterparty"],
+]);
+
 const filterFlags = new Map<string, keyof FilterChanges>([
   ["--text", "text"],
   ["--period", "period"],
@@ -377,6 +432,14 @@ commandParsers.set("draft", (input) =>
   )
 );
 
+commandParsers.set("review", (input) =>
+  parseChanges(input, {
+    schema: FactChanges,
+    fields: factFlags,
+    unset: { category: "automatic" },
+  }).pipe(Option.map((changes) => EditReview.make({ changes })))
+);
+
 commandParsers.set("filter", (input) =>
   parseChanges(input, {
     schema: FilterChanges,
@@ -390,19 +453,25 @@ const parseCommand = (input: ReadonlyArray<string>): Option.Option<AppCommand> =
     Option.flatMap((parse) => parse(input))
   );
 
-const FixtureLedger = Schema.NonEmptyString;
+const Seeding = Schema.Union([
+  Schema.Struct({ as: FixtureName, ledger: Schema.NonEmptyString }),
+  Schema.Struct({ as: FixtureName, reviews: Schema.NonEmptyString }),
+]);
 
 const SeedOutput = Schema.fromJsonString(
   Schema.Union([
-    Schema.Struct({ seeded: Schema.Struct({ as: FixtureName, ledger: FixtureLedger }) }),
+    Schema.Struct({ seeded: Seeding }),
     Schema.Struct({ error: Schema.Literal("Unavailable") }),
   ])
 );
 
 const seed = Effect.gen(function* () {
-  const request = Option.all({
-    as: Option.flatMap(flagValue(args, "--as"), Schema.decodeUnknownOption(FixtureName)),
-    ledger: Option.flatMap(flagValue(args, "--ledger"), Schema.decodeUnknownOption(FixtureLedger)),
+  const request = argument(Seeding, {
+    as: Option.getOrUndefined(flagValue(args, "--as")),
+    ...Option.match(flagValue(args, "--reviews"), {
+      onNone: () => ({ ledger: Option.getOrUndefined(flagValue(args, "--ledger")) }),
+      onSome: (reviews) => ({ reviews }),
+    }),
   });
 
   if (Option.isNone(request)) {
@@ -418,10 +487,10 @@ const seed = Effect.gen(function* () {
     body: request.value,
   }).pipe(
     Effect.tapErrorTag("FixtureRefused", ({ status }) =>
-      Effect.logWarning("The fixture refused to seed the ledger", { status })
+      Effect.logWarning("The fixture refused to seed", { status })
     ),
     Effect.tapErrorTag("HttpClientError", (failure) =>
-      Effect.logWarning("The fixture ledger was not seeded", failureDiagnostic(failure))
+      Effect.logWarning("The fixture was not seeded", failureDiagnostic(failure))
     ),
     Effect.as(true),
     Effect.orElseSucceed(() => false)

@@ -2,11 +2,14 @@ import { ReviewUnavailable } from "~/ingestion/ingestion-contract";
 import { Effect, Option, Schema } from "effect";
 import PostalMime from "postal-mime";
 import { readableEmailHtml } from "~/ingestion/operations";
+import { statementMaterialText } from "./statement-material.pure";
 
 const maximumEmailBytes = 1_048_576;
 
 export const MaterialRow = Schema.Struct({
-  text: Schema.OptionFromNullOr(Schema.String),
+  evidence: Schema.OptionFromNullOr(Schema.String),
+  headers: Schema.OptionFromNullOr(Schema.String),
+  caption: Schema.OptionFromNullOr(Schema.String),
   object_key: Schema.OptionFromNullOr(Schema.String),
 });
 
@@ -20,7 +23,13 @@ export const materialText = ({
   ReviewUnavailable
 > =>
   Effect.gen(function* () {
-    if (Option.isSome(row.text)) return row.text;
+    if (Option.isSome(row.evidence)) {
+      return Option.some(
+        statementMaterialText({ evidence: row.evidence.value, headers: row.headers })
+      );
+    }
+
+    if (Option.isSome(row.caption)) return row.caption;
 
     if (Option.isNone(row.object_key) || Option.isNone(bucket)) return Option.none();
     const objectKey = row.object_key.value;

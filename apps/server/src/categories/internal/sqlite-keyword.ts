@@ -16,7 +16,7 @@ import { normalizeSearchText } from "~/search/decisions.pure";
 import type { UserId } from "~/identity/model.pure";
 import {
   type CanonicalRejection,
-  CurrentSuggestionCaller,
+  CurrentCaller,
   canonicalRejectionStatus,
   rejection,
 } from "~/canonical-admission/canonical-admission-contract";
@@ -180,7 +180,7 @@ export const prepareLocalKeywordRule = Effect.fn(function* (
   user: UserId,
   current: number
 ) {
-  const suggestionCaller = yield* CurrentSuggestionCaller;
+  const suggestionCaller = yield* CurrentCaller;
   const { operation, ruleId } = command;
   const sql = yield* SqliteClient;
   const rules = yield* rulesFor(user);

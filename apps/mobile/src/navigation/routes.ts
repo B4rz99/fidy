@@ -14,11 +14,13 @@ export const Ajustes = Schema.TaggedStruct("ajustes", {});
 
 export const Correccion = Schema.TaggedStruct("correccion", {});
 
+export const PorRevisar = Schema.TaggedStruct("por-revisar", {});
+
 const TabRoute = Schema.Union([Inicio, Movimientos, Registrar, Presupuestos, Asistente]);
 
 type TabRoute = typeof TabRoute.Type;
 
-export const AppRoute = Schema.Union([...TabRoute.members, Ajustes, Correccion]);
+export const AppRoute = Schema.Union([...TabRoute.members, Ajustes, Correccion, PorRevisar]);
 
 export type AppRoute = typeof AppRoute.Type;
 
@@ -82,8 +84,10 @@ type TabName = typeof TabName.Type;
 
 const tabOf = (name: TabName): Tab => tabs.find((tab) => tab.name === name) ?? tabs[0];
 
-export const routeHref = ({ _tag }: AppRoute): string =>
-  _tag === "ajustes" || _tag === "correccion" ? `/${_tag}` : tabOf(_tag).pathname;
+export const isAboveTabs = Schema.is(Schema.Union([Ajustes, Correccion, PorRevisar]));
+
+export const routeHref = (route: AppRoute): string =>
+  isAboveTabs(route) ? `/${route._tag}` : tabOf(route._tag).pathname;
 
 const tabRoutes: Readonly<Record<TabName, TabRoute>> = {
   inicio: Inicio.make({}),
@@ -93,10 +97,13 @@ const tabRoutes: Readonly<Record<TabName, TabRoute>> = {
   asistente: Asistente.make({}),
 };
 
-export const RouteName = Schema.Literals([...TabName.literals, "ajustes"]);
+export const RouteName = Schema.Literals([...TabName.literals, "ajustes", "por-revisar"]);
 
-export const routeNamed = (name: typeof RouteName.Type): AppRoute =>
-  name === "ajustes" ? Ajustes.make({}) : tabRoutes[name];
+export const routeNamed = (name: typeof RouteName.Type): AppRoute => {
+  if (name === "ajustes") return Ajustes.make({});
+
+  return name === "por-revisar" ? PorRevisar.make({}) : tabRoutes[name];
+};
 
 export const routeAt = (pathname: string): Option.Option<AppRoute> =>
   Option.map(

@@ -16,7 +16,7 @@ import { type AmountKey, amountKeys, pressKey } from "./amount";
 import type { Day, Detail, Draft, DraftChanges } from "./contract";
 import { dayLabel } from "./day";
 import { DetailPopup } from "./details";
-import { amountShown, categoryText, detailLabels } from "./presentation";
+import { amountShown, categoryText, detailLabels, optionalText } from "./presentation";
 
 export type DraftFormProps = Readonly<{
   testID: string;
@@ -123,28 +123,24 @@ const useSizes = (): typeof roomySizes | typeof compactSizes | typeof smallestSi
 
 const largestAmountScale = 1.2;
 
-const DraftAmount = ({
-  amount,
-  currency,
-}: Readonly<{ amount: string; currency: Currency }>): JSX.Element => {
-  const shown = amountShown({ amount, currency });
-
-  return (
-    <Amount
-      testID="amount"
-      variant="amount"
-      tone={amount === "" ? "secondary" : "primary"}
-      numberOfLines={1}
-      adjustsFontSizeToFit
-      maxFontSizeMultiplier={largestAmountScale}
-      accessibilityLabel={`Monto ${shown}`}
-      accessibilityLiveRegion="polite"
-      style={[{ textAlign: "center" }, useSizes().amount]}
-    >
-      {shown}
-    </Amount>
-  );
-};
+export const DraftAmount = ({
+  shown,
+  isEmpty,
+}: Readonly<{ shown: string; isEmpty: boolean }>): JSX.Element => (
+  <Amount
+    testID="amount"
+    variant="amount"
+    tone={isEmpty ? "secondary" : "primary"}
+    numberOfLines={1}
+    adjustsFontSizeToFit
+    maxFontSizeMultiplier={largestAmountScale}
+    accessibilityLabel={`Monto ${shown}`}
+    accessibilityLiveRegion="polite"
+    style={[{ textAlign: "center" }, useSizes().amount]}
+  >
+    {shown}
+  </Amount>
+);
 
 const missingAmount = "Ingresa un monto mayor que cero.";
 
@@ -165,13 +161,36 @@ const MissingAmountError = (): JSX.Element => (
   </AnnouncedOnIos>
 );
 
-const DetailRow = ({
+const MissingMark = (): JSX.Element => {
+  const palette = usePalette();
+
+  return (
+    <Text
+      variant="caption"
+      tone="primary"
+      style={{
+        overflow: "hidden",
+        paddingHorizontal: spacing.sm,
+        borderRadius: rounded.label,
+        backgroundColor: palette.warning,
+        color: palette.onPastel,
+        fontFamily: fontFamily.semibold,
+      }}
+    >
+      Falta
+    </Text>
+  );
+};
+
+export const DetailRow = ({
   label,
   value,
+  missing,
   onPress,
 }: Readonly<{
   label: string;
   value: string;
+  missing: boolean;
   onPress: () => void;
 }>): JSX.Element => {
   const palette = usePalette();
@@ -182,7 +201,7 @@ const DetailRow = ({
   return (
     <Control
       accessibilityRole="button"
-      accessibilityLabel={`${label}: ${value}`}
+      accessibilityLabel={`${label}: ${missing ? "Falta" : value}`}
       onPress={onPress}
       style={({ pressed }) => ({
         minHeight: control.minimumHeight,
@@ -197,20 +216,23 @@ const DetailRow = ({
       <Text variant="label" tone="primary">
         {label}
       </Text>
-      <Text
-        variant="body"
-        tone="primary"
-        {...singleLine}
-        style={stacked ? null : { flex: 1, textAlign: "right" }}
-      >
-        {value}
-      </Text>
+      {missing ? (
+        <View style={stacked ? { alignItems: "flex-start" } : { flex: 1, alignItems: "flex-end" }}>
+          <MissingMark />
+        </View>
+      ) : (
+        <Text
+          variant="body"
+          tone="primary"
+          {...singleLine}
+          style={stacked ? null : { flex: 1, textAlign: "right" }}
+        >
+          {value}
+        </Text>
+      )}
     </Control>
   );
 };
-
-const optional = (text: string): string =>
-  text.trim() === "" ? "Opcional" : text.replaceAll(/\s+/gu, " ");
 
 const backspaceSize = 28;
 
@@ -219,9 +241,29 @@ const keyNames = new Map<AmountKey, string>([
   ["backspace", "Borrar"],
 ]);
 
-const Keypad = ({ onPress }: Readonly<{ onPress: (key: AmountKey) => void }>): JSX.Element => {
+export const Keypad = ({
+  amount: typed,
+  currency,
+  announced,
+  onType,
+}: Readonly<{
+  amount: string;
+  currency: Currency;
+  announced: (amount: string) => string;
+  onType: (amount: string) => void;
+}>): JSX.Element => {
   const palette = usePalette();
   const { keyHeight } = useSizes();
+
+  const press = (key: AmountKey): void => {
+    const amount = pressKey({ amount: typed, currency, key });
+
+    onType(amount);
+
+    if (Platform.OS === "ios") {
+      AccessibilityInfo.announceForAccessibility(announced(amount));
+    }
+  };
 
   return (
     <View style={{ flexDirection: "row", flexWrap: "wrap" }}>
@@ -231,7 +273,7 @@ const Keypad = ({ onPress }: Readonly<{ onPress: (key: AmountKey) => void }>): J
           testID={`key-${key}`}
           accessibilityRole="button"
           accessibilityLabel={keyNames.get(key) ?? key}
-          onPress={() => onPress(key)}
+          onPress={() => press(key)}
           style={({ pressed }) => ({
             width: "33.33%",
             height: keyHeight,
@@ -268,8 +310,8 @@ const DetailRows = ({
   const rows: ReadonlyArray<readonly [Detail, string]> = [
     ["day", dayLabel({ chosen: draft.day, today })],
     ["category", categoryText({ chosen: draft.category, categories })],
-    ["counterparty", optional(draft.counterparty)],
-    ["notes", optional(draft.notes)],
+    ["counterparty", optionalText(draft.counterparty)],
+    ["notes", optionalText(draft.notes)],
   ];
 
   return (
@@ -279,6 +321,7 @@ const DetailRows = ({
           key={detail}
           label={detailLabels[detail]}
           value={value}
+          missing={false}
           onPress={() => onOpenDetail(Option.some(detail))}
         />
       ))}
@@ -292,7 +335,10 @@ const AmountArea = ({
   missingAmount: isMissing,
 }: Pick<DraftFormProps, "draft" | "currency" | "missingAmount">): JSX.Element => (
   <View style={{ flexGrow: 1, justifyContent: "center", gap: spacing.sm }}>
-    <DraftAmount amount={draft.amount} currency={currency} />
+    <DraftAmount
+      shown={amountShown({ amount: draft.amount, currency })}
+      isEmpty={draft.amount === ""}
+    />
     {isMissing ? <MissingAmountError /> : null}
   </View>
 );
@@ -320,16 +366,6 @@ export const DraftForm = (props: DraftFormProps): JSX.Element => {
   const insets = useSafeAreaInsets();
   const { top, gap } = useSizes();
 
-  const press = (key: AmountKey): void => {
-    const amount = pressKey({ amount: draft.amount, currency, key });
-
-    onEdit({ amount });
-
-    if (Platform.OS === "ios") {
-      AccessibilityInfo.announceForAccessibility(amountShown({ amount, currency }));
-    }
-  };
-
   return (
     <View style={{ flex: 1, backgroundColor: usePalette().canvas }}>
       <ScrollView
@@ -348,7 +384,12 @@ export const DraftForm = (props: DraftFormProps): JSX.Element => {
         <DetailRows {...{ draft, categories, today, onOpenDetail }} />
       </ScrollView>
       <View style={{ paddingTop: gap, paddingHorizontal: screenPadding }}>
-        <Keypad onPress={press} />
+        <Keypad
+          amount={draft.amount}
+          currency={currency}
+          announced={(amount) => amountShown({ amount, currency })}
+          onType={(amount) => onEdit({ amount })}
+        />
       </View>
       <SubmitBar submit={props.submit} />
       {Option.match(props.opened, {

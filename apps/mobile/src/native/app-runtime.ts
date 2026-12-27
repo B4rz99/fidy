@@ -2,6 +2,7 @@ import { Effect, Fiber, ManagedRuntime, Option, Stream } from "effect";
 import type { AtomRegistry } from "effect/reactivity";
 import { AppLockModel } from "@/features/app-lock/model";
 import { followPresence } from "@/features/app-lock/presence.adapter";
+import { NeedsReviewModel } from "@/features/needs-review/model";
 import { CorrectionModel } from "@/features/transactions/model";
 import { Navigator } from "@/navigation/navigator";
 import type { AppRoute } from "@/navigation/routes";
@@ -20,8 +21,15 @@ export const observeRoute = (route: AppRoute): void =>
   run(
     Effect.gen(function* () {
       yield* (yield* Navigator).observe(route);
-      yield* (yield* AppLockModel).followRoute(route);
-      yield* (yield* CorrectionModel).followRoute(route);
+
+      const lock = yield* AppLockModel;
+      const corrections = yield* CorrectionModel;
+      const reviews = yield* NeedsReviewModel;
+
+      yield* Effect.all(
+        [lock.followRoute(route), corrections.followRoute(route), reviews.followRoute(route)],
+        { concurrency: "unbounded", discard: true }
+      );
     })
   );
 

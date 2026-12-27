@@ -22,6 +22,8 @@ import { quickRecordAtom } from "./state";
 
 export { quickRecordAtom } from "./state";
 
+export { categoryText, optionalText } from "./presentation";
+
 export { todayAtom } from "./today";
 
 type Deps = Readonly<{

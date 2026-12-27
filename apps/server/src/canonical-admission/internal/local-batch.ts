@@ -36,6 +36,7 @@ import {
   CanonicalAdmissionUnavailable,
   type CanonicalOutcome,
   type CanonicalRejectionOutcome,
+  CurrentCaller,
   canonicalRejectionStatus,
 } from "~/canonical-admission/canonical-admission-contract";
 import { catchRejection, rejectionResponse } from "./rejection";
@@ -44,6 +45,7 @@ import {
   type Invocation,
   admitLocalRequest,
   audit,
+  callerFor,
   charge,
   complete,
   localProof,
@@ -394,7 +396,10 @@ const commitAuthorizedBatch = Effect.fn(function* <E, R, ReserveE, ReserveR>(
   if (children.some((child) => requiresGrowthAdmission(child.operation.id))) yield* admitGrowth;
   yield* reserve;
   const resolved = yield* resolveBatchChildren(children);
-  const outcome = yield* catchRejection(applyChildren(call, resolved));
+
+  const outcome = yield* catchRejection(applyChildren(call, resolved)).pipe(
+    Effect.provideService(CurrentCaller, callerFor(call.subject))
+  );
 
   if (outcome.status < firstFailureStatus) yield* confirmation.consume;
 

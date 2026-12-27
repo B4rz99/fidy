@@ -83,6 +83,16 @@ bun run fidy-app hide-failure <retryKey>
 bun run fidy-app seed --as alice --ledger full
 bun run fidy-app login --as alice
 bun run fidy-app focus COP <CategoryId>
+bun run fidy-app seed --as alice --reviews full
+bun run fidy-app open por-revisar
+bun run fidy-app review --direction outflow
+bun run fidy-app review-fact currency
+bun run fidy-app search-currency "sol peruano"
+bun run fidy-app confirm
+bun run fidy-app skip
+bun run fidy-app undo-skip
+bun run fidy-app retry-review
+bun run fidy-app hide-review-failure <NeedsReviewItemId>
 bun run fidy-app logout
 bun run fidy-app recover
 bun run fidy-app intent signup
@@ -102,7 +112,8 @@ bun run fidy-app continue whatsapp --as alice
 `login --as` approves a BrowserLoginPairing through a seam that exists only in the local server
 script. The same seam seeds a fixture User's ledger for screens that need data:
 `bun run fidy-app seed --as alice --ledger full` (`full`, `worst-case` or `history`, once per
-server run; `history` has more transactions than one page).
+server run; `history` has more transactions than one page). `--reviews` seeds the movements waiting
+for review instead (`full`, `worst-case` or `many`, which has more than one page).
 `continue <provider> --as` runs the real provider login: the local server's fixture provider
 plays Apple, Google or Microsoft and approves as the named User (`new` signs up, `deny` refuses,
 `dismiss` closes the sheet). `continue whatsapp --as` sends the WhatsApp message and taps the matching
@@ -129,7 +140,7 @@ bun run fidy-app --remote state
 ```
 
 `bun run smoke ios` (or `android`) drives login, a refused login, Inicio, leaving Ajustes, recording
-a Transaction, finding, correcting and deleting one in Movimientos, WhatsApp login, a WhatsApp login refused with another number, signup, and turning on
+a Transaction, finding, correcting and deleting one in Movimientos, reviewing a waiting movement, WhatsApp login, a WhatsApp login refused with another number, signup, and turning on
 unlock, staying locked and unlocking through the real screens with Maestro; on a simulator the
 system sheet opens the local fixture provider. On iOS it resets the simulator's keychain and enrolls
 Face ID. On Android it sets the PIN `1111` and enrolls a fingerprint through the system settings,

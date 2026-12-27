@@ -154,6 +154,12 @@ const smoke = Effect.fn("smoke")(function* (platform: Platform) {
   yield* step("left Ajustes", "maestro", maestro("maestro/left-settings.yaml"));
   yield* step("quick record", "maestro", maestro("maestro/quick-record.yaml"));
   yield* step("history", "maestro", maestro("maestro/history.yaml"));
+  yield* step(
+    "seed reviews",
+    process.execPath,
+    app(["seed", "--as", "alice", "--reviews", "full"])
+  );
+  yield* step("needs review", "maestro", maestro("maestro/needs-review.yaml"));
   yield* step("logout again", process.execPath, app(["--remote", "logout"]));
   yield* step("WhatsApp login", "maestro", maestro("maestro/login-whatsapp.yaml"));
   yield* step("WhatsApp logout", process.execPath, app(["--remote", "logout"]));

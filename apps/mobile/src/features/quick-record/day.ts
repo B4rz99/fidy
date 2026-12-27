@@ -26,7 +26,7 @@ const formatted = (day: Day, options: Intl.DateTimeFormatOptions): string =>
 
 const yearOf = (day: Day): string => day.slice(0, "YYYY".length);
 
-const dayBefore = (day: Day): Day =>
+export const dayBefore = (day: Day): Day =>
   calendarDate(day).pipe(DateTime.subtract({ days: 1 }), DateTime.formatIsoDateUtc);
 
 const abbreviated = (date: string): string => date.replace(/de ([a-z]+)\.?/u, "de $1.");

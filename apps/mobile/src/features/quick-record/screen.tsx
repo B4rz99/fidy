@@ -1,7 +1,8 @@
 import { type Option, Predicate } from "effect";
-import type { JSX } from "react";
+import type { JSX, ReactNode } from "react";
 import { View, useWindowDimensions } from "react-native";
 import { Heading, screenPadding } from "@/ui/brand-screen";
+import { ScreenHeader } from "@/ui/toast-host";
 import { spacing } from "@/ui/tokens";
 import type { Day, Detail, Draft, DraftChanges, QuickRecordState } from "./contract";
 import { DirectionToggle, DraftForm } from "./draft-form";
@@ -50,6 +51,31 @@ const Header = ({
   );
 };
 
+const shortestHeightWithRoom = 840;
+
+const largestFontScaleWithRoom = 1.2;
+
+const ToastRoom = ({ children }: Readonly<{ children: ReactNode }>): JSX.Element => {
+  const { height, fontScale } = useWindowDimensions();
+
+  if (height >= shortestHeightWithRoom && fontScale < largestFontScaleWithRoom) {
+    return (
+      <ScreenHeader screen="registrar" above={spacing.md}>
+        {children}
+      </ScreenHeader>
+    );
+  }
+
+  return (
+    <View>
+      <ScreenHeader screen="registrar" above={0}>
+        {null}
+      </ScreenHeader>
+      {children}
+    </View>
+  );
+};
+
 export const QuickRecordScreen = ({
   state: { draft, opened, progress, categories, categoriesFailed },
   onRecord,
@@ -60,7 +86,9 @@ export const QuickRecordScreen = ({
     {...{ draft, opened, categories, categoriesFailed }}
     testID="quick-record"
     header={
-      <Header direction={draft.direction} onChoose={(direction) => form.onEdit({ direction })} />
+      <ToastRoom>
+        <Header direction={draft.direction} onChoose={(direction) => form.onEdit({ direction })} />
+      </ToastRoom>
     }
     currency="COP"
     missingAmount={Predicate.isTagged(progress, "MissingAmount")}

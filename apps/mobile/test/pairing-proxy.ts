@@ -132,7 +132,7 @@ export const pairingProxy = Effect.fn(function* (api: string) {
       port,
       fetch: (request) => {
         const { pathname, search } = new URL(request.url);
-        seen.push(pathname);
+        seen.push(`${request.method} ${pathname}`);
         Option.map(retryKeyOf(request), (key) => retryKeys.add(key));
 
         const forwarded = forward(request, pathname + search);
@@ -169,7 +169,8 @@ export const pairingProxy = Effect.fn(function* (api: string) {
 
       return { asked: Deferred.await(asked) };
     }),
-    requests: (path: string): number => seen.filter((pathname) => pathname === path).length,
+    requests: (path: string): number => seen.filter((each) => each.endsWith(` ${path}`)).length,
+    posts: (path: string): number => seen.filter((each) => each === `POST ${path}`).length,
     allRequests: (): number => seen.length,
   };
 });

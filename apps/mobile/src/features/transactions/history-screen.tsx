@@ -1,7 +1,7 @@
 import { type Category, type TransactionId, maximumSearchLength } from "@fidy/server/client";
 import { Equal, Match, Option, Predicate } from "effect";
-import { type JSX, type ReactNode, memo, useState } from "react";
-import { ActivityIndicator, TextInput, View } from "react-native";
+import { type JSX, type ReactNode, memo } from "react";
+import { ActivityIndicator, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { periodChoices } from "@/features/dashboard/contract";
 import { CategoryPills } from "@/features/quick-record/feature";
@@ -10,16 +10,17 @@ import { FittedHeading } from "@/ui/brand-screen";
 import { Link } from "@/ui/button";
 import { Control } from "@/ui/control";
 import { decorative } from "@/ui/decorative";
-import { focusInput } from "@/ui/focus-input";
 import { CancelIcon, FilterIcon, SearchIcon } from "@/ui/icon";
 import { IconButton } from "@/ui/icon-button";
 import { NoticeView } from "@/ui/notice";
 import { Pill } from "@/ui/pill";
 import { Popup } from "@/ui/popup";
 import { Retry } from "@/ui/retry";
+import { SearchField } from "@/ui/search-field";
 import { Text } from "@/ui/text";
 import { usePalette } from "@/ui/theme";
-import { control, largestFontScale, rounded, spacing, typography } from "@/ui/tokens";
+import { ScreenHeader } from "@/ui/toast-host";
+import { control, rounded, spacing } from "@/ui/tokens";
 import {
   type FeedRow,
   type FilterChanges,
@@ -32,6 +33,7 @@ import { DayList, TransactionFacts } from "./day-list";
 import { type ActiveFilter, activeFilters, directionChoices, signedAmount } from "./presentation";
 
 export type HistoryScreenProps = Readonly<{
+  notice: ReactNode;
   history: HistoryState;
   rows: ReadonlyArray<FeedRow>;
   filters: HistoryFilters;
@@ -52,102 +54,11 @@ const smallIconSize = 20;
 
 const removeIconSize = 16;
 
-const focusRing = 2;
-
 const Pending = ({ label }: Readonly<{ label: string }>): JSX.Element => (
   <ActivityIndicator accessibilityLabel={label} color={usePalette().text} />
 );
 
 const updating = "Actualizando movimientos";
-
-const searchFieldFrame = {
-  flex: 1,
-  flexDirection: "row",
-  alignItems: "center",
-  gap: spacing.sm,
-  minHeight: control.minimumHeight + 2,
-  paddingLeft: spacing.sm + spacing.xs,
-  borderRadius: rounded.control,
-  borderWidth: 1,
-} as const;
-
-const searchTextStyle = {
-  flex: 1,
-  paddingVertical: spacing.sm,
-  fontFamily: typography.body.fontFamily,
-  fontSize: typography.body.fontSize,
-} as const;
-
-const SearchMark = ({ pending }: Readonly<{ pending: boolean }>): JSX.Element => {
-  const { text } = usePalette();
-
-  return (
-    <View style={{ width: smallIconSize, height: smallIconSize }}>
-      {pending ? <Pending label={updating} /> : <SearchIcon size={smallIconSize} color={text} />}
-    </View>
-  );
-};
-
-const SearchField = ({
-  text,
-  searching,
-  pending,
-  onSearch,
-  onClear,
-  onFocusChange,
-}: Readonly<{
-  text: string;
-  searching: boolean;
-  pending: boolean;
-  onSearch: (text: string) => void;
-  onClear: () => void;
-  onFocusChange: (focused: boolean) => void;
-}>): JSX.Element => {
-  const palette = usePalette();
-  const [focused, setFocused] = useState(false);
-
-  return (
-    <View
-      style={{
-        borderColor: palette.borderControl,
-        outlineColor: palette.focus,
-        outlineStyle: "solid",
-        outlineWidth: focused ? focusRing : 0,
-        outlineOffset: focusRing,
-        backgroundColor: palette.surface,
-        ...searchFieldFrame,
-      }}
-    >
-      <SearchMark pending={pending} />
-      <TextInput
-        testID="search"
-        accessibilityLabel="Buscar"
-        ref={searching ? focusInput : null}
-        autoCorrect={false}
-        placeholder="Contraparte o nota"
-        placeholderTextColor={palette.textSecondary}
-        returnKeyType="search"
-        selectionColor={palette.primaryPressed}
-        maxLength={maximumSearchLength}
-        value={text}
-        onChangeText={onSearch}
-        maxFontSizeMultiplier={largestFontScale.body}
-        onFocus={() => {
-          setFocused(true);
-          onFocusChange(true);
-        }}
-        onBlur={() => {
-          setFocused(false);
-          onFocusChange(false);
-        }}
-        style={[searchTextStyle, { color: palette.text }]}
-      />
-      {text === "" ? null : (
-        <IconButton label="Borrar búsqueda" icon={CancelIcon} onPress={onClear} />
-      )}
-    </View>
-  );
-};
 
 const dotSize = 9;
 
@@ -274,7 +185,7 @@ const FiltersPopup = ({
   const { chart } = usePalette();
 
   return (
-    <Popup title="Filtros" covered={covered} onClose={onClose}>
+    <Popup title="Filtros" covered={covered} onDone={onClose} onClose={onClose}>
       <View style={{ gap: spacing.md }}>
         <FilterGroup title="Periodo">
           <PillRow>
@@ -368,10 +279,14 @@ const SearchLine = ({
   return (
     <View style={{ flexDirection: "row", alignItems: "center", gap: spacing.md }}>
       <SearchField
+        testID="search"
+        label="Buscar"
+        placeholder="Contraparte o nota"
+        maxLength={maximumSearchLength}
         text={filters.text}
-        searching={searching}
+        wantsFocus={searching}
+        mark={isPending(history) ? <Pending label={updating} /> : null}
         onSearch={(text) => onFilter({ text })}
-        pending={isPending(history)}
         onClear={clear}
         onFocusChange={(focused) => {
           if (focused || searching) showSearch(focused);
@@ -389,41 +304,41 @@ const Head = ({
   filters,
   active,
   panel,
+  notice,
   onFilter,
   onOpenPanel,
-}: Pick<HistoryScreenProps, "history" | "filters" | "panel" | "onFilter" | "onOpenPanel"> &
-  Readonly<{ active: ReadonlyArray<ActiveFilter> }>): JSX.Element => {
-  const insets = useSafeAreaInsets();
-
-  return (
-    <View
-      style={{
-        gap: spacing.sm,
-        paddingTop: insets.top + spacing.sm,
-        paddingHorizontal: spacing.md,
-        paddingBottom: spacing.sm,
-      }}
-    >
-      {Option.contains(panel, "search") || filters.text !== "" ? (
-        <SearchLine {...{ history, filters, panel, onFilter, onOpenPanel }} />
-      ) : (
-        <TitleLine
-          pending={isPending(history)}
-          active={active.length}
-          onSearch={() => onOpenPanel(Option.some("search"))}
-          onOpenFilters={() => onOpenPanel(Option.some("filters"))}
-        />
-      )}
-      {active.length === 0 ? null : (
-        <PillRow>
-          {active.map(({ label, removal }) => (
-            <RemovablePill key={label} label={label} onRemove={() => onFilter(removal)} />
-          ))}
-        </PillRow>
-      )}
-    </View>
-  );
-};
+}: Pick<
+  HistoryScreenProps,
+  "history" | "filters" | "panel" | "notice" | "onFilter" | "onOpenPanel"
+> &
+  Readonly<{ active: ReadonlyArray<ActiveFilter> }>): JSX.Element => (
+  <View
+    style={{
+      gap: spacing.sm,
+      paddingVertical: spacing.sm,
+      paddingHorizontal: spacing.md,
+    }}
+  >
+    {Option.contains(panel, "search") || filters.text !== "" ? (
+      <SearchLine {...{ history, filters, panel, onFilter, onOpenPanel }} />
+    ) : (
+      <TitleLine
+        pending={isPending(history)}
+        active={active.length}
+        onSearch={() => onOpenPanel(Option.some("search"))}
+        onOpenFilters={() => onOpenPanel(Option.some("filters"))}
+      />
+    )}
+    {notice}
+    {active.length === 0 ? null : (
+      <PillRow>
+        {active.map(({ label, removal }) => (
+          <RemovablePill key={label} label={label} onRemove={() => onFilter(removal)} />
+        ))}
+      </PillRow>
+    )}
+  </View>
+);
 
 const HistoryRow = memo(
   ({
@@ -507,6 +422,7 @@ const RefreshNotice = ({
   );
 
 export const HistoryScreen = ({
+  notice,
   history,
   rows,
   filters,
@@ -524,7 +440,11 @@ export const HistoryScreen = ({
 
   return (
     <View style={{ flex: 1, backgroundColor: usePalette().canvas }}>
-      <Head {...{ history, filters, active, panel, onFilter, onOpenPanel }} />
+      <View style={{ paddingTop: useSafeAreaInsets().top }}>
+        <ScreenHeader screen="movimientos" above={0}>
+          <Head {...{ history, filters, active, panel, notice, onFilter, onOpenPanel }} />
+        </ScreenHeader>
+      </View>
       <DayList
         {...list}
         testID="movimientos"

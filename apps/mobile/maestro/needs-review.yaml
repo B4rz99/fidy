@@ -1,0 +1,46 @@
+appId: ${APP_ID}
+name: Reviewing the movements waiting in Movimientos
+---
+- tapOn: "Inicio"
+- tapOn: "Movimientos"
+- extendedWaitUntil:
+    visible:
+      id: "open-reviews"
+    timeout: 30000
+- takeScreenshot: 21-reviews-waiting
+- tapOn:
+    id: "open-reviews"
+- extendedWaitUntil:
+    visible: "¿Fue un gasto o un ingreso?"
+    timeout: 30000
+- waitForAnimationToEnd
+- takeScreenshot: 22-review-question
+- tapOn: "Moneda: COP"
+- tapOn:
+    id: "search-currency"
+- inputText: "sol peruano"
+- waitForAnimationToEnd
+- takeScreenshot: 22b-review-currency
+- tapOn:
+    id: "currency-PEN"
+- assertVisible: "Monto: PEN 320.000"
+- tapOn: "Gasto"
+- tapOn:
+    id: "confirm-review"
+- extendedWaitUntil:
+    visible: "¿Cuándo fue?"
+    timeout: 30000
+- tapOn: "Ayer"
+- takeScreenshot: 23-review-answered
+- tapOn:
+    id: "skip"
+- tapOn:
+    id: "undo-skip"
+- assertVisible: "¿Está bien así?"
+- takeScreenshot: 24-review-undone
+- tapOn:
+    id: "back"
+- extendedWaitUntil:
+    visible: "Transferencia Bancolombia, .*"
+    timeout: 30000
+- takeScreenshot: 25-review-recorded

@@ -191,6 +191,18 @@ it.layer(
         feedRows: [],
         dayHeadings: [],
         corrections: noCorrections,
+        needsReview: {
+          loading: "Idle",
+          opening: "Idle",
+          pendingCount: 0,
+          done: 0,
+          open: Option.none(),
+          openedFact: Option.none(),
+          currencySearch: "",
+          sent: [],
+          confirmations: 0,
+          latestAction: Option.none(),
+        },
         openedPage: Option.none(),
       });
 

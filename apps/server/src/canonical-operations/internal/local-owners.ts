@@ -7,7 +7,7 @@ import {
 } from "~/insights/insights";
 import { prepareLocalMemory } from "~/memory/memory";
 import { prepareLocalConnection } from "~/connections/connections";
-import { userOwnedAgentCapability } from "~/canonical-policy/declarations";
+import { OperationAccessCaller, userOwnedAgentCapability } from "~/canonical-policy/declarations";
 import { getBoundOperationCatalog } from "~/canonical-catalog/declarations";
 import type { OAuthCanonicalAdmission } from "~/mcp/declarations";
 import {
@@ -60,6 +60,7 @@ import {
   type CanonicalAdmissionFailure,
   CanonicalAdmissionUnavailable,
   type CanonicalRejection,
+  CurrentCaller,
   type LocalMutationPlan,
   type LocalMutationResult,
   isCanonicalRejection,
@@ -342,7 +343,13 @@ export const localBatchOwners = new Map<string, Prepare>([
     })
   ),
   owner("ingestion.applyReviewEdit", ({ payload }, context) =>
-    prepareLocalReviewEdit(payload, context.user, context.current).pipe(
+    CurrentCaller.pipe(
+      Effect.flatMap(({ accessCaller }) =>
+        prepareLocalReviewEdit(payload, {
+          ...context,
+          isWebSession: OperationAccessCaller.$is("WebSession")(accessCaller),
+        })
+      ),
       Effect.map((plan) =>
         Predicate.isTagged(payload, "Create") ? wakeAfterCapture(plan, context) : plan
       )

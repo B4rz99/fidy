@@ -1,11 +1,16 @@
 import { NodeFileSystem } from "@effect/platform-node";
 import { it } from "@effect/vitest";
-import { Clock, Data, Effect } from "effect";
+import { Clock, Data, Effect, Schema } from "effect";
 import { expect } from "vitest";
-import { native } from "~/test-support/user-store.test-fixture";
+import { HostedTurnProcessing } from "~/agent/declarations";
+import { DisclosureSnapshot } from "~/consent/declarations";
+import { whatsappSignupDisclosure } from "~/consent/operations";
+import { native, nativeHostedPlatform, settledRows } from "~/test-support/user-store.test-fixture";
 import {
   alice,
   bob,
+  makeNativeTransactionJourney,
+  nativeBrowserWrite,
   nativeTransactionJourney,
   seedNativePAT,
 } from "~/test-support/financial-user-store.test-fixture";
@@ -202,6 +207,147 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       expect((yield* read(item)).status).toBe(401);
       expect(yield* audit()).toEqual(before);
       expect((yield* edit(skip)).status).toBe(401);
+    })
+  );
+
+  test.effect("lets only a WebSession answer a review of a statement sent by WhatsApp", () =>
+    Effect.gen(function* () {
+      const journey = yield* makeNativeTransactionJourney(undefined, nativeHostedPlatform);
+      const now = yield* Clock.currentTimeMillis;
+      const token = "fin_abcdefgh_" + "s".repeat(43);
+
+      const run = (
+        sql: string,
+        ...bindings: ReadonlyArray<string | number>
+      ): Effect.Effect<Awaited<ReturnType<typeof journey.exec>>> =>
+        native(() => journey.exec(sql, ...bindings));
+
+      const id = batchCallId(55);
+      const expiry = now + 86400000;
+
+      yield* run(
+        "INSERT INTO statement_staging_objects(id,user_id,object_key,byte_length,sha256,status,created_at_ms,expires_at_ms,published_submission_id,source_format) VALUES(?,?,?,1,?,'published',?,?,?,'csv')",
+        id,
+        alice.user,
+        id,
+        "0".repeat(64),
+        now,
+        expiry,
+        id
+      );
+      yield* run(
+        "INSERT INTO statement_submissions(id,user_id,idempotency_key,staging_id,submitted_at_ms,retention_expires_at_ms,status,processed_rows,processed_review_rows,clarification_state,clarification_expires_at_ms,hosted_session_id,service_market,locale,time_zone) VALUES(?,?,?,?,?,?,'completed',1,1,'awaiting',?,'whatsapp-session','CO','es-CO','America/Bogota')",
+        id,
+        alice.user,
+        id,
+        id,
+        now,
+        expiry,
+        expiry
+      );
+      yield* run(
+        "INSERT INTO ingestion_review_items(id,user_id,source_kind,statement_submission_id,record_number,source_format,parser_revision,extractor_revision,original_evidence,issues_json,evidence_state,reason,created_at_ms,evidence_expires_at_ms,service_market,locale,time_zone) VALUES(?,?,'statement',?,1,'csv','fixture','fixture',?,'[]','retained','ambiguous-direction',?,?,'CO','es-CO','America/Bogota')",
+        id,
+        alice.user,
+        id,
+        '{"sourceFormat":"csv","recordNumber":1,"startLine":2,"endLine":2,"rawRecord":"8.50","fields":["8.50"]}',
+        now,
+        expiry
+      );
+      yield* run("UPDATE users SET trial_started_at_ms=?,trial_ends_at_ms=?", now, now + 604800000);
+      yield* run(
+        "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms,disclosure_json) VALUES(?,?,'processing_grant',?,?)",
+        batchCallId(54),
+        alice.user,
+        now,
+        yield* Schema.encodeEffect(Schema.fromJsonString(DisclosureSnapshot))(
+          whatsappSignupDisclosure()
+        )
+      );
+      yield* seedNativePAT({
+        db: journey,
+        userId: alice.user,
+        token,
+        scopes: ["read", "write"],
+        current: now,
+      });
+
+      const skip = ReviewWire.Skip({ items: [{ id, revision: 0 }] });
+      const edits = "/ingestion/review-workspace/edits";
+
+      const agent = yield* native(() =>
+        journey.send(
+          new Request("https://api.fidyapp.com" + edits, {
+            method: "POST",
+            headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+            body: JSON.stringify(skip),
+          })
+        )
+      );
+
+      expect(agent.status).toBe(400);
+
+      const provider = (yield* native(() =>
+        journey.runtime.getDurableObjectNamespace("CONTROL", "hosted-provider")
+      )).getByName("provider");
+
+      yield* native(() =>
+        provider.fetch("https://fixture.invalid/tools", {
+          method: "POST",
+          body: JSON.stringify([
+            {
+              name: "ingestion__applyReviewEdit",
+              arguments: JSON.stringify({ payload: skip }),
+            },
+          ]),
+        })
+      );
+
+      const browser = nativeBrowserWrite(journey);
+
+      const admitted = yield* browser(alice, {
+        path: "/web/hosted-turns",
+        method: "POST",
+        body: { text: "Omite ese movimiento." },
+      });
+
+      const { turnId } = yield* Schema.decodeUnknownEffect(HostedTurnProcessing)(
+        yield* native(() => admitted.json())
+      );
+
+      yield* native(() => provider.fetch("https://fixture.invalid/release"));
+      yield* settledRows(
+        (yield* native(() =>
+          journey.runtime.getDurableObjectNamespace("USER_STORE", "core")
+        )).getByName(alice.user),
+        "SELECT 1 FROM hosted_turns WHERE id=? AND state NOT IN ('queued','running')",
+        turnId
+      );
+
+      expect(yield* run("SELECT operation,outcome FROM hosted_tool_calls")).toEqual([
+        { operation: "ingestion.applyReviewEdit", outcome: "CanonicalOperationFailed" },
+      ]);
+      expect(yield* run("SELECT command FROM hosted_confirmations")).toEqual([]);
+
+      const answered = yield* browser(alice, { path: edits, method: "POST", body: skip });
+
+      expect(answered.status).toBe(200);
+
+      const batched = yield* browser(alice, {
+        path: "/operations/atomic-batch",
+        method: "POST",
+        body: {
+          calls: [
+            {
+              callId: batchCallId(1),
+              operation: "ingestion.applyReviewEdit",
+              input: { payload: ReviewWire.Restore({ items: [{ id, revision: 1 }] }) },
+            },
+          ],
+        },
+      });
+
+      expect(batched.status).toBe(200);
     })
   );
 });

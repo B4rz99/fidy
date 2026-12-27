@@ -15,7 +15,7 @@ import { ApiOrigin, type WebSessionOwner } from "./owner";
 
 export type LedgerClient = Pick<
   HttpApiClient.ForApi<typeof FidyApi, BearerMissing>,
-  "transactions" | "categories"
+  "transactions" | "categories" | "ingestion"
 >;
 
 export const makeLedgerClient: Effect.Effect<
@@ -31,6 +31,7 @@ export const makeLedgerClient: Effect.Effect<
   return yield* Effect.all({
     transactions: HttpApiClient.group(FidyApi, { ...options, group: "transactions" }),
     categories: HttpApiClient.group(FidyApi, { ...options, group: "categories" }),
+    ingestion: HttpApiClient.group(FidyApi, { ...options, group: "ingestion" }),
   }).pipe(Effect.provideContext(authorization));
 });
 

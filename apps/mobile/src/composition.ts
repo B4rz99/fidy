@@ -5,6 +5,7 @@ import { AppLockModel } from "@/features/app-lock/model";
 import type { ExternalPage, RecoveryClipboard } from "@/features/authentication/contract";
 import { AuthenticationModel } from "@/features/authentication/model";
 import { DashboardModel } from "@/features/dashboard/model";
+import { NeedsReviewModel } from "@/features/needs-review/model";
 import { QuickRecordModel } from "@/features/quick-record/model";
 import { CorrectionModel, TransactionsModel } from "@/features/transactions/model";
 import type { Navigator } from "@/navigation/navigator";
@@ -19,6 +20,7 @@ export type AppCore =
   | QuickRecordModel
   | TransactionsModel
   | CorrectionModel
+  | NeedsReviewModel
   | AppLockModel
   | WebSessionOwner
   | BearerTransport;
@@ -35,6 +37,7 @@ export const appCore: Layer.Layer<
   | Biometrics
   | OfferAnswer
 > = Layer.merge(AuthenticationModel.layer, AppLockModel.layer).pipe(
+  Layer.provideMerge(NeedsReviewModel.layer),
   Layer.provideMerge(CorrectionModel.layer),
   Layer.provideMerge(QuickRecordModel.layer),
   Layer.provideMerge(TransactionsModel.layer),

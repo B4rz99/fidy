@@ -1,3 +1,6 @@
-import { HistoryFeature } from "@/features/transactions/feature";
+import type { JSX } from "react";
+import { HistoryWithReviewsFeature } from "@/features/needs-review/feature";
 
-export default HistoryFeature;
+export default function MovimientosRoute(): JSX.Element {
+  return <HistoryWithReviewsFeature />;
+}

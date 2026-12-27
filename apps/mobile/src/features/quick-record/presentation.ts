@@ -38,3 +38,6 @@ export const amountShown = ({
   currency,
 }: Readonly<{ amount: string; currency: Currency }>): string =>
   `${currency} ${amount === "" ? "0" : amount}`;
+
+export const optionalText = (text: string): string =>
+  text.trim() === "" ? "Opcional" : text.replaceAll(/\s+/gu, " ");

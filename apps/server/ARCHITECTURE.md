@@ -229,7 +229,10 @@ generation whose claim acknowledgement was lost. A stale release preserves the c
 
 Hosted Agent admission can call `retainLocalStatementDocumentOrigin` in its User transaction
 before staging a document. The retained message, Session, Turn, occurrence and deadline bind later
-statement decisions to that origin. Browser and batch review owners enforce the same boundary.
+hosted statement decisions to that origin. The User can also answer each review from the app or the
+web through `ingestion.applyReviewEdit`; the pending state and revision admit one answer. For a
+hosted statement that operation admits only a WebSession: hosted Turns, PATs and OAuth agents cannot
+use it.
 
 Eligible Email interpretation can retain a structural IngestSample candidate with its receipt,
 revision, market, parser revision, anonymization revision and expiry. Private human review owns

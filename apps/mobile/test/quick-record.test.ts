@@ -512,12 +512,11 @@ it.layer(
       yield* run(Login.make({ as: "bob" }));
       yield* Deferred.succeed(released, undefined);
       yield* waitsToRetry;
-      const sent = proxy.requests(transactionsPath);
 
       const bob = yield* run(RefreshDashboard.make({}));
 
       expect(history(bob)).toEqual([]);
-      expect(proxy.requests(transactionsPath)).toBe(sent + 1);
+      expect(proxy.posts(transactionsPath)).toBe(1);
       expect(bob.quickRecord).toMatchObject({ draft: emptyDraft, pending: [] });
       expect(yield* outbox).toEqual([]);
     })

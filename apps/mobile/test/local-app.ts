@@ -3,6 +3,7 @@ import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { Atom, AtomRegistry } from "effect/reactivity";
 import type { AppState } from "@/commands/catalog";
 import { feedAtom, feedRowsAtom } from "@/features/dashboard/model";
+import { needsReviewAtom } from "@/features/needs-review/model";
 import { quickRecordAtom } from "@/features/quick-record/state";
 import { correctionsAtom } from "@/features/transactions/correction";
 import { historyAtom } from "@/features/transactions/model";
@@ -57,7 +58,14 @@ export const impatientClock = Effect.gen(function* () {
 
 export type Observed = Pick<
   AppState,
-  "session" | "quickRecord" | "feed" | "feedRows" | "history" | "historyRows" | "corrections"
+  | "session"
+  | "quickRecord"
+  | "feed"
+  | "feedRows"
+  | "history"
+  | "historyRows"
+  | "corrections"
+  | "needsReview"
 >;
 
 const observedAtom = Atom.make((get): Observed => ({
@@ -68,6 +76,7 @@ const observedAtom = Atom.make((get): Observed => ({
   history: get(historyAtom),
   historyRows: get(historyRowsAtom),
   corrections: get(correctionsAtom),
+  needsReview: get(needsReviewAtom),
 }));
 
 export const observedOnce = (

@@ -15,6 +15,10 @@ import { productionTopology } from "../apps/server/src/runtime/runtime-contract"
 import { appProviderReturn } from "../apps/server/src/client";
 import { appleAppAudience } from "../apps/server/src/provider-authentication/declarations";
 import { BrowserLoginPublicCode } from "../apps/server/src/browser-login/model.pure";
+import {
+  fixtureReviews,
+  seedFixtureReviews,
+} from "../apps/server/src/ingestion/review-queue.test-fixture";
 import { appleIdentityTokenUrl } from "../apps/server/src/directory/oidc-issuers.test-fixture";
 import { resetRuntime } from "../apps/server/src/test-support/runtime-pool";
 import { native } from "../apps/server/src/test-support/user-store.test-fixture";
@@ -32,10 +36,16 @@ const ApprovalRequest = Schema.Struct({
   answer: Schema.optionalKey(Schema.Literals(numberAnswers)),
 });
 
-const SeedRequest = Schema.Struct({
-  as: Schema.Literals(appFixtureNames),
-  ledger: Schema.Literals(fixtureLedgers),
-});
+const SeedRequest = Schema.Union([
+  Schema.Struct({
+    as: Schema.Literals(appFixtureNames),
+    ledger: Schema.Literals(fixtureLedgers),
+  }),
+  Schema.Struct({
+    as: Schema.Literals(appFixtureNames),
+    reviews: Schema.Literals(fixtureReviews),
+  }),
+]);
 
 const port = (name: string, fallback: number): number =>
   Option.fromNullishOr(Bun.env[name]).pipe(
@@ -83,8 +93,11 @@ const seed = Effect.fn(function* (runtime: Miniflare, body: unknown) {
   const request = Schema.decodeUnknownOption(SeedRequest)(body);
 
   if (Option.isNone(request)) return new Response(null, { status: 400 });
-  const { as, ledger } = request.value;
-  yield* seedFixtureLedger(runtime, appFixtureUsers[as], ledger);
+  const user = appFixtureUsers[request.value.as];
+
+  yield* "ledger" in request.value
+    ? seedFixtureLedger(runtime, user, request.value.ledger)
+    : seedFixtureReviews(runtime, user.userId, request.value.reviews);
 
   return new Response(null, { status: noContent });
 });

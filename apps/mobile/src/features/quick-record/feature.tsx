@@ -14,7 +14,9 @@ import { todayAtom } from "./today";
 
 export { CategoryPills } from "./category-pills";
 
-export { DirectionToggle, DraftForm } from "./draft-form";
+export { DetailPopup } from "./details";
+
+export { DetailRow, DirectionToggle, DraftAmount, DraftForm, Keypad } from "./draft-form";
 
 const withModel = (
   use: (model: QuickRecordModel["Service"]) => Effect.Effect<void>

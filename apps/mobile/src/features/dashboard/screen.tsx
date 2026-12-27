@@ -24,6 +24,7 @@ import { Retry } from "@/ui/retry";
 import { useStacked } from "@/ui/stacked";
 import { Amount, Text } from "@/ui/text";
 import { usePalette } from "@/ui/theme";
+import { ScreenHeader } from "@/ui/toast-host";
 import { control, rounded, spacing } from "@/ui/tokens";
 import {
   type CurrencySummary,
@@ -103,7 +104,7 @@ const Header = ({
   const stacked = useStackedHeader();
 
   return (
-    <View>
+    <ScreenHeader screen="index" above={spacing.md}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: spacing.sm }}>
         <Text
           variant="screenTitle"
@@ -123,7 +124,7 @@ const Header = ({
       </View>
       {dates}
       {stacked ? <View style={{ alignSelf: "flex-end" }}>{menu}</View> : null}
-    </View>
+    </ScreenHeader>
   );
 };
 

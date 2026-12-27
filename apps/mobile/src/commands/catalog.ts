@@ -17,6 +17,15 @@ import {
   FocusedBars,
 } from "@/features/dashboard/contract";
 import { DashboardModel, feedRowsAtom } from "@/features/dashboard/model";
+import {
+  type EditReview,
+  type HideReviewFailure,
+  NeedsReviewCommand,
+  NeedsReviewState,
+  type OpenReviewFact,
+  type SearchCurrency,
+} from "@/features/needs-review/contract";
+import { NeedsReviewModel } from "@/features/needs-review/model";
 import { QuickRecordCommand, QuickRecordState } from "@/features/quick-record/contract";
 import { QuickRecordModel, todayAtom } from "@/features/quick-record/model";
 import {
@@ -77,6 +86,7 @@ export const AppCommand = Schema.Union([
   ...DashboardCommand.members,
   ...QuickRecordCommand.members,
   ...TransactionsCommand.members,
+  ...NeedsReviewCommand.members,
 ]);
 
 export type AppCommand = typeof AppCommand.Type;
@@ -97,6 +107,7 @@ export const AppState = Schema.Struct({
   feedRows: Schema.Array(FeedRow),
   dayHeadings: Schema.Array(Schema.String),
   corrections: Corrections,
+  needsReview: NeedsReviewState,
   openedPage: Schema.OptionFromNullOr(Schema.String),
 });
 
@@ -116,6 +127,7 @@ export type AppServices =
   | QuickRecordModel
   | TransactionsModel
   | CorrectionModel
+  | NeedsReviewModel
   | AuthenticationModel;
 
 const settle = Effect.gen(function* () {
@@ -123,12 +135,15 @@ const settle = Effect.gen(function* () {
   const dashboard = yield* DashboardModel;
   const quickRecord = yield* QuickRecordModel;
   const transactions = yield* TransactionsModel;
+  const reviews = yield* NeedsReviewModel;
 
   if (Predicate.isTagged(route, "inicio")) yield* dashboard.ensureLoaded;
 
   if (Predicate.isTagged(route, "registrar")) yield* quickRecord.loadCategories;
 
   if (Predicate.isTagged(route, "movimientos")) yield* transactions.ensureLoaded;
+
+  yield* reviews.ensureLoaded;
 
   const registry = yield* (yield* WebSessionOwner).registry;
   const feed = yield* dashboard.feed;
@@ -156,6 +171,7 @@ const settle = Effect.gen(function* () {
       today: registry.get(todayAtom),
     }).map(({ label }) => label),
     corrections: yield* (yield* CorrectionModel).state,
+    needsReview: yield* reviews.state,
   };
 });
 
@@ -215,6 +231,40 @@ const transactionActions = Effect.gen(function* () {
   };
 });
 
+const reviewActions = Effect.map(NeedsReviewModel, (reviews) => ({
+  review: ({ changes }: typeof EditReview.Type): Effect.Effect<void> => reviews.edit(changes),
+  "review-fact": ({ fact }: typeof OpenReviewFact.Type): Effect.Effect<void> =>
+    reviews.openFact(fact),
+  "search-currency": ({ text }: typeof SearchCurrency.Type): Effect.Effect<void> =>
+    reviews.searchCurrency(text),
+  confirm: (): Effect.Effect<void> => reviews.confirm,
+  skip: (): Effect.Effect<void> => reviews.skip,
+  "undo-skip": (): Effect.Effect<void> => reviews.undoSkip,
+  "retry-review": (): Effect.Effect<void> => reviews.retry,
+  "hide-review-failure": ({ id }: typeof HideReviewFailure.Type): Effect.Effect<void> =>
+    reviews.hideFailure(id),
+}));
+
+const openRoute = Effect.fnUntraced(function* (route: AppRoute) {
+  yield* (yield* QuickRecordModel).openDetail(Option.none());
+  yield* (yield* Navigator).open(route);
+  yield* (yield* AppLockModel).followRoute(route);
+  yield* (yield* CorrectionModel).followRoute(route);
+  yield* (yield* NeedsReviewModel).followRoute(route);
+});
+
+const refreshRoute = Effect.fnUntraced(function* (route: AppRoute) {
+  const dashboard = yield* DashboardModel;
+  const transactions = yield* TransactionsModel;
+  const reviews = yield* NeedsReviewModel;
+
+  yield* Match.value(route).pipe(
+    Match.tag("movimientos", () => Effect.andThen(transactions.refresh, reviews.refresh)),
+    Match.tag("por-revisar", () => reviews.refresh),
+    Match.orElse(() => dashboard.reload)
+  );
+});
+
 export const runCommand = Effect.fn("AppCommand.run")(function* (
   command: AppCommand
 ): Effect.fn.Return<AppState, SessionFailure, AppServices> {
@@ -229,7 +279,8 @@ export const runCommand = Effect.fn("AppCommand.run")(function* (
   const transactions = yield* TransactionsModel;
   const corrections = yield* CorrectionModel;
   const corrects = Option.isSome((yield* corrections.state).open);
-  const showsHistory = Predicate.isTagged(yield* navigator.current, "movimientos");
+  const route = yield* navigator.current;
+  const showsHistory = Predicate.isTagged(route, "movimientos");
 
   yield* Match.value(command).pipe(
     Match.tagsExhaustive({
@@ -246,22 +297,16 @@ export const runCommand = Effect.fn("AppCommand.run")(function* (
       protection: ({ enabled }) => lock.setProtection(enabled),
       offer: ({ accepted }) => (accepted ? lock.setProtection(true) : lock.declineOffer),
       presence: ({ presence }) => lock.changePresence(presence),
-      open: ({ route }) =>
-        quickRecord
-          .openDetail(Option.none())
-          .pipe(
-            Effect.andThen(navigator.open(route)),
-            Effect.andThen(lock.followRoute(route)),
-            Effect.andThen(corrections.followRoute(route))
-          ),
+      open: ({ route }) => openRoute(route),
       period: ({ period }) => dashboard.selectPeriod(period),
       focus: ({ bar }) => dashboard.focusBar(bar),
       category: ({ category }) => dashboard.openCategory(category),
       more: () => (showsHistory ? transactions.loadMore : dashboard.loadMore),
-      refresh: () => (showsHistory ? transactions.refresh : dashboard.reload),
+      refresh: () => refreshRoute(route),
       draft: ({ changes }) => (corrects ? corrections : quickRecord).edit(changes),
       detail: ({ detail }) => (corrects ? corrections : quickRecord).openDetail(detail),
       ...(yield* transactionActions),
+      ...(yield* reviewActions),
       record: () => quickRecord.record,
       "retry-recording": () => quickRecord.retry,
       "hide-failure": ({ retryKey }) => quickRecord.hideFailure(retryKey),

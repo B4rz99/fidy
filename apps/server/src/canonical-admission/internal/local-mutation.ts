@@ -43,7 +43,7 @@ import {
   type CanonicalOutcome,
   type CanonicalRejection,
   type CanonicalWireOutcome,
-  CurrentSuggestionCaller,
+  CurrentCaller,
   type LocalMutationResult,
   canonicalRejectionStatus,
   canonicalRequestProtection,
@@ -205,7 +205,7 @@ type Subject = Exclude<
   string
 >;
 
-const suggestionCallerFor = (subject: Subject): SuggestedOperationCaller => {
+export const callerFor = (subject: Subject): SuggestedOperationCaller => {
   if ("patId" in subject) return freePatCaller(subject.scopes);
 
   if ("oauth" in subject) {
@@ -780,7 +780,7 @@ export const runLocalMutation = Effect.fn(function* <A, E>({
         invocation: prepared.invocation,
         admission: requiresGrowthAdmission(operation.id) ? admitGrowth : Effect.void,
         work: work.bind(null, prepared.value, subject.userId, current),
-      }).pipe(Effect.provideService(CurrentSuggestionCaller, suggestionCallerFor(subject)));
+      }).pipe(Effect.provideService(CurrentCaller, callerFor(subject)));
     })
   );
 });
