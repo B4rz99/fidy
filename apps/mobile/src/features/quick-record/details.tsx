@@ -37,36 +37,43 @@ const DetailInput = ({
   const [focused, setFocused] = useState(false);
 
   return (
-    <TextInput
-      accessibilityLabel={label}
-      ref={focusInput}
-      multiline
-      defaultValue={initial}
-      maxLength={maxLength}
-      submitBehavior={lines === 1 ? "blurAndSubmit" : "newline"}
-      returnKeyType={lines === 1 ? "done" : "default"}
-      selectionColor={palette.primaryPressed}
-      onChangeText={onChange}
-      onFocus={() => setFocused(true)}
-      onBlur={() => setFocused(false)}
+    <View
+      collapsable={false}
       style={{
-        minHeight: lines * typography.body.lineHeight + 2 * (fieldPadding + 1),
-        paddingVertical: fieldPadding,
-        paddingHorizontal: spacing.md,
         borderRadius: rounded.control,
-        borderWidth: 1,
-        borderColor: palette.borderControl,
         outlineColor: palette.focus,
         outlineStyle: "solid",
         outlineWidth: focused ? focusRing : 0,
         outlineOffset: focusRing,
-        backgroundColor: palette.canvas,
-        color: palette.text,
-        fontFamily: typography.body.fontFamily,
-        fontSize: typography.body.fontSize,
-        textAlignVertical: "top",
       }}
-    />
+    >
+      <TextInput
+        accessibilityLabel={label}
+        ref={focusInput}
+        multiline
+        defaultValue={initial}
+        maxLength={maxLength}
+        submitBehavior={lines === 1 ? "blurAndSubmit" : "newline"}
+        returnKeyType={lines === 1 ? "done" : "default"}
+        selectionColor={palette.primaryPressed}
+        onChangeText={onChange}
+        onFocus={() => setFocused(true)}
+        onBlur={() => setFocused(false)}
+        style={{
+          minHeight: lines * typography.body.lineHeight + 2 * (fieldPadding + 1),
+          paddingVertical: fieldPadding,
+          paddingHorizontal: spacing.md,
+          borderRadius: rounded.control,
+          borderWidth: 1,
+          borderColor: palette.borderControl,
+          backgroundColor: palette.canvas,
+          color: palette.text,
+          fontFamily: typography.body.fontFamily,
+          fontSize: typography.body.fontSize,
+          textAlignVertical: "top",
+        }}
+      />
+    </View>
   );
 };
 

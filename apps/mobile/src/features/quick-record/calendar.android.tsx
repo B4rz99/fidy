@@ -1,4 +1,4 @@
-import { type JSX, useState } from "react";
+import { type ComponentProps, type JSX, useState } from "react";
 import { View } from "react-native";
 import { Control } from "@/ui/control";
 import { decorative } from "@/ui/decorative";
@@ -18,6 +18,18 @@ const cell = { width: "14.28%", alignItems: "center" } as const;
 const unavailableOpacity = 0.45;
 
 const largestCellScale = 1.3;
+
+const selectedNumber = "#FFFFFF";
+
+type ArrowProps = ComponentProps<typeof ArrowLeftIcon>;
+
+const GreenLeftIcon = ({ size }: ArrowProps): JSX.Element => (
+  <ArrowLeftIcon size={size} color={usePalette().primaryPressed} />
+);
+
+const GreenRightIcon = ({ size }: ArrowProps): JSX.Element => (
+  <ArrowRightIcon size={size} color={usePalette().primaryPressed} />
+);
 
 const DayButton = ({
   day,
@@ -64,7 +76,7 @@ const DayButton = ({
         style={[
           selected || isToday ? { fontFamily: fontFamily.semibold } : null,
           isToday ? { color: palette.successForeground } : null,
-          selected ? { color: palette.onPrimary } : null,
+          selected ? { color: selectedNumber } : null,
         ]}
       >
         {number}
@@ -76,6 +88,7 @@ const DayButton = ({
 export const Calendar = ({ day, today, onChoose }: CalendarProps): JSX.Element => {
   const [shown, setShown] = useState(day);
   const { title, blanks, days } = calendarMonth(shown);
+  const isLastMonth = monthFrom({ day: shown, months: 1 }) > today;
 
   return (
     <View>
@@ -90,14 +103,14 @@ export const Calendar = ({ day, today, onChoose }: CalendarProps): JSX.Element =
         </Text>
         <IconButton
           label="Mes anterior"
-          icon={ArrowLeftIcon}
+          icon={GreenLeftIcon}
           disabled={false}
           onPress={() => setShown(monthFrom({ day: shown, months: -1 }))}
         />
         <IconButton
           label="Mes siguiente"
-          icon={ArrowRightIcon}
-          disabled={monthFrom({ day: shown, months: 1 }) > today}
+          icon={isLastMonth ? ArrowRightIcon : GreenRightIcon}
+          disabled={isLastMonth}
           onPress={() => setShown(monthFrom({ day: shown, months: 1 }))}
         />
       </View>

@@ -137,7 +137,8 @@
           "json": "always",
           "astro": "always",
           "woff2": "always",
-          "png": "always"
+          "png": "always",
+          "xml": "always"
         }
       }
     ],
