@@ -244,12 +244,18 @@ export {
   TransactionId,
   TransactionQueryValues,
   maximumCounterpartyLength,
+  maximumSearchLength,
   maximumTransactionNotesLength,
+  minimumSearchLength,
 } from "~/transactions/model.pure";
 
 export { Category, CategoryId, categoryIds } from "~/categories/model.pure";
 
-export { AppliedDashboardPeriod, DashboardPeriod } from "~/kernel/time.pure";
+export {
+  AppliedDashboardPeriod,
+  DashboardPeriod,
+  resolveDashboardPeriod,
+} from "~/kernel/time.pure";
 
 export { User } from "~/identity/model.pure";
 

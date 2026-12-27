@@ -10,6 +10,7 @@ import {
   TransactionQueryValues,
   TransactionSearchQuery,
   maximumTransactionPageSize,
+  minimumSearchLength,
 } from "~/transactions/model.pure";
 import { Currency, encodeMoneyAmount } from "~/kernel/money.pure";
 import {
@@ -78,8 +79,6 @@ const filters = new Set([
 const maxFilters = filters.size;
 
 const maxSearchUrlLength = 2048;
-
-const minimumSearchLength = 2;
 
 const pageSize = maximumTransactionPageSize;
 
@@ -195,6 +194,26 @@ export const parseQuery = Effect.fn(function* (
   return decoded.value;
 });
 
+const plainLetters = [
+  ["á", "a"],
+  ["é", "e"],
+  ["í", "i"],
+  ["ó", "o"],
+  ["ú", "u"],
+  ["ü", "u"],
+  ["ñ", "n"],
+] as const;
+
+const unaccented = (text: string): string =>
+  plainLetters.reduce(
+    (folded, [letter, plain]) =>
+      `replace(replace(${folded}, '${letter}', '${plain}'), '${letter.toUpperCase()}', '${plain}')`,
+    text
+  );
+
+const containsText = (column: "counterparty" | "notes"): string =>
+  `instr(lower(${unaccented(column)}), lower(${unaccented("?")})) > 0`;
+
 type AuthorityCondition = Pick<QueryAuthority, "table" | "predicate" | "bindings">;
 
 const listFilters = ({
@@ -240,9 +259,7 @@ const listFilters = ({
   }
 
   if (Option.isSome(query.q)) {
-    conditions.push(
-      "(instr(lower(counterparty), lower(?)) > 0 OR instr(lower(notes), lower(?)) > 0)"
-    );
+    conditions.push(`(${containsText("counterparty")} OR ${containsText("notes")})`);
     values.push(query.q.value, query.q.value);
   }
 

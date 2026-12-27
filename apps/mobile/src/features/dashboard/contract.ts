@@ -1,11 +1,4 @@
-import {
-  Category,
-  CategoryId,
-  Currency,
-  DashboardPeriod,
-  Direction,
-  TransactionId,
-} from "@fidy/server/client";
+import { Category, CategoryId, Currency, DashboardPeriod, Transaction } from "@fidy/server/client";
 import { Schema } from "effect";
 import { ChartTone } from "@/ui/category-tone";
 
@@ -59,26 +52,12 @@ export const DashboardState = Schema.Union([
 
 export type DashboardState = typeof DashboardState.Type;
 
-export const FeedRow = Schema.Struct({
-  id: TransactionId,
-  counterparty: Schema.OptionFromNullOr(Schema.String),
-  categoryId: CategoryId,
-  categoryLabel: Schema.String,
-  tone: ChartTone,
-  amount: Schema.String,
-  direction: Direction,
-  dayKey: Schema.String,
-  day: Schema.String,
-});
-
-export type FeedRow = typeof FeedRow.Type;
-
 export const FeedSignedOut = Schema.TaggedStruct("SignedOut", {});
 
 export const FeedLoading = Schema.TaggedStruct("Loading", {});
 
 export const FeedReady = Schema.TaggedStruct("Ready", {
-  rows: Schema.Array(FeedRow),
+  transactions: Transaction.pipe(Schema.toCodecJson, Schema.Array),
   cursor: Schema.OptionFromNullOr(Schema.String),
   categories: Schema.Array(Category),
   refreshFailed: Schema.Boolean,

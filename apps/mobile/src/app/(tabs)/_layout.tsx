@@ -2,10 +2,12 @@ import { Option } from "effect";
 import { NativeTabs, type NativeTabsProps } from "expo-router/native-tabs";
 import type { JSX } from "react";
 import { Platform, View } from "react-native";
-import { RecordingToastsFeature } from "@/features/quick-record/feature";
+import { RecordingToastFeature } from "@/features/quick-record/feature";
+import { CorrectionToastFeature } from "@/features/transactions/feature";
 import { observeRoute } from "@/native/app-runtime";
 import { routeAt, tabs } from "@/navigation/routes";
 import { usePalette } from "@/ui/theme";
+import { ToastArea } from "@/ui/toast";
 import { fontFamily } from "@/ui/tokens";
 
 const segmentOf = (pathname: string): string => (pathname === "/" ? "index" : pathname.slice(1));
@@ -13,8 +15,7 @@ const segmentOf = (pathname: string): string => (pathname === "/" ? "index" : pa
 const pathnameOf = (segment: string): string => (segment === "index" ? "/" : `/${segment}`);
 
 const observeFocus: NonNullable<NativeTabsProps["screenListeners"]> = ({ route }) => ({
-  focus: () =>
-    Option.map(routeAt({ pathname: pathnameOf(route.name), params: route.params }), observeRoute),
+  focus: () => Option.map(routeAt(pathnameOf(route.name)), observeRoute),
 });
 
 export default function TabsLayout(): JSX.Element {
@@ -42,7 +43,10 @@ export default function TabsLayout(): JSX.Element {
           </NativeTabs.Trigger>
         ))}
       </NativeTabs>
-      <RecordingToastsFeature />
+      <ToastArea>
+        <RecordingToastFeature />
+        <CorrectionToastFeature />
+      </ToastArea>
     </View>
   );
 }

@@ -1,5 +1,5 @@
 import { DateTime, Option } from "effect";
-import type { Day } from "./contract";
+import type { Day } from "./draft";
 
 export const dayAt = ({
   instant,
@@ -29,6 +29,8 @@ const yearOf = (day: Day): string => day.slice(0, "YYYY".length);
 const dayBefore = (day: Day): Day =>
   calendarDate(day).pipe(DateTime.subtract({ days: 1 }), DateTime.formatIsoDateUtc);
 
+const abbreviated = (date: string): string => date.replace(/de ([a-z]+)\.?/u, "de $1.");
+
 export const dayLabel = ({
   chosen,
   today,
@@ -39,11 +41,13 @@ export const dayLabel = ({
 
   if (day === dayBefore(today)) return "Ayer";
 
-  return formatted(
-    day,
-    yearOf(day) === yearOf(today)
-      ? { day: "numeric", month: "short" }
-      : { day: "numeric", month: "short", year: "numeric" }
+  return abbreviated(
+    formatted(
+      day,
+      yearOf(day) === yearOf(today)
+        ? { day: "numeric", month: "short" }
+        : { day: "numeric", month: "short", year: "numeric" }
+    )
   );
 };
 

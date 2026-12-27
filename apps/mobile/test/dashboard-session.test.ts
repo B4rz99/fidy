@@ -20,10 +20,11 @@ import {
   RefreshDashboard,
   SelectPeriod,
 } from "@/features/dashboard/contract";
-import { dashboardAtom, feedPageSize } from "@/features/dashboard/model";
+import { dashboardAtom } from "@/features/dashboard/model";
 import { Navigator } from "@/navigation/navigator";
 import { type SessionFailure, signedOut } from "@/session/contract";
 import { ApiOrigin, WebSessionOwner } from "@/session/owner";
+import { historyPageSize } from "@/session/ledger-client";
 import { SecureStorage } from "@/session/secure-storage";
 import { type HeadlessApp, nativeHttpClient, newPhone } from "@/runtime";
 import { type LocalServer, LocalServerProcess, localServer } from "./local-server";
@@ -150,7 +151,7 @@ type LoadedHistory = Readonly<{ counterparties: ReadonlyArray<string>; more: boo
 const loaded = (feed: FeedState): LoadedHistory =>
   Match.value(feed).pipe(
     Match.tag("Ready", (ready) => ({
-      counterparties: ready.rows.flatMap((row) => Option.toArray(row.counterparty)),
+      counterparties: ready.transactions.flatMap((each) => Option.toArray(each.counterparty)),
       more: Option.isSome(ready.cursor),
     })),
     Match.orElse(({ _tag }) => {
@@ -438,7 +439,7 @@ it.layer(
       yield* Effect.gen(function* () {
         const first = loaded((yield* runCommand(Login.make({ as: "alice" }))).feed);
 
-        expect(first.counterparties).toHaveLength(feedPageSize);
+        expect(first.counterparties).toHaveLength(historyPageSize);
         expect(first.counterparties[0]).toBe("Comercio 1");
         expect(first.more).toBe(true);
 

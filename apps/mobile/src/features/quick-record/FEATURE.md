@@ -8,7 +8,7 @@ them. The screen only renders the state and calls the model.
 - The draft has a direction, an amount in COP, a day, a Category, a Counterparty and notes. Only the
   amount is required. No day means today; no Category means the server assigns it.
 - The amount is typed with the screen's own keypad, groups thousands while typing, and takes up to
-  twelve digits and two decimals.
+  twelve digits and the decimals of its Currency.
 - Each detail opens in a centered pop-up over the dimmed screen. "Listo" or a tap outside closes it
   and keeps what was entered; choosing a Category closes it.
 - Days are calendar days of the User's time zone. A Transaction is recorded at the start of its day
@@ -39,7 +39,8 @@ them. The screen only renders the state and calls the model.
 - A stored recording that this version cannot read is logged and dropped.
 - An attempt runs only while its WebSession is current: a later one would carry the bearer of
   whoever logged in.
-- Once a recording is saved Inicio reloads; until then it does not show the Transaction.
+- Once a recording is saved Inicio and Movimientos reload; until then they do not show the
+  Transaction.
 - The Categories load when the tabs open and again when "Categoría" opens without them; `categoriesFailed`
   tells the User that the list is incomplete.
 - A `401` ends the WebSession. The draft lives in the WebSession's registry, so it ends with it, as do the

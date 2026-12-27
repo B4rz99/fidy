@@ -330,10 +330,15 @@ export const CurrencyTotals = Schema.Struct({
 
 export type CurrencyTotals = typeof CurrencyTotals.Type;
 
-const maximumSearchLength = 80;
+export const maximumSearchLength = 80;
+
+export const minimumSearchLength = 2;
 
 export const TransactionSearchQuery = Schema.Struct({
-  q: Schema.String.check(Schema.isMinLength(2), Schema.isMaxLength(maximumSearchLength)),
+  q: Schema.String.check(
+    Schema.isMinLength(minimumSearchLength),
+    Schema.isMaxLength(maximumSearchLength)
+  ),
   ...TransactionQueryValues.mapFields(Struct.map(Schema.optionalKey)).fields,
 });
 

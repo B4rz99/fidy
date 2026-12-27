@@ -1,16 +1,20 @@
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
-import { DateTime, Effect, type Option } from "effect";
+import { Effect, type Option } from "effect";
 import { Atom } from "effect/reactivity";
 import type { JSX } from "react";
 import { appLockAtom } from "@/features/app-lock/model";
 import { run } from "@/native/app-runtime";
 import { sessionAtom } from "@/session/owner";
 import type { Detail, DraftChanges } from "./contract";
-import { dayAt, phoneTimeZone } from "./day";
 import { QuickRecordModel } from "./model";
 import { QuickRecordScreen } from "./screen";
 import { quickRecordAtom } from "./state";
-import { RecordingToasts } from "./toast";
+import { RecordingToast } from "./toast";
+import { todayAtom } from "./today";
+
+export { CategoryPills } from "./category-pills";
+
+export { DirectionToggle, DraftForm } from "./draft-form";
 
 const withModel = (
   use: (model: QuickRecordModel["Service"]) => Effect.Effect<void>
@@ -37,15 +41,12 @@ const sessionLoadAtom = Atom.make((get): void => {
 });
 
 export const QuickRecordFeature = (): JSX.Element => {
-  const session = useAtomValue(sessionAtom);
-  const timeZone = "user" in session ? session.user.timeZone : phoneTimeZone();
-
   useAtomMount(sessionLoadAtom);
 
   return (
     <QuickRecordScreen
       state={useAtomValue(quickRecordAtom)}
-      today={dayAt({ instant: DateTime.nowUnsafe(), timeZone })}
+      today={useAtomValue(todayAtom)}
       covered={useAtomValue(appLockAtom).covered}
       onEdit={edit}
       onRecord={record}
@@ -54,6 +55,6 @@ export const QuickRecordFeature = (): JSX.Element => {
   );
 };
 
-export const RecordingToastsFeature = (): JSX.Element => (
-  <RecordingToasts state={useAtomValue(quickRecordAtom)} onRetry={retry} onHide={hideFailure} />
+export const RecordingToastFeature = (): JSX.Element => (
+  <RecordingToast state={useAtomValue(quickRecordAtom)} onRetry={retry} onHide={hideFailure} />
 );

@@ -4,27 +4,30 @@ import { type JSX, type ReactNode, memo, useState } from "react";
 import {
   type AccessibilityActionInfo,
   ActivityIndicator,
-  type NativeScrollEvent,
   Platform,
-  RefreshControl,
-  SectionList,
   View,
   useWindowDimensions,
 } from "react-native";
 import Animated, { Easing, Keyframe } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useEntering } from "@/ui/entering";
+import type { FeedRow } from "@/features/transactions/contract";
+import { DayList, TransactionFacts } from "@/features/transactions/feature";
 import { categoryEmoji } from "@/ui/category-tone";
 import { Control } from "@/ui/control";
 import { decorative } from "@/ui/decorative";
 import { UserCircleIcon } from "@/ui/icon";
+import { IconButton } from "@/ui/icon-button";
 import { MenuPicker } from "@/ui/menu-picker";
+import { Overline } from "@/ui/overline";
+import { Retry } from "@/ui/retry";
+import { useStacked } from "@/ui/stacked";
 import { Amount, Text } from "@/ui/text";
 import { usePalette } from "@/ui/theme";
 import { control, rounded, spacing } from "@/ui/tokens";
 import {
   type CurrencySummary,
   type DashboardState,
-  type FeedRow,
   type FeedState,
   type FocusedBar,
   type FocusedBars,
@@ -32,7 +35,6 @@ import {
   drawnBars,
   periodChoices,
 } from "./contract";
-import { feedDays } from "./presentation";
 
 type BarFocusProps = Readonly<{
   focusedBars: FocusedBars;
@@ -45,6 +47,7 @@ export type DashboardScreenProps = BarFocusProps &
   Readonly<{
     state: DashboardState;
     feed: FeedState;
+    rows: ReadonlyArray<FeedRow>;
     refreshing: boolean;
     onRefresh: () => void;
     onRetryFeed: () => void;
@@ -53,44 +56,9 @@ export type DashboardScreenProps = BarFocusProps &
     onOpenSettings: () => void;
   }>;
 
-const stackedFontScale = 1.5;
-
 const datesHeight = 20;
 
 const periodMenu = periodChoices.map(({ period, label }) => ({ value: period, label }));
-
-const useStacked = (): boolean => useWindowDimensions().fontScale >= stackedFontScale;
-
-const Overline = ({ children }: Readonly<{ children: string }>): JSX.Element => (
-  <Text variant="label" tone="secondary" style={{ letterSpacing: 1, textTransform: "uppercase" }}>
-    {children}
-  </Text>
-);
-
-const profileIconSize = 24;
-
-const ProfileButton = ({ onPress }: Readonly<{ onPress: () => void }>): JSX.Element => {
-  const palette = usePalette();
-
-  return (
-    <Control
-      testID="open-settings"
-      accessibilityRole="button"
-      accessibilityLabel="Ajustes"
-      onPress={onPress}
-      style={({ pressed }) => ({
-        width: control.minimumHeight,
-        height: control.minimumHeight,
-        alignItems: "center",
-        justifyContent: "center",
-        borderRadius: rounded.full,
-        backgroundColor: pressed ? palette.secondaryPressed : "transparent",
-      })}
-    >
-      <UserCircleIcon size={profileIconSize} color={palette.text} />
-    </Control>
-  );
-};
 
 const menuPadding = 32;
 
@@ -146,54 +114,15 @@ const Header = ({
           Inicio
         </Text>
         {stacked ? null : menu}
-        <ProfileButton onPress={onOpenSettings} />
+        <IconButton
+          testID="open-settings"
+          label="Ajustes"
+          icon={UserCircleIcon}
+          onPress={onOpenSettings}
+        />
       </View>
       {dates}
       {stacked ? <View style={{ alignSelf: "flex-end" }}>{menu}</View> : null}
-    </View>
-  );
-};
-
-const Retry = ({
-  title,
-  onRetry,
-}: Readonly<{ title: string; onRetry: () => void }>): JSX.Element => {
-  const palette = usePalette();
-
-  return (
-    <View
-      accessibilityRole="alert"
-      style={{
-        gap: spacing.md,
-        padding: spacing.md,
-        alignItems: "flex-start",
-        borderRadius: rounded.control,
-        backgroundColor: palette.errorSubtle,
-      }}
-    >
-      <Text variant="label" tone="primary" style={{ color: palette.errorForeground }}>
-        {title}
-      </Text>
-      <Text variant="body" tone="primary">
-        Revisa tu conexión e inténtalo de nuevo.
-      </Text>
-      <Control
-        onPress={onRetry}
-        accessibilityRole="button"
-        style={({ pressed }) => ({
-          minHeight: control.minimumHeight,
-          paddingHorizontal: spacing.lg,
-          justifyContent: "center",
-          borderRadius: rounded.control,
-          borderWidth: 1,
-          borderColor: pressed ? palette.primaryPressedBorder : palette.primaryBorder,
-          backgroundColor: pressed ? palette.primaryPressed : palette.primary,
-        })}
-      >
-        <Text variant="label" tone="primary" style={{ color: palette.onPrimary }}>
-          Reintentar
-        </Text>
-      </Control>
     </View>
   );
 };
@@ -207,8 +136,6 @@ const barGrowth = barsHeight - barMinimumHeight;
 const dimmedBarOpacity = 0.35;
 
 const pressedBarOpacity = 0.7;
-
-const wideAmountLength = 18;
 
 const activate: ReadonlyArray<AccessibilityActionInfo> = [{ name: "activate" }];
 
@@ -314,7 +241,7 @@ const CategoryBubble = ({
 
   return (
     <Animated.View
-      entering={popIn}
+      entering={useEntering(popIn)}
       style={[
         {
           position: "absolute",
@@ -613,7 +540,10 @@ const Loading = ({ label }: Readonly<{ label: string }>): JSX.Element => (
   <ActivityIndicator accessibilityLabel={label} color={usePalette().text} />
 );
 
-type TopProps = Omit<DashboardScreenProps, "feed" | "refreshing" | "onRetryFeed" | "onLoadMore">;
+type TopProps = Omit<
+  DashboardScreenProps,
+  "feed" | "rows" | "refreshing" | "onRetryFeed" | "onLoadMore"
+>;
 
 const Top = ({
   state,
@@ -669,68 +599,23 @@ const Top = ({
   );
 };
 
-const CategoryTile = ({ row }: Readonly<{ row: FeedRow }>): JSX.Element => {
-  const palette = usePalette();
-
-  return (
-    <View
-      {...decorative}
-      style={{
-        width: 40,
-        height: 40,
-        borderRadius: rounded.control,
-        backgroundColor: palette.chart[row.tone],
-        alignItems: "center",
-        justifyContent: "center",
-      }}
-    >
-      <Text variant="body" tone="primary" maxFontSizeMultiplier={1}>
-        {categoryEmoji(row.categoryId)}
-      </Text>
-    </View>
-  );
-};
-
-const TransactionCard = memo(({ row }: Readonly<{ row: FeedRow }>): JSX.Element => {
-  const palette = usePalette();
-  const stacked = useStacked() || row.amount.length >= wideAmountLength;
-
-  const amount = (
-    <Amount variant="label" tone="primary">
-      {`${row.direction === "inflow" ? "+" : "−"}${row.amount}`}
-    </Amount>
-  );
-
-  return (
-    <View
-      testID="feed-transaction"
-      style={{
-        minHeight: control.recordRowHeight,
-        flexDirection: "row",
-        alignItems: "center",
-        gap: spacing.sm,
-        paddingHorizontal: spacing.md,
-        paddingVertical: spacing.sm,
-        borderRadius: rounded.card,
-        backgroundColor: palette.surface,
-      }}
-    >
-      <CategoryTile row={row} />
-      <View style={{ flex: 1, gap: stacked ? spacing.xs : 0 }}>
-        <Text variant="label" tone="primary">
-          {Option.getOrElse(row.counterparty, () => row.categoryLabel)}
-        </Text>
-        {Option.isSome(row.counterparty) ? (
-          <Text variant="caption" tone="secondary">
-            {row.categoryLabel}
-          </Text>
-        ) : null}
-        {stacked ? amount : null}
-      </View>
-      {stacked ? null : amount}
-    </View>
-  );
-});
+const TransactionCard = memo(({ row }: Readonly<{ row: FeedRow }>): JSX.Element => (
+  <View
+    testID="feed-transaction"
+    style={{
+      minHeight: control.recordRowHeight,
+      flexDirection: "row",
+      alignItems: "center",
+      gap: spacing.sm,
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.sm,
+      borderRadius: rounded.card,
+      backgroundColor: usePalette().surface,
+    }}
+  >
+    <TransactionFacts row={row} />
+  </View>
+));
 
 TransactionCard.displayName = "TransactionCard";
 
@@ -756,19 +641,7 @@ const FeedStatus = ({
   );
 };
 
-const prefetchScreens = 3;
-
-const nearEnd = ({ layoutMeasurement, contentOffset, contentSize }: NativeScrollEvent): boolean =>
-  contentSize.height - contentOffset.y - layoutMeasurement.height <
-  layoutMeasurement.height * prefetchScreens;
-
 const DaySeparator = (): JSX.Element => <View style={{ height: spacing.sm }} />;
-
-const DayHeader = ({ day }: Readonly<{ day: string }>): JSX.Element => (
-  <View style={{ paddingTop: spacing.md, paddingBottom: spacing.sm }}>
-    <Overline>{day}</Overline>
-  </View>
-);
 
 const CanvasInset = ({ height }: Readonly<{ height: number }>): JSX.Element => {
   const palette = usePalette();
@@ -798,15 +671,9 @@ const FeedRefreshNotice = ({
     <></>
   );
 
-const feedSections = (
-  feed: FeedState
-): ReadonlyArray<{ day: string; data: ReadonlyArray<FeedRow> }> =>
-  Predicate.isTagged(feed, "Ready")
-    ? feedDays(feed.rows).map(({ day, rows }) => ({ day, data: rows }))
-    : [];
-
 export const DashboardScreen = ({
   feed,
+  rows,
   refreshing,
   onRefresh,
   onRetryFeed,
@@ -818,32 +685,22 @@ export const DashboardScreen = ({
 
   return (
     <View style={{ flex: 1, backgroundColor: palette.canvas }}>
-      <SectionList
+      <DayList
         testID="inicio"
-        sections={feedSections(feed)}
-        keyExtractor={(row) => row.id}
-        stickySectionHeadersEnabled={false}
-        contentInsetAdjustmentBehavior="automatic"
-        contentContainerStyle={{
-          padding: spacing.md,
-          paddingTop: Platform.OS === "android" ? insets.top + spacing.md : spacing.md,
-        }}
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
-        onEndReached={onLoadMore}
-        onEndReachedThreshold={prefetchScreens}
-        onMomentumScrollEnd={({ nativeEvent }) => {
-          if (nearEnd(nativeEvent)) onLoadMore();
-        }}
-        ListHeaderComponent={
+        rows={rows}
+        paddingTop={Platform.OS === "android" ? insets.top + spacing.md : spacing.md}
+        refreshing={refreshing}
+        onRefresh={onRefresh}
+        onLoadMore={onLoadMore}
+        header={
           <View style={{ gap: spacing.md, paddingBottom: spacing.sm }}>
             <Top {...top} onRefresh={onRefresh} />
             <FeedRefreshNotice feed={feed} onRetry={onRetryFeed} />
           </View>
         }
-        ListEmptyComponent={<FeedStatus feed={feed} onRetry={onRetryFeed} />}
-        renderSectionHeader={({ section }) => <DayHeader day={section.day} />}
-        renderItem={({ item }) => <TransactionCard row={item} />}
-        ItemSeparatorComponent={DaySeparator}
+        empty={<FeedStatus feed={feed} onRetry={onRetryFeed} />}
+        renderRow={(row) => <TransactionCard row={row} />}
+        separator={Option.some(DaySeparator)}
       />
       <CanvasInset height={insets.top} />
     </View>

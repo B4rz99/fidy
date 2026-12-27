@@ -14,11 +14,22 @@ name: Inicio smoke
 - takeScreenshot: 02-category-focused
 - tapOn:
     id: "category-bubble"
-- assertVisible: "Tus transacciones de esta categoría llegarán aquí pronto."
+- extendedWaitUntil:
+    visible: "Quitar filtro .*Vivienda"
+    timeout: 30000
+- extendedWaitUntil:
+    visible: "Arriendo, .*"
+    timeout: 30000
+- extendedWaitUntil:
+    notVisible: "Claro, .*"
+    timeout: 30000
 - takeScreenshot: 03-movimientos-category
 - tapOn: "Inicio"
 - tapOn: "Gastos .*"
-- assertVisible: "Tus transacciones llegarán aquí pronto."
+- extendedWaitUntil:
+    visible: "Claro, .*"
+    timeout: 30000
+- assertNotVisible: "Quitar filtro .*"
 - takeScreenshot: 04-movimientos
 - tapOn: "Presupuestos"
 - assertVisible: "Presupuestos"

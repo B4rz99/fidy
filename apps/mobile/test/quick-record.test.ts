@@ -5,12 +5,10 @@ import {
   Clock,
   DateTime,
   Deferred,
-  Duration,
   Effect,
   Layer,
   Option,
   Predicate,
-  Queue,
   Redacted,
   Schedule,
   Schema,
@@ -27,7 +25,8 @@ import {
   runCommand,
 } from "@/commands/catalog";
 import { ChangePresence } from "@/features/app-lock/contract";
-import { type FeedRow, RefreshDashboard } from "@/features/dashboard/contract";
+import { RefreshDashboard } from "@/features/dashboard/contract";
+import type { FeedRow } from "@/features/transactions/contract";
 import {
   Confirmed,
   EditDraft,
@@ -42,42 +41,28 @@ import {
 } from "@/features/quick-record/contract";
 import { latestFailed } from "@/features/quick-record/presentation";
 import { SecureStorage } from "@/session/secure-storage";
-import { requestDeadline } from "@/transport/http";
 import { Inicio, Registrar } from "@/navigation/routes";
 import { nativeHttpClient } from "@/runtime";
 import { type SessionFailure, signedOut } from "@/session/contract";
-import { type Observed, endOnServer, localApp, observedOnce, storedBearer } from "./local-app";
+import {
+  type Observed,
+  endOnServer,
+  impatientClock,
+  localApp,
+  observedOnce,
+  storedBearer,
+} from "./local-app";
 import { LocalServerProcess, localServer } from "./local-server";
 import { heldUntil, lostAnswer, noAnswer, pairingProxy, unavailable } from "./pairing-proxy";
 
 const transactionsPath = "/transactions";
-
-const shortenedWait = 0.2;
 
 const appOn = Effect.fn(function* (
   server: Parameters<typeof localApp>[0],
   kept: Layer.Layer<SecureStorage>
 ) {
   const inApp = yield* localApp(server, kept);
-  const live = yield* Clock.Clock;
-  const waits = yield* Queue.unbounded<Duration.Duration>();
-  const deadline = Duration.fromInputUnsafe(requestDeadline);
-
-  const impatient: Clock.Clock = {
-    currentTimeMillisUnsafe: () => live.currentTimeMillisUnsafe(),
-    currentTimeMillis: live.currentTimeMillis,
-    currentTimeNanosUnsafe: () => live.currentTimeNanosUnsafe(),
-    currentTimeNanos: live.currentTimeNanos,
-    monotonicTimeNanosUnsafe: () => live.monotonicTimeNanosUnsafe(),
-    monotonicTimeNanos: live.monotonicTimeNanos,
-    sleep: (duration) =>
-      Duration.equals(duration, deadline)
-        ? live.sleep(duration)
-        : Effect.andThen(
-            live.sleep(Duration.times(duration, shortenedWait)),
-            Effect.asVoid(Queue.offer(waits, duration))
-          ),
-  };
+  const { live, impatient, waitsToRetry } = yield* impatientClock;
 
   const run = (command: AppCommand): Effect.Effect<AppState, SessionFailure> =>
     inApp<AppState, SessionFailure>(
@@ -93,7 +78,7 @@ const appOn = Effect.fn(function* (
     Effect.map((stored) => stored.pipe(Option.getOrThrow, Redacted.value))
   );
 
-  return { run, until, bearer, waitsToRetry: Queue.take(waits) };
+  return { run, until, bearer, waitsToRetry };
 });
 
 const recordingApp = Effect.gen(function* () {
@@ -178,8 +163,7 @@ const savedNotes = Effect.fn(function* (api: string, bearer: string) {
   return data.map(({ notes }) => notes);
 });
 
-const history = ({ feed }: Pick<AppState, "feed">): ReadonlyArray<FeedRow> =>
-  Predicate.isTagged(feed, "Ready") ? feed.rows : [];
+const history = ({ feedRows }: Pick<AppState, "feedRows">): ReadonlyArray<FeedRow> => feedRows;
 
 const showsRows =
   (count: number) =>
@@ -222,7 +206,7 @@ it.layer(
         {
           amount: "COP 45.000,00",
           direction: "outflow",
-          dayKey: "12-20-2026",
+          day: "2026-12-20",
           categoryId: categoryIds.restaurantes,
           counterparty: Option.some("Empanadas La Esquina"),
         },
@@ -254,11 +238,7 @@ it.layer(
         {
           amount: "COP 1.250.000,50",
           direction: "inflow",
-          day: new Intl.DateTimeFormat("es-CO", {
-            day: "numeric",
-            month: "short",
-            timeZone: "America/Bogota",
-          }).format(DateTime.toEpochMillis(now)),
+          day: now.pipe(DateTime.setZoneNamedUnsafe("America/Bogota"), DateTime.formatIsoDate),
           categoryId: categoryIds.ingresos,
           counterparty: Option.none(),
         },

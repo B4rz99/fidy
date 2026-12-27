@@ -7,6 +7,8 @@ import { control, largestFontScale, rounded, spacing } from "./tokens";
 
 export const pressedOpacity = 0.6;
 
+const destructivePressedOpacity = 0.8;
+
 const linkHitSlop = {
   top: spacing.sm + spacing.xs,
   bottom: spacing.sm + spacing.xs,
@@ -14,7 +16,7 @@ const linkHitSlop = {
   right: spacing.sm,
 } as const;
 
-type ButtonKind = "primary" | "outline";
+type ButtonKind = "primary" | "outline" | "destructive";
 
 const buttonFill = (
   palette: ReturnType<typeof usePalette>,
@@ -22,6 +24,8 @@ const buttonFill = (
   pressed: boolean
 ): string => {
   if (kind === "primary") return pressed ? palette.primaryPressed : palette.primary;
+
+  if (kind === "destructive") return palette.error;
 
   return pressed ? palette.secondaryPressed : "transparent";
 };
@@ -33,25 +37,34 @@ const buttonBorder = (
 ): string => {
   if (kind === "outline") return palette.borderControl;
 
+  if (kind === "destructive") return palette.error;
+
   return pressed ? palette.primaryPressedBorder : palette.primaryBorder;
 };
+
+const labelColor = (palette: ReturnType<typeof usePalette>, kind: ButtonKind): string =>
+  ({ primary: palette.onPrimary, outline: palette.text, destructive: palette.onPastel })[kind];
 
 export const Button = ({
   label,
   kind,
+  disabled,
   ...props
 }: Readonly<
   { label: string; kind: ButtonKind } & Pick<
     ComponentProps<typeof Control>,
-    "testID" | "onPress" | "onLayout"
+    "testID" | "onPress" | "onLayout" | "disabled"
   >
 >): JSX.Element => {
   const palette = usePalette();
+  const isDisabled = disabled === true;
 
   return (
     <Control
       {...props}
       accessibilityRole="button"
+      accessibilityState={{ disabled: isDisabled }}
+      disabled={disabled}
       style={({ pressed }) => ({
         minHeight: control.minimumHeight + spacing.xs,
         alignItems: "center",
@@ -60,14 +73,18 @@ export const Button = ({
         paddingVertical: spacing.sm,
         borderRadius: rounded.control,
         borderWidth: 1,
-        borderColor: buttonBorder(palette, kind, pressed),
-        backgroundColor: buttonFill(palette, kind, pressed),
+        borderColor: isDisabled ? palette.disabledBorder : buttonBorder(palette, kind, pressed),
+        backgroundColor: isDisabled ? palette.disabledFill : buttonFill(palette, kind, pressed),
+        opacity: pressed && kind === "destructive" ? destructivePressedOpacity : 1,
       })}
     >
       <Text
         variant="label"
         tone="primary"
-        style={[{ textAlign: "center" }, kind === "primary" ? { color: palette.onPrimary } : null]}
+        style={{
+          textAlign: "center",
+          color: isDisabled ? palette.disabledForeground : labelColor(palette, kind),
+        }}
       >
         {label}
       </Text>

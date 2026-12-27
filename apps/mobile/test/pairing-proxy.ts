@@ -1,5 +1,5 @@
 import { BrowserLoginPairingInvalidApi, PendingBrowserLoginPairing } from "@fidy/server/client";
-import { DateTime, Deferred, Effect, Option, Schema } from "effect";
+import { DateTime, Deferred, Effect, Option, Schedule, Schema } from "effect";
 import { HttpClient, HttpClientRequest } from "effect/http";
 
 type Answer = (forwarded: Effect.Effect<Response>) => Effect.Effect<Response>;
@@ -22,23 +22,52 @@ export const heldUntil =
   (forwarded) =>
     Effect.andThen(released, forwarded);
 
+const tooManyRequests = 429;
+
+const isAdmitted = ({ status }: Response): boolean => status !== tooManyRequests;
+
+export const admitted: Answer = Effect.repeat({
+  until: isAdmitted,
+  schedule: Schedule.spaced("100 millis"),
+  times: 50,
+});
+
 export const answeredLate =
   ({
     processed,
     released,
   }: Readonly<{ processed: Deferred.Deferred<void>; released: Deferred.Deferred<void> }>): Answer =>
   (forwarded) =>
-    forwarded.pipe(
+    admitted(forwarded).pipe(
       Effect.tap(Deferred.succeed(processed, undefined)),
       Effect.tap(Deferred.await(released))
     );
 
 export const limited: Answer = () =>
   Effect.sync(() =>
-    Response.json({ error: { code: "rate_limited", retryAfterSeconds: 60 } }, { status: 429 })
+    Response.json(
+      { error: { code: "rate_limited", message: "Limited.", retryAfterSeconds: 60 }, next: [] },
+      { status: 429 }
+    )
   );
 
 export const unavailable: Answer = () => Effect.sync(() => new Response(null, { status: 503 }));
+
+export const appliedYetUnavailable: Answer = (forwarded) =>
+  Effect.andThen(admitted(forwarded), unavailable(forwarded));
+
+export const refusedAsInvalid: Answer = () =>
+  Effect.sync(() =>
+    Response.json(
+      { error: { code: "validation_failed", message: "Refused.", fields: [] }, next: [] },
+      { status: 400 }
+    )
+  );
+
+export const missing: Answer = () =>
+  Effect.sync(() =>
+    Response.json({ error: { code: "not_found", message: "Missing." }, next: [] }, { status: 404 })
+  );
 
 export const undecodable: Answer = () => Effect.sync(() => Response.json({ status: "unknown" }));
 
@@ -82,21 +111,20 @@ export const pairingProxy = Effect.fn(function* (api: string) {
   const run = Effect.runPromiseWith(yield* Effect.context());
 
   const forward = (request: Request, path: string): Effect.Effect<Response> =>
-    client
-      .execute(HttpClientRequest.setUrl(HttpClientRequest.fromWeb(request), new URL(path, api)))
-      .pipe(
-        Effect.flatMap((response) =>
-          Effect.map(
-            response.arrayBuffer,
-            (body) =>
-              new Response(body.byteLength === 0 ? null : body, {
-                status: response.status,
-                headers: response.headers,
-              })
-          )
-        ),
-        Effect.orDie
-      );
+    Effect.sync(() => HttpClientRequest.fromWeb(request.clone())).pipe(
+      Effect.flatMap((copy) => client.execute(HttpClientRequest.setUrl(copy, new URL(path, api)))),
+      Effect.flatMap((response) =>
+        Effect.map(
+          response.arrayBuffer,
+          (body) =>
+            new Response(body.byteLength === 0 ? null : body, {
+              status: response.status,
+              headers: response.headers,
+            })
+        )
+      ),
+      Effect.orDie
+    );
 
   const listen = (port: number): ReturnType<typeof Bun.serve> =>
     Bun.serve({

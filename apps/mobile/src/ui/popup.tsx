@@ -1,18 +1,22 @@
-import type { JSX, ReactNode } from "react";
+import { Option } from "effect";
+import { type JSX, type ReactNode, useRef } from "react";
 import {
   KeyboardAvoidingView,
   Modal,
   Platform,
   Pressable,
   ScrollView,
+  type ScrollViewInstance,
   StyleSheet,
   View,
 } from "react-native";
 import Animated, { Easing, FadeIn, Keyframe, ReduceMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useEntering } from "./entering";
 import { screenPadding } from "./brand-screen";
-import { Link } from "./button";
+import { Button, Link } from "./button";
 import { Cover } from "./cover";
+import { type NoticeCopy, NoticeView } from "./notice";
 import { Text } from "./text";
 import { usePalette } from "./theme";
 import { rounded, spacing } from "./tokens";
@@ -42,15 +46,23 @@ const popIn = new Keyframe({
 
 const scrim = "rgba(0, 0, 0, 0.45)";
 
-type PopupProps = Readonly<{ title: string; onClose: () => void; children: ReactNode }>;
+type PopupProps = Readonly<{
+  title: string;
+  covered: boolean;
+  onClose: () => void;
+  children: ReactNode;
+}>;
 
-const Dialog = ({ title, onClose, children }: PopupProps): JSX.Element => {
+type DialogProps = Omit<PopupProps, "covered"> & Readonly<{ action: ReactNode }>;
+
+const Dialog = ({ title, action, onClose, children }: DialogProps): JSX.Element => {
   const palette = usePalette();
   const insets = useSafeAreaInsets();
+  const scroll = useRef<ScrollViewInstance>(null);
 
   return (
     <Animated.View
-      entering={popIn}
+      entering={useEntering(popIn)}
       accessibilityViewIsModal
       onAccessibilityEscape={onClose}
       style={{
@@ -67,11 +79,11 @@ const Dialog = ({ title, onClose, children }: PopupProps): JSX.Element => {
         <Text variant="sectionTitle" tone="primary" accessibilityRole="header" style={{ flex: 1 }}>
           {title}
         </Text>
-        <Link accessibilityRole="button" onPress={onClose}>
-          Listo
-        </Link>
+        {action}
       </View>
       <ScrollView
+        ref={scroll}
+        onContentSizeChange={() => scroll.current?.flashScrollIndicators()}
         style={{ flexGrow: 0, margin: -spacing.xs }}
         contentContainerStyle={{ padding: spacing.xs }}
         keyboardShouldPersistTaps="handled"
@@ -83,13 +95,13 @@ const Dialog = ({ title, onClose, children }: PopupProps): JSX.Element => {
   );
 };
 
-export const Popup = ({
+const DialogWindow = ({
   covered,
   ...dialog
-}: PopupProps & Readonly<{ covered: boolean }>): JSX.Element => (
+}: PopupProps & Pick<DialogProps, "action">): JSX.Element => (
   <Modal transparent statusBarTranslucent navigationBarTranslucent onRequestClose={dialog.onClose}>
     <Animated.View
-      entering={fadeIn}
+      entering={useEntering(fadeIn)}
       style={[StyleSheet.absoluteFill, { backgroundColor: scrim }]}
     />
     <KeyboardAvoidingView
@@ -101,4 +113,72 @@ export const Popup = ({
     </KeyboardAvoidingView>
     {Platform.OS === "ios" ? <Cover visible={covered} /> : null}
   </Modal>
+);
+
+export const Popup = (props: PopupProps): JSX.Element => (
+  <DialogWindow
+    {...props}
+    action={
+      <Link accessibilityRole="button" onPress={props.onClose}>
+        Listo
+      </Link>
+    }
+  />
+);
+
+export type ConfirmationFailure = Pick<NoticeCopy, "title" | "body">;
+
+export type ConfirmationProps = Readonly<{
+  title: string;
+  body: Option.Option<string>;
+  accept: string;
+  busy: boolean;
+  failure: Option.Option<ConfirmationFailure>;
+  covered: boolean;
+  onAnswer: (accepted: boolean) => void;
+}>;
+
+const Answer = ({ children }: Readonly<{ children: ReactNode }>): JSX.Element => (
+  <View style={{ flexGrow: 1 }}>{children}</View>
+);
+
+export const Confirmation = ({
+  title,
+  body,
+  accept,
+  busy,
+  failure,
+  covered,
+  onAnswer,
+}: ConfirmationProps): JSX.Element => (
+  <DialogWindow title={title} covered={covered} action={null} onClose={() => onAnswer(false)}>
+    <View style={{ gap: spacing.md }}>
+      {Option.match(body, {
+        onNone: () => null,
+        onSome: (text) => (
+          <Text variant="body" tone="primary">
+            {text}
+          </Text>
+        ),
+      })}
+      {Option.match(failure, {
+        onNone: () => null,
+        onSome: (failed) => <NoticeView tone="error" {...failed} />,
+      })}
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: spacing.sm }}>
+        <Answer>
+          <Button kind="outline" label="Cancelar" disabled={busy} onPress={() => onAnswer(false)} />
+        </Answer>
+        <Answer>
+          <Button
+            testID="confirm"
+            kind="destructive"
+            label={accept}
+            disabled={busy}
+            onPress={() => onAnswer(true)}
+          />
+        </Answer>
+      </View>
+    </View>
+  </DialogWindow>
 );

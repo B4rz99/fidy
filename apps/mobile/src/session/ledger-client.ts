@@ -1,8 +1,17 @@
-import { FidyApi, TokenAuthorizationClientAnonymousLive } from "@fidy/server/client";
-import { Effect, Layer, type Scope } from "effect";
+import {
+  type CanonicalSuccess,
+  FidyApi,
+  TokenAuthorizationClientAnonymousLive,
+  type Transaction,
+  TransactionQueryValues,
+} from "@fidy/server/client";
+import { Clock, Effect, Layer, Option, Random, Schedule, Schema, type Scope } from "effect";
 import { HttpApiClient } from "effect/http-api";
-import { type BearerMissing, BearerTransport } from "@/transport/http";
-import { ApiOrigin } from "./owner";
+import type { AtomRegistry } from "effect/reactivity";
+import { BearerMissing, BearerTransport } from "@/transport/http";
+import { retryLimited } from "@/transport/limits";
+import type { SessionFailure } from "./contract";
+import { ApiOrigin, type WebSessionOwner } from "./owner";
 
 export type LedgerClient = Pick<
   HttpApiClient.ForApi<typeof FidyApi, BearerMissing>,
@@ -24,3 +33,126 @@ export const makeLedgerClient: Effect.Effect<
     categories: HttpApiClient.group(FidyApi, { ...options, group: "categories" }),
   }).pipe(Effect.provideContext(authorization));
 });
+
+type SessionOf = Readonly<{
+  owner: WebSessionOwner["Service"];
+  registry: AtomRegistry.AtomRegistry;
+}>;
+
+export const ifStillCurrent = <A, E>({
+  owner,
+  registry,
+  request,
+}: SessionOf & Readonly<{ request: Effect.Effect<A, E> }>): Effect.Effect<A, E | BearerMissing> =>
+  Effect.flatMap(owner.registry, (current): Effect.Effect<A, E | BearerMissing> =>
+    current === registry ? request : Effect.fail(BearerMissing.make({}))
+  );
+
+export const historyPageSize = 50;
+
+const continuation = Schema.decodeUnknownOption(
+  Schema.Struct({ query: Schema.Struct({ cursor: TransactionQueryValues.fields.cursor }) })
+);
+
+type HistoryPage = CanonicalSuccess<"transactions.listTransactions">;
+
+type HistoryError = Effect.Error<ReturnType<LedgerClient["transactions"]["listTransactions"]>>;
+
+const historyTools: ReadonlyArray<string> = [
+  "transactions.listTransactions",
+  "transactions.searchTransactions",
+];
+
+export const nextCursor = (page: HistoryPage): Option.Option<string> =>
+  Option.fromUndefinedOr(page.next.find(({ tool }) => historyTools.includes(tool))).pipe(
+    Option.flatMap((suggestion) => ("args" in suggestion ? suggestion.args : Option.none())),
+    Option.flatMap(continuation),
+    Option.map(({ query }) => query.cursor)
+  );
+
+export type HistorySelection = Readonly<{
+  text: Option.Option<string>;
+  filter: Partial<
+    Pick<typeof TransactionQueryValues.Type, "from" | "to" | "categoryId" | "direction">
+  >;
+}>;
+
+export const allHistory: HistorySelection = { text: Option.none(), filter: {} };
+
+export const readHistoryPage = ({
+  client: { transactions },
+  session,
+  cursor,
+  selection: { text, filter },
+}: Readonly<{
+  client: LedgerClient;
+  session: SessionOf;
+  cursor: Option.Option<string>;
+  selection: HistorySelection;
+}>): Effect.Effect<HistoryPage, HistoryError> => {
+  const query = {
+    limit: historyPageSize,
+    ...filter,
+    ...Option.match(cursor, { onNone: () => ({}), onSome: (value) => ({ cursor: value }) }),
+  };
+
+  return text.pipe(
+    Option.match({
+      onNone: () => transactions.listTransactions({ query }),
+      onSome: (searched) => transactions.searchTransactions({ query: { ...query, q: searched } }),
+    }),
+    (request) => ifStillCurrent({ ...session, request }),
+    retryLimited
+  );
+};
+
+type Transactions = LedgerClient["transactions"];
+
+type WriteFailure = Effect.Error<
+  ReturnType<
+    | Transactions["createTransaction"]
+    | Transactions["updateTransaction"]
+    | Transactions["deleteTransaction"]
+  >
+>;
+
+const finalFailures: ReadonlyArray<string> = [
+  "BearerMissing",
+  "ConsentRequired",
+  "NotFound",
+  "PaywallRequired",
+  "QuotaExhausted",
+  "ScopeMissing",
+  "Unauthenticated",
+  "UserActionRequired",
+  "ValidationFailed",
+] satisfies ReadonlyArray<WriteFailure["_tag"]>;
+
+const unansweredRetries = 3;
+
+export const retryUnanswered = <A, E extends Pick<WriteFailure | SessionFailure, "_tag">, R>(
+  request: Effect.Effect<A, E, R>
+): Effect.Effect<A, E, R> =>
+  Effect.retry(request, {
+    while: ({ _tag }) => !finalFailures.includes(_tag),
+    schedule: Schedule.exponential("1 second"),
+    times: unansweredRetries,
+  });
+
+export const newRetryKey = Effect.zipWith(
+  Clock.currentTimeMillis,
+  Random.nextInt,
+  (now, random) => `${now}_${random}`
+);
+
+export const withPage = ({
+  transactions,
+  page,
+}: Readonly<{
+  transactions: ReadonlyArray<Transaction>;
+  page: ReadonlyArray<Transaction>;
+}>): ReadonlyArray<Transaction> => {
+  const known = new Set(transactions.map(({ id }) => id));
+
+  return [...transactions, ...page.filter(({ id }) => !known.has(id))];
+};

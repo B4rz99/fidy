@@ -1,0 +1,67 @@
+appId: ${APP_ID}
+name: Searching, filtering, correcting and deleting in Movimientos
+---
+- tapOn: "Movimientos"
+- extendedWaitUntil:
+    visible:
+      id: "history-transaction"
+    timeout: 30000
+- takeScreenshot: 12-history
+- tapOn:
+    id: "open-search"
+- inputText: "exito"
+- extendedWaitUntil:
+    visible: "Éxito, .*"
+    timeout: 30000
+- assertNotVisible: "Cabify, .*"
+- takeScreenshot: 13-history-search
+- tapOn: "Cancelar"
+- tapOn:
+    id: "open-filters"
+- tapOn: "Ingresos"
+- waitForAnimationToEnd
+- takeScreenshot: 14-history-filters
+- tapOn: "Listo"
+- extendedWaitUntil:
+    notVisible: "Cabify, .*"
+    timeout: 30000
+- takeScreenshot: 15-history-filtered
+- tapOn: "Quitar filtro Ingresos"
+- extendedWaitUntil:
+    visible: "Cabify, .*"
+    timeout: 30000
+- tapOn: "Cabify, .*"
+- extendedWaitUntil:
+    visible:
+      id: "amount"
+    timeout: 30000
+- waitForAnimationToEnd
+- takeScreenshot: 16-correction
+- tapOn:
+    id: "key-backspace"
+- tapOn:
+    id: "back"
+- assertVisible: "¿Descartar los cambios?"
+- takeScreenshot: 17-correction-discard
+- tapOn: "Cancelar"
+- tapOn: "Contraparte: Cabify"
+- inputText: " Bogota"
+- tapOn: "Listo"
+- tapOn:
+    id: "save"
+- extendedWaitUntil:
+    visible: "Cabify Bogota, .*"
+    timeout: 30000
+- takeScreenshot: 18-correction-saved
+- tapOn: "Cabify Bogota, .*"
+- tapOn:
+    id: "delete"
+- assertVisible: "¿Eliminar este movimiento?"
+- waitForAnimationToEnd
+- takeScreenshot: 19-correction-delete
+- tapOn:
+    id: "confirm"
+- extendedWaitUntil:
+    notVisible: "Cabify Bogota, .*"
+    timeout: 30000
+- takeScreenshot: 20-history-deleted

@@ -20,6 +20,7 @@ import {
 import type { DashboardState } from "@/features/dashboard/contract";
 import { DashboardModel, dashboardAtom, feedAtom } from "@/features/dashboard/model";
 import { QuickRecordModel } from "@/features/quick-record/model";
+import { CorrectionModel } from "@/features/transactions/model";
 import { Navigator } from "@/navigation/navigator";
 import { type AppRoute, Inicio } from "@/navigation/routes";
 import type { SessionFailure, SessionState } from "@/session/contract";
@@ -132,6 +133,7 @@ type Deps = Readonly<{
   answer: OfferAnswer["Service"];
   dashboard: DashboardModel["Service"];
   quickRecord: QuickRecordModel["Service"];
+  corrections: CorrectionModel["Service"];
   navigator: Navigator["Service"];
   prompt: FiberHandle.FiberHandle<void, Unconfirmed>;
   presence: Ref.Ref<Presence>;
@@ -273,6 +275,7 @@ const passWith = (deps: Deps, registry: Registry): Effect.Effect<boolean> =>
 
     yield* deps.dashboard.clearFocus;
     yield* deps.quickRecord.openDetail(Option.none());
+    yield* deps.corrections.followRoute(Inicio.make({}));
     yield* publishTo(deps, registry, {});
     yield* deps.quickRecord.resume;
     yield* deps.navigator.observe(Inicio.make({}));
@@ -397,7 +400,10 @@ const changePresenceWith = (deps: Deps): ((presence: Presence) => Effect.Effect<
   Effect.fn("AppLockModel.changePresence")(function* (presence: Presence) {
     const previous = yield* Ref.getAndSet(deps.presence, presence);
 
-    if (previous === "background") yield* deps.quickRecord.revealFailures;
+    if (previous === "background") {
+      yield* deps.quickRecord.revealFailures;
+      yield* deps.corrections.revealFailures;
+    }
 
     if (presence === "active") return yield* comeBackWith(deps);
 
@@ -427,6 +433,7 @@ export class AppLockModel extends Context.Service<
       answer: yield* OfferAnswer,
       dashboard: yield* DashboardModel,
       quickRecord: yield* QuickRecordModel,
+      corrections: yield* CorrectionModel,
       navigator: yield* Navigator,
       prompt: yield* FiberHandle.make<void, Unconfirmed>(),
       presence: yield* Ref.make<Presence>("active"),

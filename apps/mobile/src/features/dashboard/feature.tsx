@@ -6,7 +6,7 @@ import { type JSX, useCallback, useState } from "react";
 import { run } from "@/native/app-runtime";
 import { sessionAtom } from "@/session/owner";
 import type { FocusedBar } from "./contract";
-import { DashboardModel, dashboardAtom, feedAtom, focusedBarsAtom } from "./model";
+import { DashboardModel, dashboardAtom, feedAtom, feedRowsAtom, focusedBarsAtom } from "./model";
 import { DashboardScreen } from "./screen";
 
 const withModel = <A,>(
@@ -52,6 +52,7 @@ export const DashboardFeature = (): JSX.Element => {
     <DashboardScreen
       state={state}
       feed={feed}
+      rows={useAtomValue(feedRowsAtom)}
       focusedBars={focusedBars}
       refreshing={refreshing}
       onRefresh={refresh}

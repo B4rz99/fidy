@@ -1,6 +1,6 @@
 import { Context, DateTime, Effect, Layer, Option, Predicate } from "effect";
 import type { AtomRegistry } from "effect/reactivity";
-import { type LedgerClient, makeLedgerClient } from "@/session/ledger-client";
+import { type LedgerClient, makeLedgerClient, newRetryKey } from "@/session/ledger-client";
 import { WebSessionOwner, isUnauthenticatedError, sessionAtom, signedIn } from "@/session/owner";
 import { failureDiagnostic } from "@/transport/diagnostics";
 import { retryLimited } from "@/transport/limits";
@@ -16,9 +16,13 @@ import {
   emptyDraft,
 } from "./contract";
 import { dayAt, phoneTimeZone, startOfDay } from "./day";
-import { PendingRecordings, newRetryKey } from "./pending";
+import { PendingRecordings } from "./pending";
 import { latestFailed } from "./presentation";
 import { quickRecordAtom } from "./state";
+
+export { quickRecordAtom } from "./state";
+
+export { todayAtom } from "./today";
 
 type Deps = Readonly<{
   owner: WebSessionOwner["Service"];
@@ -39,7 +43,10 @@ const editDraft = Effect.fn("QuickRecordModel.edit")(function* (deps: Deps, chan
   yield* deps.owner.writeIfCurrent(registry, quickRecordAtom, ({ draft }) => {
     const next = { ...draft, ...changes };
 
-    return { draft: { ...next, amount: groupAmount(next.amount) }, progress: Editing.make({}) };
+    return {
+      draft: { ...next, amount: groupAmount({ amount: next.amount, currency: "COP" }) },
+      progress: Editing.make({}),
+    };
   });
 });
 
@@ -98,7 +105,7 @@ const recordDraft = Effect.fn("QuickRecordModel.record")(function* (deps: Deps) 
 
   if (isSignedOut(registry) || Predicate.isTagged(progress, "Confirmed")) return;
 
-  if (Option.isNone(draftMoney(draft))) {
+  if (Option.isNone(draftMoney({ amount: draft.amount, currency: "COP" }))) {
     return yield* deps.owner.writeIfCurrent(registry, quickRecordAtom, () => ({
       progress: MissingAmount.make({}),
     }));

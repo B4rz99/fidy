@@ -1,23 +1,25 @@
 import {
   Array as Arr,
-  Clock,
   Context,
   Effect,
   FiberMap,
   Layer,
   Option,
   Predicate,
-  Random,
-  Schedule,
   Schema,
   Semaphore,
   Stream,
 } from "effect";
 import { Atom, type AtomRegistry } from "effect/reactivity";
-import { DashboardModel } from "@/features/dashboard/model";
+import { TransactionsModel } from "@/features/transactions/model";
 import { SessionFailure } from "@/session/contract";
 import { BearerCustody } from "@/session/custody";
-import { type LedgerClient, makeLedgerClient } from "@/session/ledger-client";
+import {
+  type LedgerClient,
+  makeLedgerClient,
+  newRetryKey,
+  retryUnanswered,
+} from "@/session/ledger-client";
 import {
   WebSessionOwner,
   isUnauthenticatedError,
@@ -27,7 +29,7 @@ import {
 import { failureDiagnostic } from "@/transport/diagnostics";
 import { RetryKey } from "@/transport/http";
 import { draftMoney } from "./amount";
-import { PendingRecording } from "./contract";
+import { PendingRecording, nonBlankText } from "./contract";
 import { quickRecordAtom } from "./state";
 
 type Registry = AtomRegistry.AtomRegistry;
@@ -95,25 +97,6 @@ const store = (deps: Deps, registry: Registry): Effect.Effect<void> =>
       Effect.uninterruptible
     );
 
-const written = (text: string): Option.Option<string> =>
-  Option.liftPredicate(text.trim(), (trimmed) => trimmed !== "");
-
-type Create = LedgerClient["transactions"]["createTransaction"];
-
-type CreateFailure = Effect.Error<ReturnType<Create>>;
-
-const finalFailures: ReadonlyArray<string> = [
-  "BearerMissing",
-  "ConsentRequired",
-  "NotFound",
-  "PaywallRequired",
-  "QuotaExhausted",
-  "ScopeMissing",
-  "Unauthenticated",
-  "UserActionRequired",
-  "ValidationFailed",
-] satisfies ReadonlyArray<CreateFailure["_tag"]>;
-
 const changePending = (
   deps: Deps,
   { registry, retryKey }: Sending,
@@ -148,7 +131,7 @@ const attempt = Effect.fnUntraced(function* (deps: Deps, sending: Sending) {
   if (Option.isNone(recording)) return false;
 
   const { draft, occurredAt } = recording.value;
-  const money = draftMoney(draft);
+  const money = draftMoney({ amount: draft.amount, currency: "COP" });
 
   if (Option.isNone(money)) return false;
 
@@ -159,22 +142,14 @@ const attempt = Effect.fnUntraced(function* (deps: Deps, sending: Sending) {
         direction: draft.direction,
         occurredAt,
         categoryId: draft.category,
-        counterparty: written(draft.counterparty),
-        notes: written(draft.notes),
+        counterparty: nonBlankText(draft.counterparty),
+        notes: nonBlankText(draft.notes),
       },
     })
     .pipe(Effect.provideService(RetryKey, Option.some(retryKey)));
 
   return true;
 });
-
-const retries = 3;
-
-export const newRetryKey = Effect.zipWith(
-  Clock.currentTimeMillis,
-  Random.nextInt,
-  (now, random) => `${now}_${random}`
-);
 
 const markFailed = Effect.fnUntraced(function* (
   deps: Deps,
@@ -192,11 +167,7 @@ const markFailed = Effect.fnUntraced(function* (
 const send = (deps: Deps, sending: Sending): Effect.Effect<void> =>
   attempt(deps, sending).pipe(
     deps.attempts.withPermit,
-    Effect.retry({
-      while: ({ _tag }) => !finalFailures.includes(_tag),
-      schedule: Schedule.exponential("1 second"),
-      times: retries,
-    }),
+    retryUnanswered,
     Effect.flatMap((recorded) =>
       recorded
         ? Effect.andThen(
@@ -262,7 +233,7 @@ export class PendingRecordings extends Context.Service<
       owner: yield* WebSessionOwner,
       custody: yield* BearerCustody,
       client: yield* makeLedgerClient,
-      reload: (yield* DashboardModel).reload,
+      reload: (yield* TransactionsModel).reloadRecords,
       sending: yield* FiberMap.make<string>(),
       attempts: yield* Semaphore.make(simultaneousAttempts),
     };

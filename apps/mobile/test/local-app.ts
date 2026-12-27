@@ -1,12 +1,16 @@
-import { Effect, Layer, Option, Stream } from "effect";
+import { Clock, Duration, Effect, Layer, Option, Queue, Stream } from "effect";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { Atom, AtomRegistry } from "effect/reactivity";
 import type { AppState } from "@/commands/catalog";
-import { feedAtom } from "@/features/dashboard/model";
+import { feedAtom, feedRowsAtom } from "@/features/dashboard/model";
 import { quickRecordAtom } from "@/features/quick-record/state";
+import { correctionsAtom } from "@/features/transactions/correction";
+import { historyAtom } from "@/features/transactions/model";
+import { historyRowsAtom } from "@/features/transactions/presentation";
 import { WebSessionOwner, sessionAtom } from "@/session/owner";
 import { SecureStorage } from "@/session/secure-storage";
 import { type HeadlessApp, type Phone, headlessAppOn, newPhone } from "@/runtime";
+import { requestDeadline } from "@/transport/http";
 import type { LocalServer } from "./local-server";
 
 export const localApp = Effect.fn(function* (
@@ -25,12 +29,45 @@ export const localApp = Effect.fn(function* (
     Effect.provideContext(effect, services);
 });
 
-export type Observed = Pick<AppState, "session" | "quickRecord" | "feed">;
+const shortenedWait = 0.2;
+
+export const impatientClock = Effect.gen(function* () {
+  const live = yield* Clock.Clock;
+  const waits = yield* Queue.unbounded<Duration.Duration>();
+  const deadline = Duration.fromInputUnsafe(requestDeadline);
+
+  const impatient: Clock.Clock = {
+    currentTimeMillisUnsafe: () => live.currentTimeMillisUnsafe(),
+    currentTimeMillis: live.currentTimeMillis,
+    currentTimeNanosUnsafe: () => live.currentTimeNanosUnsafe(),
+    currentTimeNanos: live.currentTimeNanos,
+    monotonicTimeNanosUnsafe: () => live.monotonicTimeNanosUnsafe(),
+    monotonicTimeNanos: live.monotonicTimeNanos,
+    sleep: (duration) =>
+      Duration.equals(duration, deadline)
+        ? live.sleep(duration)
+        : Effect.andThen(
+            live.sleep(Duration.times(duration, shortenedWait)),
+            Effect.asVoid(Queue.offer(waits, duration))
+          ),
+  };
+
+  return { live, impatient, waitsToRetry: Queue.take(waits) };
+});
+
+export type Observed = Pick<
+  AppState,
+  "session" | "quickRecord" | "feed" | "feedRows" | "history" | "historyRows" | "corrections"
+>;
 
 const observedAtom = Atom.make((get): Observed => ({
   session: get(sessionAtom),
   quickRecord: get(quickRecordAtom),
   feed: get(feedAtom),
+  feedRows: get(feedRowsAtom),
+  history: get(historyAtom),
+  historyRows: get(historyRowsAtom),
+  corrections: get(correctionsAtom),
 }));
 
 export const observedOnce = (
@@ -40,7 +77,11 @@ export const observedOnce = (
     Effect.service,
     Effect.flatMap((owner) =>
       owner.registries.pipe(
-        Stream.switchMap((registry) => AtomRegistry.toStream(registry, observedAtom)),
+        Stream.switchMap((registry) =>
+          AtomRegistry.toStream(registry, observedAtom).pipe(
+            Stream.map(() => registry.get(observedAtom))
+          )
+        ),
         Stream.filter(reached),
         Stream.runHead
       )

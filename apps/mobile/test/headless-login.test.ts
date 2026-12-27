@@ -6,6 +6,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { type AppState, Login, Logout, State, runCommand } from "@/commands/catalog";
 import { DashboardSignedOut, FeedSignedOut } from "@/features/dashboard/contract";
 import { Confirmed, Editing, emptyDraft } from "@/features/quick-record/contract";
+import { HistorySignedOut, noCorrections, noFilters } from "@/features/transactions/contract";
 import { Inicio } from "@/navigation/routes";
 import type { AppLockState } from "@/features/app-lock/contract";
 import { choosingLogin } from "@/features/authentication/contract";
@@ -183,6 +184,13 @@ it.layer(
           categories: [],
           categoriesFailed: false,
         },
+        history: HistorySignedOut.make({}),
+        historyFilters: noFilters,
+        historyPanel: Option.none(),
+        historyRows: [],
+        feedRows: [],
+        dayHeadings: [],
+        corrections: noCorrections,
         openedPage: Option.none(),
       });
 
@@ -193,7 +201,7 @@ it.layer(
           authentication: choosingLogin,
           route: Inicio.make({}),
           dashboard: { period: "this-month", summary: { currencies: [] } },
-          feed: { rows: [] },
+          feed: { transactions: [] },
         }),
       };
 

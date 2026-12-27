@@ -1,32 +1,32 @@
-import {
-  type CanonicalSuccess,
-  type Category,
-  type CategoryId,
-  type Currency,
-  type DashboardPeriod,
-  TransactionQueryValues,
-} from "@fidy/server/client";
-import {
-  Array as Arr,
-  Context,
-  DateTime,
-  Effect,
-  Layer,
-  Match,
-  Option,
-  Predicate,
-  Schema,
-  Semaphore,
-} from "effect";
+import { type CategoryId, type Currency, type DashboardPeriod } from "@fidy/server/client";
+import { Array as Arr, Context, Effect, Layer, Match, Option, Predicate, Semaphore } from "effect";
 import { Atom, type AtomRegistry } from "effect/reactivity";
+import {
+  type FeedRow,
+  type HistoryFilters,
+  type Replacement,
+  historyFiltersAtom,
+  noFilters,
+  presentFeedRows,
+  sentCorrectionsAtom,
+  withCorrections,
+  withReplacement,
+} from "@/features/transactions/contract";
 import { Ajustes, Movimientos } from "@/navigation/routes";
 import { Navigator } from "@/navigation/navigator";
-import type { SignedInUser } from "@/session/contract";
-import { type LedgerClient, makeLedgerClient } from "@/session/ledger-client";
+import {
+  type LedgerClient,
+  allHistory,
+  makeLedgerClient,
+  nextCursor,
+  readHistoryPage,
+  withPage,
+} from "@/session/ledger-client";
 import {
   WebSessionOwner,
   isUnauthenticatedError,
   isUserUnavailable,
+  sessionAtom,
   signedIn,
 } from "@/session/owner";
 import { failureDiagnostic } from "@/transport/diagnostics";
@@ -50,7 +50,7 @@ import {
   currentPeriod,
   drawnBars,
 } from "./contract";
-import { presentFeedRows, presentSummary } from "./presentation";
+import { presentSummary } from "./presentation";
 
 export const dashboardAtom = Atom.make<DashboardState>(DashboardSignedOut.make({})).pipe(
   Atom.keepAlive
@@ -58,9 +58,45 @@ export const dashboardAtom = Atom.make<DashboardState>(DashboardSignedOut.make({
 
 export const feedAtom = Atom.make<FeedState>(FeedSignedOut.make({})).pipe(Atom.keepAlive);
 
-export const focusedBarsAtom = Atom.make<FocusedBars>({}).pipe(Atom.keepAlive);
+export const feedRowsAtom = Atom.make((get): ReadonlyArray<FeedRow> => {
+  const feed = get(feedAtom);
+  const session = get(sessionAtom);
 
-export const feedPageSize = 50;
+  if (!Predicate.isTagged(feed, "Ready") || !Predicate.isTagged(session, "SignedIn")) return [];
+
+  return presentFeedRows({
+    transactions: withCorrections({
+      transactions: feed.transactions,
+      sent: get(sentCorrectionsAtom),
+    }),
+    categories: feed.categories,
+    user: session.user,
+  });
+});
+
+const replaceInFeed = (
+  owner: WebSessionOwner["Service"],
+  registry: AtomRegistry.AtomRegistry,
+  replacement: Replacement
+): Effect.Effect<void> =>
+  Effect.gen(function* () {
+    if ((yield* owner.registry) !== registry) return;
+
+    const feed = registry.get(feedAtom);
+
+    if (!Predicate.isTagged(feed, "Ready")) return;
+
+    yield* owner.writeIfCurrent(
+      registry,
+      feedAtom,
+      FeedReady.make({
+        ...feed,
+        transactions: withReplacement({ transactions: feed.transactions, replacement }),
+      })
+    );
+  });
+
+export const focusedBarsAtom = Atom.make<FocusedBars>({}).pipe(Atom.keepAlive);
 
 const selectedPeriod = (state: DashboardState): DashboardPeriod =>
   Match.value(state).pipe(
@@ -119,24 +155,7 @@ const changeFocus = (
 const hasStarted = (state: DashboardState | FeedState): boolean =>
   !Predicate.isTagged(state, "SignedOut");
 
-const continuation = Schema.decodeUnknownOption(
-  Schema.Struct({ query: Schema.Struct({ cursor: TransactionQueryValues.fields.cursor }) })
-);
-
-type TransactionPage = CanonicalSuccess<"transactions.listTransactions">;
-
-type PageError = Effect.Error<ReturnType<LedgerClient["transactions"]["listTransactions"]>>;
-
 type Deps = Readonly<{ owner: WebSessionOwner["Service"]; client: LedgerClient }>;
-
-const nextCursor = (page: TransactionPage): Option.Option<string> =>
-  Option.fromUndefinedOr(
-    page.next.find((suggestion) => suggestion.tool === "transactions.listTransactions")
-  ).pipe(
-    Option.flatMap((suggestion) => ("args" in suggestion ? suggestion.args : Option.none())),
-    Option.flatMap(continuation),
-    Option.map(({ query }) => query.cursor)
-  );
 
 const retire =
   ({ owner }: Deps, registry: AtomRegistry.AtomRegistry) =>
@@ -217,19 +236,6 @@ const loadMissingUser = ({ owner }: Deps, period: DashboardPeriod): Effect.Effec
     yield* owner.state;
   });
 
-const readPage = (
-  { client }: Deps,
-  cursor: Option.Option<string>
-): Effect.Effect<TransactionPage, PageError> =>
-  retryLimited(
-    client.transactions.listTransactions({
-      query: Option.match(cursor, {
-        onNone: () => ({ limit: feedPageSize }),
-        onSome: (value) => ({ limit: feedPageSize, cursor: value }),
-      }),
-    })
-  );
-
 const loadFeed = (deps: Deps): Effect.Effect<void> =>
   Effect.gen(function* () {
     const registry = yield* deps.owner.registry;
@@ -245,39 +251,38 @@ const loadFeed = (deps: Deps): Effect.Effect<void> =>
       );
     }
 
-    const before = registry.get(feedAtom);
+    if (!Predicate.isTagged(registry.get(feedAtom), "Ready")) yield* project(FeedLoading.make({}));
 
-    if (!Predicate.isTagged(before, "Ready")) yield* project(FeedLoading.make({}));
+    const failed = Effect.gen(function* () {
+      if ((yield* deps.owner.registry) !== registry) return;
 
-    const failed = Predicate.isTagged(before, "Ready")
-      ? project(
-          FeedReady.make({
-            rows: before.rows,
-            cursor: before.cursor,
-            categories: before.categories,
-            refreshFailed: true,
-          })
-        )
-      : project(FeedFailed.make({}));
+      const latest = registry.get(feedAtom);
 
-    const now = yield* DateTime.now;
+      yield* project(
+        Predicate.isTagged(latest, "Ready")
+          ? FeedReady.make({ ...latest, refreshFailed: true })
+          : FeedFailed.make({})
+      );
+    });
 
     yield* retryLimited(deps.client.categories.listCategories()).pipe(
       Effect.flatMap(({ data: categories }) =>
-        Effect.flatMap(readPage(deps, Option.none()), (page) =>
-          project(
-            FeedReady.make({
-              rows: presentFeedRows({
+        Effect.flatMap(
+          readHistoryPage({
+            client: deps.client,
+            session: { owner: deps.owner, registry },
+            cursor: Option.none(),
+            selection: allHistory,
+          }),
+          (page) =>
+            project(
+              FeedReady.make({
                 transactions: page.data,
+                cursor: nextCursor(page),
                 categories,
-                user: user.value,
-                now,
-              }),
-              cursor: nextCursor(page),
-              categories,
-              refreshFailed: false,
-            })
-          )
+                refreshFailed: false,
+              })
+            )
         )
       ),
       Effect.catchIf(isUnauthenticatedError, retire(deps, registry)),
@@ -292,8 +297,6 @@ const loadFeed = (deps: Deps): Effect.Effect<void> =>
 type Continuation = Readonly<{
   registry: AtomRegistry.AtomRegistry;
   cursor: string;
-  categories: ReadonlyArray<Category>;
-  user: SignedInUser;
 }>;
 
 const continues = (state: FeedState, cursor: string): Option.Option<typeof FeedReady.Type> =>
@@ -305,32 +308,26 @@ const continues = (state: FeedState, cursor: string): Option.Option<typeof FeedR
   );
 
 const appendPage = (deps: Deps, next: Continuation): Effect.Effect<void> =>
-  readPage(deps, Option.some(next.cursor)).pipe(
+  readHistoryPage({
+    client: deps.client,
+    session: { owner: deps.owner, registry: next.registry },
+    cursor: Option.some(next.cursor),
+    selection: allHistory,
+  }).pipe(
     Effect.flatMap((page) =>
-      Effect.flatMap(DateTime.now, (now) =>
-        Option.match(continues(next.registry.get(feedAtom), next.cursor), {
-          onNone: () => Effect.void,
-          onSome: (ready) =>
-            deps.owner.writeIfCurrent(
-              next.registry,
-              feedAtom,
-              FeedReady.make({
-                rows: [
-                  ...ready.rows,
-                  ...presentFeedRows({
-                    transactions: page.data,
-                    categories: next.categories,
-                    user: next.user,
-                    now,
-                  }),
-                ],
-                cursor: nextCursor(page),
-                categories: next.categories,
-                refreshFailed: ready.refreshFailed,
-              })
-            ),
-        })
-      )
+      Option.match(continues(next.registry.get(feedAtom), next.cursor), {
+        onNone: () => Effect.void,
+        onSome: (ready) =>
+          deps.owner.writeIfCurrent(
+            next.registry,
+            feedAtom,
+            FeedReady.make({
+              ...ready,
+              transactions: withPage({ transactions: ready.transactions, page: page.data }),
+              cursor: nextCursor(page),
+            })
+          ),
+      })
     ),
     Effect.catchIf(isUnauthenticatedError, retire(deps, next.registry)),
     Effect.catch((failure) =>
@@ -342,18 +339,12 @@ const loadMore = (deps: Deps): Effect.Effect<void> =>
   Effect.gen(function* () {
     const registry = yield* deps.owner.registry;
     const current = registry.get(feedAtom);
-    const user = signedIn(registry);
 
-    if (Option.isNone(user) || !Predicate.isTagged(current, "Ready")) return;
+    if (Option.isNone(signedIn(registry)) || !Predicate.isTagged(current, "Ready")) return;
 
     if (Option.isNone(current.cursor)) return;
 
-    yield* appendPage(deps, {
-      registry,
-      cursor: current.cursor.value,
-      categories: current.categories,
-      user: user.value,
-    });
+    yield* appendPage(deps, { registry, cursor: current.cursor.value });
   }).pipe(Effect.withSpan("DashboardModel.loadMore"));
 
 type Loads = Readonly<{
@@ -398,6 +389,10 @@ export class DashboardModel extends Context.Service<
     readonly focusedBars: Effect.Effect<FocusedBars>;
     readonly ensureLoaded: Effect.Effect<void>;
     readonly reload: Effect.Effect<void>;
+    readonly replace: (
+      registry: AtomRegistry.AtomRegistry,
+      replacement: Replacement
+    ) => Effect.Effect<void>;
     readonly selectPeriod: (period: DashboardPeriod) => Effect.Effect<void>;
     readonly focusBar: (bar: FocusedBar) => Effect.Effect<void>;
     readonly clearFocus: Effect.Effect<void>;
@@ -421,6 +416,15 @@ export class DashboardModel extends Context.Service<
 
     const state = read(dashboardAtom);
 
+    const openMovimientos = Effect.fnUntraced(function* (filters: HistoryFilters) {
+      const registry = yield* owner.registry;
+
+      if (Predicate.isTagged(registry.get(sessionAtom), "SignedOut")) return;
+
+      yield* owner.writeIfCurrent(registry, historyFiltersAtom, filters);
+      yield* navigator.open(Movimientos.make({}));
+    });
+
     return DashboardModel.of({
       state,
       feed: read(feedAtom),
@@ -440,6 +444,8 @@ export class DashboardModel extends Context.Service<
       reload: Effect.flatMap(state, (current) => inicio(selectedPeriod(current))).pipe(
         Effect.withSpan("DashboardModel.reload")
       ),
+      replace: (registry, replacement) =>
+        replaceInFeed(owner, registry, replacement).pipe(Effect.withSpan("DashboardModel.replace")),
       selectPeriod: Effect.fn("DashboardModel.selectPeriod")(function* (period) {
         yield* isUserUnavailable(yield* owner.registry) ? inicio(period) : summary(period);
       }),
@@ -449,19 +455,16 @@ export class DashboardModel extends Context.Service<
       loadMore: more,
       openCategory: (category) =>
         Effect.flatMap(state, (current) =>
-          navigator.open(
-            Movimientos.make({
-              category,
-              period: Option.match(loadedSummary(current), {
-                onNone: () => selectedPeriod(current),
-                onSome: ({ requested }) => requested,
-              }),
-            })
-          )
+          openMovimientos({
+            ...noFilters,
+            category: Option.some(category),
+            period: loadedSummary(current).pipe(
+              Option.map(({ requested }) => requested),
+              Option.orElseSome(() => selectedPeriod(current))
+            ),
+          })
         ).pipe(Effect.withSpan("DashboardModel.openCategory")),
-      openHistory: navigator
-        .open(Movimientos.make({}))
-        .pipe(Effect.withSpan("DashboardModel.openHistory")),
+      openHistory: openMovimientos(noFilters).pipe(Effect.withSpan("DashboardModel.openHistory")),
       openSettings: navigator
         .open(Ajustes.make({}))
         .pipe(Effect.withSpan("DashboardModel.openSettings")),

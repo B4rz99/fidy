@@ -16,9 +16,25 @@ import {
   FeedState,
   FocusedBars,
 } from "@/features/dashboard/contract";
-import { DashboardModel } from "@/features/dashboard/model";
+import { DashboardModel, feedRowsAtom } from "@/features/dashboard/model";
 import { QuickRecordCommand, QuickRecordState } from "@/features/quick-record/contract";
-import { QuickRecordModel } from "@/features/quick-record/model";
+import { QuickRecordModel, todayAtom } from "@/features/quick-record/model";
+import {
+  type AnswerQuestion,
+  type ChangeFilters,
+  Corrections,
+  FeedRow,
+  type HideCorrectionFailure,
+  HistoryFilters,
+  HistoryPanel,
+  HistoryState,
+  type OpenCorrection,
+  type OpenHistoryPanel,
+  TransactionsCommand,
+  feedDays,
+} from "@/features/transactions/contract";
+import { CorrectionModel, TransactionsModel } from "@/features/transactions/model";
+import { historyRowsAtom } from "@/features/transactions/presentation";
 import { Navigator } from "@/navigation/navigator";
 import { AppRoute } from "@/navigation/routes";
 import { type SessionFailure, SessionState } from "@/session/contract";
@@ -60,6 +76,7 @@ export const AppCommand = Schema.Union([
   ...AppLockCommand.members,
   ...DashboardCommand.members,
   ...QuickRecordCommand.members,
+  ...TransactionsCommand.members,
 ]);
 
 export type AppCommand = typeof AppCommand.Type;
@@ -73,6 +90,13 @@ export const AppState = Schema.Struct({
   feed: FeedState,
   focusedBars: FocusedBars,
   quickRecord: QuickRecordState,
+  history: HistoryState,
+  historyFilters: HistoryFilters,
+  historyPanel: Schema.OptionFromNullOr(HistoryPanel),
+  historyRows: Schema.Array(FeedRow),
+  feedRows: Schema.Array(FeedRow),
+  dayHeadings: Schema.Array(Schema.String),
+  corrections: Corrections,
   openedPage: Schema.OptionFromNullOr(Schema.String),
 });
 
@@ -90,22 +114,48 @@ export type AppServices =
   | Navigator
   | DashboardModel
   | QuickRecordModel
+  | TransactionsModel
+  | CorrectionModel
   | AuthenticationModel;
 
 const settle = Effect.gen(function* () {
   const route = yield* (yield* Navigator).current;
   const dashboard = yield* DashboardModel;
   const quickRecord = yield* QuickRecordModel;
+  const transactions = yield* TransactionsModel;
 
   if (Predicate.isTagged(route, "inicio")) yield* dashboard.ensureLoaded;
 
   if (Predicate.isTagged(route, "registrar")) yield* quickRecord.loadCategories;
 
+  if (Predicate.isTagged(route, "movimientos")) yield* transactions.ensureLoaded;
+
+  const registry = yield* (yield* WebSessionOwner).registry;
+  const feed = yield* dashboard.feed;
+  const historyRows = registry.get(historyRowsAtom);
+  const feedRows = registry.get(feedRowsAtom);
+
+  const listedRows = Match.value(route).pipe(
+    Match.tag("inicio", () => feedRows),
+    Match.tag("movimientos", () => historyRows),
+    Match.orElse(() => [])
+  );
+
   return {
     dashboard: yield* dashboard.state,
-    feed: yield* dashboard.feed,
+    feed,
     focusedBars: yield* dashboard.focusedBars,
     quickRecord: yield* quickRecord.state,
+    history: yield* transactions.state,
+    historyFilters: yield* transactions.filters,
+    historyPanel: yield* transactions.panel,
+    historyRows,
+    feedRows,
+    dayHeadings: feedDays({
+      rows: listedRows,
+      today: registry.get(todayAtom),
+    }).map(({ label }) => label),
+    corrections: yield* (yield* CorrectionModel).state,
   };
 });
 
@@ -143,6 +193,28 @@ const authenticationActions = Effect.gen(function* () {
   };
 });
 
+const transactionActions = Effect.gen(function* () {
+  const transactions = yield* TransactionsModel;
+  const corrections = yield* CorrectionModel;
+
+  return {
+    filter: ({ changes }: typeof ChangeFilters.Type): Effect.Effect<void> =>
+      transactions.changeFilters(changes),
+    "clear-filters": (): Effect.Effect<void> => transactions.clearFilters,
+    panel: ({ panel }: typeof OpenHistoryPanel.Type): Effect.Effect<void> =>
+      transactions.openPanel(panel),
+    correct: ({ id }: typeof OpenCorrection.Type): Effect.Effect<void> => corrections.open(id),
+    save: (): Effect.Effect<void> => corrections.save,
+    back: (): Effect.Effect<void> => corrections.back,
+    delete: (): Effect.Effect<void> => corrections.askDeletion,
+    answer: ({ accepted }: typeof AnswerQuestion.Type): Effect.Effect<void> =>
+      corrections.answer(accepted),
+    "retry-correction": (): Effect.Effect<void> => corrections.retry,
+    "hide-correction-failure": ({ key }: typeof HideCorrectionFailure.Type): Effect.Effect<void> =>
+      corrections.hideFailure(key),
+  };
+});
+
 export const runCommand = Effect.fn("AppCommand.run")(function* (
   command: AppCommand
 ): Effect.fn.Return<AppState, SessionFailure, AppServices> {
@@ -154,6 +226,10 @@ export const runCommand = Effect.fn("AppCommand.run")(function* (
   const sensor = yield* Sensor;
   const lock = yield* AppLockModel;
   const quickRecord = yield* QuickRecordModel;
+  const transactions = yield* TransactionsModel;
+  const corrections = yield* CorrectionModel;
+  const corrects = Option.isSome((yield* corrections.state).open);
+  const showsHistory = Predicate.isTagged(yield* navigator.current, "movimientos");
 
   yield* Match.value(command).pipe(
     Match.tagsExhaustive({
@@ -173,14 +249,19 @@ export const runCommand = Effect.fn("AppCommand.run")(function* (
       open: ({ route }) =>
         quickRecord
           .openDetail(Option.none())
-          .pipe(Effect.andThen(navigator.open(route)), Effect.andThen(lock.followRoute(route))),
+          .pipe(
+            Effect.andThen(navigator.open(route)),
+            Effect.andThen(lock.followRoute(route)),
+            Effect.andThen(corrections.followRoute(route))
+          ),
       period: ({ period }) => dashboard.selectPeriod(period),
       focus: ({ bar }) => dashboard.focusBar(bar),
       category: ({ category }) => dashboard.openCategory(category),
-      more: () => dashboard.loadMore,
-      refresh: () => dashboard.reload,
-      draft: ({ changes }) => quickRecord.edit(changes),
-      detail: ({ detail }) => quickRecord.openDetail(detail),
+      more: () => (showsHistory ? transactions.loadMore : dashboard.loadMore),
+      refresh: () => (showsHistory ? transactions.refresh : dashboard.reload),
+      draft: ({ changes }) => (corrects ? corrections : quickRecord).edit(changes),
+      detail: ({ detail }) => (corrects ? corrections : quickRecord).openDetail(detail),
+      ...(yield* transactionActions),
       record: () => quickRecord.record,
       "retry-recording": () => quickRecord.retry,
       "hide-failure": ({ retryKey }) => quickRecord.hideFailure(retryKey),

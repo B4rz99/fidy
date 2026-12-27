@@ -1,4 +1,4 @@
-import { Effect, Option } from "effect";
+import { Option } from "effect";
 import { Atom } from "effect/reactivity";
 import { Editing, type QuickRecordState, emptyDraft } from "./contract";
 
@@ -23,7 +23,3 @@ export const quickRecordAtom: Atom.Writable<QuickRecordState, Update> = Atom.wri
     context.setSelf({ ...state, ...update(state) });
   }
 ).pipe(Atom.keepAlive);
-
-export const confirmationElapsedAtom = Atom.family((_confirmation: number) =>
-  Atom.make(Effect.sleep("1 second")).pipe(Atom.keepAlive)
-);

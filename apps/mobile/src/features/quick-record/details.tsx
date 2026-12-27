@@ -1,106 +1,24 @@
 import {
   type Category,
-  type CategoryId,
   maximumCounterpartyLength,
   maximumTransactionNotesLength,
 } from "@fidy/server/client";
 import { Option } from "effect";
-import { type JSX, type RefCallback, useState } from "react";
+import { type JSX, useState } from "react";
 import { TextInput, View } from "react-native";
-import { categoryTone } from "@/ui/category-tone";
-import { Control } from "@/ui/control";
+import { focusInput } from "@/ui/focus-input";
 import { NoticeView } from "@/ui/notice";
 import { Popup } from "@/ui/popup";
-import { Text } from "@/ui/text";
 import { usePalette } from "@/ui/theme";
-import { control, rounded, spacing, typography } from "@/ui/tokens";
+import { rounded, spacing, typography } from "@/ui/tokens";
 import { Calendar } from "./calendar";
+import { CategoryPills } from "./category-pills";
 import type { Day, Detail, Draft, DraftChanges } from "./contract";
-import { automatic, categoryText, detailLabels } from "./presentation";
-
-const pillText = { fontSize: 14, lineHeight: 20 } as const;
-
-const Pill = ({
-  text,
-  fill,
-  selected,
-  onPress,
-}: Readonly<{
-  text: string;
-  fill: string;
-  selected: boolean;
-  onPress: () => void;
-}>): JSX.Element => {
-  const palette = usePalette();
-
-  const restingFill = (pressed: boolean): string =>
-    pressed ? palette.secondaryPressed : palette.canvas;
-
-  return (
-    <Control
-      accessibilityRole="button"
-      accessibilityState={{ selected }}
-      onPress={onPress}
-      style={({ pressed }) => ({
-        minHeight: control.minimumHeight,
-        justifyContent: "center",
-        paddingHorizontal: spacing.sm + spacing.xs,
-        borderRadius: rounded.full,
-        borderWidth: 1,
-        borderColor: selected ? palette.text : palette.border,
-        backgroundColor: selected ? fill : restingFill(pressed),
-      })}
-    >
-      <Text
-        variant="body"
-        tone="primary"
-        style={[pillText, selected ? { color: palette.onPastel } : null]}
-      >
-        {text}
-      </Text>
-    </Control>
-  );
-};
-
-const CategoryPills = ({
-  chosen,
-  categories,
-  onChoose,
-}: Readonly<{
-  chosen: Draft["category"];
-  categories: ReadonlyArray<Category>;
-  onChoose: (category: Option.Option<CategoryId>) => void;
-}>): JSX.Element => {
-  const { chart } = usePalette();
-
-  return (
-    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: spacing.sm }}>
-      <Pill
-        text={automatic}
-        fill={chart.butter}
-        selected={Option.isNone(chosen)}
-        onPress={() => onChoose(Option.none())}
-      />
-      {categories.map(({ id }) => (
-        <Pill
-          key={id}
-          text={categoryText({ chosen: Option.some(id), categories })}
-          fill={chart[categoryTone(id)]}
-          selected={Option.contains(chosen, id)}
-          onPress={() => onChoose(Option.some(id))}
-        />
-      ))}
-    </View>
-  );
-};
+import { automatic, detailLabels } from "./presentation";
 
 const focusRing = 2;
 
 const fieldPadding = 11;
-
-const focusInput: RefCallback<Readonly<{ focus: () => void }>> = (input) => {
-  input?.focus();
-};
 
 const DetailInput = ({
   label,
@@ -159,6 +77,7 @@ type DetailBodyProps = Readonly<{
   draft: Draft;
   categories: ReadonlyArray<Category>;
   categoriesFailed: boolean;
+  offersAutomatic: boolean;
   today: Day;
   onEdit: (changes: DraftChanges) => void;
   onClose: () => void;
@@ -172,9 +91,10 @@ const detailBodies: Readonly<Record<Detail, (props: DetailBodyProps) => JSX.Elem
       onChoose={(day) => onEdit({ day: Option.some(day) })}
     />
   ),
-  category: ({ draft, categories, categoriesFailed, onEdit, onClose }) => (
+  category: ({ draft, categories, categoriesFailed, offersAutomatic, onEdit, onClose }) => (
     <View style={{ gap: spacing.md }}>
       <CategoryPills
+        none={offersAutomatic ? Option.some({ text: automatic, tone: "butter" }) : Option.none()}
         chosen={draft.category}
         categories={categories}
         onChoose={(category) => {

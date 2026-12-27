@@ -340,7 +340,7 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           docker run --rm --pull=always -v "$PWD:/src" -w /src docker.io/semgrep/semgrep@sha256:81474464c1f07483ba0682a44787fd93c91397419762a04abe2bafaae396304b \
-            semgrep scan --error --strict --metrics=off --baseline-commit "$BASE_SHA" \
+            semgrep scan --error --strict --timeout 30 --metrics=off --baseline-commit "$BASE_SHA" \
             --config p/owasp-top-ten --config p/typescript --config p/secrets --exclude .repos .
       - name: Require source partition 2 result
         if: ${{ !cancelled() && steps.source-scan.outcome == 'success' }}

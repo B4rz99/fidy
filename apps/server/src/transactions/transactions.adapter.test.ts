@@ -852,7 +852,7 @@ it("searches only the caller's FinancialRecord with bounded literal terms", () =
         );
 
       const own = yield* fromTestPromise(() =>
-        send(0, "/transactions", input({ counterparty: "Café 100%", notes: "Almuerzo" }))
+        send(0, "/transactions", input({ counterparty: "Café 100%", notes: "Piñata en el Éxito" }))
       );
 
       const foreign = yield* fromTestPromise(() =>
@@ -882,6 +882,27 @@ it("searches only the caller's FinancialRecord with bounded literal terms", () =
 
       expect(result.data.map((item) => item.id)).toEqual([ownId]);
       expect(result.next).toEqual([]);
+
+      yield* Effect.forEach(
+        ["cafe 100%", "CAFÉ 100%", "pinata en el exito", "PIÑATA EN EL ÉXITO", "én él éxito"],
+        Effect.fnUntraced(function* (term) {
+          yield* fromTestPromise(() => db.refillRequestBurst(db.subjects[0].user));
+
+          const response = yield* fromTestPromise(() =>
+            send(0, `/transactions/search?q=${encodeURIComponent(term)}`)
+          );
+
+          const matches = yield* Schema.decodeUnknownEffect(Listed)(
+            yield* fromTestPromise(() => response.json())
+          );
+
+          expect({ term, ids: matches.data.map((item) => item.id) }).toEqual({
+            term,
+            ids: [ownId],
+          });
+        }),
+        { discard: true }
+      );
 
       yield* Effect.forEach(
         [

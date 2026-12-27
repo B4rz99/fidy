@@ -3,6 +3,7 @@ import { View } from "react-native";
 import { Control } from "@/ui/control";
 import { decorative } from "@/ui/decorative";
 import { ArrowLeftIcon, ArrowRightIcon } from "@/ui/icon";
+import { IconButton } from "@/ui/icon-button";
 import { Text } from "@/ui/text";
 import { usePalette } from "@/ui/theme";
 import { control, fontFamily, rounded } from "@/ui/tokens";
@@ -17,43 +18,6 @@ const cell = { width: "14.28%", alignItems: "center" } as const;
 const unavailableOpacity = 0.45;
 
 const largestCellScale = 1.3;
-
-const arrowSize = 24;
-
-const MonthButton = ({
-  label,
-  icon: Icon,
-  disabled,
-  onPress,
-}: Readonly<{
-  label: string;
-  icon: typeof ArrowLeftIcon;
-  disabled: boolean;
-  onPress: () => void;
-}>): JSX.Element => {
-  const palette = usePalette();
-
-  return (
-    <Control
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      accessibilityState={{ disabled }}
-      disabled={disabled}
-      onPress={onPress}
-      style={({ pressed }) => ({
-        width: control.minimumHeight,
-        height: control.minimumHeight,
-        alignItems: "center",
-        justifyContent: "center",
-        borderRadius: rounded.full,
-        opacity: disabled ? unavailableOpacity : 1,
-        backgroundColor: pressed ? palette.secondaryPressed : "transparent",
-      })}
-    >
-      <Icon size={arrowSize} color={palette.text} />
-    </Control>
-  );
-};
 
 const DayButton = ({
   day,
@@ -124,13 +88,13 @@ export const Calendar = ({ day, today, onChoose }: CalendarProps): JSX.Element =
         >
           {title}
         </Text>
-        <MonthButton
+        <IconButton
           label="Mes anterior"
           icon={ArrowLeftIcon}
           disabled={false}
           onPress={() => setShown(monthFrom({ day: shown, months: -1 }))}
         />
-        <MonthButton
+        <IconButton
           label="Mes siguiente"
           icon={ArrowRightIcon}
           disabled={monthFrom({ day: shown, months: 1 }) > today}

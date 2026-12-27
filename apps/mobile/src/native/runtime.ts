@@ -52,7 +52,10 @@ const httpClient: Layer.Layer<HttpClient.HttpClient> = fetchHttpClient(globalThi
 
 const routerNavigator = Navigator.layer((route) =>
   Effect.sync(() => {
-    if (!Predicate.isTagged(route, "ajustes") && router.canDismiss()) router.dismissAll();
+    const isAboveTabs =
+      Predicate.isTagged(route, "ajustes") || Predicate.isTagged(route, "correccion");
+
+    if (!isAboveTabs && router.canDismiss()) router.dismissAll();
 
     router.navigate(routeHref(route));
   })

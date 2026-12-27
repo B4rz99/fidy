@@ -59,6 +59,12 @@ export const Heading = ({ title }: Readonly<{ title: string }>): JSX.Element => 
   <Text {...heading}>{title}</Text>
 );
 
+export const FittedHeading = ({ title }: Readonly<{ title: string }>): JSX.Element => (
+  <Text {...heading} numberOfLines={1} adjustsFontSizeToFit>
+    {title}
+  </Text>
+);
+
 export const EntryHeading = ({ title }: Readonly<{ title: string }>): JSX.Element => (
   <Text {...heading} onLayout={takeReaderFocus}>
     {title}

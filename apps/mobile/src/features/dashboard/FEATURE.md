@@ -15,13 +15,16 @@ Currency); the screen only renders them and calls the model.
   that Category and the selected period. A card keeps its focused bar until
   the User taps it again, the card has no bars, or the app is unlocked or logged out.
 - The period starts at this month. Choosing another period reloads only the summary.
-- The history reads `GET /transactions` newest first, `feedPageSize` records per page, and follows
+- The history reads `GET /transactions` newest first, `historyPageSize` records per page, and follows
   the server's continuation from its `next` suggestion. Each transaction is its own card under its
   day. The list asks for the next page several screens before its end, so older transactions
   arrive before the User reaches them; no loading row is shown. A failed page keeps the loaded
-  history and is retried when the User next stops scrolling near the end. Day headings show the
-  year for days outside the current year.
-- Opening Inicio loads both once per WebSession, and so does each Transaction recorded from "+"; pull to refresh reloads both and keeps loaded
+  history and is retried when the User next stops scrolling near the end. Day headings
+  say "Hoy" and "Ayer" for those two days in the User's time zone, and the date for older ones, with
+  the year outside the current one. Movimientos uses the same headings, and
+  `fidy-app state` returns those of the list on screen as `dayHeadings`. The rows, `feedRows`, include
+  corrections still being sent.
+- Opening Inicio loads both once per WebSession, and so does each Transaction recorded, corrected or deleted; pull to refresh reloads both and keeps loaded
   content visible until the new content arrives; a failed refresh keeps it and shows a retry above
   it (`refreshFailed`). A failed first read shows a retry. A Category bar opens the period of the summary it belongs to.
 - When the session is `UserUnavailable`, Inicio opens with both retries and asks the server for
@@ -36,4 +39,5 @@ The profile button in the header opens Ajustes, which belongs to the [app lock](
 
 Commands: `period <DashboardPeriod>`, `focus <Currency> <CategoryId>` (tap a bar; again
 clears it), `category <CategoryId>`, `more` (load the next page) and
-`refresh` (pull to refresh, and "Reintentar"). Tapping a summary card is `open movimientos`.
+`refresh` (pull to refresh, and "Reintentar"). Tapping a summary card is
+`open movimientos` and then `clear-filters`.

@@ -2,7 +2,7 @@
 import { BunRuntime, BunServices } from "@effect/platform-bun";
 import { Array as Arr, Config, Console, Effect, Layer, Option, Predicate, Schema } from "effect";
 import { FetchHttpClient, HttpClient } from "effect/http";
-import { CategoryId, DashboardPeriod } from "@fidy/server/client";
+import { CategoryId, DashboardPeriod, TransactionId } from "@fidy/server/client";
 import {
   type AppCommand,
   Continue,
@@ -53,6 +53,20 @@ import {
   RecordDraft,
   RetryRecording,
 } from "@/features/quick-record/contract";
+import {
+  AnswerQuestion,
+  AskDeletion,
+  ChangeFilters,
+  ClearFilters,
+  FilterChanges,
+  HideCorrectionFailure,
+  HistoryPanel,
+  LeaveCorrection,
+  OpenCorrection,
+  OpenHistoryPanel,
+  RetryCorrection,
+  SaveCorrection,
+} from "@/features/transactions/contract";
 import { RouteName, routeNamed } from "@/navigation/routes";
 import { nativeHttpClient } from "@/runtime";
 import { failureDiagnostic } from "@/transport/diagnostics";
@@ -81,6 +95,17 @@ const usage = `Usage:
   fidy-app [--remote] category <CategoryId>
   fidy-app [--remote] more
   fidy-app [--remote] refresh
+  fidy-app [--remote] filter [--text <text>] [--period <period|all>]
+    [--direction <outflow|inflow|all>] [--category <CategoryId|all>]
+  fidy-app [--remote] clear-filters
+  fidy-app [--remote] panel <filters|search|close>
+  fidy-app [--remote] correct <TransactionId>
+  fidy-app [--remote] save
+  fidy-app [--remote] back
+  fidy-app [--remote] delete
+  fidy-app [--remote] answer <accept|cancel>
+  fidy-app [--remote] retry-correction
+  fidy-app [--remote] hide-correction-failure <key>
   fidy-app [--remote] draft [--direction <outflow|inflow>] [--amount <45.000,50>]
     [--day <YYYY-MM-DD|today>] [--category <CategoryId|automatic>]
     [--counterparty <text>] [--notes <text>]
@@ -164,6 +189,37 @@ const commandParsers = new Map<string, CommandParser>([
   ["recover", always(OpenRecovery.make({}))],
   ["copy-recovery-code", always(CopyRecoveryCode.make({}))],
   ["refresh", always(RefreshDashboard.make({}))],
+  ["clear-filters", always(ClearFilters.make({}))],
+  ["save", always(SaveCorrection.make({}))],
+  ["back", always(LeaveCorrection.make({}))],
+  ["delete", always(AskDeletion.make({}))],
+  ["retry-correction", always(RetryCorrection.make({}))],
+  [
+    "correct",
+    ([, value]): Option.Option<AppCommand> =>
+      Option.map(argument(TransactionId, value), (id) => OpenCorrection.make({ id })),
+  ],
+  [
+    "hide-correction-failure",
+    ([, value]): Option.Option<AppCommand> =>
+      Option.map(Option.fromUndefinedOr(value), (key) => HideCorrectionFailure.make({ key })),
+  ],
+  [
+    "panel",
+    ([, value]): Option.Option<AppCommand> =>
+      value === "close"
+        ? Option.some(OpenHistoryPanel.make({ panel: Option.none() }))
+        : Option.map(argument(HistoryPanel, value), (panel) =>
+            OpenHistoryPanel.make({ panel: Option.some(panel) })
+          ),
+  ],
+  [
+    "answer",
+    ([, value]): Option.Option<AppCommand> =>
+      Option.map(argument(Schema.Literals(["accept", "cancel"]), value), (answer) =>
+        AnswerQuestion.make({ accepted: answer === "accept" })
+      ),
+  ],
   ["record", always(RecordDraft.make({}))],
   ["retry-recording", always(RetryRecording.make({}))],
   [
@@ -275,28 +331,59 @@ const unsetDraftValues: Readonly<Partial<Record<keyof DraftChanges, string>>> = 
   category: "automatic",
 };
 
-const parseDraft: CommandParser = ([, ...flags]) => {
+const filterFlags = new Map<string, keyof FilterChanges>([
+  ["--text", "text"],
+  ["--period", "period"],
+  ["--direction", "direction"],
+  ["--category", "category"],
+]);
+
+const unsetFilterValues: Readonly<Partial<Record<keyof FilterChanges, string>>> = {
+  period: "all",
+  direction: "all",
+  category: "all",
+};
+
+const parseChanges = <Changes, Field extends string>(
+  [, ...flags]: ReadonlyArray<string>,
+  {
+    schema,
+    fields,
+    unset,
+  }: Readonly<{
+    schema: Schema.Decoder<Changes>;
+    fields: ReadonlyMap<string, Field>;
+    unset: Readonly<Partial<Record<Field, string>>>;
+  }>
+): Option.Option<Changes> => {
   const pairs = Arr.chunksOf(flags, 2)
     .filter(([flag]) => flag !== "--socket")
-    .map(([flag, value]) => ({
-      field: draftFlags.get(flag),
-      value,
-    }));
+    .map(([flag, value]) => ({ field: fields.get(flag), value }));
 
   const changes = pairs.flatMap(({ field, value }) =>
     field === undefined || value === undefined
       ? []
-      : [[field, value === unsetDraftValues[field] ? null : value] as const]
+      : [[field, value === unset[field] ? null : value] as const]
   );
 
   return changes.length === pairs.length
-    ? argument(DraftChanges, Object.fromEntries(changes)).pipe(
-        Option.map((decoded) => EditDraft.make({ changes: decoded }))
-      )
+    ? argument(schema, Object.fromEntries(changes))
     : Option.none();
 };
 
-commandParsers.set("draft", parseDraft);
+commandParsers.set("draft", (input) =>
+  parseChanges(input, { schema: DraftChanges, fields: draftFlags, unset: unsetDraftValues }).pipe(
+    Option.map((changes) => EditDraft.make({ changes }))
+  )
+);
+
+commandParsers.set("filter", (input) =>
+  parseChanges(input, {
+    schema: FilterChanges,
+    fields: filterFlags,
+    unset: unsetFilterValues,
+  }).pipe(Option.map((changes) => ChangeFilters.make({ changes })))
+);
 
 const parseCommand = (input: ReadonlyArray<string>): Option.Option<AppCommand> =>
   Option.fromUndefinedOr(commandParsers.get(input[0] ?? "")).pipe(

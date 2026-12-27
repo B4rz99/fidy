@@ -179,10 +179,8 @@ const spendingLabels = ({ dashboard }: AppState): ReadonlyArray<string> =>
       )
     : [];
 
-const counterparties = ({ feed }: AppState): ReadonlyArray<string> =>
-  Predicate.isTagged(feed, "Ready")
-    ? feed.rows.flatMap((row) => Option.toArray(row.counterparty))
-    : [];
+const counterparties = ({ feedRows }: AppState): ReadonlyArray<string> =>
+  feedRows.flatMap((row) => Option.toArray(row.counterparty));
 
 it.layer(
   LocalServerProcess.layer.pipe(
@@ -231,7 +229,11 @@ it.layer(
       });
 
       expect(yield* remote(OpenCategory.make({ category: restaurantes }))).toMatchObject({
-        route: Movimientos.make({ category: restaurantes, period: "last-month" }),
+        route: Movimientos.make({}),
+        historyFilters: {
+          category: Option.some(restaurantes),
+          period: Option.some("last-month"),
+        },
       });
 
       expect(yield* remote(Open.make({ route: Movimientos.make({}) }))).toMatchObject({

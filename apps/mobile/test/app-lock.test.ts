@@ -309,7 +309,7 @@ it.layer(
       yield* reopened.senses("match");
       yield* reopened.does(Unlock.make({}));
 
-      const sent = yield* reopened.until(({ feed }) => "rows" in feed && feed.rows.length === 1);
+      const sent = yield* reopened.until(({ feedRows }) => feedRows.length === 1);
 
       expect(sent.quickRecord.pending).toEqual([]);
     })
@@ -329,7 +329,7 @@ it.layer(
       storage.readable = true;
       yield* app.becomes("active");
 
-      const sent = yield* app.until(({ feed }) => "rows" in feed && feed.rows.length === 1);
+      const sent = yield* app.until(({ feedRows }) => feedRows.length === 1);
 
       expect(sent.quickRecord.pending).toEqual([]);
     })
