@@ -299,10 +299,10 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
         expect(
           (yield* request("/transactions/" + first, "PUT", {
             expectedRevision: 1,
-            changes: { notes: "select original member" },
+            changes: { notes: "metadata only" },
           })).status
         ).toBe(200);
-        yield* observe("90.75");
+        yield* observe("20.01");
         expect((yield* request("/transactions/unlink", "POST", pair)).status).toBe(200);
         yield* observe("110.76");
       })

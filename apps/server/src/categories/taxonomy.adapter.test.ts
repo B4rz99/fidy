@@ -358,11 +358,11 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       const linked = yield* runtime.link();
       expect(linked.status).toBe(200);
       expect(yield* native(() => linked.json())).toMatchObject({
-        data: { id: first, categoryId: added },
+        data: { id: first, categoryId: categoryIds.mercado },
       });
       const effective = yield* runtime.history();
       expect(yield* native(() => effective.json())).toMatchObject({
-        data: [{ id: first, categoryId: added }],
+        data: [{ id: first, categoryId: categoryIds.mercado }],
       });
       expect(
         yield* native(() =>
@@ -381,6 +381,23 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
         )
       );
       yield* native(() =>
+        local.exec(
+          `INSERT INTO transaction_corrections(id,user_id,transaction_id,previous_revision,changed_fields,before_facts,after_facts,corrected_at_ms,before_category_revision,after_category_revision)
+           VALUES (?,?,?,0,'["categoryId"]',?,?,2,'co-1','co-2')`,
+          second,
+          alice,
+          second,
+          JSON.stringify({ categoryId: categoryIds.mercado }),
+          JSON.stringify({ categoryId: added })
+        )
+      );
+
+      const corrected = yield* runtime.history();
+
+      expect(yield* native(() => corrected.json())).toMatchObject({
+        data: [{ id: first, categoryId: added }],
+      });
+      yield* native(() =>
         local.exec("UPDATE transactions SET category_revision='co-9' WHERE id=?", second)
       );
       expect((yield* runtime.history()).status).toBe(503);
@@ -395,17 +412,18 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
         )
       );
 
-      expect(history).toHaveLength(4);
+      expect(history).toHaveLength(5);
 
       yield* Effect.forEach(
         history,
         Effect.fnUntraced(function* (stored) {
           const ref = yield* Schema.decodeUnknownEffect(CategoryReference)(stored);
           const result = yield* runtime.interpret(ref);
-          expect(yield* native(() => result.json())).toEqual({
-            id: categoryIds.mercado,
-            label: "Mercado",
-          });
+          expect(yield* native(() => result.json())).toEqual(
+            ref.categoryId === added
+              ? { id: added, label: "Prueba" }
+              : { id: categoryIds.mercado, label: "Mercado" }
+          );
         }),
         { discard: true }
       );

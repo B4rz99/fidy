@@ -75,10 +75,12 @@ export const registerUser = Effect.fn(function* (
   const { user, now } = registration;
   const trial = trialPeriodStartingAt(DateTime.makeUnsafe(now));
 
-  const whatsapp = Option.match(registration.whatsapp, {
-    onNone: () => ({ portfolio: null, bsuid: null, endpoint: null, verifiedAt: null }),
-    onSome: (identity) => identity,
-  });
+  const whatsapp = Option.getOrElse(registration.whatsapp, () => ({
+    portfolio: null,
+    bsuid: null,
+    endpoint: null,
+    verifiedAt: null,
+  }));
 
   const created =
     yield* sql`INSERT INTO users(id,service_market,locale,time_zone,created_at_ms,trial_started_at_ms,trial_ends_at_ms,whatsapp_portfolio_id,whatsapp_bsuid,whatsapp_endpoint,whatsapp_verified_at_ms,lifetime_registered) VALUES(${user},'CO','es-CO','America/Bogota',${now},${DateTime.toEpochMillis(trial.startedAt)},${DateTime.toEpochMillis(trial.endsAt)},${whatsapp.portfolio},${whatsapp.bsuid},${whatsapp.endpoint},${whatsapp.verifiedAt},1) ON CONFLICT DO NOTHING RETURNING 1`;

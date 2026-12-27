@@ -128,6 +128,23 @@ const rememberCursor = (cursors: Set<string>, cursor: string): void => {
 
 const maximumLocatePages = 20;
 
+const appendPage = (
+  data: Array<TransactionPage["data"][number]>,
+  ids: Set<string>,
+  page: TransactionPage
+): void => {
+  if (page.restarted === true) {
+    data.length = 0;
+    ids.clear();
+  }
+
+  for (const transaction of page.data) {
+    if (ids.has(transaction.id)) continue;
+    ids.add(transaction.id);
+    data.push(transaction);
+  }
+};
+
 const browse = ({ first, navigation, period, locate, read }: Browse): BrowsedHistory => {
   const base = { generation: navigation.generation, retryPage: Option.none<PageAtom>() };
   let page = first.value;
@@ -163,11 +180,8 @@ const browse = ({ first, navigation, period, locate, read }: Browse): BrowsedHis
       }
 
       if (!Predicate.isTagged(current.query, "Ready")) throw new Error("Missing Transaction page");
-      current.query.value.data.forEach((transaction) => {
-        if (ids.has(transaction.id)) return;
-        ids.add(transaction.id);
-        data.push(transaction);
-      });
+
+      appendPage(data, ids, current.query.value);
       loadedPages = index + 1;
       page = current.query.value;
     }

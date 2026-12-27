@@ -1,12 +1,16 @@
+import { admitPurge, caseDriver } from "~/test-support/erasure-purge.test-fixture";
 import { NodeFileSystem } from "@effect/platform-node";
-import { Effect, Option, Predicate, Schema } from "effect";
+import * as fc from "fast-check";
+import { DateTime, Effect, Option, Predicate, Schema } from "effect";
 import { it } from "@effect/vitest";
-import { expect } from "vitest";
+import { assert, expect } from "vitest";
 import type { Miniflare } from "miniflare";
 import { browserOrigins, productionTopology } from "~/runtime/runtime-contract";
 import {
   native,
+  nativeBillingPlatform,
   nativeCapacityPlatform,
+  nativeClockPlatform,
   nativeUserPlatform,
 } from "~/test-support/user-store.test-fixture";
 
@@ -97,6 +101,104 @@ const provisionPAT = Effect.fn(function* (
   );
 
   return bearer;
+});
+
+const compareHistory = Effect.fnUntraced(function* (
+  runtime: Miniflare,
+  owner: Effect.Success<ReturnType<typeof seed>>
+) {
+  const bearer = yield* provisionPAT(owner, alice, {
+    id: "20000000-0000-4000-8000-000000000001",
+    shortId: "abcdefgh",
+  });
+
+  yield* owner.exec("UPDATE pats SET scopes_json=?", '["read"]');
+
+  const compare = Effect.fnUntraced(function* (suffix: string) {
+    const browser = yield* history(runtime, alice, suffix);
+
+    const credential = yield* native(() =>
+      nativeIngress(runtime)(
+        "https://" + productionTopology.ingress.hostname + "/transactions" + suffix,
+        {
+          headers: { authorization: "Bearer " + bearer, "CF-Connecting-IP": "192.0.2.1" },
+        }
+      )
+    );
+
+    expect(browser.status).toBe(200);
+    expect(credential.status).toBe(200);
+    const expected = yield* jsonBody(browser);
+
+    expect(yield* jsonBody(credential)).toEqual(expected);
+
+    return expected;
+  });
+
+  const list = yield* compare("?currency=USD&direction=outflow");
+
+  expect(list).toMatchObject({ data: [{ id: transaction, counterparty: "corrected" }] });
+  expect(yield* compare("/search?q=corrected")).toEqual(list);
+  expect(yield* compare("?direction=inflow")).toEqual({ data: [], next: [] });
+});
+
+const checkReceipt = (
+  seen: Map<string, { offset: number; body: string }>,
+  { key, offset }: { key: string; offset: number },
+  { status, body }: { status: number; body: string }
+): void => {
+  const prior = seen.get(key);
+  const conflict = prior !== undefined && prior.offset !== offset;
+  const expected = offset === 0 ? "31.77" : "cannot occur in the future";
+
+  expect(status).toBe(!conflict && offset === 0 ? 201 : 400);
+  expect(body).toContain(conflict ? "already bound" : expected);
+
+  if (prior === undefined) seen.set(key, { offset, body });
+  else if (!conflict) assert.equal(body, prior.body);
+};
+
+const generatedCaptures = Effect.fn(function* (
+  runtime: Miniflare,
+  owner: Effect.Success<ReturnType<typeof seed>>,
+  bearer: string
+) {
+  const commands = yield* native(() =>
+    fc.sample(
+      fc.record({
+        key: fc.constantFrom("now", "future", "another"),
+        offset: fc.constantFrom(0, 1),
+      }),
+      { seed: 2740, numRuns: 8 }
+    )
+  );
+
+  const seen = new Map<string, { offset: number; body: string }>();
+
+  const check = Effect.fnUntraced(function* ({ key, offset }: { key: string; offset: number }) {
+    const occurredAt = DateTime.formatIso(DateTime.makeUnsafe(owner.now + offset));
+
+    const response = yield* patCapture(runtime, bearer, {
+      key,
+      payload: { ...capturePayload, occurredAt },
+    });
+
+    const body = yield* native(() => response.text());
+    checkReceipt(seen, { key, offset }, { status: response.status, body });
+
+    const successes = [...seen.values()].filter((entry) => entry.offset === 0).length;
+    expect(
+      yield* owner.exec(
+        "SELECT (SELECT count(*) FROM source_attestations) AS sources,(SELECT sum(units) FROM commercial_allowance_consumptions) AS spent,(SELECT count(*) FROM canonical_request_receipts) AS receipts"
+      )
+    ).toEqual([{ sources: successes, spent: seen.size, receipts: seen.size }]);
+  });
+
+  yield* Effect.forEach(
+    [{ key: "now", offset: 0 }, { key: "future", offset: 1 }, ...commands],
+    check,
+    { discard: true }
+  );
 });
 
 it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
@@ -191,6 +293,10 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
         const linked = yield* send("link", "lost-link", pair);
         expect(linked.status).toBe(200);
         const committed = yield* jsonBody(linked);
+        const incompatible = yield* patCapture(runtime, token, "lost-link");
+
+        expect(incompatible.status).toBe(400);
+        expect(yield* native(() => incompatible.text())).toContain("already bound");
 
         const correction = {
           expectedRevision: 0,
@@ -228,10 +334,12 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
   );
   test.effect("corrects, links, inspects and unlinks retained User transactions", () =>
     Effect.gen(function* () {
-      const create = yield* nativeUserPlatform;
+      const create = yield* nativeClockPlatform;
       const runtime = yield* create();
       const owner = yield* seed(runtime, alice);
       yield* seed(runtime, bob);
+      yield* owner.exec("CREATE TABLE fixture_clock (instant INTEGER NOT NULL)");
+      yield* owner.exec("INSERT INTO fixture_clock VALUES (?)", owner.now);
 
       const call = (path: string, method: string, body?: unknown): ReturnType<typeof history> =>
         native(() =>
@@ -301,6 +409,9 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       expect(yield* jsonBody(yield* history(runtime))).toMatchObject({
         data: [{ id: transaction, counterparty: "corrected", money }],
       });
+      yield* owner.exec("UPDATE fixture_clock SET instant=instant+1000");
+      yield* compareHistory(runtime, owner);
+      yield* owner.exec("UPDATE fixture_clock SET instant=instant+1000");
       expect(yield* jsonBody(yield* call(second, "GET"))).toMatchObject({
         data: {
           id: transaction,
@@ -375,6 +486,111 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       yield* capture("b", instant);
       expect(yield* zoneAfterAttesting("b", "Asia/Tokyo")).toEqual([{ zone: "America/Caracas" }]);
     })
+  );
+  test.effect(
+    "binds one of two competing payloads and recovers only its result after a lost reply",
+    () =>
+      Effect.gen(function* () {
+        const create = yield* nativeUserPlatform;
+        const runtime = yield* create();
+        const owner = yield* seed(runtime, alice);
+
+        const bearer = yield* provisionPAT(owner, alice, {
+          id: "20000000-0000-4000-8000-000000000001",
+          shortId: "abcdefgh",
+        });
+
+        const key = "competing";
+        const first = { key, payload: capturePayload };
+
+        const secondCall = {
+          key,
+          payload: { ...capturePayload, money: { amount: "42.17", currency: "USD" } },
+        };
+
+        const [left, right] = yield* Effect.all(
+          [patCapture(runtime, bearer, first), patCapture(runtime, bearer, secondCall)],
+          { concurrency: 2 }
+        );
+
+        expect([left.status, right.status].sort((one, two) => one - two)).toEqual([201, 400]);
+        const winner = left.status === 201 ? first : secondCall;
+        const loser = left.status === 201 ? secondCall : first;
+
+        const evidence = owner.exec("SELECT * FROM source_attestations");
+        const original = yield* evidence;
+
+        expect(original).toHaveLength(1);
+        expect((yield* patCapture(runtime, bearer, loser)).status).toBe(400);
+        const retry = yield* patCapture(runtime, bearer, winner);
+
+        expect(retry.status).toBe(201);
+        expect(yield* jsonBody(retry)).toMatchObject({ data: { money: winner.payload.money } });
+        expect(yield* evidence).toEqual(original);
+        expect(
+          yield* owner.exec(
+            "SELECT (SELECT count(*) FROM transactions) AS retained,(SELECT count(*) FROM transaction_projection_leaf) AS projected,(SELECT sum(units) FROM commercial_allowance_consumptions) AS spent,(SELECT count(*) FROM canonical_request_receipts) AS receipts"
+          )
+        ).toEqual([{ retained: 2, projected: 2, spent: 1, receipts: 1 }]);
+      })
+  );
+  test.effect(
+    "binds admitted future refusals and successful captures to independent retry keys",
+    () =>
+      Effect.gen(function* () {
+        const create = yield* nativeClockPlatform;
+        const runtime = yield* create();
+        const owner = yield* seed(runtime, alice);
+
+        const bearer = yield* provisionPAT(owner, alice, {
+          id: "20000000-0000-4000-8000-000000000001",
+          shortId: "abcdefgh",
+        });
+
+        yield* owner.exec("CREATE TABLE fixture_clock (instant INTEGER NOT NULL)");
+        yield* owner.exec("INSERT INTO fixture_clock VALUES (?)", owner.now);
+
+        yield* generatedCaptures(runtime, owner, bearer);
+      })
+  );
+  test.effect(
+    "replays one millisecond before expiry and treats the exact deadline as a new capture",
+    () =>
+      Effect.gen(function* () {
+        const create = yield* nativeClockPlatform;
+        const runtime = yield* create();
+        const owner = yield* seed(runtime, alice);
+
+        const bearer = yield* provisionPAT(owner, alice, {
+          id: "20000000-0000-4000-8000-000000000001",
+          shortId: "abcdefgh",
+        });
+
+        const deadline = owner.now + 86400000;
+
+        yield* owner.exec("CREATE TABLE fixture_clock (instant INTEGER NOT NULL)");
+        yield* owner.exec("INSERT INTO fixture_clock VALUES (?)", owner.now);
+        const first = yield* patCapture(runtime, bearer, "boundary");
+
+        expect(first.status).toBe(201);
+        const original = yield* jsonBody(first);
+
+        yield* owner.exec("UPDATE fixture_clock SET instant=?", deadline - 1);
+        const live = yield* patCapture(runtime, bearer, "boundary");
+
+        expect(live.status).toBe(201);
+        expect(yield* jsonBody(live)).toEqual(original);
+        yield* owner.exec("UPDATE fixture_clock SET instant=?", deadline);
+        const fresh = yield* patCapture(runtime, bearer, "boundary");
+
+        expect(fresh.status).toBe(201);
+        expect(yield* jsonBody(fresh)).not.toEqual(original);
+        expect(
+          yield* owner.exec(
+            "SELECT (SELECT count(*) FROM source_attestations) AS sources,(SELECT sum(units) FROM commercial_allowance_consumptions) AS spent,(SELECT count(*) FROM canonical_request_receipts) AS receipts"
+          )
+        ).toEqual([{ sources: 2, spent: 2, receipts: 1 }]);
+      })
   );
   test.effect(
     "serializes overlapping exact retries to a single retained capture, source and charge",
@@ -653,7 +869,16 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
         });
 
         yield* Effect.forEach(
-          ["source_attestations", "audit_entries", "canonical_request_receipts"],
+          [
+            "transactions",
+            "transaction_projection_leaf",
+            "transaction_projection_bucket",
+            "transaction_projection_digit",
+            "source_attestations",
+            "commercial_allowance_consumptions",
+            "audit_entries",
+            "canonical_request_receipts",
+          ],
           Effect.fnUntraced(function* (table) {
             yield* owner.exec(
               `CREATE TRIGGER fail_capture BEFORE INSERT ON ${table} BEGIN SELECT RAISE(ABORT,'fixture'); END`
@@ -704,6 +929,19 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
 
         const future = { ...capturePayload, occurredAt: "2099-12-31T00:00:00.000Z" };
         const key = "admitted-refusal";
+        yield* owner.exec(
+          "CREATE TRIGGER fail_refusal BEFORE INSERT ON canonical_request_receipts BEGIN SELECT RAISE(ABORT,'fixture'); END"
+        );
+        expect(yield* receivedStatus(patCapture(runtime, bearer, { key, payload: future }))).toBe(
+          503
+        );
+        expect(
+          yield* owner.exec(
+            "SELECT (SELECT count(*) FROM commercial_allowance_consumptions) AS spent,(SELECT count(*) FROM audit_entries) AS audited,(SELECT count(*) FROM canonical_request_receipts) AS receipts"
+          )
+        ).toEqual([{ spent: 0, audited: 0, receipts: 0 }]);
+        yield* owner.exec("DROP TRIGGER fail_refusal");
+
         const refusal = yield* patCapture(runtime, bearer, { key, payload: future });
         expect(refusal.status).toBe(400);
         const body = yield* native(() => refusal.text());
@@ -745,6 +983,69 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
         expect(
           yield* owner.exec("SELECT count(*) AS receipts FROM canonical_request_receipts")
         ).toEqual([{ receipts: 1 }]);
+      })
+  );
+  test.effect(
+    "cannot replay a retained capture after local purge or disturb the other User with the same key",
+    () =>
+      Effect.gen(function* () {
+        const runtime = yield* (yield* nativeBillingPlatform)();
+        const old = yield* seed(runtime, alice);
+        const other = yield* seed(runtime, bob);
+
+        const bearer = yield* provisionPAT(old, alice, {
+          id: "20000000-0000-4000-8000-000000000001",
+          shortId: "abcdefgh",
+        });
+
+        const neighbor = yield* provisionPAT(other, bob, {
+          id: "20000000-0000-4000-8000-000000000002",
+          shortId: "ijklmno1",
+        });
+
+        const key = "same-key";
+        const first = yield* patCapture(runtime, bearer, key);
+        const secondCall = yield* patCapture(runtime, neighbor, key);
+
+        expect(first.status).toBe(201);
+        expect(secondCall.status).toBe(201);
+        const body = yield* jsonBody(secondCall);
+        expect(yield* jsonBody(first)).not.toEqual(body);
+
+        const snapshot = other.exec(
+          "SELECT t.*,s.* FROM transactions t JOIN source_attestations s ON t.id=s.transaction_id AND t.user_id=s.user_id"
+        );
+
+        const retained = yield* snapshot;
+
+        expect(retained).toHaveLength(1);
+        expect(yield* old.exec("SELECT count(*) AS n FROM canonical_request_receipts")).toEqual([
+          { n: 1 },
+        ]);
+        expect((yield* admitPurge(runtime)).status).toBe(202);
+        const driver = yield* caseDriver(runtime);
+
+        expect(
+          yield* driver
+            .step()
+            .pipe(Effect.repeat({ until: (phase) => phase === "ExternalPending", times: 12 }))
+        ).toBe("ExternalPending");
+        yield* native(() =>
+          runtime.unsafeEvictDurableObject("core", "UserStore", { name: alice.user })
+        );
+        const rejected = yield* patCapture(runtime, bearer, key);
+
+        expect(rejected.status).toBe(401);
+        expect(
+          yield* old.exec(
+            "SELECT name FROM sqlite_schema WHERE name IN ('transactions','source_attestations','canonical_request_receipts','transaction_projection_leaf')"
+          )
+        ).toEqual([]);
+        const replay = yield* patCapture(runtime, neighbor, key);
+
+        expect(replay.status).toBe(201);
+        expect(yield* jsonBody(replay)).toEqual(body);
+        expect(yield* snapshot).toEqual(retained);
       })
   );
   test.effect(
@@ -926,7 +1227,7 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
         });
 
         const cursor = encodeURIComponent(
-          "2023-11-14T22:13:21.000Z|2023-11-14T22:13:20.000Z|" + second
+          "2023-11-14T22:13:21.000Z|2023-11-14T22:13:20.000Z|" + second + "|2"
         );
 
         const next = yield* history(runtime, alice, "?limit=1&cursor=" + cursor);

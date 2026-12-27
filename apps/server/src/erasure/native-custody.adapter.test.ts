@@ -15,6 +15,7 @@ import {
   alice,
   bob,
   history,
+  nativeIngress,
   receivedStatus,
   seed,
 } from "~/test-support/financial-user-store.test-fixture";
@@ -68,13 +69,41 @@ const privateCaseAction = Effect.fnUntraced(function* (
   );
 });
 
+const submitCapture = (runtime: Miniflare): ReturnType<typeof history> =>
+  native(() =>
+    nativeIngress(runtime)("https://api.fidyapp.com/transactions", {
+      method: "POST",
+      headers: {
+        origin: "https://app.fidyapp.com",
+        "Fidy-Session-Binding": alice.session,
+        cookie: "__Host-fidy_session=" + alice.bearer,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        money: { currency: "USD", amount: "17.23" },
+        direction: "outflow",
+        occurredAt: "2023-11-16T00:00:00.000Z",
+      }),
+    })
+  );
+
 const custodyJourney = Effect.fn(function* () {
   const runtime = yield* (yield* nativeCustodyPlatform)(undefined, [], {
     ERASURE_SUPPORT_AUDIENCE: "fixture-erasure",
   });
 
   const old = yield* seed(runtime, alice);
-  yield* seed(runtime, bob);
+  const other = yield* seed(runtime, bob);
+  const otherFacts = other.exec("SELECT * FROM transactions ORDER BY id");
+  const before = yield* otherFacts;
+
+  expect(before).toHaveLength(1);
+  expect(yield* receivedStatus(submitCapture(runtime))).toBe(201);
+  expect(
+    yield* old.exec(
+      "SELECT t.amount,s.kind,s.user_id FROM transactions t JOIN source_attestations s ON s.transaction_id=t.id AND s.user_id=t.user_id"
+    )
+  ).toEqual([{ amount: "17.23", kind: "manual", user_id: alice.user }]);
   const mail = "22520000-0000-4000-8000-000000000022";
   yield* old.exec(
     "INSERT INTO browser_handoffs(id,pairing_id,user_id,ordinal,verifier_digest,expires_at_ms,wrong_attempts,minimum_poll_seconds,outcome,state,email_login) VALUES(?,?,?,100,'synthetic',?,0,1,'committed','pending_approval',1)",
@@ -207,6 +236,8 @@ const custodyJourney = Effect.fn(function* () {
   return {
     runtime,
     old,
+    otherFacts,
+    before,
     driver,
     browserClient,
     testSubject,
@@ -228,6 +259,8 @@ const verifyRelease = Effect.fn(function* (
   const {
     runtime,
     old,
+    otherFacts,
+    before,
     driver,
     browserClient,
     testSubject,
@@ -307,7 +340,14 @@ const verifyRelease = Effect.fn(function* (
   );
 
   expect(stale.ok).toBe(false);
+  expect(yield* receivedStatus(submitCapture(runtime))).toBe(401);
   expect(yield* old.exec("SELECT id FROM users")).toEqual([]);
+  expect(
+    yield* old.exec(
+      "SELECT (SELECT count(*) FROM transactions) AS facts,(SELECT count(*) FROM source_attestations) AS sources,(SELECT count(*) FROM transaction_projection_leaf) AS projected,(SELECT count(*) FROM canonical_request_receipts) AS receipts"
+    )
+  ).toEqual([{ facts: 0, sources: 0, projected: 0, receipts: 0 }]);
+  expect(yield* otherFacts).toEqual(before);
 });
 
 const caseActionStatus = Effect.fn(function* (
@@ -452,6 +492,7 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
         next: "none",
       });
 
+      expect(yield* receivedStatus(submitCapture(journey.runtime))).toBe(401);
       yield* verifyRelease(journey, boundary);
     })
   );

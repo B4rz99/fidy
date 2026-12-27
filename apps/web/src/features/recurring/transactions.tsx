@@ -100,8 +100,12 @@ export const TransactionBrowser = (props: BrowserProps): JSX.Element => {
         selectedId={Option.fromUndefinedOr(current.selectedId)}
         choose={control.select}
         clear={control.clear}
-        next={(cursor) =>
-          change({ ...current, cursors: [...current.cursors, cursor], selectedId: undefined })
+        next={(cursor, restarted) =>
+          change({
+            ...current,
+            cursors: restarted ? [cursor] : [...current.cursors, cursor],
+            selectedId: undefined,
+          })
         }
         previous={
           current.cursors.length === 0
@@ -123,7 +127,7 @@ type PageProps = BrowserProps &
     query: TransactionSearch;
     cursor: Option.Option<string>;
     filters: ReactNode;
-    next: (cursor: string) => void;
+    next: (cursor: string, restarted: boolean) => void;
     previous: Option.Option<() => void>;
   }>;
 
@@ -290,7 +294,7 @@ const PageNavigation = ({
 
   return (
     <div className="flex flex-wrap items-center gap-3 py-4">
-      {Option.isSome(previous) ? (
+      {page.restarted !== true && Option.isSome(previous) ? (
         <Button contentLayout="wrap" variant="outline" disabled={blocked} onClick={previous.value}>
           Página anterior
         </Button>
@@ -300,7 +304,7 @@ const PageNavigation = ({
           contentLayout="wrap"
           variant="outline"
           disabled={blocked}
-          onClick={() => next(more.value)}
+          onClick={() => next(more.value, page.restarted === true)}
         >
           Ver más transacciones
         </Button>

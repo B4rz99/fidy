@@ -24,6 +24,7 @@ import {
   resolveBoundCanonicalWebSession,
 } from "~/web-session/web-session";
 import {
+  type HistoryQuery,
   decodeLocalHistoryPage,
   invalid,
   localHistoryPage,
@@ -52,6 +53,23 @@ const presentRetainedHistory = (input: Parameters<typeof presentHistory>[0]): Re
     : canonicalAdmissionUnavailable();
 
 class HistoryUnavailable extends Data.TaggedError("HistoryUnavailable") {}
+
+export const currentHistory = Effect.fnUntraced(function* (user: string, query: HistoryQuery) {
+  const sql = yield* SqliteClient;
+
+  const [state] =
+    yield* sql`SELECT CAST(fact_revision AS TEXT) AS revision FROM transaction_projection_state WHERE user_id=${user}`;
+
+  const revision = yield* Schema.decodeUnknownEffect(Schema.String)(state?.revision ?? "");
+  const restarted = Option.exists(query.cursor, (cursor) => cursor.split("|")[3] !== revision);
+
+  return {
+    ...query,
+    cursor: restarted ? Option.none<string>() : query.cursor,
+    revision,
+    restarted,
+  };
+});
 
 export const readUserHistory = Effect.fn(function* (
   request: Request,
@@ -94,7 +112,7 @@ export const readUserHistory = Effect.fn(function* (
     let response = invalid();
 
     if (Result.isSuccess(parsed)) {
-      const query = parsed.success;
+      const query = yield* currentHistory(user, parsed.success);
 
       const page = selectedHistoryPage({
         authority,
@@ -136,7 +154,7 @@ export const readLocalTransactionPage = Effect.fn(function* (request: Request, u
     id: Option.none<string>(),
   };
 
-  const query = yield* parseQuery(selection).pipe(
+  const parsed = yield* parseQuery(selection).pipe(
     Effect.catchTag("InvalidTransactionQuery", () =>
       Effect.fail(
         localTransactionRefusal({
@@ -148,6 +166,7 @@ export const readLocalTransactionPage = Effect.fn(function* (request: Request, u
   );
 
   const sql = yield* SqliteClient;
+  const query = yield* currentHistory(user, parsed);
   const page = localHistoryPage({ user, query });
   const rows = yield* sql.unsafe(page.sql, page.bindings);
 

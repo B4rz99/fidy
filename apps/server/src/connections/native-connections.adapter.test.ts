@@ -2,7 +2,7 @@ import { admitPurge, caseDriver } from "~/test-support/erasure-purge.test-fixtur
 import { ErasureCustodian } from "~/erasure/model.pure";
 import { NodeFileSystem } from "@effect/platform-node";
 import { it } from "@effect/vitest";
-import { Clock, Effect, Schema } from "effect";
+import { Clock, Effect, Fiber, Schema } from "effect";
 import type { Miniflare } from "miniflare";
 import { expect } from "vitest";
 import {
@@ -142,11 +142,11 @@ const runningSynchronization = Effect.fn(function* () {
     journey.runtime.getDurableObjectNamespace("USER_STORE", "core")
   );
 
-  const resume = (user: string): Effect.Effect<Pick<Response, "status">> =>
+  const resume = (user: string, jobId = packet.jobId): Effect.Effect<Pick<Response, "status">> =>
     native(() =>
       users.getByName(user).fetch("https://user.invalid/work/connection-synchronization", {
         method: "POST",
-        body: JSON.stringify(packet),
+        body: JSON.stringify({ ...packet, jobId }),
       })
     );
 
@@ -488,53 +488,189 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
         ).toEqual([{ count: 0 }]);
       })
   );
-  test.effect("refuses a stale Connection result after the provider has begun reading", () =>
+  test.effect("serializes page reads across Accounts on one Connection", () =>
     Effect.gen(function* () {
-      const { journey, provider, facts, user } = yield* runningSynchronization();
-      yield* native(() => journey.exec("UPDATE connections SET state='Ended'"));
-      yield* native(() => provider.fetch("https://fixture.invalid/release"));
+      const { journey, resume, provider, stats, packet, settledFacts } =
+        yield* runningSynchronization();
 
+      const account = "12345678-1234-4123-8123-123456789abc";
+      const job = "12345678-1234-4123-8123-123456789abd";
+      yield* native(() =>
+        journey.exec(
+          "INSERT INTO connection_accounts SELECT ?,connection_id,'other',grant_attempt_id FROM connection_accounts LIMIT 1",
+          account
+        )
+      );
+      yield* native(() =>
+        journey.exec(
+          "INSERT INTO connection_refresh(account_id,grant_attempt_id) SELECT id,grant_attempt_id FROM connection_accounts WHERE id=?",
+          account
+        )
+      );
+      yield* native(() =>
+        journey.exec(
+          "INSERT INTO connection_synchronizations(id,account_id,grant_attempt_id,start_cursor,admitted_at_ms,expires_at_ms,offer_at_ms,state) SELECT ?,?,grant_attempt_id,NULL,admitted_at_ms,expires_at_ms,offer_at_ms,'pending' FROM connection_synchronizations WHERE id=?",
+          job,
+          account,
+          packet.jobId
+        )
+      );
+
+      const first = yield* Effect.raceFirst(
+        resume(alice.user, job).pipe(Effect.map((reply) => reply.status)),
+        native(() => stats(2)).pipe(Effect.as(2))
+      );
+
+      yield* native(() => provider.fetch("https://fixture.invalid/release"));
+      expect(first).toBe(503);
+      yield* settledFacts({ movements: 1, audits: 1, completed: 1 });
+      expect((yield* resume(alice.user, job)).status).toBe(204);
+      expect((yield* native(stats)).calls).toBe(2);
+    })
+  );
+  test.effect("only the replacement claim commits when both reads return", () =>
+    Effect.gen(function* () {
+      const { journey, resume, provider, stats, packet, facts } = yield* runningSynchronization();
+
+      yield* native(() =>
+        journey.exec(
+          "UPDATE connection_synchronizations SET claim_until_ms=0 WHERE id=?",
+          packet.jobId
+        )
+      );
+      const replacement = yield* resume(alice.user).pipe(Effect.forkChild);
+
+      yield* native(() => stats(2));
+      yield* native(() => provider.fetch("https://fixture.invalid/release"));
+      expect((yield* Fiber.join(replacement)).status).toBe(204);
+      expect(yield* native(facts)).toEqual([{ movements: 1, audits: 1, completed: 1 }]);
+      expect(yield* native(() => journey.exec("SELECT cursor FROM connection_refresh"))).toEqual([
+        { cursor: "page-2" },
+      ]);
+    })
+  );
+
+  const rejectDelayedPage = Effect.fn(function* (reason: string, change: string) {
+    const { journey, provider, facts, user } = yield* runningSynchronization();
+
+    yield* native(() => journey.exec(change));
+    yield* native(() => provider.fetch("https://fixture.invalid/release"));
+    expect(
+      yield* settledRows(
+        user,
+        "SELECT state FROM connection_synchronizations WHERE state='cancelled'"
+      )
+    ).toEqual([{ state: "cancelled" }]);
+    expect(yield* native(facts)).toEqual([{ movements: 0, audits: 0, completed: 0 }]);
+    expect(
+      yield* native(() => journey.exec("SELECT cursor,last_success_ms FROM connection_refresh"))
+    ).toEqual([{ cursor: reason === "changed cursor" ? "advanced" : null, last_success_ms: null }]);
+  });
+
+  for (const [reason, change] of [
+    ["ended Connection", "UPDATE connections SET state='Ended'"],
+    ["revoked grant", "UPDATE connection_grants SET state='cleanup_required' WHERE state='active'"],
+    ["changed cursor", "UPDATE connection_refresh SET cursor='advanced'"],
+    ["expired job", "UPDATE connection_synchronizations SET admitted_at_ms=1,expires_at_ms=2"],
+  ] as const) {
+    test.effect("rejects a delayed page after " + reason, () => rejectDelayedPage(reason, change));
+  }
+
+  test.effect(
+    "a repeated continuation cannot advance the page or record a successful refresh",
+    () =>
+      Effect.gen(function* () {
+        const { journey, provider, settledFacts, resume, packet, facts } =
+          yield* runningSynchronization();
+
+        yield* native(() => provider.fetch("https://fixture.invalid/release"));
+        yield* settledFacts({ movements: 1, audits: 1, completed: 1 });
+        const job = "22345678-1234-4123-8123-123456789abd";
+
+        yield* native(() =>
+          journey.exec(
+            "INSERT INTO connection_synchronizations(id,account_id,grant_attempt_id,start_cursor,admitted_at_ms,expires_at_ms,offer_at_ms,state) SELECT ?,account_id,grant_attempt_id,'page-1',admitted_at_ms,expires_at_ms,offer_at_ms,'pending' FROM connection_synchronizations WHERE id=?",
+            job,
+            packet.jobId
+          )
+        );
+        yield* native(() => provider.fetch("https://fixture.invalid/repeat"));
+        expect((yield* resume(alice.user, job)).status).toBe(503);
+        expect(yield* native(facts)).toEqual([{ movements: 1, audits: 1, completed: 1 }]);
+        expect(yield* native(() => journey.exec("SELECT cursor FROM connection_refresh"))).toEqual([
+          { cursor: "page-1" },
+        ]);
+        expect(
+          yield* native(() =>
+            journey.exec("SELECT state FROM connection_synchronizations WHERE id=?", job)
+          )
+        ).toEqual([{ state: "pending" }]);
+      })
+  );
+  test.effect("maintenance reschedules an expired read and ignores its late response", () =>
+    Effect.gen(function* () {
+      const { journey, provider, facts, user, settledFacts } = yield* runningSynchronization();
+
+      yield* native(() =>
+        journey.exec(
+          "UPDATE connection_synchronizations SET admitted_at_ms=1,expires_at_ms=2,offer_at_ms=2"
+        )
+      );
+      yield* native(() => journey.checkWork(alice.user));
       expect(
         yield* settledRows(
           user,
-          "SELECT state FROM connection_synchronizations WHERE (SELECT count(*) FROM connection_synchronizations)=1 AND state='cancelled'"
+          "SELECT cursor FROM connection_refresh WHERE next_refresh_ms IS NOT NULL"
         )
-      ).toEqual([{ state: "cancelled" }]);
+      ).toEqual([{ cursor: null }]);
+      yield* native(() => provider.fetch("https://fixture.invalid/release"));
       expect(yield* native(facts)).toEqual([{ movements: 0, audits: 0, completed: 0 }]);
+      yield* native(() => journey.exec("UPDATE connection_refresh SET next_refresh_ms=1"));
+      yield* native(() => journey.checkWork(alice.user));
+      expect(yield* settledFacts({ movements: 1, audits: 1, completed: 1 })).toEqual([
+        { movements: 1, audits: 1, completed: 1 },
+      ]);
     })
   );
+
+  const interruptPage = Effect.fn(function* (trigger: string) {
+    const { journey, provider, resume, facts, user } = yield* runningSynchronization();
+    yield* native(() => journey.exec(trigger));
+    yield* native(() => provider.fetch("https://fixture.invalid/release"));
+    expect((yield* resume(alice.user)).status).toBe(503);
+    expect(yield* native(facts)).toEqual([{ movements: 0, audits: 0, completed: 0 }]);
+    expect(
+      yield* native(() =>
+        journey.exec(
+          "SELECT cursor,last_success_ms,(SELECT count(*) FROM source_attestations) AS attestations,(SELECT count(*) FROM connection_movements) AS references_count FROM connection_refresh"
+        )
+      )
+    ).toEqual([{ cursor: null, last_success_ms: null, attestations: 0, references_count: 0 }]);
+
+    expect(
+      yield* settledRows(
+        user,
+        "SELECT state FROM connection_synchronizations WHERE (SELECT count(*) FROM connection_synchronizations)=1 AND state='pending'"
+      )
+    ).toEqual([{ state: "pending" }]);
+    yield* native(() => journey.exec("DROP TRIGGER interrupt_page"));
+    expect((yield* resume(alice.user)).status).toBe(204);
+    expect((yield* resume(alice.user)).status).toBe(204);
+    expect(yield* native(facts)).toEqual([{ movements: 1, audits: 1, completed: 1 }]);
+  });
+
   test.effect(
     "recovers a failed financial-page Audit on the same job and never commits a partial page",
     () =>
-      Effect.gen(function* () {
-        const { journey, provider, resume, facts, user } = yield* runningSynchronization();
-        yield* native(() =>
-          journey.exec(
-            "CREATE TRIGGER interrupt_page BEFORE INSERT ON audit_entries WHEN NEW.record_type='connection_synchronization' BEGIN SELECT RAISE(ABORT,'interrupted'); END"
-          )
-        );
-        yield* native(() => provider.fetch("https://fixture.invalid/release"));
-        expect((yield* resume(alice.user)).status).toBe(503);
-        expect(yield* native(facts)).toEqual([{ movements: 0, audits: 0, completed: 0 }]);
-        expect(
-          yield* native(() =>
-            journey.exec(
-              "SELECT cursor,last_success_ms,(SELECT count(*) FROM source_attestations) AS attestations,(SELECT count(*) FROM connection_movements) AS references_count FROM connection_refresh"
-            )
-          )
-        ).toEqual([{ cursor: null, last_success_ms: null, attestations: 0, references_count: 0 }]);
+      interruptPage(
+        "CREATE TRIGGER interrupt_page BEFORE INSERT ON audit_entries WHEN NEW.record_type='connection_synchronization' BEGIN SELECT RAISE(ABORT,'interrupted'); END"
+      )
+  );
 
-        expect(
-          yield* settledRows(
-            user,
-            "SELECT state FROM connection_synchronizations WHERE (SELECT count(*) FROM connection_synchronizations)=1 AND state='pending'"
-          )
-        ).toEqual([{ state: "pending" }]);
-        yield* native(() => journey.exec("DROP TRIGGER interrupt_page"));
-        expect((yield* resume(alice.user)).status).toBe(204);
-        expect((yield* resume(alice.user)).status).toBe(204);
-        expect(yield* native(facts)).toEqual([{ movements: 1, audits: 1, completed: 1 }]);
-      })
+  test.effect("rolls back movements, Audit and completion if saving the cursor fails", () =>
+    interruptPage(
+      "CREATE TRIGGER interrupt_page AFTER UPDATE OF cursor ON connection_refresh BEGIN SELECT RAISE(ABORT,'interrupted'); END"
+    )
   );
   test.effect(
     "applies read and write PAT authority to the same Connection start and replays only under a live grant",
@@ -603,7 +739,7 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
     "clears a revoked Connection's credential projections and seals the erasure case",
     () =>
       Effect.gen(function* () {
-        const { journey, provider } = yield* runningSynchronization();
+        const { journey, provider, facts } = yield* runningSynchronization();
         expect((yield* admitPurge(journey.runtime)).status).toBe(202);
         const driver = yield* caseDriver(journey.runtime);
         yield* driver.step();
@@ -620,6 +756,7 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
         yield* native(() => journey.checkWork(alice.user));
         const reply = yield* native(() => provider.fetch("https://fixture.invalid/status"));
         expect(yield* native(() => reply.json())).toMatchObject({ revocations: 1 });
+        expect(yield* native(facts)).toEqual([{ movements: 0, audits: 0, completed: 0 }]);
         expect(["Sealing", "Erasing", "ExternalPending"]).toContain(yield* driver.step());
         expect(
           yield* native(() => driver.storage.exec("SELECT connection_blocked FROM erasure_cases"))

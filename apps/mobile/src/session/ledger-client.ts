@@ -150,9 +150,11 @@ export const withPage = ({
   page,
 }: Readonly<{
   transactions: ReadonlyArray<Transaction>;
-  page: ReadonlyArray<Transaction>;
+  page: HistoryPage;
 }>): ReadonlyArray<Transaction> => {
+  if (page.restarted === true) return page.data;
+
   const known = new Set(transactions.map(({ id }) => id));
 
-  return [...transactions, ...page.filter(({ id }) => !known.has(id))];
+  return [...transactions, ...page.data.filter(({ id }) => !known.has(id))];
 };

@@ -323,7 +323,7 @@ const appendPage = (deps: Deps, next: Continuation): Effect.Effect<void> =>
             feedAtom,
             FeedReady.make({
               ...ready,
-              transactions: withPage({ transactions: ready.transactions, page: page.data }),
+              transactions: withPage({ transactions: ready.transactions, page }),
               cursor: nextCursor(page),
             })
           ),

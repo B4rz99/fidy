@@ -82,7 +82,7 @@ const readFixturePage = (
               query: {
                 from: "2026-10-01T00:00:00.000Z",
                 to: "2026-11-01T00:00:00.000Z",
-                cursor: `${initialRecord.occurredAt}|${initialRecord.createdAt}|${firstId}`,
+                cursor: `${initialRecord.occurredAt}|${initialRecord.createdAt}|${firstId}|1`,
               },
             },
           },

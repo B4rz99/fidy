@@ -32,20 +32,22 @@ export class ConnectionProviderFixture extends DurableObject {
       yield* Effect.tryPromise(() => this.released.promise);
     }
 
+    const repeat = yield* Effect.tryPromise(() => store.get<boolean>("repeat"));
+
+    const movement = {
+      reference: "movement-one",
+      transaction: {
+        money: { amount: "42", currency: "COP" },
+        direction: "outflow",
+        counterparty: "Pago institución",
+        occurredAt: "2025-01-01T00:00:00.000Z",
+      },
+    };
+
     return Response.json({
-      movements: [
-        {
-          reference: "movement-one",
-          transaction: {
-            money: { amount: "42", currency: "COP" },
-            direction: "outflow",
-            counterparty: "Pago institución",
-            occurredAt: "2025-01-01T00:00:00.000Z",
-          },
-        },
-      ],
-      nextCursor: null,
-      checkpoint: "one",
+      movements: [movement, movement],
+      nextCursor: repeat === true ? "page-1" : null,
+      checkpoint: "page-" + String(count + 1),
     });
   });
   private readonly release = Effect.fn({ self: this }, function* () {
@@ -90,7 +92,7 @@ export class ConnectionProviderFixture extends DurableObject {
 
         if (path === "/page") return yield* this.page();
 
-        if (["/allow-cleanup", "/hold-cleanup"].includes(path)) {
+        if (["/allow-cleanup", "/hold-cleanup", "/repeat"].includes(path)) {
           yield* Effect.tryPromise(() => store.put(path.slice(1), true));
 
           return new Response(null, { status: 204 });

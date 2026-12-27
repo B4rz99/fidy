@@ -11,9 +11,9 @@
         "@babel/types": "8.1.8",
         "@effect/platform-bun": "4.2.1",
         "@effect/platform-node": "4.2.1",
-        "@effect/tsgo": "0.78.3",
+        "@effect/tsgo": "0.79.0",
         "@effect/vitest": "4.2.1",
-        "@enfect/oxlint": "0.11.0",
+        "@enfect/oxlint": "0.12.0",
         "@interfere/landmines": "0.0.0",
         "@oxlint/plugins": "1.98.0",
         "@playwright/test": "1.66.1",
@@ -25,6 +25,7 @@
         "css-tree": "3.2.1",
         "effect": "4.2.1",
         "eslint-plugin-ai-guard": "1.4.8",
+        "fast-check": "5.0.1",
         "fflate": "0.8.4",
         "istanbul-lib-coverage": "3.2.2",
         "jsonc-parser": "3.3.1",
@@ -37,6 +38,7 @@
         "oxlint-tsgolint": "7.1.2000",
         "parse5": "8.1.1",
         "sh-syntax": "0.8.7",
+        "tla-ts": "0.0.23",
         "toml-eslint-parser": "1.0.3",
         "typescript": "7.1.2",
         "vite": "8.4.4",
@@ -84,7 +86,7 @@
         "@formatjs/intl-locale": "5.6.1",
         "@formatjs/intl-numberformat": "10.2.2",
         "@formatjs/intl-pluralrules": "7.2.2",
-        "@formatjs/intl-segmenter": "12.3.6",
+        "@formatjs/intl-segmenter": "12.3.7",
         "effect": "4.2.1",
         "expo": "58.1.4",
         "expo-apple-authentication": "58.0.3",
@@ -139,6 +141,7 @@
         "@vitest/coverage-istanbul": "5.1.2",
         "bun-types": "1.5.0",
         "esbuild": "0.28.2",
+        "fast-check": "5.0.1",
         "miniflare": "5.20260911.1-alpha",
         "rolldown": "1.5.1",
         "typescript": "7.1.2",
@@ -596,21 +599,21 @@
 
     "@effect/sql-sqlite-do": ["@effect/sql-sqlite-do@4.2.1", "", { "peerDependencies": { "effect": "^4.2.1" } }, "sha512-ZtD6B4ngY0szcvwuwKVAdvdegIyHJTUMz4YD/N3nVRL4pCPhBcgN8jArNcIZt/ke08RpSEdxUaXPWWP3xi5vOg=="],
 
-    "@effect/tsgo": ["@effect/tsgo@0.78.3", "", { "optionalDependencies": { "@effect/tsgo-darwin-arm64": "0.78.3", "@effect/tsgo-darwin-x64": "0.78.3", "@effect/tsgo-linux-arm": "0.78.3", "@effect/tsgo-linux-arm64": "0.78.3", "@effect/tsgo-linux-x64": "0.78.3", "@effect/tsgo-win32-arm64": "0.78.3", "@effect/tsgo-win32-x64": "0.78.3" }, "bin": { "effect-tsgo": "dist/effect-tsgo.cjs" } }, "sha512-SUC/rqHK/rXIHNm7ogQ0d18M6yLwo/7ZZFfq8NS3cmkSaD+j11m3eBQCRbbTbydAjKQ1wLk4Zna+Tl8Kkl7CpA=="],
+    "@effect/tsgo": ["@effect/tsgo@0.79.0", "", { "optionalDependencies": { "@effect/tsgo-darwin-arm64": "0.79.0", "@effect/tsgo-darwin-x64": "0.79.0", "@effect/tsgo-linux-arm": "0.79.0", "@effect/tsgo-linux-arm64": "0.79.0", "@effect/tsgo-linux-x64": "0.79.0", "@effect/tsgo-win32-arm64": "0.79.0", "@effect/tsgo-win32-x64": "0.79.0" }, "bin": { "effect-tsgo": "dist/effect-tsgo.cjs" } }, "sha512-+9FsYe09SKjfN1SGisNFQpmg8D2pR/n/hVpswrS0NSP8ehJMKMG215/JyBYFPGQsLyYjm48u4FPuY4m3IrnXcg=="],
 
-    "@effect/tsgo-darwin-arm64": ["@effect/tsgo-darwin-arm64@0.78.3", "", { "os": "darwin", "cpu": "arm64" }, "sha512-DkJ3DN0pSgim9yV7Zag62+mZxK7EhCdvUP/cIUk0nG8xKLjjBF2CYMFS4oURh4pPKLEHUqEIhg5fc/sbGYAHEQ=="],
+    "@effect/tsgo-darwin-arm64": ["@effect/tsgo-darwin-arm64@0.79.0", "", { "os": "darwin", "cpu": "arm64" }, "sha512-8g36Kk9yACuKv4NX6+sZzjv3OdPRkmsE7WFkjZl6K3Y9Rh78AQ6QzoSto3qntpWM7502RbZ2aeGyy88e2ZOhZw=="],
 
-    "@effect/tsgo-darwin-x64": ["@effect/tsgo-darwin-x64@0.78.3", "", { "os": "darwin", "cpu": "x64" }, "sha512-E25Wn6YRzy6EQ+CsbqWxamFxvkif2JCVYAAG7u6/JMYmkg4LtMAF4uc6N9B81OQzTG0sGaWKkHK8ysVNJ8HLtA=="],
+    "@effect/tsgo-darwin-x64": ["@effect/tsgo-darwin-x64@0.79.0", "", { "os": "darwin", "cpu": "x64" }, "sha512-DLoBI76Hk8+BK/V7rp+rAsx2p7HW5aQhTiWQK5eib73IYOzNjlNNlK/kQBSBXEtSr53nv7ObcUTuOpZIT7UuWg=="],
 
-    "@effect/tsgo-linux-arm": ["@effect/tsgo-linux-arm@0.78.3", "", { "os": "linux", "cpu": "arm" }, "sha512-2JJJgw71OVmkLXG0uCAOJ5lNu5uZXE6Ree8OFie1AM7vl7NWw3HSdnRkrS4inwI6SXj7KJnAyFUvQ5afeuoEiA=="],
+    "@effect/tsgo-linux-arm": ["@effect/tsgo-linux-arm@0.79.0", "", { "os": "linux", "cpu": "arm" }, "sha512-a8KtJXcswIYpGLJUK4GvBkmXgZV9qDIvSyCSvzHpxCkuzjCEvUfZAVt8h/vQO9EXaHcPG/8/I9s5jz8PkTN+WQ=="],
 
-    "@effect/tsgo-linux-arm64": ["@effect/tsgo-linux-arm64@0.78.3", "", { "os": "linux", "cpu": "arm64" }, "sha512-H6BIk4ab+34OUHSmvX9GhOkbb1UOdV0EGskvgcm7TGqW6s/luNis7w6ZCB3R6BKpIvqmdvCeikq1ypXv85ho5w=="],
+    "@effect/tsgo-linux-arm64": ["@effect/tsgo-linux-arm64@0.79.0", "", { "os": "linux", "cpu": "arm64" }, "sha512-m0bMIocyDvzofpUtHA27fIV9lz7vjKueb1MNU1PoQOf0Zvm4wdUhiAqo0wRsYMgLnZRwhySn+tEkpan3MzGZhg=="],
 
-    "@effect/tsgo-linux-x64": ["@effect/tsgo-linux-x64@0.78.3", "", { "os": "linux", "cpu": "x64" }, "sha512-n5praFmPDD28pLgJL8pIqmVpbf4ngmX3r6Ao49ObkHlimUfm+xELlg49icRSL+vPvsQMyeAXykubW/KAcfjjXA=="],
+    "@effect/tsgo-linux-x64": ["@effect/tsgo-linux-x64@0.79.0", "", { "os": "linux", "cpu": "x64" }, "sha512-gzbCDoTibVHeJwSwgigaK0rwcMnxG13l1o0detpJfZ+82rXRr1qZAPvvXrMJI6AruD2MUUX7YBRDxJ+Lo1JPPA=="],
 
-    "@effect/tsgo-win32-arm64": ["@effect/tsgo-win32-arm64@0.78.3", "", { "os": "win32", "cpu": "arm64" }, "sha512-Al/jAbeU9UCL/f2+FTSc67stC5b3VUOzyxNq4ynuZGG2ubl4C6SN4GNUDwUj1uQDcykjfqTWd17nHigTP/OG+Q=="],
+    "@effect/tsgo-win32-arm64": ["@effect/tsgo-win32-arm64@0.79.0", "", { "os": "win32", "cpu": "arm64" }, "sha512-ClfSLKFAHUxcx6QwrVxLXxN7BU+Yp9v+X0Enjps9PKHYOZDvVlKKAa2/Wtehlsj9xP95byIEZrc0TmRK+ldACg=="],
 
-    "@effect/tsgo-win32-x64": ["@effect/tsgo-win32-x64@0.78.3", "", { "os": "win32", "cpu": "x64" }, "sha512-vYplNcp02nTbCH1yLbyJxGKJxsHzjjb6pnfeyKLo+58yRXTxf/o1EgWn5KG4qUFNpPOo4zlUaVq1Z+s/N9xagA=="],
+    "@effect/tsgo-win32-x64": ["@effect/tsgo-win32-x64@0.79.0", "", { "os": "win32", "cpu": "x64" }, "sha512-ks/2YurLlS4YiSizksaiqEcEoGzsBTMzubnfIFA0ezZZzEmltncgPRXdUU7mOOGRD3ohCcpKA86xkMaX+0qQDg=="],
 
     "@effect/vitest": ["@effect/vitest@4.2.1", "", { "peerDependencies": { "effect": "^4.2.1", "vitest": ">=5.0.0 <6.0.0" } }, "sha512-7F/u/v1xbegPssiyTjGUzpFe2U0V/+jJ4I0KgPPjdc4HNHb35fDPJBWd57Ok8GdT2EDF9n8DIa6EHMcFCCFQfg=="],
 
@@ -620,7 +623,7 @@
 
     "@emnapi/wasi-threads": ["@emnapi/wasi-threads@2.2.0", "", { "dependencies": { "tslib": "^2.4.0" } }, "sha512-JP7OYH38Q7+pyTAe14raZHLQIK7BDKbdwji+Xi3pcd/6QkJYQH3SX4wu6EplGrGJWRepoNzedfm0G3B9Z4e9Rw=="],
 
-    "@enfect/oxlint": ["@enfect/oxlint@0.11.0", "", { "dependencies": { "@oxlint/plugins": "^1.85.0", "effect": "4.1.7", "effect-oxlint": "^0.4.0" } }, "sha512-mOtoF9Op3isRQTGGu/Sw5KpBoZX2jNqb2qRRwLt8fRT8rh2Uxoh/5zSxcteucwkO44K7+JPUX8clZcPoBdhXJw=="],
+    "@enfect/oxlint": ["@enfect/oxlint@0.12.0", "", { "dependencies": { "@oxlint/plugins": "^1.85.0", "effect": "4.2.1", "effect-oxlint": "^0.4.0" } }, "sha512-1WNN0MfayWuLHaiO3J4grx4ji4Zc5pE++Elg4FjlupRvmhu/w5Bj0DuaEyYiRMozVvhDfg2Szv1g5AbE0jdKsA=="],
 
     "@esbuild/aix-ppc64": ["@esbuild/aix-ppc64@0.28.2", "", { "os": "aix", "cpu": "ppc64" }, "sha512-XExcO+dvLKvVtNTibSTBej1NCAbaGhWn9Ww1ZPx80qsahhPFe/8jgWP0IchNe0F3HwkU7n8ejhH8bjonqht8mQ=="],
 
@@ -816,7 +819,7 @@
 
     "@formatjs/intl-pluralrules": ["@formatjs/intl-pluralrules@7.2.2", "", { "dependencies": { "@formatjs/bigdecimal": "0.2.12", "@formatjs/intl-localematcher": "0.10.4" } }, "sha512-SCJEPgAfT9ytZjs+nWbODJ1Ui8h3YjdZtv4ed4ndgzLhD+FOLw2j8KaBucNpu46F0XuBaXvXHqQihkIWcrf2jQ=="],
 
-    "@formatjs/intl-segmenter": ["@formatjs/intl-segmenter@12.3.6", "", { "dependencies": { "@formatjs/intl-localematcher": "0.10.4" } }, "sha512-+PwOJFA89i3qLxqtPJNNQbUirctMWAfw0WbaF8NheMraNx8PIGmScZHUiw69Vwm7y0XIkuWRxU5/60FTEEXpaw=="],
+    "@formatjs/intl-segmenter": ["@formatjs/intl-segmenter@12.3.7", "", { "dependencies": { "@formatjs/intl-localematcher": "0.10.4" } }, "sha512-hFO0W2HkjAdTSighbqH4LqZQPnNbK+xsGLzEzbVEaVQ5eJ+e5Enx2eIRCaitPj3gjIYjk8KCEGbg1AUwHfNLNg=="],
 
     "@formatjs/intl-supportedvaluesof": ["@formatjs/intl-supportedvaluesof@3.2.1", "", { "dependencies": { "@formatjs/fast-memoize": "3.1.8" } }, "sha512-AhMFL0BToHRzpYYkBSySGHqT4d5k5R0VJCxUzO0Dx++oxesIPgcmLYkG+agjPwZtqhg7Ri7KXD1WlYIMvdwL5w=="],
 
@@ -1438,6 +1441,8 @@
 
     "@typescript-eslint/visitor-keys": ["@typescript-eslint/visitor-keys@8.76.0", "", { "dependencies": { "@typescript-eslint/types": "8.76.0", "eslint-visitor-keys": "^5.0.0" } }, "sha512-6UpwGN+GRJHab+ultfBzfKzUMZL4yaRAWvcpZt/l8ZavFItPL25s+c+NmhkodlvngWmvVcrWMG6/g+aRClQmjg=="],
 
+    "@typescript/old": ["typescript@6.0.3", "", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
+
     "@typescript/typescript-aix-ppc64": ["@typescript/typescript-aix-ppc64@7.1.2", "", { "os": "aix", "cpu": "ppc64" }, "sha512-YsNgZa+GznqU44qLeZgixR7cwSCJO9WHuI0bf7CtPV8Z1knfzy5kIU/I+P5b4BLtNNLyz6OAbDHLzCFN+jJLpg=="],
 
     "@typescript/typescript-android-arm64": ["@typescript/typescript-android-arm64@7.1.2", "", { "os": "android", "cpu": "arm64" }, "sha512-n2PyVOnlJtU4vqVxi2U3DknIcKjuGwGgXBiOjo3UOmF2isK3a14iZGTeNBjUZSGcmaU2t8OBuEXOtq3oPv5Iqw=="],
@@ -1479,6 +1484,8 @@
     "@typescript/typescript-win32-arm64": ["@typescript/typescript-win32-arm64@7.1.2", "", { "os": "win32", "cpu": "arm64" }, "sha512-rX04yghyJ/j+MHeTZ4tF+UEGxJd5ou3vN8/MhEP1HyiGwxDx+di6AWv7jfQppBW5L31d9eIraIgkI64SDwYiFA=="],
 
     "@typescript/typescript-win32-x64": ["@typescript/typescript-win32-x64@7.1.2", "", { "os": "win32", "cpu": "x64" }, "sha512-SNVdGaIOq1Ju3DwgbFp6ZgO3mLjR2Glav8VZkTVcfl3yrVVnU5XXKHLHzSNuuQzh/eB72A/+ekqeJ3vr8ofvgQ=="],
+
+    "@typescript/typescript6": ["@typescript/typescript6@6.0.2", "", { "dependencies": { "@typescript/old": "npm:typescript@^6" }, "bin": { "tsc6": "bin/tsc6" } }, "sha512-mbCddXd+jm7hfx7w2YU64/Av4/NqqeG3GoRZgxPcgoTxYjhrcfJRw9ULch71SS4G+Q3bOXFhRvPqjguN0Hyp5w=="],
 
     "@ungap/structured-clone": ["@ungap/structured-clone@1.4.0", "", {}, "sha512-1mEZtMKPM09vDmQt5y7YvmN2+DFTP7Tg0EWXdic8/C6VRnpb33e4ghisCIE3WZjsE2N8mf+QV1Zqh7ZFYLWInQ=="],
 
@@ -1945,6 +1952,8 @@
     "expressive-code": ["expressive-code@0.44.2", "", { "dependencies": { "@expressive-code/core": "^0.44.2", "@expressive-code/plugin-frames": "^0.44.2", "@expressive-code/plugin-shiki": "^0.44.2", "@expressive-code/plugin-text-markers": "^0.44.2" } }, "sha512-MLNghkvhyFgVW4oCD5DxBuYnnTXIf0PygzGmfT6OZeOOYWh/D4sH1j931biElkA5RG/J9wY/iuSMGAPF5vzHOg=="],
 
     "extend": ["extend@3.0.2", "", {}, "sha512-fjquC59cD7CyW6urNXK0FBufkZcoiGG80wTuPujX590cB5Ttln20E2UB4S/WARVqhXffZl2LNgS+gQdPIIim/g=="],
+
+    "fast-check": ["fast-check@5.0.1", "", { "dependencies": { "pure-rand": "^8.0.0" } }, "sha512-QhqzI5HwDBlYie0+RelgFvb/M8vadSaq23nAGsVU8KDYrVAog+2xMJ7OOLLhQEsCR4hjQ+UMSNMXaBBnKjZ7fA=="],
 
     "fast-deep-equal": ["fast-deep-equal@3.1.3", "", {}, "sha512-f3qQ9oQy9j2AhBe/H9VC91wLmKBCCU/gDOnKNAYG5hswO7BLKj09Hc5HYNz9cGI++xlpDCIgDaitVs03ATR84Q=="],
 
@@ -2570,6 +2579,8 @@
 
     "punycode": ["punycode@2.3.1", "", {}, "sha512-vYt7UD1U9Wg6138shLtLOvdAu+8DsC/ilFtEVHcH+wydcSpNE20AfSOduf6MkRFahL5FY7X1oU7nKVZFtfq8Fg=="],
 
+    "pure-rand": ["pure-rand@8.4.2", "", {}, "sha512-vvuOGgcuPJAirlHvuQw1TrOiw7ptaIXXmIbNuiNOY6lNGJJH49PQ1Kj4nd783nPdQhQdicgOjVI2yI/9BD6/Ng=="],
+
     "qified": ["qified@0.10.1", "", { "dependencies": { "hookified": "^2.1.1" } }, "sha512-+Owyggi9IxT1ePKGafcI87ubSmxol6smwJ+RAHDQlx9+9cPwFWDiKFFCPuWhr9ignlGpZ9vDQLw67N4dcTVFEA=="],
 
     "queue-microtask": ["queue-microtask@1.2.3", "", {}, "sha512-NuaNSa6flKT5JaSYQzJok04JzTL1CA6aGhv5rfLW3PgqA+M2ChpZQnAC8h8i4ZFkBS8X5RqkDBHA7r4hej3K9A=="],
@@ -2811,6 +2822,8 @@
     "tinyps": ["tinyps@0.5.2", "", {}, "sha512-sYhvdbpuo2rGE7u/jPUMiZz4H2LCaOodUtRD9ot4DLNFQbr884g9zozoJnxLI+1r4hXqWkmdHUl8Yig2Rllxxw=="],
 
     "tinyrainbow": ["tinyrainbow@3.2.0", "", {}, "sha512-LgO3D9yZJjApUiuUfl9iFAwrtaX4+lok3wJIqttGoKCHlWUqHqbQpnxCf82L8FjgKsh4iGo78hqJwgL8F6To2A=="],
+
+    "tla-ts": ["tla-ts@0.0.23", "", { "dependencies": { "@typescript/typescript6": "6.0.2" }, "bin": { "tla": "dist/cli.js" } }, "sha512-K3Wf3cd3Y+u7DA0t5AO+jMUvanpoczHC9tIdJqFxQ1/aADH2syYSvbjzi7IRB3Ab8h/YOT62xKKtOzE4rc6VAg=="],
 
     "tldts": ["tldts@7.4.10", "", { "dependencies": { "tldts-core": "^7.4.10" }, "bin": { "tldts": "bin/cli.js" } }, "sha512-GgouD1B+sWwvkaEq8vXC15DjQitxbvs12oIXELpconwm+Tg3zfcEv4jgzq3vtKverDXsg3VI8aRgNL2Nra0Iog=="],
 

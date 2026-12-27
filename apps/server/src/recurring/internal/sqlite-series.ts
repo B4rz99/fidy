@@ -193,10 +193,7 @@ const browse = Effect.fn(function* (cursor: Option.Option<typeof Cursor.Type>, u
     return yield* invalid();
   }
 
-  const start = Option.match(cursor, {
-    onNone: () => ({ currency: "", key: "", id: "" }),
-    onSome: (entry) => entry,
-  });
+  const start = Option.getOrElse(cursor, () => ({ currency: "", key: "", id: "" }));
 
   const rows =
     yield* sql`SELECT currency,counterparty_key,id,series_json FROM recurring_series WHERE user_id=${user} AND valid=1 AND (currency,counterparty_key,id)>(${start.currency},${start.key},${start.id}) ORDER BY currency,counterparty_key,id LIMIT ${pageSize + 1}`;

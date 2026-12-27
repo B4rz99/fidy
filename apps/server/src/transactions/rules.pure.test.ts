@@ -1,5 +1,5 @@
 import { expect, it } from "@effect/vitest";
-import { DateTime, Effect, Option, Result } from "effect";
+import { DateTime, Effect, Option, Result, Schema } from "effect";
 import type { TransactionNotYetOccurred } from "./model.pure";
 import { checkAlreadyOccurred, checkTransactionPeriod } from "./decisions.pure";
 
@@ -49,4 +49,22 @@ it.effect("accepts open-ended periods and rejects a two-ended period without pos
 
     expect(failure._tag).toBe("InvalidTransactionPeriod");
   })
+);
+
+it.effect.prop(
+  "includes the exact capture instant and rejects the next millisecond",
+  [Schema.Int],
+  ([tick]) =>
+    Effect.gen(function* () {
+      const now = DateTime.makeUnsafe(tick % 1000000);
+
+      yield* Effect.forEach(
+        [-1, 0, 1],
+        Effect.fnUntraced(function* (offset) {
+          const occurredAt = DateTime.makeUnsafe(DateTime.toEpochMillis(now) + offset);
+          const result = yield* Effect.result(checkAlreadyOccurred({ occurredAt, now }));
+          expect(Result.isSuccess(result)).toBe(offset <= 0);
+        })
+      );
+    })
 );

@@ -201,7 +201,7 @@ const SpendingNavigation = ({
           Ver más movimientos
         </Button>
       ) : null}
-      {Option.isSome(cursor) ? (
+      {page.restarted !== true && Option.isSome(cursor) ? (
         <Button variant="ghost" disabled={disabled} onClick={() => next(Option.none())}>
           Volver a los más recientes
         </Button>

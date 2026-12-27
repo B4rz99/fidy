@@ -1,0 +1,308 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$PWD
+dir=$(mktemp -d)
+trap 'rm -rf "$dir"' EXIT
+model=Synchronization
+cp apps/server/src/transactions/formal/*.{tla,cfg} "$dir/"
+cp apps/server/src/connections/formal/*.{tla,cfg} "$dir/"
+if [[ -n ${TLC_JAR:-} ]]; then TLC_JAR=$(realpath "$TLC_JAR"); fi
+cd "$dir"
+cp Synchronization.tla original
+check_model() {
+  local expected=$1 pattern=$2 status=0
+  shift 2
+  "$@" "$model.tla" >result 2>&1 || status=$?
+  if [[ $status != "$expected" ]] || ! grep -Eq "$pattern" result; then
+    cat result >&2
+    exit 1
+  fi
+  if [[ "$expected" == 0 ]]; then grep -E "$pattern" result | tail -1; else echo "Negative control passed: $pattern"; fi
+}
+verify() {
+  check_model "$@" "$root/node_modules/.bin/tla" -coverage 1
+  if [[ -n ${TLC_JAR:-} ]]; then check_model "$@" java -cp "$TLC_JAR" tlc2.TLC; fi
+}
+verify 0 '(^| )840 distinct states found, 0 states left on queue'
+sed 's/IF Active .*now < expires/IF Active \/\\ owner # 0 \/\\ now < expires/' original > Synchronization.tla
+verify 12 'Invariant Authority is violated'
+sed 's/now >= 3)/now >= 3 \\\/ ~available)/' original > Synchronization.tla
+verify 12 'Invariant Cancellation is violated'
+sed 's/ \/\\ WF_vars(Invalidate)//' original > Synchronization.tla
+verify 13 'Temporal propert.*violated'
+
+model=Page
+cp Page.tla original
+verify 0 '(^| )96 distinct states found, 0 states left on queue'
+sed 's/IF copies = 0 THEN copies + 1 ELSE copies/copies + 1/' original > Page.tla
+verify 12 'Invariant Unique is violated'
+sed "s/audits' = audits + 1/audits' = audits/" original > Page.tla
+verify 12 'Invariant Atomic is violated'
+sed 's/start = cursor/TRUE/' original > Page.tla
+verify 12 'Invariant Authorized is violated'
+sed 's/captured = grant/TRUE/' original > Page.tla
+verify 12 'Invariant Authorized is violated'
+sed 's/~erased/TRUE/' original > Page.tla
+verify 12 'Invariant Authorized is violated'
+
+model=Dispatch
+cp Dispatch.tla original
+verify 0 '(^| )60 distinct states found, 0 states left on queue'
+sed 's/remote = 0 .*spent < 2/spent < 2/' original > Dispatch.tla
+verify 12 'Invariant Budget is violated'
+sed "s/turn' = 3 - turn/turn' = turn/" original > Dispatch.tla
+verify 13 'Temporal propert.*violated'
+sed 's/up \/\\ active = 0/active = 0/' original > Dispatch.tla
+verify 12 'Invariant Admission is violated'
+sed "s/spent' = spent + 1/spent' = IF turn \\\\in retry THEN spent ELSE spent + 1/" original > Dispatch.tla
+verify 12 'Invariant Admission is violated'
+
+model=Reconciliation
+cp "$model.tla" original
+verify 0 '(^| )20 distinct states found, 0 states left on queue'
+sed 's/i <= 3/TRUE/' original > "$model.tla"
+verify 12 'Invariant Ownership is violated'
+sed '/\\A p .*links : p .*{i,j}/d' original > "$model.tla"
+verify 12 'Invariant Exclusive is violated'
+sed '/^  /s/i # j/TRUE/' original > "$model.tla"
+verify 12 'Invariant Distinct is violated'
+
+model=Correction
+cp "$model.tla" original
+verify 0 '(^| )9 distinct states found, 0 states left on queue'
+sed 's/expected = current/TRUE/' original > "$model.tla"
+verify 12 'Invariant Fresh is violated'
+sed "s/history + 1/history/" original > "$model.tla"
+verify 12 'Invariant Atomic is violated'
+sed 's/a + 1/a + 2/;s/b + 1/b + 2/;s/history + 1/history + 2/' original > "$model.tla"
+verify 12 'Invariant SingleStep is violated'
+
+model=EffectiveTransaction
+cp "$model.tla" original
+verify 0 '(^| )162 distinct states found, 0 states left on queue'
+sed "s/leaf' = Winner/leaf' = IF i = 1 THEN a ELSE b/" original > "$model.tla"
+verify 12 'Invariant Independent is violated'
+sed "s/leaf' = a$/leaf' = a + b/" original > "$model.tla"
+verify 12 'Invariant Projection is violated'
+sed 's/t = y THEN b/t < y THEN b/' original > "$model.tla"
+verify 12 'Invariant Projection is violated'
+sed 's/expected = addressed/expected = ra/' original > "$model.tla"
+verify 12 'Invariant Addressed is violated'
+sed "s/a = b .*linked' = TRUE/TRUE \\/\\\\ linked' = TRUE/;s/leaf' = a$/leaf' = Winner/" original > "$model.tla"
+verify 12 'Invariant AtLink is violated'
+sed '/revision ==/s/i = 1/id = 1/' original > "$model.tla"
+verify 12 'Invariant Reads is violated'
+sed '/amount ==/s/linked THEN leaf/linked THEN a/' original > "$model.tla"
+verify 12 'Invariant Reads is violated'
+
+model=Totals
+cp "$model.tla" original
+verify 0 '(^| )144 distinct states found, 0 states left on queue'
+sed 's/time \\div 2 < 0/time < (-1)/' original > "$model.tla"
+verify 12 'Invariant Rebuilt is violated'
+sed "s/early - Prior(old,stamp)/early/" original > "$model.tla"
+verify 12 'Invariant Additive is violated'
+
+model=Capture
+cp "$model.tla" original
+verify 0 '(^| )102 distinct states found, 0 states left on queue'
+sed '/LET valid/s/now </now <=/' original > "$model.tla"
+verify 12 'Invariant Binding is violated'
+sed '/replay ==/s/payload = receipt/TRUE/' original > "$model.tla"
+verify 12 'Invariant Binding is violated'
+sed '/replay ==/s/allowed/TRUE/' original > "$model.tla"
+verify 12 'Invariant Binding is violated'
+sed '/write ==/s/~valid/TRUE/' original > "$model.tla"
+verify 12 'Invariant Binding is violated'
+sed '/write ==/s/~fail/TRUE/' original > "$model.tla"
+verify 12 'Invariant Binding is violated'
+sed "s/sources + captured/sources/" original > "$model.tla"
+verify 12 'Invariant Atomic is violated'
+sed "s/charges + increment/charges + (IF replay THEN 1 ELSE increment)/" original > "$model.tla"
+verify 12 'Invariant Atomic is violated'
+sed "s/IF write .*replay THEN drop/IF write THEN drop/" original > "$model.tla"
+verify 12 'Invariant Binding is violated'
+sed 's/THEN payload ELSE receipt/THEN (IF payload = 1 THEN 2 ELSE IF payload = 2 THEN 1 ELSE 3) ELSE receipt/' original > "$model.tla"
+verify 12 'Invariant BoundPayload is violated'
+sed 's|IF write THEN now ELSE accepted|IF write \\/ replay THEN now ELSE accepted|' original > "$model.tla"
+verify 12 'Invariant FixedExpiry is violated'
+
+model=Provenance
+cp "$model.tla" original
+verify 0 '(^| )168 distinct states found, 0 states left on queue'
+sed "/^Capture(i)/,/^Address/s/evidence' = .*/evidence' = evidence/" original > "$model.tla"
+verify 12 'Invariant Attested is violated'
+sed "/^Address/,/^Pair/s/UNCHANGED <<records,evidence,/evidence' = {} \\/\\\\ UNCHANGED <<records,/" original > "$model.tla"
+verify 12 'Invariant Attested is violated'
+sed "/^Pair/,/^Issue/s/UNCHANGED <<records,evidence,/evidence' = {} \\/\\\\ UNCHANGED <<records,/" original > "$model.tla"
+verify 12 'Invariant Attested is violated'
+sed 's/Owner(i) = u/TRUE/' original > "$model.tla"
+verify 12 'Invariant Isolation is violated'
+sed "/records' = IF phase/s/THEN records .*{3}/THEN {}/" original > "$model.tla"
+verify 12 'Invariant Isolation is violated'
+sed 's|LET apply == phase = 0|LET apply == phase # 1|' original > "$model.tla"
+verify 12 'Invariant Erased is violated'
+sed 's/LET apply == phase = 0/LET apply == phase < 2/' original > "$model.tla"
+verify 12 'Invariant Fenced is violated'
+
+model=Authority
+cp "$model.tla" original
+verify 0 '(^| )216 distinct states found, 0 states left on queue'
+sed 's/created >= 1/created > 1/' original > "$model.tla"
+verify 12 'Invariant Highest is violated'
+sed 's/t > y/t >= y/' original > "$model.tla"
+verify 12 'Invariant Highest is violated'
+sed "s/selected' = selected/selected' = i/" original > "$model.tla"
+verify 12 'Invariant Highest is violated'
+
+model=WriteRace
+cp "$model.tla" original
+verify 0 '(^| )51 distinct states found, 0 states left on queue'
+sed '/publish ==/s/primary = {}/TRUE/' original > "$model.tla"
+verify 12 'Invariant SingleWinner is violated'
+sed "/effects' =/s/delta/{i}/" original > "$model.tla"
+verify 12 'Invariant AllOrNothing is violated'
+sed '/^Writes ==/,/^Init ==/s/,"history"//' original > "$model.tla"
+verify 12 'Invariant AllOrNothing is violated'
+sed '/response ==/s/THEN stored/THEN {i}/' original > "$model.tla"
+verify 12 'Invariant Replay is violated'
+sed '/response ==/s/THEN stored/THEN delta/' original > "$model.tla"
+verify 12 'Invariant Replay is violated'
+
+model=Rebuild
+cp "$model.tla" original
+verify 0 '(^| )160 distinct states found, 0 states left on queue'
+sed 's/ELSE "dirty"/ELSE phase/' original > "$model.tla"
+verify 12 'Invariant Current is violated'
+sed '/^Read ==/s/ELSE Source/ELSE leaf/' original > "$model.tla"
+verify 12 'Invariant Read is violated'
+sed "s/winner' = 2/winner' = 1/" original > "$model.tla"
+verify 12 'Invariant Current is violated'
+
+model=Pair
+cp "$model.tla" original
+verify 0 '(^| )9 distinct states found, 0 states left on queue'
+for guard in 'amount = 1' 'currency = "USD"' 'direction = "out"'; do
+  sed "/~linked/s/$guard/TRUE/" original > "$model.tla"
+  verify 12 'Invariant Eligible is violated'
+done
+sed "s/rows' = rows/rows' = {<<1,First>>}/" original > "$model.tla"
+verify 12 'Invariant Preserved is violated'
+sed "s/sources' = sources/sources' = {<<1,\"manual\">>,<<2,\"statement\">>}/" original > "$model.tla"
+verify 12 'Invariant Preserved is violated'
+
+model=Disclosure
+cp "$model.tla" original
+verify 0 '(^| )192 distinct states found, 0 states left on queue'
+for grant in valid scope consent active; do
+  sed "/^Allowed/s/\"$grant\" .in grants/TRUE/" original > "$model.tla"
+  verify 12 'Invariant AuthorizedNow is violated'
+done
+sed '/permitted ==/s/owner = pending/TRUE/' original > "$model.tla"
+verify 12 'Invariant Isolated is violated'
+sed '/listed ==/s/r\[1\] = pending/TRUE/' original > "$model.tla"
+verify 12 'Invariant Isolated is violated'
+sed "/revised' =/s/revised .* changed/IF changed = {} THEN revised ELSE Users/" original > "$model.tla"
+verify 12 'Invariant Isolated is violated'
+
+model=Groups
+cp "$model.tla" original
+verify 0 '(^| )64 distinct states found, 0 states left on queue'
+sed '/IF f/s/"direction"/"notes"/' original > "$model.tla"
+verify 12 'Invariant IndependentFields is violated'
+sed "/second' =/s/{f}/{f,\"money\"}/" original > "$model.tla"
+verify 12 'Invariant IndependentFields is violated'
+
+model=Rollback
+cp "$model.tla" original
+verify 0 '(^| )44 distinct states found, 0 states left on queue'
+sed "s/durable' = durable/durable' = staged'/" original > "$model.tla"
+verify 12 'Invariant Invisible is violated'
+for operation in capture batch; do
+  sed "/^Fail ==/,/^Publish ==/s/durable' = {}/durable' = IF operation = \"$operation\" THEN staged ELSE {}/" original > "$model.tla"
+  verify 12 'Invariant Restored is violated'
+done
+sed '/^Batch ==/s/,"history2"//' original > "$model.tla"
+verify 12 'Invariant Complete is violated'
+sed '/^Capture ==/s/,"receipt"//' original > "$model.tla"
+verify 12 'Invariant Complete is violated'
+
+model=Presentation
+cp "$model.tla" original
+verify 0 '(^| )640 distinct states found, 0 states left on queue'
+sed '/ELSE IF f/s/f .*leaf THEN/TRUE THEN/' original > "$model.tla"
+verify 12 'Invariant Fresh is violated'
+sed '/^Finish ==/,/^Next ==/s/phase = "copying"/phase # "ready"/' original > "$model.tla"
+verify 12 'Invariant Fresh is violated'
+sed '/leaf.*Details/s/Details/Financial/' original > "$model.tla"
+verify 12 'Invariant Fresh is violated'
+for channel in Detail History Search; do
+  sed "/^$channel ==/s/IF .*/leaf/" original > "$model.tla"
+  verify 12 'Invariant Consistent is violated'
+done
+
+sed '/credential ==/s/Match(Search/Match(leaf/' original > "$model.tla"
+verify 12 'Invariant Filtered is violated'
+
+model=Calendar
+cp "$model.tla" original
+verify 0 '(^| )4964 distinct states found, 0 states left on queue'
+sed '/^End ==/s/Closing/Opening/' original > "$model.tla"
+verify 12 'Invariant Boundaries is violated'
+sed '/^Leap ==/s/(Year .*/TRUE/' original > "$model.tla"
+verify 12 'Invariant Boundaries is violated'
+sed '/^Inside ==/s/instant < End/instant <= End/' original > "$model.tla"
+verify 12 'Invariant Boundaries is violated'
+sed '/^Adjacent ==/s/instant >= End/instant > End/' original > "$model.tla"
+verify 12 'Invariant Adjacent is violated'
+
+sed '/^End ==/s/24 - Closing/24 + Gap - Closing/' original > "$model.tla"
+verify 12 'Invariant Boundaries is violated'
+
+model=Pagination
+cp "$model.tla" original
+verify 0 '(^| )86 distinct states found, 0 states left on queue'
+sed 's/a\[3\] < b\[3\]/a[3] > b[3]/' original > "$model.tla"
+verify 12 'Invariant Ordered is violated'
+sed "/done' =/s/(rest .*/TRUE/" original > "$model.tla"
+verify 12 'Invariant Complete is violated'
+sed "/cursor' =/s/= last/= first/" original > "$model.tla"
+verify 12 'Invariant Ordered is violated'
+
+model=CorrectionLog
+cp "$model.tla" original
+verify 0 '(^| )43 distinct states found, 0 states left on queue'
+sed "s/identity' = identity/identity' = 2/" original > "$model.tla"
+verify 12 'Invariant Identity is violated'
+sed 's/entry == <<facts/entry == <<updated/' original > "$model.tla"
+verify 12 'Invariant Evidence is violated'
+sed 's/fields == IF explicit/fields == IF updated # facts/' original > "$model.tla"
+verify 12 'Invariant Evidence is violated'
+sed 's/updated == IF explicit/updated == IF (IF value = 0 THEN FALSE ELSE explicit)/' original > "$model.tla"
+verify 12 'Invariant Evidence is violated'
+
+model=CursorRestart
+cp "$model.tla" original
+verify 0 '(^| )38 distinct states found, 0 states left on queue'
+sed 's/reset == token # revision/reset == token = 0/' original > "$model.tla"
+verify 12 'Invariant Coherent is violated'
+sed 's/prior == IF reset THEN <<>> ELSE seen/prior == seen/' original > "$model.tla"
+verify 12 'Invariant Coherent is violated'
+
+model=Patch
+cp "$model.tla" original
+verify 0 '(^| )1456 distinct states found, 0 states left on queue'
+sed '/^  /s/recorded = supplied/recorded = values/' original > "$model.tla"
+verify 12 'Invariant Exact is violated'
+sed '/after = (before/s/supplied/Fields/' original > "$model.tla"
+verify 12 'Invariant Exact is violated'
+
+model=Delivery
+cp "$model.tla" original
+verify 0 '(^| )10 distinct states found, 0 states left on queue'
+sed 's/refusal THEN Common ELSE/refusal THEN Success ELSE/' original > "$model.tla"
+verify 12 'Invariant Atomic is violated'
+sed "/^Retry ==/,/^Next ==/s/charges' = charges/charges' = charges + 1/" original > "$model.tla"
+verify 12 'Invariant Atomic is violated'
+sed "/^Prepare ==/,/^Finish(/s/UNCHANGED <<refusal,effects,charges,delivered>>/delivered' = TRUE \\/\\\\ UNCHANGED <<refusal,effects,charges>>/" original > "$model.tla"
+verify 12 'Invariant SafeResponse is violated'

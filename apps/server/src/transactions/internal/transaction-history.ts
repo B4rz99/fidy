@@ -105,9 +105,9 @@ type Selection = Readonly<{ request: Request; subject: Subject }> &
     | Readonly<{ search: false; id: Option.Option<string> }>
   );
 
-const decodeCursor = (cursor: string): Option.Option<readonly [string, string, string]> => {
+const decodeCursor = (cursor: string): Option.Option<readonly [string, string, string, string]> => {
   const pieces = Schema.decodeUnknownOption(
-    Schema.Tuple([Schema.String, Schema.String, TransactionId])
+    Schema.Tuple([Schema.String, Schema.String, TransactionId, Schema.String])
   )(cursor.split("|"));
 
   if (Option.isNone(pieces)) return Option.none();
@@ -213,6 +213,15 @@ const unaccented = (text: string): string =>
 
 const containsText = (column: "counterparty" | "notes"): string =>
   `instr(lower(${unaccented(column)}), lower(${unaccented("?")})) > 0`;
+
+export type HistoryQuery = typeof Query.Type;
+
+type VersionedHistory = HistoryQuery & Readonly<{ revision: string; restarted: boolean }>;
+
+const restartMarker = (
+  query: VersionedHistory
+): Pick<typeof TransactionListResponse.Type, "restarted"> =>
+  query.restarted ? { restarted: true } : {};
 
 type AuthorityCondition = Pick<QueryAuthority, "table" | "predicate" | "bindings">;
 
@@ -494,7 +503,7 @@ export const decodeInspectionRow = (raw: unknown): Option.Option<TransactionInsp
 const decodedHistoryPage = (
   rows: Readonly<{ results: ReadonlyArray<unknown> }>,
   selection: Pick<Selection, "request" | "search">,
-  query: typeof Query.Type
+  query: VersionedHistory
 ): Option.Option<typeof TransactionListResponse.Type> => {
   const decoded = rows.results.map(decodeTransactionRow);
 
@@ -507,10 +516,12 @@ const decodedHistoryPage = (
   const visible = transactions.slice(0, size);
   const last = visible.at(-1);
 
+  if (transactions.length > size && query.revision === "") return Option.none();
+
   const next =
     transactions.length > size && last !== undefined
       ? nextTransactionPage({
-          cursor: `${DateTime.formatIso(last.occurredAt)}|${DateTime.formatIso(last.createdAt)}|${last.id}`,
+          cursor: `${DateTime.formatIso(last.occurredAt)}|${DateTime.formatIso(last.createdAt)}|${last.id}|${query.revision}`,
           filters: Object.fromEntries(
             [...new URL(selection.request.url).searchParams].filter(([name]) => name !== "cursor")
           ),
@@ -522,6 +533,7 @@ const decodedHistoryPage = (
       : [];
 
   return Option.map(Schema.decodeOption(TransactionListResponse.fields.next)(next), (next) => ({
+    ...restartMarker(query),
     data: visible,
     next,
   }));
@@ -534,7 +546,7 @@ export const decodeLocalHistoryPage = ({
 }: Readonly<{
   rows: ReadonlyArray<unknown>;
   selection: Pick<Selection, "request" | "search">;
-  query: typeof Query.Type;
+  query: VersionedHistory;
 }>): ReturnType<typeof decodedHistoryPage> =>
   decodedHistoryPage({ results: rows }, selection, query);
 
@@ -545,7 +557,7 @@ export const presentHistory = ({
 }: Readonly<{
   rows: Readonly<{ results: ReadonlyArray<unknown> }>;
   selection: Pick<Selection, "id" | "request" | "search">;
-  query: typeof Query.Type;
+  query: VersionedHistory;
 }>): Response => {
   const { id } = selection;
 
@@ -575,6 +587,7 @@ export const presentHistory = ({
     ? unavailable()
     : Response.json(
         {
+          ...restartMarker(query),
           data: page.value.data.map((transaction) =>
             Schema.encodeSync(TransactionOutput)(transaction)
           ),
@@ -591,17 +604,19 @@ export const privacyQuery = Effect.fnUntraced(function* (
     request.cursor === null
       ? {}
       : {
-          cursor: `${DateTime.formatIso(request.cursor.occurredAt)}|${DateTime.formatIso(request.cursor.createdAt)}|${request.cursor.id}`,
+          cursor: `${DateTime.formatIso(request.cursor.occurredAt)}|${DateTime.formatIso(request.cursor.createdAt)}|${request.cursor.id}|${request.cursor.revision}`,
         }
   );
 });
 
 export const presentPrivacyPage = ({
   rows,
+  query,
   reference,
   display,
 }: Readonly<{
   rows: ReadonlyArray<unknown>;
+  query: VersionedHistory;
   reference: string;
   display: Pick<PrivacyTransactionPage, "presentation" | "categories">;
 }>): Effect.Effect<Response> =>
@@ -613,14 +628,22 @@ export const presentPrivacyPage = ({
     const data = decoded.value.slice(0, pageSize);
     const last = data.at(-1);
 
+    if (decoded.value.length > pageSize && query.revision === "") return unavailable();
+
     const page = yield* Schema.encodeEffect(Schema.toCodecJson(PrivacyTransactionPage))({
+      ...restartMarker(query),
       reference,
       scope: "transactions",
       data,
       ...display,
       next:
         decoded.value.length > pageSize && last !== undefined
-          ? { occurredAt: last.occurredAt, createdAt: last.createdAt, id: last.id }
+          ? {
+              revision: query.revision,
+              occurredAt: last.occurredAt,
+              createdAt: last.createdAt,
+              id: last.id,
+            }
           : null,
     });
 

@@ -1,5 +1,5 @@
 import { assert, expect, it } from "@effect/vitest";
-import { BigDecimal, Cause, DateTime, Effect, Exit, Function } from "effect";
+import { BigDecimal, Cause, DateTime, Effect, Exit, Function, Schema } from "effect";
 import { Currency, Money } from "~/kernel/money.pure";
 import {
   IneligibleTransactionPair,
@@ -145,4 +145,31 @@ it.effect("rejects a pair that names the same Transaction twice", () =>
       Exit.fail(new SameTransactionPair({ transactionId: only.id }))
     );
   })
+);
+
+it.effect.prop(
+  "chooses the earliest member then the smaller ID in either order",
+  [Schema.Int, Schema.Int],
+  ([left, right]) =>
+    Effect.gen(function* () {
+      const first = {
+        ...member("10000000-0000-4000-8000-000000000001"),
+        createdAt: DateTime.makeUnsafe(left % 1000),
+      };
+
+      const second = {
+        ...member("20000000-0000-4000-8000-000000000002"),
+        createdAt: DateTime.makeUnsafe(right % 1000),
+      };
+
+      const forward = yield* decideTransactionLink(first, second);
+      const reverse = yield* decideTransactionLink(second, first);
+
+      expect(forward.visibleTransactionId).toBe(left % 1000 <= right % 1000 ? first.id : second.id);
+      expect(reverse).toEqual(forward);
+      const tied = { ...second, createdAt: first.createdAt };
+      const tie = yield* decideTransactionLink(tied, first);
+      expect(tie.visibleTransactionId).toBe(first.id);
+      expect(tie.pair).toEqual(forward.pair);
+    })
 );

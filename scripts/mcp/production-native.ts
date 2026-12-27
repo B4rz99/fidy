@@ -833,7 +833,7 @@ const findId = (value: Schema.Json): string => {
 
 const failedOutput = (value: Schema.Json): boolean => {
   if (Predicate.isString(value)) {
-    return Option.match(parseEmbedded(value), { onNone: () => false, onSome: failedOutput });
+    return Option.exists(parseEmbedded(value), failedOutput);
   }
 
   const fields = object(value);
@@ -1780,7 +1780,7 @@ const runToolsPty = (
 
 const refusalCode = (value: Schema.Json): boolean => {
   if (Predicate.isString(value)) {
-    return Option.match(parseEmbedded(value), { onNone: () => false, onSome: refusalCode });
+    return Option.exists(parseEmbedded(value), refusalCode);
   }
 
   const fields = object(value);

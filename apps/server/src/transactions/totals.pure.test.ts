@@ -1,6 +1,6 @@
 import { expect, it } from "@effect/vitest";
-import { BigDecimal, Schema } from "effect";
-import type { Currency } from "~/kernel/money.pure";
+import { BigDecimal, Effect, Schema } from "effect";
+import { type Currency, Money, encodeMoneyAmount } from "~/kernel/money.pure";
 import { CategoryId } from "~/categories/model.pure";
 import type { Direction, EffectiveTransactionAggregate } from "./model.pure";
 import { summarizeTransactionTotals } from "./decisions.pure";
@@ -79,3 +79,62 @@ it("breaks equal-amount category totals by ascending category identity", () => {
 
   expect(cop?.outflow.categories.map(({ categoryId }) => categoryId)).toEqual([groceries, housing]);
 });
+
+const positiveUnits = Schema.BigInt.check(Schema.isGreaterThanBigInt(0n));
+
+const decimal = (units: bigint, scale: number): string => {
+  if (scale === 0) return String(units);
+
+  const text = String(units).padStart(scale + 1, "0");
+  const fraction = text.slice(-scale).replace(/0+$/u, "");
+
+  return text.slice(0, -scale) + (fraction === "" ? "" : "." + fraction);
+};
+
+const scales = { JPY: 0, USD: 2, KWD: 3, UYW: 4 } as const;
+
+it.effect.prop(
+  "conserves exact minor units, partitions reversals and ignores input order",
+  [positiveUnits, positiveUnits, Schema.Literals(["JPY", "USD", "KWD", "UYW"])],
+  ([first, second, currency]) =>
+    Effect.gen(function* () {
+      const scale = scales[currency];
+      const amount = decimal(first, scale);
+      const padded = amount.includes(".") ? amount + "00" : amount + ".00";
+      const decoded = yield* Schema.decodeEffect(Money)({ amount: padded, currency });
+
+      expect(encodeMoneyAmount(decoded.amount)).toBe(amount);
+      expect(
+        Schema.decodeOption(Money)({
+          amount: decimal(first * 10n + 1n, scale + 1),
+          currency,
+        })._tag
+      ).toBe("None");
+
+      const rows = [
+        aggregate({ categoryId: groceries, direction: "outflow", amount, currency }),
+        aggregate({
+          categoryId: housing,
+          direction: "outflow",
+          amount: decimal(second, scale),
+          currency,
+        }),
+        aggregate({ categoryId: groceries, direction: "inflow", amount, currency }),
+        aggregate({ categoryId: housing, direction: "outflow", amount: "1", currency: "COP" }),
+      ];
+
+      const totals = summarizeTransactionTotals(rows);
+      const selected = totals.find((group) => group.currency === currency);
+
+      expect(totals).toEqual(summarizeTransactionTotals(rows.toReversed()));
+      expect(totals).toHaveLength(2);
+      expect(selected).toBeDefined();
+
+      if (selected === undefined) return;
+      expect(encodeMoneyAmount(selected.outflow.sum.amount)).toBe(decimal(first + second, scale));
+      expect(encodeMoneyAmount(selected.inflow.sum.amount)).toBe(amount);
+      expect(selected.outflow.categories.map((item) => item.categoryId)).toEqual(
+        first >= second ? [groceries, housing] : [housing, groceries]
+      );
+    })
+);

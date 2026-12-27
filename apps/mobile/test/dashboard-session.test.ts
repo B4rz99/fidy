@@ -40,6 +40,7 @@ type Faults = Readonly<{
   rejected: Ref.Ref<boolean>;
   unavailable: Ref.Ref<boolean>;
   historyUnavailable: Ref.Ref<boolean>;
+  restartHistory: Ref.Ref<boolean>;
 }>;
 
 const unavailableStatus = 503;
@@ -63,11 +64,15 @@ const takeHold = (
       : [Option.none<Hold>(), current]
   );
 
+const shouldRestart = (path: string, flag: Ref.Ref<boolean>): Effect.Effect<boolean> =>
+  path === "/transactions" ? Ref.get(flag) : Effect.succeed(false);
+
 const faultyClient = ({
   hold,
   rejected,
   unavailable,
   historyUnavailable,
+  restartHistory,
 }: Faults): Layer.Layer<HttpClient.HttpClient> =>
   HttpClient.HttpClient.pipe(
     Effect.map((base) => {
@@ -99,6 +104,13 @@ const faultyClient = ({
             return HttpClientResponse.fromWeb(
               request,
               new Response(null, { status: unavailableStatus })
+            );
+          }
+
+          if (yield* shouldRestart(path, restartHistory)) {
+            return HttpClientResponse.fromWeb(
+              request,
+              Response.json({ data: [], next: [], restarted: true })
             );
           }
 
@@ -167,6 +179,7 @@ const faultyApp = Effect.gen(function* () {
     rejected: yield* Ref.make(false),
     unavailable: yield* Ref.make(false),
     historyUnavailable: yield* Ref.make(false),
+    restartHistory: yield* Ref.make(false),
   };
 
   return {
@@ -426,6 +439,25 @@ it.layer(
         expect(loaded((yield* runCommand(MoreTransactions.make({}))).feed).counterparties).toEqual(
           history
         );
+      }).pipe(Effect.provideContext(services));
+    })
+  );
+
+  it.effect("discards loaded rows when a continuation restarts with an empty history", () =>
+    Effect.gen(function* () {
+      const { faults, server, services } = yield* faultyApp;
+
+      expect(yield* seedLedger(server, "history")).toBe(true);
+
+      yield* Effect.gen(function* () {
+        const first = loaded((yield* runCommand(Login.make({ as: "alice" }))).feed);
+
+        expect(first.more).toBe(true);
+        yield* Ref.set(faults.restartHistory, true);
+        expect(loaded((yield* runCommand(MoreTransactions.make({}))).feed)).toEqual({
+          counterparties: [],
+          more: false,
+        });
       }).pipe(Effect.provideContext(services));
     })
   );

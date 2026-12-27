@@ -233,7 +233,7 @@ const appendPage = (deps: Deps, registry: Registry): Effect.Effect<void> =>
       historyAtom,
       HistoryReady.make({
         ...latest,
-        transactions: withPage({ transactions: latest.transactions, page: page.data }),
+        transactions: withPage({ transactions: latest.transactions, page }),
         cursor: nextCursor(page),
       })
     );

@@ -744,14 +744,12 @@ const decide = Effect.fn(function* (inbound: CallerInbound, now: number) {
 
   const afterDisclosure = CallerState.$match(state, {
     Invited: ({ endpoint, invitation }) =>
-      Option.match(invitation, {
-        onNone: () => false,
-        onSome: (sent) =>
-          followsDisclosure({
-            disclosure: { endpoint, at: sent.sentAt },
-            decision: { endpoint: inbound.caller.endpoint, at: inbound.occurredAt },
-          }),
-      }),
+      Option.exists(invitation, (sent) =>
+        followsDisclosure({
+          disclosure: { endpoint, at: sent.sentAt },
+          decision: { endpoint: inbound.caller.endpoint, at: inbound.occurredAt },
+        })
+      ),
     Stranger: () => false,
     Fenced: () => false,
     Confirming: () => false,

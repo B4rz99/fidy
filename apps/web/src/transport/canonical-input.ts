@@ -7,8 +7,7 @@ export const isCanonicalInput: {
 } = Function.dual(
   2,
   <Id extends OperationId>(operationId: Id, input: CanonicalInput<Id>): boolean =>
-    Option.match(Option.fromNullishOr(operationCatalog.byId.get(operationId)), {
-      onNone: () => false,
-      onSome: (operation) => Option.isSome(Schema.encodeUnknownOption(operation.input)(input)),
-    })
+    Option.exists(Option.fromNullishOr(operationCatalog.byId.get(operationId)), (operation) =>
+      Option.isSome(Schema.encodeUnknownOption(operation.input)(input))
+    )
 );

@@ -47,6 +47,12 @@ normalized financial facts; where those facts came from and the context used to 
 to its SourceAttestations.
 _Avoid_: Expense, payment, purchase, movimiento.
 
+**Transaction history cursor**:
+The position after the last Effective Transaction returned for a User, together with the revision
+of that User’s history. If the revision changes between pages, Fidy returns the first page for
+the requested filters and tells the reader to replace all previously loaded rows. Changing page
+size alone keeps the cursor valid.
+
 **Counterparty**:
 The person or organization on the other side of a Transaction, when the captured material identifies
 one. Its absence means the Counterparty was not known at capture; a purpose or purchased item is not
@@ -85,6 +91,7 @@ group selected from the member the Transaction-owned policy chooses and recomput
 and the addressed member's revision so a correction compare-and-swaps what the read returned.
 History, search, and Dashboard projections consume the same effective facts; the linked originals
 stay retained.
+A Correction changes authority only for the fields it explicitly edits. Amount and Currency travel together, as do Category and its taxonomy revision. Unlinking exposes both originals with their own Corrections.
 _Avoid_: Merged Transaction, canonical Transaction, deduplicated Transaction.
 
 **Category**:
@@ -207,9 +214,19 @@ then refreshing as frequently as its institution contract and rate budget safely
 events may wake it early but are never financial evidence; polling remains the correctness fallback.
 Coverage and last successful refresh are tracked per Account and summarized for the Connection; an
 Account becomes stale after two expected successful refreshes are missed. Completed Transactions become
-visible as each page commits, concurrent requests share one pending refresh, and only minimal institution
+visible as each Synchronization page commits, concurrent requests share one pending refresh, and only minimal institution
 evidence for hidden provisional movements is retained.
 _Avoid_: Ingestion, real-time feed, import, sync.
+
+**Synchronization page**:
+One batch of movements returned by a SupportedInstitution for one Account. A page may be empty.
+Fidy saves the page’s results and the Account’s Synchronization cursor together. If the commit
+fails, the previous cursor remains in place.
+
+**Synchronization cursor**:
+The position supplied by the institution from which Fidy requests movements for an Account.
+A continuation cursor leads to the next page of the current refresh. When there are no more pages,
+the institution may supply a checkpoint for the next refresh.
 
 **NeedsReviewItem**:
 Something ingestion could not confidently turn into a Transaction, held in a visible queue with

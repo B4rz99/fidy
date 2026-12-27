@@ -601,23 +601,20 @@ const isNamespacedCallObject = (
 
   if (loader === undefined) return false;
 
-  return Option.match(loaderMemberCall(path, loader.call), {
-    onNone: () => false,
-    onSome: (member) => member.object === path.node,
-  });
+  return Option.exists(
+    loaderMemberCall(path, loader.call),
+    (member) => member.object === path.node
+  );
 };
 
 const isNamespacedCallProperty = (
   path: NodePath<Babel.Identifier>,
   bindings: CredentialLoaderBindings
 ): boolean =>
-  Option.match(loaderMemberCall(path, path.node.name), {
-    onNone: () => false,
-    onSome: (member) => {
-      if (!Babel.isIdentifier(member.object)) return false;
+  Option.exists(loaderMemberCall(path, path.node.name), (member) => {
+    if (!Babel.isIdentifier(member.object)) return false;
 
-      return bindings.namespaces.get(member.object.name)?.call === path.node.name;
-    },
+    return bindings.namespaces.get(member.object.name)?.call === path.node.name;
   });
 
 const isAllowedCredentialLoaderUse = (

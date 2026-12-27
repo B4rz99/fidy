@@ -126,7 +126,7 @@ it.live(
             Option.getOrElse(() => "")
           );
 
-          const page = Number(cursor.slice(-2)) + 1;
+          const page = Number(cursor.slice(-4, -2)) + 1;
           const id = `25000000-0000-4000-8000-${String(page).padStart(12, "0")}`;
           reads.push(id);
 
@@ -159,7 +159,7 @@ it.live(
                       query: {
                         from: "2026-09-01T05:00:00Z",
                         to: "2026-10-01T05:00:00Z",
-                        cursor: `2026-09-30T12:00:00.000Z|2026-11-02T12:00:00.000Z|${id}`,
+                        cursor: `2026-09-30T12:00:00.000Z|2026-11-02T12:00:00.000Z|${id}|1`,
                       },
                     },
                   },
@@ -519,4 +519,82 @@ it.live(
         registry.dispose();
       }
     })
+);
+
+it.live("replaces earlier rows when the server restarts a changed history", () =>
+  Effect.gen(function* () {
+    vi.stubGlobal("window", Object.assign(new EventTarget(), { Uint8Array }));
+    const from = "2026-09-01T05:00:00Z";
+    const to = "2026-10-01T05:00:00Z";
+    const id = "25000000-0000-4000-8000-000000000011";
+    const replacement = "25000000-0000-4000-8000-000000000012";
+
+    const row = {
+      id,
+      categoryId: "24000000-0000-4000-8000-000000000242",
+      money: { amount: "25", currency: "COP" },
+      direction: "outflow",
+      occurredAt: "2026-09-30T12:00:00.000Z",
+      createdAt: "2026-10-01T12:00:00.000Z",
+      revision: 0,
+    };
+
+    const cursor = [row.occurredAt, row.createdAt, id, "1"].join("|");
+
+    const transport = Layer.succeed(
+      HttpClient.HttpClient,
+      HttpClient.make((request) => {
+        const page = request.urlParams.pipe(UrlParams.getFirst("cursor"), Option.isSome)
+          ? { restarted: true, data: [{ ...row, id: replacement }], next: [] }
+          : {
+              data: [row],
+              next: [
+                {
+                  tool: "transactions.listTransactions",
+                  hint: "Continue browsing your FinancialRecord.",
+                  args: { query: { from, to, cursor } },
+                },
+              ],
+            };
+
+        return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json(page)));
+      })
+    );
+
+    const client = makeFidyClient({
+      apiOrigin: "https://api.test.fidyapp.com",
+      httpClient: transport,
+    });
+
+    const period = { from: DateTime.makeUnsafe(from), to: DateTime.makeUnsafe(to) };
+
+    const history = transactionHistory({
+      apiClient: client,
+      firstPage: transactionFirstPage({ client, period }),
+      period,
+      locate: Option.none(),
+      initialPages: 1,
+    });
+
+    const registry = AtomRegistry.make();
+    const unmount = registry.mount(history.state);
+
+    try {
+      yield* atomReaches(registry, history.state, (state) => state.continuation === "available");
+
+      registry.set(history.action, registry.get(history.state).more);
+
+      const end = yield* atomReaches(
+        registry,
+        history.state,
+        (state) => state.continuation === "complete" && Predicate.isTagged(state.query, "Ready")
+      );
+
+      if (!Predicate.isTagged(end.query, "Ready")) throw new Error("Missing restarted history");
+      expect(end.query.value.data.map((item) => item.id)).toEqual([replacement]);
+    } finally {
+      unmount();
+      registry.dispose();
+    }
+  })
 );

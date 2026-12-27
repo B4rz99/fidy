@@ -1,6 +1,7 @@
 import { expect, it } from "@effect/vitest";
 import { DateTime, Result, Schema } from "effect";
-import { UtcTimestamp } from "./time.pure";
+import { IanaTimeZone } from "./context.pure";
+import { UtcTimestamp, resolveDashboardPeriod } from "./time.pure";
 
 const decode = Schema.decodeUnknownResult(UtcTimestamp);
 
@@ -124,3 +125,88 @@ it("marks calendar validation as approximate when exporting an exclusive schema 
   expect(document.schema).toHaveProperty("anyOf");
   expect(document.schema).not.toHaveProperty("oneOf");
 });
+
+it.each([
+  ["America/Bogota", "2000-02-01T05:00:00.000Z", "2000-03-01T05:00:00.000Z"],
+  ["America/Bogota", "2023-02-01T05:00:00.000Z", "2023-03-01T05:00:00.000Z"],
+  ["America/Bogota", "2100-02-01T05:00:00.000Z", "2100-03-01T05:00:00.000Z"],
+  ["America/Bogota", "2024-02-01T05:00:00.000Z", "2024-03-01T05:00:00.000Z"],
+  ["America/New_York", "2024-03-01T05:00:00.000Z", "2024-04-01T04:00:00.000Z"],
+  ["America/New_York", "2024-11-01T04:00:00.000Z", "2024-12-01T05:00:00.000Z"],
+])("partitions adjacent local months in %s from %s", (zone, start, end) => {
+  const context = { now: DateTime.makeUnsafe(end), timeZone: IanaTimeZone.make(zone) };
+  const previous = resolveDashboardPeriod({ ...context, period: "last-month" });
+  const current = resolveDashboardPeriod({ ...context, period: "this-month" });
+
+  expect(DateTime.formatIso(previous.from)).toBe(start);
+  expect(DateTime.formatIso(previous.toExclusive)).toBe(end);
+  expect(DateTime.formatIso(current.from)).toBe(end);
+});
+
+it.each([
+  {
+    zone: "America/Asuncion",
+    date: "2023-10-10",
+    period: "this-month",
+    start: "2023-10-01T04:00:00.000Z",
+    end: "2023-11-01T03:00:00.000Z",
+  },
+  {
+    zone: "America/Asuncion",
+    date: "2023-10-10",
+    period: "last-month",
+    start: "2023-09-01T04:00:00.000Z",
+    end: "2023-10-01T04:00:00.000Z",
+  },
+  {
+    zone: "America/Santiago",
+    date: "2024-09-08",
+    period: "last-7-days",
+    start: "2024-09-02T04:00:00.000Z",
+    end: "2024-09-09T03:00:00.000Z",
+  },
+  {
+    zone: "America/Santiago",
+    date: "2024-09-08",
+    period: "last-30-days",
+    start: "2024-08-10T04:00:00.000Z",
+    end: "2024-09-09T03:00:00.000Z",
+  },
+  {
+    zone: "Australia/Lord_Howe",
+    date: "2024-10-06",
+    period: "this-week",
+    start: "2024-09-29T13:30:00.000Z",
+    end: "2024-10-06T13:00:00.000Z",
+  },
+  {
+    zone: "Australia/Lord_Howe",
+    date: "2024-10-07",
+    period: "last-week",
+    start: "2024-09-29T13:30:00.000Z",
+    end: "2024-10-06T13:00:00.000Z",
+  },
+  {
+    zone: "Pacific/Apia",
+    date: "2011-12-31",
+    period: "last-7-days",
+    start: "2011-12-25T10:00:00.000Z",
+    end: "2011-12-31T10:00:00.000Z",
+  },
+  {
+    zone: "America/Havana",
+    date: "2020-11-01",
+    period: "this-month",
+    start: "2020-11-01T04:00:00.000Z",
+    end: "2020-12-01T05:00:00.000Z",
+  },
+] as const)(
+  "resolves each boundary independently in $zone on $date for $period",
+  ({ zone, date, period, start, end }) => {
+    const now = DateTime.makeUnsafe(date + "T09:00:00Z");
+    const applied = resolveDashboardPeriod({ now, period, timeZone: IanaTimeZone.make(zone) });
+
+    expect(DateTime.formatIso(applied.from)).toBe(start);
+    expect(DateTime.formatIso(applied.toExclusive)).toBe(end);
+  }
+);

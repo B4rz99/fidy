@@ -13,7 +13,7 @@ import {
 } from "./model.pure";
 import { SourceAttestation } from "~/source-attestation/model.pure";
 import { expect, it } from "@effect/vitest";
-import { Result, Schema } from "effect";
+import { Effect, Result, Schema } from "effect";
 
 const decodeDirection = Schema.decodeUnknownResult(Direction);
 
@@ -223,11 +223,11 @@ it("accepts both manual and statement-line provenance variants", () => {
   ).toBe(true);
 });
 
-it("accepts only complete keyset positions with two millisecond UTC instants and one UUID-shaped identity", () => {
+it("accepts only complete keyset positions with two millisecond UTC instants and a revision after the UUID-shaped identity", () => {
   const decode = Schema.decodeUnknownResult(TransactionQueryValues.fields.cursor);
 
   const position =
-    "2026-10-22T12:34:56.789Z|2026-10-21T01:02:03.456Z|10000000-0000-4000-8000-000000000001";
+    "2026-10-22T12:34:56.789Z|2026-10-21T01:02:03.456Z|10000000-0000-4000-8000-000000000001|1";
 
   expect(Result.isSuccess(decode(position))).toBe(true);
 
@@ -235,6 +235,8 @@ it("accepts only complete keyset positions with two millisecond UTC instants and
     `x${position}`,
     `${position}x`,
     position.slice(0, -1),
+    position.slice(0, -2),
+    position.slice(0, -1) + "0",
     position.replace("10000000-0000-4000-8000-000000000001", "z".repeat(36)),
     position.replace(".789Z", "Z"),
     position.replace(".456Z", "Z"),
@@ -312,3 +314,30 @@ it("preserves notification-email attestation integrity and the fields explicitly
     ).toBe(true);
   }
 });
+
+it.effect.prop(
+  "keeps exact positive amounts independent of direction across Transaction round trips",
+  [Schema.Int, Schema.Literals(["JPY", "USD", "KWD", "UYW"]), Direction],
+  ([coefficient, currency, direction]) =>
+    Effect.gen(function* () {
+      const places = { JPY: 0, USD: 2, KWD: 3, UYW: 4 }[currency];
+      const digits = String(Math.abs(coefficient) || 1).padStart(places + 1, "0");
+      const amount = places === 0 ? digits : digits.slice(0, -places) + "." + digits.slice(-places);
+
+      expect(
+        Result.isFailure(
+          decodeTransaction(apiTransaction({ direction, money: { currency, amount: "0" } }))
+        )
+      ).toBe(true);
+      const wire = apiTransaction({ direction, money: { currency, amount } });
+
+      const encoded = yield* Schema.encodeEffect(Transaction)(
+        yield* Schema.decodeEffect(Transaction)(wire)
+      );
+
+      const [whole, fraction = ""] = encoded.money.amount.split(".");
+      expect(BigInt(String(whole) + fraction.padEnd(places, "0"))).toBe(BigInt(digits));
+      expect(encoded.money.currency).toBe(currency);
+      expect(encoded.direction).toBe(direction);
+    })
+);

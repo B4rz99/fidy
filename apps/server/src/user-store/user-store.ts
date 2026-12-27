@@ -1,3 +1,5 @@
+import { signedProjectionBuckets } from "~/user-store/internal/signed-buckets";
+import { transactionAuthority } from "~/user-store/internal/transaction-authority";
 import { auditRetentionSchema } from "~/audit/audit-contract";
 import { sampleSchema } from "~/user-store/internal/sample-schema";
 import { hostedSchema } from "~/user-store/internal/hosted-schema";
@@ -1409,6 +1411,8 @@ END`,
         "CREATE INDEX audit_entries_pat_activity ON audit_entries(user_id,pat_id,occurred_at_ms DESC,id DESC) WHERE record_type='credential_call' AND pat_id IS NOT NULL",
       ],
     },
+    { version: 54, id: "transaction-field-authority", statements: transactionAuthority },
+    { version: 55, id: "signed-projection-buckets", statements: signedProjectionBuckets },
   ],
 };
 

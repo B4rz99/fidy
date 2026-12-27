@@ -666,6 +666,7 @@ it.layer(
       const { proxy, run, until, correct, opened } = yield* historyApp("full");
       const claro = named(opened, "Claro");
 
+      yield* until((state) => inicioNames(state).includes("Claro"));
       proxy.answerNext(pathOf(claro), admitted, missing, missing);
       yield* correct(claro.id, { counterparty: "Movistar" });
 
@@ -789,10 +790,16 @@ it.layer(
       const { proxy, run, until, correct, opened } = yield* historyApp("history");
       const first = named(opened, "Comercio 1");
 
+      yield* until((state) => inicioNames(state).includes("Comercio 1"));
       proxy.answerNext(pathOf(first), ...correctedUnanswered);
       yield* correct(first.id, { day: Option.some("2020-01-15") });
       yield* until((state) => failures(state) === 1);
       yield* run(Open.make({ route: Inicio.make({}) }));
+
+      const restarted = yield* run(MoreTransactions.make({}));
+
+      expect(inicioNames(restarted)).toHaveLength(historyPageSize);
+      expect(inicioNames(restarted)).not.toContain("Comercio 1");
 
       const paged = yield* run(MoreTransactions.make({}));
 

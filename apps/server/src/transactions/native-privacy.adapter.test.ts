@@ -97,6 +97,7 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
           yield* native(() => peer.json())
         );
 
+        expect(peerPage.restarted).toBe(true);
         expect(peerPage.data.map(({ id }) => id)).toEqual([transaction]);
         const second = yield* privacyRequest(runtime, cursor);
 

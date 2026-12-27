@@ -352,7 +352,13 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
         });
 
         expect(records.status).toBe(200);
-        expect(yield* native(() => records.json())).toMatchObject({ result: { isError: false } });
+        const browser = yield* session("/transactions", alice);
+        expect(browser.status).toBe(200);
+        const payload = yield* native(() => browser.json());
+        expect(payload).toMatchObject({ data: [{ money: { currency: "USD" } }] });
+        expect(yield* native(() => records.json())).toMatchObject({
+          result: { isError: false, structuredContent: payload },
+        });
 
         yield* Effect.forEach(
           [

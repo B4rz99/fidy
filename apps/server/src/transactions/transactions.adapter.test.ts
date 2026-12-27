@@ -1,3 +1,4 @@
+import * as fc from "fast-check";
 import { NodeFileSystem } from "@effect/platform-node";
 import {
   nativeClockPlatform,
@@ -146,6 +147,10 @@ const input = (changes: Partial<TestTransactionPayload> = {}): TestTransactionPa
   occurredAt: "2025-01-10T12:00:00.000Z",
   ...changes,
 });
+
+const decodeChangedFields = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Array(Schema.String))
+);
 
 const Created = Schema.Struct({
   data: Schema.toCodecJson(Transaction),
@@ -1688,6 +1693,22 @@ it("keeps the effective Transaction consistent after corrections to either membe
         )
       );
 
+      yield* fromTestPromise(() =>
+        seedNativeSource({
+          db,
+          userId: owner,
+          transactionId: suppressed,
+          id: "30000000-0000-4000-8000-000000000802",
+        })
+      );
+
+      const evidence = (): ReturnType<NativeJourney["exec"]> =>
+        db.exec("SELECT * FROM source_attestations WHERE user_id=? ORDER BY id", owner);
+
+      const originalSources = yield* fromTestPromise(evidence);
+
+      expect(originalSources).toHaveLength(2);
+
       const send = (path: string, method: string, body: unknown): Promise<Response> =>
         db.send(
           new Request(`https://api.fidyapp.com${path}`, {
@@ -1711,6 +1732,8 @@ it("keeps the effective Transaction consistent after corrections to either membe
         )).status
       ).toBe(200);
 
+      expect(yield* fromTestPromise(evidence)).toEqual(originalSources);
+
       const read = (id: string): Promise<Response> =>
         db.send(
           new Request(`https://api.fidyapp.com/transactions/${id}`, {
@@ -1731,7 +1754,12 @@ it("keeps the effective Transaction consistent after corrections to either membe
         (yield* fromTestPromise(() =>
           send(`/transactions/${suppressed}`, "PUT", {
             expectedRevision: beforeSuppressed.revision,
-            changes: { categoryId: correctedCategory, counterparty: "Corregido" },
+            changes: {
+              money: { amount: "90000", currency: "COP" },
+              occurredAt: "2025-01-07T12:00:00.000Z",
+              categoryId: correctedCategory,
+              counterparty: "Corregido",
+            },
           })
         )).status
       ).toBe(200);
@@ -1744,7 +1772,7 @@ it("keeps the effective Transaction consistent after corrections to either membe
       expect(corrected.revision).toBe(1);
       expect(corrected.categoryId).toBe(correctedCategory);
       expect(Option.getOrNull(corrected.counterparty)).toBe("Corregido");
-      expect(DateTime.formatIso(corrected.occurredAt)).toBe("2025-01-06T12:00:00.000Z");
+      expect(DateTime.formatIso(corrected.occurredAt)).toBe("2025-01-07T12:00:00.000Z");
 
       const visiblePresentation = (yield* Schema.decodeUnknownEffect(EffectiveTransaction)(
         yield* fromTestPromise(() => read(visible).then((response) => response.json()))
@@ -1767,6 +1795,26 @@ it("keeps the effective Transaction consistent after corrections to either membe
           })
         )).status
       ).toBe(200);
+
+      const checkRead = Effect.fn(function* (id: string) {
+        const response = yield* fromTestPromise(() => read(id));
+
+        const { data } = yield* Schema.decodeUnknownEffect(EffectiveTransaction)(
+          yield* fromTestPromise(() => response.json())
+        ).pipe(Effect.orDie);
+
+        expect(encodeMoneyAmount(data.money.amount)).toBe("90000");
+        expect(DateTime.formatIso(data.occurredAt)).toBe("2025-01-07T12:00:00.000Z");
+        expect(data.revision).toBe(1);
+      });
+
+      yield* Effect.forEach([visible, suppressed], checkRead);
+
+      expect(
+        yield* fromTestPromise(() =>
+          db.exec("SELECT id,amount FROM transaction_projection_leaf WHERE id=?", visible)
+        )
+      ).toEqual([{ id: visible, amount: "90000" }]);
 
       const listed = (yield* Schema.decodeUnknownEffect(Listed)(
         yield* fromTestPromise(() =>
@@ -1818,15 +1866,103 @@ it("keeps the effective Transaction consistent after corrections to either membe
           )
         )
       ).toBe(2);
+      expect(yield* fromTestPromise(evidence)).toEqual(originalSources);
+
+      const incremental = yield* fromTestPromise(() =>
+        db.exec("SELECT * FROM transaction_projection_leaf WHERE user_id=? ORDER BY id", owner)
+      );
+
+      const rebuilt = yield* fromTestPromise(() =>
+        db.exec(
+          `SELECT user_id,id,amount,currency,direction,category_id,category_revision,
+          counterparty,notes,occurred_at_ms,created_at_ms,revision
+          FROM transaction_effective_source WHERE user_id=? ORDER BY id`,
+          owner
+        )
+      );
+
+      expect(incremental).toEqual(rebuilt);
+
+      const unlink = yield* fromTestPromise(() =>
+        send("/transactions/unlink", "POST", {
+          firstTransactionId: suppressed,
+          secondTransactionId: visible,
+        })
+      );
+
+      expect(unlink.status).toBe(200);
+      expect(yield* fromTestPromise(evidence)).toEqual(originalSources);
       expect(
         yield* fromTestPromise(() =>
-          nativeCountRows(
-            db,
-            "SELECT COUNT(*) AS count FROM source_attestations WHERE user_id = ?",
+          db.exec(
+            "SELECT id,amount,notes FROM transaction_projection_leaf WHERE user_id=? ORDER BY id",
             owner
           )
         )
-      ).toBe(1);
+      ).toEqual([
+        { id: visible, amount: "45000", notes: "Nota visible" },
+        { id: suppressed, amount: "90000", notes: null },
+      ]);
+    }).pipe(Effect.scoped, Effect.provide(NodeFileSystem.layer))
+  ));
+
+it("checks correction time at the exact store millisecond and retains explicit decisions", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const db = yield* makeSharedNativeTransactionJourney(nativeClockPlatform);
+      const userId = callers(db.subjects).users[0] ?? "";
+      const id = "30000000-0000-4000-8000-000000000b01";
+      const instant = vi.getRealSystemTime();
+
+      yield* fromTestPromise(() =>
+        seedNativeTransaction({
+          db,
+          userId,
+          id,
+          categoryId: category,
+          notes: "original",
+          counterparty: "Cafe",
+        })
+      );
+      yield* fromTestPromise(() => db.exec("CREATE TABLE fixture_clock(instant INTEGER NOT NULL)"));
+      yield* fromTestPromise(() => db.exec("INSERT INTO fixture_clock VALUES (?)", instant));
+
+      yield* Effect.forEach(
+        [
+          [1, 0, 400],
+          [0, 0, 200],
+          [-1, 1, 200],
+        ] as const,
+        Effect.fnUntraced(function* ([offset, expectedRevision, status]) {
+          const occurredAt = DateTime.formatIso(DateTime.makeUnsafe(instant + offset));
+
+          const response = yield* nativeBrowserWrite(db)(db.subjects[0], {
+            method: "PUT",
+            path: "/transactions/" + id,
+            body: {
+              expectedRevision,
+              changes: { occurredAt, notes: offset < 0 ? null : "original" },
+            },
+          });
+
+          expect(response.status).toBe(status);
+          yield* fromTestPromise(() => response.arrayBuffer());
+        })
+      );
+
+      const evidence = yield* fromTestPromise(() =>
+        db.exec(
+          "SELECT previous_revision,changed_fields,before_facts,after_facts FROM transaction_corrections WHERE transaction_id=? ORDER BY previous_revision",
+          id
+        )
+      );
+
+      expect(evidence).toHaveLength(2);
+      expect(evidence[0]?.after_facts).toEqual(evidence[1]?.before_facts);
+
+      expect(yield* decodeChangedFields(evidence[0]?.changed_fields).pipe(Effect.orDie)).toContain(
+        "notes"
+      );
     }).pipe(Effect.scoped, Effect.provide(NodeFileSystem.layer))
   ));
 
@@ -2309,14 +2445,25 @@ it("corrects selected facts once, retains decisions and evidence, and rejects st
       const evidence = yield* fromTestPromise(() =>
         db
           .exec(
-            "SELECT before_facts, after_facts FROM transaction_corrections WHERE transaction_id = ?",
+            "SELECT before_facts, after_facts, changed_fields FROM transaction_corrections WHERE transaction_id = ?",
             created.id
           )
           .then((rows) => rows[0])
       );
 
-      expect(evidence?.before_facts).toContain("Acme");
-      expect(evidence?.after_facts).not.toContain("Acme");
+      const decodeSnapshot = Schema.decodeUnknownEffect(
+        Schema.fromJsonString(Schema.toCodecJson(Transaction))
+      );
+
+      const row = Option.getOrThrow(Option.fromUndefinedOr(evidence));
+
+      expect(yield* decodeSnapshot(row.before_facts).pipe(Effect.orDie)).toEqual(created);
+      expect(yield* decodeSnapshot(row.after_facts).pipe(Effect.orDie)).toEqual(result);
+      expect(result.createdAt).toEqual(created.createdAt);
+
+      const declared = yield* decodeChangedFields(row.changed_fields).pipe(Effect.orDie);
+
+      expect(new Set(declared)).toEqual(new Set(Object.keys(correction.changes)));
       expect(
         (yield* fromTestPromise(() =>
           db
@@ -2696,6 +2843,99 @@ it("rejects forged browser origins and malformed Money before any public mutatio
       expect(invalidAudit?.outcome).toBe("validation_failed");
     }).pipe(Effect.scoped, Effect.provide(NodeFileSystem.layer))
   ));
+
+it.each([
+  ["already read", "30000000-0000-4000-8000-000000000921", "2025-01-01T12:00:00.000Z"],
+  ["not yet read", "30000000-0000-4000-8000-000000000922", "2025-01-10T12:00:00.000Z"],
+] as const)(
+  "restarts history when a correction moves a row %s across the cursor",
+  (_, moved, occurredAt) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const db = yield* sharedNativeTransactionJourney;
+        const user = db.subjects[0];
+        const first = "30000000-0000-4000-8000-000000000921";
+        const second = "30000000-0000-4000-8000-000000000922";
+        const { sessions, bearer } = callers(db.subjects);
+
+        yield* fromTestPromise(() =>
+          seedNativeTransaction({
+            db,
+            userId: user.user,
+            id: first,
+            categoryId: category,
+            occurredAt: "2025-01-08T12:00:00.000Z",
+          })
+        );
+        yield* fromTestPromise(() =>
+          seedNativeTransaction({
+            db,
+            userId: user.user,
+            id: second,
+            categoryId: category,
+          })
+        );
+
+        const decode = Schema.decodeUnknownEffect(
+          Schema.Struct({
+            data: Schema.Array(MemberRow),
+            restarted: Schema.optionalKey(Schema.Boolean),
+            next: Schema.Array(
+              Schema.Struct({
+                args: Schema.Struct({ query: Schema.Struct({ cursor: Schema.String }) }),
+              })
+            ),
+          })
+        );
+
+        const read = Effect.fnUntraced(function* (suffix: string) {
+          const response = yield* fromTestPromise(() =>
+            db.send(
+              new Request(
+                "https://api.fidyapp.com/transactions?direction=outflow&limit=1" + suffix,
+                {
+                  headers: {
+                    origin: "https://app.fidyapp.com",
+                    "Fidy-Session-Binding": sessions[0] ?? "invalid",
+                    cookie: "__Host-fidy_session=" + bearer(0),
+                  },
+                }
+              )
+            )
+          );
+
+          expect(response.status).toBe(200);
+
+          return yield* decode(yield* fromTestPromise(() => response.json())).pipe(Effect.orDie);
+        });
+
+        const start = yield* read("");
+        expect(start.data).toEqual([{ id: first }]);
+
+        const corrected = yield* nativeBrowserWrite(db)(user, {
+          method: "PUT",
+          path: "/transactions/" + moved,
+          body: { expectedRevision: 0, changes: { occurredAt } },
+        });
+
+        expect(corrected.status).toBe(200);
+        yield* fromTestPromise(() => corrected.arrayBuffer());
+
+        const oldCursor = Option.getOrThrow(Option.fromUndefinedOr(start.next[0])).args.query
+          .cursor;
+
+        const reset = yield* read("&cursor=" + encodeURIComponent(oldCursor));
+        expect(reset.restarted).toBe(true);
+        expect(reset.data).toEqual([{ id: second }]);
+
+        const cursor = Option.getOrThrow(Option.fromUndefinedOr(reset.next[0])).args.query.cursor;
+        const end = yield* read("&cursor=" + encodeURIComponent(cursor));
+        expect(end.restarted).toBeUndefined();
+        expect(end.data).toEqual([{ id: first }]);
+        expect(end.next).toEqual([]);
+      }).pipe(Effect.scoped, Effect.provide(NodeFileSystem.layer))
+    )
+);
 
 it("bounds requested history pages and keeps variable-size continuations User-owned", () =>
   Effect.runPromise(
@@ -6415,6 +6655,13 @@ it("sums the applied period per Currency, direction and Category with shares for
           }),
           seedNativeTransaction({
             db,
+            userId: owner,
+            id: "30000000-0000-4000-8000-000000000607",
+            categoryId: category,
+            occurredAt: DateTime.formatIso(period.toExclusive),
+          }),
+          seedNativeTransaction({
+            db,
             userId: neighbor,
             id: "30000000-0000-4000-8000-000000000606",
             categoryId: category,
@@ -6440,7 +6687,9 @@ it("sums the applied period per Currency, direction and Category with shares for
       const response = yield* fromTestPromise(() => totals("period=this-month", signedIn));
 
       expect(response.status).toBe(200);
-      expect(yield* fromTestPromise(() => response.json())).toEqual({
+      const projected = yield* fromTestPromise(() => response.json());
+
+      expect(projected).toEqual({
         data: {
           period: {
             requested: "this-month",
@@ -6479,6 +6728,14 @@ it("sums the applied period per Currency, direction and Category with shares for
         next: [],
       });
 
+      yield* fromTestPromise(() =>
+        db.exec("UPDATE transaction_projection_state SET readiness='dirty' WHERE user_id=?", owner)
+      );
+      const fallback = yield* fromTestPromise(() => totals("period=this-month", signedIn));
+
+      expect(fallback.status).toBe(200);
+      expect(yield* fromTestPromise(() => fallback.json())).toEqual(projected);
+
       yield* Effect.forEach(
         ["period=next-year", "period=", ""],
         Effect.fnUntraced(function* (query) {
@@ -6497,5 +6754,194 @@ it("sums the applied period per Currency, direction and Category with shares for
       expect(underScoped.status).toBe(403);
       expect(yield* fromTestPromise(() => underScoped.text())).not.toContain("totals");
       expect((yield* fromTestPromise(() => totals("period=this-month", {}))).status).toBe(401);
+    }).pipe(Effect.scoped, Effect.provide(NodeFileSystem.layer))
+  ));
+
+const pairFirst = "30000000-0000-4000-8000-000000000911";
+
+const pairLast = "30000000-0000-4000-8000-000000000912";
+
+const rival = "30000000-0000-4000-8000-000000000913";
+
+const correctedAmount = "90000";
+
+const generatedRead = Effect.fn(function* (db: NativeJourney, id: string, revision: number) {
+  const response = yield* fromTestPromise(() => db.browser(0, "/transactions/" + id));
+  expect(response.status).toBe(200);
+
+  const { data } = yield* Schema.decodeUnknownEffect(EffectiveTransaction)(
+    yield* fromTestPromise(() => response.json())
+  ).pipe(Effect.orDie);
+
+  expect(data.id).toBe(pairFirst);
+  expect(encodeMoneyAmount(data.money.amount)).toBe(correctedAmount);
+  expect(data.revision).toBe(revision);
+});
+
+const pairTrace = Effect.fn(function* (reverse: boolean, edits: readonly boolean[]) {
+  const db = yield* sharedNativeTransactionJourney;
+  const user = db.subjects[0];
+  const write = nativeBrowserWrite(db);
+  const first = reverse ? pairLast : pairFirst;
+  const second = reverse ? pairFirst : pairLast;
+
+  yield* Effect.forEach([pairFirst, pairLast, rival], (id) =>
+    fromTestPromise(() =>
+      seedNativeTransaction({ db, id, userId: user.user, categoryId: category })
+    )
+  );
+
+  yield* fromTestPromise(() => db.exec(attestRetained));
+
+  const readEvidence = (): ReturnType<NativeJourney["exec"]> =>
+    db.exec("SELECT * FROM source_attestations ORDER BY transaction_id");
+
+  const initial = yield* fromTestPromise(readEvidence);
+
+  expect(initial).toHaveLength(3);
+
+  const link = (other: string): Effect.Effect<Response> =>
+    write(user, {
+      method: "POST",
+      path: "/transactions/link",
+      body: { firstTransactionId: first, secondTransactionId: other },
+    });
+
+  expect((yield* link(second)).status).toBe(200);
+  expect((yield* link(rival)).status).toBe(400);
+
+  const revisions = new Map([
+    [first, 0],
+    [second, 0],
+  ]);
+
+  const amount = correctedAmount;
+
+  const change = (
+    id: string,
+    expectedRevision: number,
+    changes: unknown
+  ): Effect.Effect<Response> =>
+    write(user, {
+      method: "PUT",
+      path: "/transactions/" + id,
+      body: { expectedRevision, changes },
+    });
+
+  expect((yield* change(first, 0, { money: { amount, currency: "COP" } })).status).toBe(200);
+  revisions.set(first, 1);
+  expect((yield* change(first, 0, { notes: "stale" })).status).toBe(400);
+
+  yield* Effect.forEach(
+    edits,
+    Effect.fnUntraced(function* (onFirst, index) {
+      yield* fromTestPromise(() => db.refillRequestBurst(user.user));
+
+      const target = onFirst ? first : second;
+      const revision = revisions.get(target) ?? 0;
+
+      expect((yield* change(target, revision, { notes: "note-" + String(index) })).status).toBe(
+        200
+      );
+      revisions.set(target, revision + 1);
+      expect(yield* fromTestPromise(readEvidence)).toEqual(initial);
+      yield* generatedRead(db, first, revisions.get(first) ?? 0);
+      yield* generatedRead(db, second, revisions.get(second) ?? 0);
+      expect(
+        yield* fromTestPromise(() =>
+          db.exec("SELECT id,amount FROM transaction_projection_leaf ORDER BY id")
+        )
+      ).toEqual([
+        { id: pairFirst, amount },
+        { id: rival, amount: "45000" },
+      ]);
+    })
+  );
+});
+
+it("preserves corrected Money through competing links, stale writes and generated notes", () =>
+  fc.assert(
+    fc.asyncProperty(
+      fc.boolean(),
+      fc.array(fc.boolean(), { minLength: 1, maxLength: 4 }),
+      (reverse, edits) =>
+        Effect.runPromise(
+          pairTrace(reverse, edits).pipe(Effect.scoped, Effect.provide(NodeFileSystem.layer))
+        )
+    ),
+    {
+      seed: 2736,
+      numRuns: 5,
+      examples: [
+        [true, [false, true]],
+        [false, [true, false]],
+        [false, [false, false, false, false]],
+      ],
+    }
+  ));
+
+it("retains exactly the supplied decisions for all nonempty six-group corrections", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const db = yield* makeSharedNativeTransactionJourney(nativeClockPlatform);
+      const user = db.subjects[0];
+      const id = "30000000-0000-4000-8000-000000000c03";
+
+      const fields = Object.entries({
+        ...input({ money: { amount: "120", currency: "COP" } }),
+        notes: "fixed",
+        counterparty: "Shop",
+      });
+
+      const patches = Array.from({ length: 2 ** fields.length - 1 }, (_, index) =>
+        Object.fromEntries(fields.filter((_, bit) => Math.floor((index + 1) / 2 ** bit) % 2 === 1))
+      );
+
+      yield* fromTestPromise(() =>
+        seedNativeTransaction({ db, userId: user.user, id, categoryId: category })
+      );
+
+      const write = nativeBrowserWrite(db);
+      const instant = vi.getRealSystemTime();
+
+      yield* fromTestPromise(() => db.exec("CREATE TABLE fixture_clock(instant INTEGER NOT NULL)"));
+      yield* fromTestPromise(() => db.exec("INSERT INTO fixture_clock VALUES (?)", instant));
+
+      yield* Effect.forEach(
+        patches,
+        Effect.fnUntraced(function* (changes, expectedRevision) {
+          yield* fromTestPromise(() => db.exec("UPDATE fixture_clock SET instant=instant+1000"));
+
+          const response = yield* write(user, {
+            method: "PUT",
+            path: "/transactions/" + id,
+            body: { changes, expectedRevision },
+          });
+
+          expect(response.status).toBe(200);
+          yield* fromTestPromise(() => response.arrayBuffer());
+        })
+      );
+
+      const evidence = yield* fromTestPromise(() =>
+        db.exec(
+          "SELECT changed_fields, before_facts, after_facts FROM transaction_corrections WHERE transaction_id=? ORDER BY previous_revision",
+          id
+        )
+      );
+
+      expect(evidence).toHaveLength(patches.length);
+      yield* Effect.forEach(
+        patches,
+        Effect.fnUntraced(function* (patch, index) {
+          const row = Option.getOrThrow(Option.fromUndefinedOr(evidence[index]));
+          const declared = yield* decodeChangedFields(row.changed_fields).pipe(Effect.orDie);
+
+          expect(declared.toSorted()).toEqual(Object.keys(patch).toSorted());
+        })
+      );
+      expect(evidence.slice(1).map((row) => row.before_facts)).toEqual(
+        evidence.slice(0, -1).map((row) => row.after_facts)
+      );
     }).pipe(Effect.scoped, Effect.provide(NodeFileSystem.layer))
   ));
