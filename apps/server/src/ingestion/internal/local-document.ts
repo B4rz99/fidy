@@ -394,7 +394,7 @@ export const recoverDocumentStages = Effect.fn(function* (
   const sql = yield* SqliteClient;
 
   const rows = yield* withStoreCapacity("required")(
-    sql`UPDATE statement_documents SET last_stage_attempt_at_ms=${current} WHERE id IN(SELECT d.id FROM statement_documents d WHERE d.last_stage_attempt_at_ms<=${current - stageRetryMs} AND d.expires_at_ms>${current} AND NOT EXISTS(SELECT 1 FROM statement_submissions s WHERE s.id=d.id) ORDER BY d.last_stage_attempt_at_ms LIMIT 8) RETURNING id,user_id AS userId,portfolio,bsuid,message,endpoint,media_id AS mediaId,occurred_at_ms AS occurredAt,received_at_ms AS receivedAt`
+    sql`UPDATE statement_documents SET last_stage_attempt_at_ms=${current} WHERE id IN(SELECT d.id FROM statement_documents d WHERE NOT EXISTS(SELECT 1 FROM erasure_requests) AND d.last_stage_attempt_at_ms<=${current - stageRetryMs} AND d.expires_at_ms>${current} AND NOT EXISTS(SELECT 1 FROM statement_submissions s WHERE s.id=d.id) ORDER BY d.last_stage_attempt_at_ms LIMIT 8) RETURNING id,user_id AS userId,portfolio,bsuid,message,endpoint,media_id AS mediaId,occurred_at_ms AS occurredAt,received_at_ms AS receivedAt`
   );
 
   let failed = 0;

@@ -119,7 +119,7 @@ const checks: Array<Check> = [
     env: Bun.env,
   },
   rootCheck("static", "Lint rule regressions", ["bun", "run", "lint:rules"]),
-  rootCheck("static", "Synchronization, Transactions and Consent model checks", [
+  rootCheck("static", "Synchronization, Transactions, Consent and Erasure model checks", [
     "bun",
     "run",
     "formal:check",

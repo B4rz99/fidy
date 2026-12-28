@@ -1,9 +1,14 @@
 import { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
-import { Clock, Effect, Option, Schema } from "effect";
+import { Clock, Data, Effect, Option, Schema } from "effect";
 import { ErasureCustodyAdmission } from "~/erasure/erasure-contract";
 import { validContinuation } from "./control-admission";
 import { recoveryWindowMs } from "./retention-policy";
 import { preserveStoreAlarm, withStoreCapacity } from "~/runtime/sqlite/sqlite";
+
+class CustodyWriteConflict extends Data.TaggedError("CustodyWriteConflict")<{}> {}
+
+const requireWrite = (rows: ReadonlyArray<unknown>): Effect.Effect<void, CustodyWriteConflict> =>
+  rows.length === 1 ? Effect.void : Effect.fail(new CustodyWriteConflict());
 
 const acceptedStatus = 202,
   conflictStatus = 409;
@@ -65,11 +70,19 @@ export const recordNativeEvidence = Effect.fn(function* (
         yield* sql`INSERT INTO erasure_case_evidence(id,reference,custodian,status,reason,operator_ref,recorded_at_ms) VALUES(${evidenceRef},${reference},${custodian},${outcome.status},${reason},${admission.authority.operatorRef},${now}) ON CONFLICT DO NOTHING RETURNING id`;
 
       if (added.length !== 1) return reply(false);
-      yield* sql`UPDATE erasure_case_custodians SET status=${outcome.status},event_id=${evidenceRef} WHERE reference=${reference} AND custodian=${custodian}`;
-      yield* sql`UPDATE erasure_cases SET next_check_ms=${now} WHERE reference=${reference}`;
+
+      const linked =
+        yield* sql`UPDATE erasure_case_custodians SET status=${outcome.status},event_id=${evidenceRef} WHERE reference=${reference} AND custodian=${custodian} RETURNING reference`;
+
+      yield* requireWrite(linked);
+
+      const scheduled =
+        yield* sql`UPDATE erasure_cases SET next_check_ms=${now} WHERE reference=${reference} AND state='ExternalPending' RETURNING reference`;
+
+      yield* requireWrite(scheduled);
       yield* preserveStoreAlarm(storage, now);
 
       return reply(true);
     })
-  );
+  ).pipe(Effect.catchTag("CustodyWriteConflict", () => Effect.succeed(reply(false))));
 });

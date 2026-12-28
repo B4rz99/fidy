@@ -15,7 +15,8 @@ import { preserveStoreAlarm, withStoreAdmission } from "~/runtime/sqlite/sqlite"
 
 const applied = 204,
   stale = 409,
-  full = 429;
+  full = 429,
+  unavailable = 503;
 
 const status = (code: number): Response => new Response(null, { status: code });
 
@@ -118,7 +119,10 @@ const settleSlot = Effect.fn(function* (target: Target, exact: boolean, pool: Po
   const sql = yield* SqliteClient;
 
   if (exact) {
-    yield* sql`UPDATE ${sql(pool.table)} SET state='retained' WHERE slot=${target.slot} AND generation=${target.generation + 1} AND receipt=${target.receipt} AND expires_at_ms=${target.expires}`;
+    const settled =
+      yield* sql`UPDATE ${sql(pool.table)} SET state='retained' WHERE slot=${target.slot} AND generation=${target.generation + 1} AND receipt=${target.receipt} AND expires_at_ms=${target.expires} RETURNING slot`;
+
+    if (settled.length !== 1) return status(unavailable);
   }
 
   return status(applied);
@@ -132,7 +136,10 @@ const releaseSlot = Effect.fn(function* (
   const sql = yield* SqliteClient;
 
   if (releasable) {
-    yield* sql`INSERT INTO ${sql(pool.table)}(slot,generation) VALUES(${target.slot},${target.generation + 1}) ON CONFLICT(slot) DO UPDATE SET generation=excluded.generation,receipt=NULL,expires_at_ms=NULL,state=NULL WHERE (generation=${target.generation + 1} AND receipt=${target.receipt} AND expires_at_ms=${target.expires}) OR (generation=${target.generation} AND (receipt IS NULL OR expires_at_ms<=${now}))`;
+    const released =
+      yield* sql`INSERT INTO ${sql(pool.table)}(slot,generation) VALUES(${target.slot},${target.generation + 1}) ON CONFLICT(slot) DO UPDATE SET generation=excluded.generation,receipt=NULL,expires_at_ms=NULL,state=NULL WHERE (generation=${target.generation + 1} AND receipt=${target.receipt} AND expires_at_ms=${target.expires}) OR (generation=${target.generation} AND (receipt IS NULL OR expires_at_ms<=${now})) RETURNING slot`;
+
+    if (released.length !== 1) return status(unavailable);
   }
 
   return status(applied);

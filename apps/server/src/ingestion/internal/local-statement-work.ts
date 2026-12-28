@@ -60,6 +60,7 @@ const Stored = Schema.Struct({
   headers: Schema.NullOr(Schema.String),
   total: Schema.NullOr(Schema.Int),
   processed: Schema.Int,
+  attempts: Schema.Int,
 });
 
 const find = Effect.fn(function* (work: typeof StatementWork.Type, current: number) {
@@ -70,7 +71,7 @@ const find = Effect.fn(function* (work: typeof StatementWork.Type, current: numb
     requirement: "granted",
     statement: {
       sql: `SELECT s.id,s.user_id AS user,s.service_market AS serviceMarket,s.locale,s.time_zone AS timeZone,s.source_format AS format,
-    s.parser_revision AS revision,s.retention_expires_at_ms AS expires,m.object_key AS key,m.sha256 AS sha,m.byte_length AS size,s.headers_json AS headers,s.materialized_rows AS total,s.processed_rows AS processed FROM statement_submissions s JOIN statement_staging_objects m ON m.id=s.staging_id AND m.user_id=s.user_id AND m.published_submission_id=s.id WHERE s.id=? AND s.user_id=? AND s.status IN ('queued','processing') AND s.retention_expires_at_ms>? AND NOT EXISTS(SELECT 1 FROM erasure_requests WHERE user_id=s.user_id)`,
+    s.parser_revision AS revision,s.retention_expires_at_ms AS expires,m.object_key AS key,m.sha256 AS sha,m.byte_length AS size,s.headers_json AS headers,s.materialized_rows AS total,s.processed_rows AS processed,s.source_parse_attempts AS attempts FROM statement_submissions s JOIN statement_staging_objects m ON m.id=s.staging_id AND m.user_id=s.user_id AND m.published_submission_id=s.id WHERE s.id=? AND s.user_id=? AND s.status IN ('queued','processing') AND s.retention_expires_at_ms>? AND NOT EXISTS(SELECT 1 FROM erasure_requests WHERE user_id=s.user_id)`,
       params: [work.submissionId, work.userId, current],
     },
   });
@@ -128,6 +129,46 @@ const readStatementObject = Effect.fn(function* (row: typeof Stored.Type, bucket
 const sameObject = (row: typeof Stored.Type, other: typeof Stored.Type): boolean =>
   row.key === other.key && row.sha === other.sha && row.expires === other.expires;
 
+const confirmWrite = Effect.fnUntraced(function* (rows: ReadonlyArray<unknown>) {
+  if (rows.length !== 1) {
+    return yield* new CanonicalAdmissionUnavailable({ cause: "statement_cursor" });
+  }
+});
+
+const reserveParse = Effect.fnUntraced(function* (
+  work: typeof StatementWork.Type,
+  row: typeof Stored.Type,
+  now: number
+) {
+  const sql = yield* SqliteClient;
+
+  const reserved = yield* withStoreCapacity("required")(
+    sql`UPDATE statement_submissions SET source_parse_attempts=source_parse_attempts+1,status='processing',started_at_ms=coalesce(started_at_ms,${now}) WHERE id=${row.id} AND user_id=${row.user} AND NOT EXISTS(SELECT 1 FROM erasure_requests) AND retention_expires_at_ms>${now} AND materialized_rows IS NULL AND source_parse_attempts<${maximumStatementSourceParses} AND status IN ('queued','processing') RETURNING id`
+  );
+
+  if (reserved.length === 0) {
+    return yield* withStoreCapacity("required")(
+      Effect.gen(function* () {
+        const live = yield* find(work, yield* Clock.currentTimeMillis);
+
+        if (Option.isNone(live)) return "finished" as const;
+
+        if (live.value.total !== null) return "ready" as const;
+
+        if (live.value.attempts < maximumStatementSourceParses) {
+          return yield* new CanonicalAdmissionUnavailable({ cause: "statement_cursor" });
+        }
+
+        yield* fail(live.value, now, "resource-limit");
+
+        return "finished" as const;
+      })
+    );
+  }
+
+  return "reserved" as const;
+});
+
 const materialize = Effect.fn(function* (
   work: typeof StatementWork.Type,
   row: typeof Stored.Type,
@@ -136,13 +177,11 @@ const materialize = Effect.fn(function* (
   const sql = yield* SqliteClient;
   const now = yield* Clock.currentTimeMillis;
 
-  const reserved = yield* withStoreCapacity("required")(
-    sql`UPDATE statement_submissions SET source_parse_attempts=source_parse_attempts+1,status='processing',started_at_ms=coalesce(started_at_ms,${now}) WHERE id=${row.id} AND user_id=${row.user} AND materialized_rows IS NULL AND source_parse_attempts<${maximumStatementSourceParses} AND status IN ('queued','processing') RETURNING id`
-  );
+  const claim = yield* reserveParse(work, row, now);
 
-  if (reserved.length === 0) {
-    return yield* withStoreCapacity("required")(fail(row, now, "resource-limit"));
-  }
+  if (claim === "finished") return finished();
+
+  if (claim === "ready") return undefined;
 
   const bytes = yield* readStatementObject(row, bucket);
   const parsed = yield* Effect.result(parseStatementFile(bytes));
@@ -179,12 +218,18 @@ const materialize = Effect.fn(function* (
       yield* Effect.forEach(
         values.entries(),
         Effect.fnUntraced(function* ([index, value]) {
-          yield* sql`INSERT INTO statement_parts VALUES(${row.id},${index},${value})`;
+          const saved =
+            yield* sql`INSERT INTO statement_parts VALUES(${row.id},${index},${value}) RETURNING 1`;
+
+          yield* confirmWrite(saved);
         }),
         { discard: true }
       );
 
-      yield* sql`UPDATE statement_submissions SET materialized_rows=${values.length},headers_json=${yield* Schema.encodeEffect(headerCodec)(parsed.success.headers)} WHERE id=${row.id}`;
+      const published =
+        yield* sql`UPDATE statement_submissions SET materialized_rows=${values.length},headers_json=${yield* Schema.encodeEffect(headerCodec)(parsed.success.headers)} WHERE id=${row.id} RETURNING 1`;
+
+      yield* confirmWrite(published);
 
       return undefined;
     })
@@ -221,8 +266,11 @@ const retainRejected = Effect.fn(function* (
           issues: [],
         };
 
-  yield* sql`INSERT INTO ingestion_review_items(id,user_id,source_kind,statement_submission_id,record_number,reason,created_at_ms,evidence_expires_at_ms,service_market,locale,time_zone,source_format,parser_revision,extractor_revision,original_evidence,issues_json,evidence_state,suggestions_json)
-        VALUES(${newId()},${row.user},'statement',${row.id},${value.recordNumber},${rejected.reason},${current},${row.expires},${row.serviceMarket},${row.locale},${row.timeZone},${row.format},${row.revision},${extractorRevision},${retain ? yield* Schema.encodeEffect(StatementRowEvidence.pipe(Schema.toCodecJson, Schema.fromJsonString))(value.evidence) : null},${yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(rejected.issues)},${retain ? "retained" : "expired"},${Option.isSome(rejected.suggestions) ? yield* Schema.encodeEffect(ReviewDraft.pipe(Schema.toCodecJson, Schema.fromJsonString))(rejected.suggestions.value) : null})`;
+  const review =
+    yield* sql`INSERT INTO ingestion_review_items(id,user_id,source_kind,statement_submission_id,record_number,reason,created_at_ms,evidence_expires_at_ms,service_market,locale,time_zone,source_format,parser_revision,extractor_revision,original_evidence,issues_json,evidence_state,suggestions_json)
+        VALUES(${newId()},${row.user},'statement',${row.id},${value.recordNumber},${rejected.reason},${current},${row.expires},${row.serviceMarket},${row.locale},${row.timeZone},${row.format},${row.revision},${extractorRevision},${retain ? yield* Schema.encodeEffect(StatementRowEvidence.pipe(Schema.toCodecJson, Schema.fromJsonString))(value.evidence) : null},${yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(rejected.issues)},${retain ? "retained" : "expired"},${Option.isSome(rejected.suggestions) ? yield* Schema.encodeEffect(ReviewDraft.pipe(Schema.toCodecJson, Schema.fromJsonString))(rejected.suggestions.value) : null}) RETURNING 1`;
+
+  yield* confirmWrite(review);
 });
 
 const isCapturable = (
@@ -288,6 +336,25 @@ const settleRows = Effect.fn(function* (
   return accepted;
 });
 
+const readChunk = Effect.fnUntraced(function* (row: typeof Stored.Type) {
+  const sql = yield* SqliteClient;
+
+  const raw =
+    yield* sql`SELECT part,rows_json FROM statement_parts WHERE submission_id=${row.id} AND part>=${row.processed} ORDER BY part LIMIT ${statementChunkSize}`;
+
+  if (
+    row.total === null ||
+    raw.length !== Math.min(statementChunkSize, row.total - row.processed) ||
+    raw.some((entry, index) => entry.part !== row.processed + index)
+  ) {
+    return yield* new CanonicalAdmissionUnavailable({ cause: "statement_cursor" });
+  }
+
+  return yield* Effect.forEach(raw, (entry) =>
+    Schema.decodeUnknownEffect(rowCodec)(entry.rows_json)
+  );
+});
+
 const finalize = Effect.fn(function* (work: typeof StatementWork.Type) {
   const current = yield* Clock.currentTimeMillis;
   const live = yield* find(work, current);
@@ -302,12 +369,7 @@ const finalize = Effect.fn(function* (work: typeof StatementWork.Type) {
 
   const mapping = mechanicalMappingFor(yield* Schema.decodeEffect(headerCodec)(row.headers));
 
-  const raw =
-    yield* sql`SELECT rows_json FROM statement_parts WHERE submission_id=${row.id} AND part>=${row.processed} ORDER BY part LIMIT ${statementChunkSize}`;
-
-  const rows = yield* Effect.forEach(raw, (entry) =>
-    Schema.decodeUnknownEffect(rowCodec)(entry.rows_json)
-  );
+  const rows = yield* readChunk(row);
 
   const results = Option.isSome(mapping)
     ? (yield* interpretStatementRows(
@@ -340,10 +402,18 @@ const finalize = Effect.fn(function* (work: typeof StatementWork.Type) {
   }
 
   const complete = row.processed + rows.length === row.total;
-  yield* sql`UPDATE statement_submissions SET processed_rows=processed_rows+${rows.length},processed_accepted_rows=processed_accepted_rows+${accepted},processed_review_rows=processed_review_rows+${rows.length - accepted} WHERE id=${row.id}`;
+
+  const advanced =
+    yield* sql`UPDATE statement_submissions SET processed_rows=processed_rows+${rows.length},processed_accepted_rows=processed_accepted_rows+${accepted},processed_review_rows=processed_review_rows+${rows.length - accepted} WHERE id=${row.id} RETURNING 1`;
+
+  yield* confirmWrite(advanced);
 
   if (!complete) return new Response(null, { status: 202 });
-  yield* sql`UPDATE statement_submissions SET status='completed',completed_at_ms=${current},work_published_at_ms=NULL,work_last_attempt_at_ms=NULL,clarification_state=CASE WHEN processed_review_rows>0 THEN 'awaiting' ELSE 'completed' END,clarification_expires_at_ms=retention_expires_at_ms WHERE id=${row.id}`;
+
+  const completed =
+    yield* sql`UPDATE statement_submissions SET status='completed',completed_at_ms=${current},work_published_at_ms=NULL,work_last_attempt_at_ms=NULL,clarification_state=CASE WHEN processed_review_rows>0 THEN 'awaiting' ELSE 'completed' END,clarification_expires_at_ms=retention_expires_at_ms WHERE id=${row.id} RETURNING 1`;
+
+  yield* confirmWrite(completed);
   yield* sql`DELETE FROM statement_parts WHERE submission_id=${row.id}`;
 
   return finished();

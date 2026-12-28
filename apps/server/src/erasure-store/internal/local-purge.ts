@@ -1,5 +1,5 @@
 import { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
-import { type Cause, Clock, Effect, Schema } from "effect";
+import { type Cause, Clock, Data, Effect, Schema } from "effect";
 import { ErasureCustodian } from "~/erasure/model.pure";
 import { directoryName } from "~/directory/directory-contract";
 import { pricingName } from "~/subscription/subscription-contract";
@@ -39,6 +39,8 @@ const post = (
 
 const isAcknowledged = (response: Response): boolean => response.status === acknowledged;
 
+class IncompleteCustodySeal extends Data.TaggedError("IncompleteCustodySeal")<{}> {}
+
 const sealDrain = Effect.fn(function* (record: Scope, drained: Response) {
   const sql = yield* SqliteClient;
 
@@ -63,15 +65,18 @@ const sealDrain = Effect.fn(function* (record: Scope, drained: Response) {
 
       if (sealed.length === 0) return;
 
-      yield* Effect.forEach(
+      const inserted = yield* Effect.forEach(
         ErasureCustodian.literals,
         (custodian) =>
-          sql`INSERT INTO erasure_case_custodians(reference,custodian,observed_use,status) VALUES(${record.reference},${custodian},${observed[custodian]},'Pending')`,
-        { discard: true }
+          sql`INSERT INTO erasure_case_custodians(reference,custodian,observed_use,status) VALUES(${record.reference},${custodian},${observed[custodian]},'Pending') RETURNING custodian`
       );
+
+      if (inserted.some((rows) => rows.length !== 1)) return yield* new IncompleteCustodySeal();
     })
   );
 });
+
+class IncompleteMailHandoff extends Data.TaggedError("IncompleteMailHandoff")<{}> {}
 
 const receiveDrain = Effect.fn(function* (record: Scope, drained: Response) {
   const sql = yield* SqliteClient;
@@ -83,10 +88,17 @@ const receiveDrain = Effect.fn(function* (record: Scope, drained: Response) {
     })(yield* Effect.tryPromise(() => drained.json()));
 
     const encoded = yield* Schema.encodeEffect(Schema.fromJsonString(ResendScopePage))(page);
-    yield* withStoreCapacity(
-      "required"
-    )(sql`INSERT INTO erasure_resend_scope(reference,work_id,requested_at_ms)
-        SELECT reference,json_extract(value,'$.work_id'),json_extract(value,'$.requested_at_ms') FROM erasure_cases,json_each(${encoded}) WHERE ${exact} AND state='Draining' AND shared_drained=1 ON CONFLICT(reference,work_id) DO NOTHING`);
+    yield* withStoreCapacity("required")(
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO erasure_resend_scope(reference,work_id,requested_at_ms)
+        SELECT reference,json_extract(value,'$.work_id'),json_extract(value,'$.requested_at_ms') FROM erasure_cases,json_each(${encoded}) WHERE ${exact} AND state='Draining' AND shared_drained=1 ON CONFLICT(reference,work_id) DO NOTHING`;
+
+        const missing = yield* sql`SELECT 1 FROM json_each(${encoded}) AS item WHERE NOT EXISTS(
+        SELECT 1 FROM erasure_resend_scope WHERE reference=${record.reference} AND work_id=json_extract(item.value,'$.work_id') AND requested_at_ms=json_extract(item.value,'$.requested_at_ms')) LIMIT 1`;
+
+        if (missing.length !== 0) return yield* new IncompleteMailHandoff();
+      })
+    );
 
     return;
   }

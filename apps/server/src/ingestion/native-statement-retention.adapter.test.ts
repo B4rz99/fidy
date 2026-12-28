@@ -255,6 +255,70 @@ const boundedAlarm = Effect.gen(function* () {
 });
 
 it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
+  test.effect("suppresses statement dispatch during drain", () =>
+    Effect.gen(function* () {
+      const { db, alice, now, alarm, retain } = yield* setup();
+      yield* alarm(now - 1);
+      yield* retain(alice, "queued", now + 86400000);
+      yield* native(() =>
+        db.exec(
+          "INSERT INTO erasure_requests(id,user_id,state) VALUES('synthetic-erasure',?,'Draining')",
+          alice.user
+        )
+      );
+      yield* native(() =>
+        db.exec(
+          "UPDATE statement_submissions SET work_published_at_ms=?,work_last_attempt_at_ms=NULL",
+          now - 70000
+        )
+      );
+      const response = yield* alarm(now);
+
+      const rows = yield* native(() =>
+        db.exec("SELECT status,work_last_attempt_at_ms FROM statement_submissions")
+      );
+
+      expect(response.status).toBe(204);
+      expect(rows).toEqual([{ status: "queued", work_last_attempt_at_ms: null }]);
+    })
+  );
+  test.effect("waits for an unconfirmed statement write before marking disposal", () =>
+    Effect.gen(function* () {
+      const { db, alice, now, alarm, retain, bucket } = yield* setup();
+      const key = yield* retain(alice, "queued", now + 10000);
+      yield* native(() => bucket.delete(key));
+      yield* native(() =>
+        db.exec(
+          "INSERT INTO original_writers(nonce,bucket,object_key) VALUES('pending','statement',?)",
+          key
+        )
+      );
+      const response = yield* alarm(now + 10001);
+
+      const rows = yield* native(() =>
+        db.exec(
+          "SELECT (SELECT count(*) FROM original_writers) writers,(SELECT count(*) FROM statement_documents) docs,(SELECT count(*) FROM statement_staging_objects WHERE object_deleted_at_ms IS NOT NULL) marked"
+        )
+      );
+
+      const later = yield* native(() =>
+        bucket.put(key, "placeholder", {
+          onlyIf: { etagDoesNotMatch: "*" },
+          customMetadata: { writer: "pending", purpose: "private-object-placeholder" },
+        })
+      );
+
+      yield* alarm(now + 20000);
+      const found = yield* native(() => bucket.head(key));
+      expect(response.status).toBe(204);
+      expect(rows).toEqual([{ writers: 1, docs: 1, marked: 0 }]);
+      expect(later).not.toBeNull();
+      expect(found).toBeNull();
+      expect(yield* native(() => db.exec("SELECT count(*) n FROM original_writers"))).toEqual([
+        { n: 0 },
+      ]);
+    })
+  );
   test.effect(
     "runs the User alarm without work proportional to retained Turns, media and reviews",
     () => boundedAlarm

@@ -104,6 +104,22 @@ const repairConnectionSuppression = Effect.fn(function* (user: string, now: numb
     LIMIT ${pageSize})`;
 });
 
+const mailPage = Effect.fn(function* (permit: Response) {
+  const sql = yield* SqliteClient;
+
+  const cursor = yield* Schema.decodeUnknownEffect(Schema.String)(
+    permit.headers.get(resendScopeCursor)
+  );
+
+  const scopes =
+    yield* sql`SELECT work_id,requested_at_ms FROM erasure_mail_scope WHERE work_id>${cursor} ORDER BY work_id LIMIT ${resendScopeLimit}`;
+
+  if (scopes.length === 0) return Option.none<Response>();
+  const page = yield* Schema.decodeUnknownEffect(ResendScopePage)(scopes);
+
+  return Option.some(Response.json(page, { status: resendScopePageStatus }));
+});
+
 export const drainLocalUser = Effect.fn(function* (
   request: Request,
   { env, storage, owns }: LocalErasureUnit
@@ -122,18 +138,9 @@ export const drainLocalUser = Effect.fn(function* (
 
   if (permit.status !== acknowledged) return result(false);
 
-  const cursor = yield* Schema.decodeUnknownEffect(Schema.String)(
-    permit.headers.get(resendScopeCursor)
-  );
+  const handoff = yield* mailPage(permit);
 
-  const scopes =
-    yield* sql`SELECT work_id,requested_at_ms FROM erasure_mail_scope WHERE work_id>${cursor} ORDER BY work_id LIMIT ${resendScopeLimit}`;
-
-  if (scopes.length > 0) {
-    const page = yield* Schema.decodeUnknownEffect(ResendScopePage)(scopes);
-
-    return Response.json(page, { status: resendScopePageStatus });
-  }
+  if (Option.isSome(handoff)) return handoff.value;
 
   yield* drainLocalIngestion(scope.userId, env);
 
@@ -167,6 +174,7 @@ export const drainLocalUser = Effect.fn(function* (
       AND NOT EXISTS(SELECT 1 FROM ingest_sample_decisions WHERE phase IN('approved','removing') OR (phase='published' AND sample_id>erasure_requests.sample_cursor))
       AND NOT EXISTS(SELECT 1 FROM whatsapp_deliveries WHERE started_ms IS NOT NULL AND state NOT IN('delivered','rejected'))
       AND NOT EXISTS(SELECT 1 FROM billing_attempts WHERE collection_state='sent' AND status='pending' AND no_charge_confirmed_at_ms IS NULL)
+      AND NOT EXISTS(SELECT 1 FROM refund_attempts WHERE status='pending' AND submission_claimed_at_ms IS NOT NULL)
       AND NOT EXISTS(SELECT 1 FROM subscription_cancellations WHERE source_cancellation_state='void-pending' AND void_started_at_ms IS NOT NULL)
       AND NOT EXISTS(SELECT 1 FROM payment_enrollments WHERE source_creation='issued' OR state IN('creating','verifying'))
       AND NOT EXISTS(SELECT 1 FROM login_email_proofs WHERE state='sending')

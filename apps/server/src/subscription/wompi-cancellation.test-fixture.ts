@@ -192,6 +192,14 @@ const refundFixture = Effect.fnUntraced(function* (request: Request, db: SqlStor
     )
   );
 
+  if (db.exec("SELECT 1 FROM sqlite_schema WHERE name='refund_unavailable'").toArray().length > 0) {
+    return new Response(null, { status: 503 });
+  }
+
+  if (db.exec("SELECT 1 FROM sqlite_schema WHERE name='held_refund'").toArray().length > 0) {
+    yield* Effect.tryPromise(() => untilRows(db, "SELECT 1 FROM held_refund WHERE released=1"));
+  }
+
   return Response.json(
     { data: { ...material, id: 91, v2_refund_id: "verified-sandbox-refund", status: "APPROVED" } },
     { status: 201 }
@@ -238,7 +246,7 @@ export default CancellationProviderFixture;
 
 const providerReleaseUrl = "https://fixture.invalid/release";
 
-const releasable = new Set(["charge_control", "held_source"]);
+const releasable = new Set(["charge_control", "held_source", "held_refund"]);
 
 export class ProviderState extends DurableObject {
   private readonly settledRows = settledRowsOf(this.ctx.storage);

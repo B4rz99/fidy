@@ -1,3 +1,4 @@
+import { matchesCardVoid } from "~/subscription/decisions.pure";
 import { Effect, Option, Schema } from "effect";
 import { OutboundHttpRequest } from "~/outbound-http/declarations";
 import { type OutboundHttpService } from "~/outbound-http/operations";
@@ -94,12 +95,7 @@ const parseVoid = (
 ): Effect.Effect<Option.Option<RefundEvidence>> =>
   Schema.decodeEffect(VoidResponse)(new TextDecoder().decode(body)).pipe(
     Effect.map(({ data }) =>
-      data.id === input.transactionId &&
-      data.status === "VOIDED" &&
-      data.amount_in_cents === input.originalCents &&
-      data.reference === input.originalReference &&
-      data.currency === "COP" &&
-      data.payment_source_id === input.sourceId
+      matchesCardVoid({ input, data })
         ? Option.some({ providerId: data.id, status: "VOIDED" as const })
         : Option.none()
     ),

@@ -1,8 +1,8 @@
-import { expect, it } from "vitest";
+import { expect, it } from "@effect/vitest";
 import { BigDecimal, Option, Result, Schema } from "effect";
 import { Money } from "~/kernel/money.pure";
 import { RefundAttempt, RefundIntent } from "./model.pure";
-import { refundMinorUnits } from "./decisions.pure";
+import { matchesCardVoid, refundMinorUnits } from "./decisions.pure";
 
 it("preserves exact COP minor units and refuses unsafe or fractional provider integers", () => {
   expect(refundMinorUnits(Schema.decodeSync(Money)({ amount: "0.29", currency: "COP" }))).toEqual(
@@ -86,3 +86,35 @@ it("round trips positive retained refund outcomes with their closed correction t
     )
   ).toBe(true);
 });
+
+it.prop(
+  "only exact terminal COP evidence can settle a card void",
+  {
+    transactionId: Schema.String,
+    originalReference: Schema.String,
+    originalCents: Schema.Int,
+    sourceId: Schema.Int,
+  },
+  (input) => {
+    const exact = {
+      id: input.transactionId,
+      status: "VOIDED",
+      currency: "COP",
+      reference: input.originalReference,
+      amount_in_cents: input.originalCents,
+      payment_source_id: input.sourceId,
+    };
+
+    const matches = (data: typeof exact): boolean => matchesCardVoid({ input, data });
+
+    expect(matches(exact)).toBe(true);
+    expect(matches({ ...exact, id: exact.id + "x" })).toBe(false);
+    expect(matches({ ...exact, status: "APPROVED" })).toBe(false);
+    expect(matches({ ...exact, currency: "USD" })).toBe(false);
+    expect(matches({ ...exact, reference: exact.reference + "x" })).toBe(false);
+    expect(matches({ ...exact, amount_in_cents: exact.amount_in_cents === 1 ? 2 : 1 })).toBe(false);
+    expect(matches({ ...exact, payment_source_id: exact.payment_source_id === 1 ? 2 : 1 })).toBe(
+      false
+    );
+  }
+);

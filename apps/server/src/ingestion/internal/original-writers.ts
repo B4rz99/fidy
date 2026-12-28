@@ -1,5 +1,5 @@
 import { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
-import { Effect, Option, Schema } from "effect";
+import { Clock, Effect, Option, Schema } from "effect";
 import type { LocalIngestionEnvironment } from "~/ingestion/ingestion-contract";
 import { withStoreCapacity } from "~/runtime/sqlite/sqlite";
 import { newId } from "~/secret-material/secret-material";
@@ -21,8 +21,12 @@ export const trackOriginalPut = Effect.fn(function* (
   const sql = yield* SqliteClient;
   const nonce = newId();
 
+  const now = yield* Clock.currentTimeMillis;
+
   const saved = yield* withStoreCapacity("growth")(
-    sql`INSERT INTO original_writers(nonce,bucket,object_key) SELECT ${nonce},${kind},${key} FROM users WHERE id=${user} AND NOT EXISTS(SELECT 1 FROM erasure_requests) RETURNING nonce`
+    sql`INSERT INTO original_writers(nonce,bucket,object_key) SELECT ${nonce},${kind},${key} FROM users WHERE id=${user} AND NOT EXISTS(SELECT 1 FROM erasure_requests)
+      AND ((${kind}='email' AND EXISTS(SELECT 1 FROM forwarded_email_receipts WHERE user_id=${user} AND object_key=${key} AND state='storing' AND capacity_claimed=1 AND expires_at_ms>${now}))
+      OR (${kind}='statement' AND EXISTS(SELECT 1 FROM statement_documents WHERE user_id=${user} AND object_key=${key} AND disposition=0 AND expires_at_ms>${now}))) RETURNING nonce`
   );
 
   if (saved.length !== 1) return yield* new PrivateObjectUnavailable({ cause: Option.none() });
@@ -66,15 +70,14 @@ export const settleBeforeDisposal = Effect.fn(function* (
 
   const sql = yield* SqliteClient;
 
-  if (
-    (yield* sql`SELECT 1 FROM original_writers WHERE bucket=${kind} AND object_key=${row.object_key} LIMIT 1`)
-      .length === 0
-  ) {
-    return;
-  }
+  const pending = sql`SELECT 1 FROM original_writers WHERE bucket=${kind} AND object_key=${row.object_key} LIMIT 1`;
+
+  if ((yield* pending).length === 0) return true;
 
   const head = yield* Effect.tryPromise(() => bucket.head(row.object_key));
   yield* settleObservedOriginal(kind, row.object_key, Option.fromNullOr(head));
+
+  return (yield* pending).length === 0;
 });
 
 export const reconcileOriginals = Effect.fn(function* (

@@ -1,3 +1,4 @@
+import { fail } from "./hops";
 import { TransactionId } from "~/transactions/model.pure";
 import { CreateTransactionResponse } from "~/transactions/declarations";
 import { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
@@ -69,7 +70,11 @@ export const activateEmail = Effect.fn(function* (user: UserId, id: string, curr
 
   const period = DateTime.toEpochMillis(allowancePeriod(DateTime.makeUnsafe(current)).startsAt);
   yield* sql`INSERT INTO commercial_allowance_consumptions VALUES(${user},'forwarded_email',${id},${period},${current},${units}) ON CONFLICT DO NOTHING`;
-  yield* sql`UPDATE forwarded_email_receipts SET state='queued',deferred_checked_at_ms=NULL WHERE user_id=${user} AND id=${id}`;
+
+  const queued =
+    yield* sql`UPDATE forwarded_email_receipts SET state='queued',deferred_checked_at_ms=NULL WHERE user_id=${user} AND id=${id} AND expires_at_ms>${current} AND state IN ('storing','queued') AND EXISTS(SELECT 1 FROM commercial_allowance_consumptions WHERE user_id=${user} AND allowance='forwarded_email' AND identity=${id}) RETURNING id`;
+
+  if (queued.length !== 1) return yield* fail();
 });
 
 export const findLiveReceipt = Effect.fn(function* (user: UserId, id: string, current: number) {

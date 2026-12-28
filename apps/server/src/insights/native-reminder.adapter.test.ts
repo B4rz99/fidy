@@ -197,6 +197,21 @@ const testReminder = Effect.fn(function* (beforeClaim: boolean, attention: boole
 });
 
 it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
+  test.effect("a reminder fenced at creation cannot claim an offer", () =>
+    Effect.gen(function* () {
+      const { owner, check, users } = yield* scheduledReminder();
+      yield* owner.exec(
+        "CREATE TRIGGER fence_at_creation AFTER INSERT ON reminder_deliveries BEGIN INSERT INTO erasure_requests(id,user_id,state) VALUES('erase',NEW.user_id,'Draining'); END"
+      );
+      expect((yield* check()).status).toBe(204);
+      expect(
+        yield* settledRows(
+          users.getByName(alice.user),
+          "SELECT offer_ms=created_ms AS untouched FROM reminder_deliveries"
+        )
+      ).toEqual([{ untouched: 1 }]);
+    })
+  );
   test.effect(
     "skips a reminder due during withdrawal even if processing resumes before the next alarm",
     () =>

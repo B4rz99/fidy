@@ -198,7 +198,7 @@ export const providerStateOf = (runtime: Miniflare): Effect.Effect<NativeStub> =
 
 export const releaseProvider =
   (runtime: Miniflare) =>
-  (table: "charge_control" | "held_source"): Effect.Effect<void> =>
+  (table: "charge_control" | "held_source" | "held_refund"): Effect.Effect<void> =>
     providerStateOf(runtime).pipe(
       Effect.flatMap((provider) =>
         native(() =>

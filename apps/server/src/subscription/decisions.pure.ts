@@ -151,3 +151,29 @@ export const decideEnrollmentPreparation: {
     return EnrollmentPreparationDecision.Observe();
   }
 );
+
+export const matchesCardVoid = ({
+  input,
+  data,
+}: Readonly<{
+  input: Readonly<{
+    transactionId: string;
+    originalCents: number;
+    originalReference: string;
+    sourceId: number;
+  }>;
+  data: Readonly<{
+    id: string;
+    status: string;
+    amount_in_cents: number;
+    reference: string;
+    currency: string;
+    payment_source_id: number;
+  }>;
+}>): boolean =>
+  data.id === input.transactionId &&
+  data.status === "VOIDED" &&
+  data.amount_in_cents === input.originalCents &&
+  data.reference === input.originalReference &&
+  data.currency === "COP" &&
+  data.payment_source_id === input.sourceId;

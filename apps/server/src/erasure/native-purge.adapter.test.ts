@@ -171,6 +171,75 @@ const publishSample = Effect.fn(function* (
 
 it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
   test.effect(
+    "keeps an in-flight media reservation until Directory actually releases the slot",
+    () =>
+      Effect.gen(function* () {
+        const runtime = yield* (yield* nativeBillingPlatform)();
+        const owner = yield* seed(runtime, alice);
+        const driver = yield* caseDriver(runtime);
+        const id = "22510000-0000-4000-8000-000000000008";
+        const expires = owner.now + 86400000;
+        yield* owner.exec(
+          "INSERT INTO media_capacity_receipts VALUES(?,?,'portfolio','message','digest',?,?,?,'storing',1,0,1)",
+          id,
+          alice.user,
+          owner.now,
+          expires,
+          expires
+        );
+        yield* native(() =>
+          owner.directory.exec(
+            "INSERT INTO media_capacity_slots(slot,generation,receipt,expires_at_ms,state) VALUES(1,1,?,?,'outstanding')",
+            id,
+            expires
+          )
+        );
+        yield* native(() =>
+          owner.directory.exec(
+            "CREATE TRIGGER skip_release BEFORE UPDATE OF receipt ON media_capacity_slots WHEN NEW.receipt IS NULL BEGIN SELECT RAISE(IGNORE); END"
+          )
+        );
+        expect((yield* admitPurge(runtime)).status).toBe(202);
+        expect(yield* driver.step().pipe(Effect.repeat({ times: 2 }))).toBe("Draining");
+        expect(yield* owner.exec("SELECT id FROM media_capacity_receipts")).toEqual([{ id }]);
+        yield* native(() => owner.directory.exec("DROP TRIGGER skip_release"));
+        expect(
+          yield* driver
+            .step()
+            .pipe(Effect.repeat({ until: (phase) => phase === "ExternalPending", times: 12 }))
+        ).toBe("ExternalPending");
+        expect(
+          yield* native(() =>
+            owner.directory.exec(
+              "SELECT receipt FROM media_capacity_slots WHERE receipt IS NOT NULL"
+            )
+          )
+        ).toEqual([]);
+      })
+  );
+  test.effect("retries the whole seal when one custodian insert is ignored", () =>
+    Effect.gen(function* () {
+      const runtime = yield* (yield* nativeBillingPlatform)();
+      yield* seed(runtime, alice);
+      const driver = yield* caseDriver(runtime);
+      const registry = driver.storage;
+
+      expect((yield* admitPurge(runtime)).status).toBe(202);
+      yield* native(() =>
+        registry.exec(
+          "CREATE TRIGGER skip_owner BEFORE INSERT ON erasure_case_custodians WHEN NEW.custodian='Meta' BEGIN SELECT RAISE(IGNORE); END"
+        )
+      );
+      expect(yield* driver.step().pipe(Effect.repeat({ times: 3 }))).toBe("Draining");
+      expect(
+        yield* native(() => registry.exec("SELECT count(*) AS n FROM erasure_case_custodians"))
+      ).toEqual([{ n: 0 }]);
+      yield* native(() => registry.exec("DROP TRIGGER skip_owner"));
+      expect(yield* driver.step()).toBe("Sealing");
+      expect(yield* driver.step()).toBe("Erasing");
+    })
+  );
+  test.effect(
     "lost phase acknowledgements resume from the exact independent case after complete storage deletion",
     () =>
       Effect.gen(function* () {
@@ -298,7 +367,16 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       expect(yield* native(() => shared.head("samples/" + sample))).toBeNull();
     })
   );
-  test.effect("hands the exact Resend delivery scope off after a lost page and proof expiry", () =>
+  test.effect.each([
+    [
+      "a lost page",
+      "CREATE TRIGGER hold_mail_page BEFORE INSERT ON erasure_resend_scope BEGIN SELECT RAISE(ABORT,'lost page'); END",
+    ],
+    [
+      "a skipped work ID",
+      "CREATE TRIGGER hold_mail_page BEFORE INSERT ON erasure_resend_scope WHEN NEW.work_id='22510000-0000-4000-8000-000000000003' BEGIN SELECT RAISE(IGNORE); END",
+    ],
+  ] as const)("hands off the exact Resend scope after %s and proof expiry", ([, fault]) =>
     Effect.gen(function* () {
       const runtime = yield* (yield* nativeBillingPlatform)();
       const owner = yield* seed(runtime, alice);
@@ -324,12 +402,11 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       const driver = yield* caseDriver(runtime);
       expect((yield* admitPurge(runtime)).status).toBe(202);
       const registry = driver.storage;
-      yield* native(() =>
-        registry.exec(
-          "CREATE TRIGGER hold_mail_page BEFORE INSERT ON erasure_resend_scope BEGIN SELECT RAISE(ABORT,'lost page'); END"
-        )
-      );
+      yield* native(() => registry.exec(fault));
       expect(yield* driver.step().pipe(Effect.repeat({ times: 4 }))).toBe("Draining");
+      expect(
+        yield* native(() => registry.exec("SELECT work_id FROM erasure_resend_scope"))
+      ).toEqual([]);
       yield* owner.exec("DELETE FROM email_replacements WHERE work_id=?", work);
       expect(yield* owner.exec("SELECT * FROM erasure_expired_mail")).toEqual([
         { work_id: work, requested_at_ms: owner.now },
@@ -382,7 +459,15 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
         { discard: true }
       );
 
+      yield* first.exec(
+        "CREATE TRIGGER skip_remove BEFORE UPDATE OF phase ON ingest_sample_decisions WHEN NEW.phase='removing' BEGIN SELECT RAISE(IGNORE); END"
+      );
       expect((yield* admitPurge(runtime)).status).toBe(202);
+      expect(yield* cases.step().pipe(Effect.repeat({ times: 3 }))).toBe("Draining");
+      expect(yield* first.exec("SELECT sample_cursor FROM erasure_requests")).toEqual([
+        { sample_cursor: valid },
+      ]);
+      yield* first.exec("DROP TRIGGER skip_remove");
       expect(
         yield* cases
           .step()

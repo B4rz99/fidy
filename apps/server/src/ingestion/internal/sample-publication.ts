@@ -1,5 +1,5 @@
 import { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
-import { Clock, Effect, Option, Result, Schema } from "effect";
+import { Clock, Data, Effect, Option, Result, Schema } from "effect";
 import { Hex } from "effect/encoding";
 import { SampleArtifact } from "~/ingestion/model.pure";
 import { withStoreCapacity } from "~/runtime/sqlite/sqlite";
@@ -242,6 +242,8 @@ const safePublication = Effect.fn(function* (id: string, digest: string, buckets
   return Option.isSome(sample) && (yield* Schema.encodeEffect(codec)(sample.value)) === text;
 });
 
+export class SampleRemovalConflict extends Data.TaggedError("SampleRemovalConflict")<{}> {}
+
 export const inspectPublishedSamples = Effect.fn(function* (
   user: string,
   buckets: Buckets,
@@ -263,7 +265,10 @@ export const inspectPublishedSamples = Effect.fn(function* (
       yield* withStoreCapacity("required")(
         Effect.gen(function* () {
           if (!safe) {
-            yield* sql`UPDATE ingest_sample_decisions SET phase='removing',due_ms=${now} WHERE sample_id=${row.sample_id} AND phase='published'`;
+            const scheduled =
+              yield* sql`UPDATE ingest_sample_decisions SET phase='removing',due_ms=${now} WHERE user_id=${user} AND sample_id=${row.sample_id} AND phase='published' RETURNING sample_id`;
+
+            if (scheduled.length !== 1) return yield* new SampleRemovalConflict();
           }
 
           yield* sql`UPDATE erasure_requests SET sample_cursor=${row.sample_id} WHERE user_id=${user} AND state='Draining' AND sample_cursor<${row.sample_id}`;

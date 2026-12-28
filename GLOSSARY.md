@@ -148,6 +148,15 @@ _Avoid_: rolling day, active-subscription day.
 
 ### Ingestion
 
+**Shared capacity slot**:
+One place in the fleet-wide pool for a retained email or media item. A full pool can temporarily
+prevent admission even when the User has monthly allowance remaining.
+
+**Capacity reservation**:
+A claim on one shared capacity slot for a particular receipt and expiry. An offer alone reserves
+nothing. The generation distinguishes successive uses of a slot so that a delayed release cannot
+free another receipt's place.
+
 **Ingestion**:
 Turning something the user forwards, uploads, or says into a Transaction. Email, statement,
 receipt photo, screenshot, voice note, or typed sentence. An institution's notification email is
@@ -580,6 +589,11 @@ refund or revocation ends the paid access it granted. Starting one yields `pendi
 opportunity elapses. A bounded renewal retry is a distinct BillingAttempt with the original renewal
 Money, Price and calendar; success never regresses.
 _Avoid_: Charge (alone), synchronous payment, settlement promise.
+
+**Monthly allowance**:
+The number of accepted uses of a particular capability included in Free for one Bogotá calendar
+month. Each capability has its own balance. Pro usage does not debit it. Returning to Free in the
+same month preserves earlier Free consumption.
 
 **Paywall**:
 The boundary between permanent Free access and genuine Pro-only capabilities. Transaction browsing

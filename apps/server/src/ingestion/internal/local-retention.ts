@@ -31,8 +31,8 @@ export const repairIngestionAlarm = Effect.fn(function* (
   const sql = yield* SqliteClient;
 
   const [next] = yield* sql`SELECT min(column1) AS due FROM (VALUES
-      ((SELECT min(coalesce(work_last_attempt_at_ms+${retryMs},work_published_at_ms)) FROM statement_submissions WHERE work_published_at_ms IS NOT NULL)),
-      ((SELECT min(d.last_stage_attempt_at_ms+${stageRetryMs}) FROM statement_documents d WHERE d.last_stage_attempt_at_ms<d.expires_at_ms AND NOT EXISTS(SELECT 1 FROM statement_submissions s WHERE s.id=d.id))),
+      ((SELECT min(coalesce(work_last_attempt_at_ms+${retryMs},work_published_at_ms)) FROM statement_submissions WHERE NOT EXISTS(SELECT 1 FROM erasure_requests) AND work_published_at_ms IS NOT NULL)),
+      ((SELECT min(d.last_stage_attempt_at_ms+${stageRetryMs}) FROM statement_documents d WHERE NOT EXISTS(SELECT 1 FROM erasure_requests) AND d.last_stage_attempt_at_ms<d.expires_at_ms AND NOT EXISTS(SELECT 1 FROM statement_submissions s WHERE s.id=d.id))),
       ((SELECT min(due_ms) FROM media_capacity_receipts)),
       ((SELECT min(accepted_at_ms)+${accountabilityLifetimeMs} FROM media_submissions)),
       ((SELECT min(claimed_ms)+${voiceRetentionMs} FROM whatsapp_voice_refusals)),
@@ -87,7 +87,7 @@ const recoverStatements = Effect.fn(function* (
       yield* sql`DELETE FROM statement_parts WHERE rowid IN(SELECT p.rowid FROM statement_parts p JOIN statement_submissions s ON s.id=p.submission_id WHERE s.retention_expires_at_ms<=${current} ORDER BY s.retention_expires_at_ms,p.part LIMIT ${pageSize})`;
       yield* sql`DELETE FROM statement_backfill WHERE consumed_at_ms IS NULL AND submission_id IN(SELECT id FROM statement_documents WHERE expires_at_ms<=${current})`;
 
-      return yield* sql`UPDATE statement_submissions SET work_last_attempt_at_ms=${current} WHERE id IN (SELECT id FROM statement_submissions WHERE work_published_at_ms IS NOT NULL AND (work_last_attempt_at_ms IS NULL OR work_last_attempt_at_ms<=${current - retryMs}) ORDER BY work_published_at_ms LIMIT ${pageSize}) RETURNING id,user_id`;
+      return yield* sql`UPDATE statement_submissions SET work_last_attempt_at_ms=${current} WHERE id IN (SELECT id FROM statement_submissions WHERE NOT EXISTS(SELECT 1 FROM erasure_requests) AND work_published_at_ms IS NOT NULL AND (work_last_attempt_at_ms IS NULL OR work_last_attempt_at_ms<=${current - retryMs}) ORDER BY work_published_at_ms LIMIT ${pageSize}) RETURNING id,user_id`;
     })
   );
 
@@ -157,7 +157,7 @@ const expireDocuments = Effect.fn(function* (current: number, env: LocalIngestio
         Schema.Struct({ ...row.fields, object_key: Schema.String })
       )(raw);
 
-      yield* settleBeforeDisposal("statement", env.STATEMENT_STAGING_BUCKET, item);
+      if (!(yield* settleBeforeDisposal("statement", env.STATEMENT_STAGING_BUCKET, item))) return;
       yield* erasePrivateObject({
         bucket: env.STATEMENT_STAGING_BUCKET,
         userId: item.user_id,

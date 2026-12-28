@@ -123,7 +123,7 @@ const expireEmails = Effect.fn(function* (current: number, env: LocalIngestionEn
         })
       )(raw);
 
-      yield* settleBeforeDisposal("email", env.EMAIL_BUCKET, target);
+      if (!(yield* settleBeforeDisposal("email", env.EMAIL_BUCKET, target))) return;
       yield* erasePrivateObject({
         userId: target.user_id,
         key: target.object_key,

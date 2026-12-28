@@ -1,3 +1,4 @@
+import { admitPurge, caseDriver } from "~/test-support/erasure-purge.test-fixture";
 import type { Miniflare } from "miniflare";
 import { NodeFileSystem } from "@effect/platform-node";
 import { it } from "@effect/vitest";
@@ -7,6 +8,8 @@ import { alice, bob, seed } from "~/test-support/financial-user-store.test-fixtu
 import {
   native,
   nativeBillingPlatform,
+  providerStateOf,
+  releaseProvider,
   settledCount,
 } from "~/test-support/user-store.test-fixture";
 import {
@@ -107,7 +110,162 @@ const paidOwner = Effect.fn(function* (runtime: Miniflare) {
   return owner;
 });
 
+const lostVoid = Effect.fn(function* () {
+  const runtime = yield* (yield* nativeBillingPlatform)(),
+    owner = yield* paidOwner(runtime);
+
+  const provider = yield* native(() =>
+    runtime.unsafeGetDurableObjectStorage("wompi-fixture", "ProviderState", {
+      name: "provider",
+    })
+  );
+
+  yield* native(() =>
+    provider.exec(
+      "CREATE TABLE card_void_control(posts INTEGER,checks INTEGER,amount INTEGER,reference TEXT); INSERT INTO card_void_control VALUES(0,0,1,'foreign')"
+    )
+  );
+  const users = yield* native(() => runtime.getDurableObjectNamespace("USER_STORE", "core"));
+  const receipt = yield* submitTo(users)(alice.user, owner.now + 600000, { voidCard: true });
+  expect(receipt.status).toBe(202);
+
+  const accepted = yield* Schema.decodeUnknownEffect(
+    Schema.Struct({ data: Schema.Struct({ id: Schema.String }) })
+  )(yield* native(() => receipt.json()));
+
+  const id = accepted.data.id;
+  yield* settledCount(1)(
+    users.getByName(alice.user),
+    "SELECT id FROM refund_attempts WHERE id=? AND progress='outcome-unknown'",
+    id
+  );
+
+  return { users, id, owner, provider, runtime };
+});
+
 it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
+  test.effect("a refund response arriving during drain settles only the issued attempt", () =>
+    Effect.gen(function* () {
+      const runtime = yield* (yield* nativeBillingPlatform)();
+      const owner = yield* paidOwner(runtime);
+      const users = yield* native(() => runtime.getDurableObjectNamespace("USER_STORE", "core"));
+
+      const provider = yield* native(() =>
+        runtime.unsafeGetDurableObjectStorage("wompi-fixture", "ProviderState", {
+          name: "provider",
+        })
+      );
+
+      const driver = yield* caseDriver(runtime);
+
+      yield* native(() =>
+        provider.exec(
+          "CREATE TABLE refund_requests(reference TEXT NOT NULL,amount INTEGER NOT NULL); CREATE TABLE held_refund(released INTEGER); INSERT INTO held_refund VALUES(0)"
+        )
+      );
+      expect((yield* submitTo(users)(alice.user, owner.now + 600000)).status).toBe(202);
+      yield* settledCount(1)(yield* providerStateOf(runtime), "SELECT 1 FROM refund_requests");
+      expect((yield* admitPurge(runtime)).status).toBe(202);
+      yield* releaseProvider(runtime)("held_refund");
+      yield* settledCount(1)(
+        owner.user,
+        "SELECT id FROM refund_attempts WHERE status='succeeded' AND verified_status='APPROVED'"
+      );
+      expect(
+        yield* driver
+          .step()
+          .pipe(Effect.repeat({ until: (phase) => phase === "Sealing", times: 4 }))
+      ).toBe("Sealing");
+      expect(yield* native(() => provider.exec("SELECT count(*) n FROM refund_requests"))).toEqual([
+        { n: 1 },
+      ]);
+    })
+  );
+  test.effect("draining reconciles a claimed void once and never repeats its POST", () =>
+    Effect.gen(function* () {
+      const { users, id, owner, provider, runtime } = yield* lostVoid();
+      const driver = yield* caseDriver(runtime);
+      const run = runVoidStep(users, id);
+
+      expect((yield* admitPurge(runtime)).status).toBe(202);
+      expect(yield* driver.step().pipe(Effect.repeat({ times: 2 }))).toBe("Draining");
+      expect(
+        (yield* submitTo(users)(alice.user, owner.now + 600000, { key: bob.user })).status
+      ).toBe(403);
+      yield* run(0);
+      yield* run(1, bob.user);
+      yield* run(1);
+      expect(yield* driver.step()).toBe("Draining");
+      expect(yield* owner.exec("SELECT status,verification_attempts FROM refund_attempts")).toEqual(
+        [{ status: "pending", verification_attempts: 1 }]
+      );
+      yield* native(() =>
+        provider.exec("UPDATE card_void_control SET amount=1000000,reference=?", "fidy-" + attempt)
+      );
+      yield* Effect.all([run(2), run(2)], { concurrency: 2 });
+      yield* run(0);
+      expect(
+        yield* native(() => provider.exec("SELECT posts,checks FROM card_void_control"))
+      ).toEqual([{ posts: 1, checks: 2 }]);
+      expect(yield* owner.exec("SELECT status,verified_status FROM refund_attempts")).toEqual([
+        { status: "succeeded", verified_status: "VOIDED" },
+      ]);
+      expect(yield* driver.step()).toBe("Sealing");
+      expect(
+        yield* driver
+          .step()
+          .pipe(Effect.repeat({ until: (phase) => phase === "ExternalPending", times: 6 }))
+      ).toBe("ExternalPending");
+    })
+  );
+  test.effect(
+    "retains an ambiguous refund through repeated erasure checks without a second submission",
+    () =>
+      Effect.gen(function* () {
+        const runtime = yield* (yield* nativeBillingPlatform)();
+        const owner = yield* paidOwner(runtime);
+        const users = yield* native(() => runtime.getDurableObjectNamespace("USER_STORE", "core"));
+
+        const provider = yield* native(() =>
+          runtime.unsafeGetDurableObjectStorage("wompi-fixture", "ProviderState", {
+            name: "provider",
+          })
+        );
+
+        yield* native(() =>
+          provider.exec(
+            "CREATE TABLE refund_requests(reference TEXT NOT NULL,amount INTEGER NOT NULL); CREATE TABLE refund_unavailable(id INTEGER)"
+          )
+        );
+
+        const response = yield* submitTo(users)(alice.user, owner.now + 600000);
+        expect(response.status).toBe(202);
+
+        const receipt = yield* Schema.decodeUnknownEffect(
+          Schema.Struct({ data: Schema.Struct({ id: Schema.String }) })
+        )(yield* native(() => response.json()));
+
+        yield* settledCount(1)(
+          owner.user,
+          "SELECT id FROM refund_attempts WHERE progress='outcome-unknown'"
+        );
+
+        const driver = yield* caseDriver(runtime);
+
+        expect((yield* admitPurge(runtime)).status).toBe(202);
+        const run = runVoidStep(users, receipt.data.id);
+
+        yield* run(0);
+        yield* run(1);
+        expect(yield* driver.step().pipe(Effect.repeat({ times: 3 }))).toBe("Draining");
+        expect(yield* owner.exec("SELECT status,amount_in_cents FROM refund_attempts")).toEqual([
+          { status: "pending", amount_in_cents: 400000 },
+        ]);
+        expect(
+          yield* native(() => provider.exec("SELECT count(*) n FROM refund_requests"))
+        ).toEqual([{ n: 1 }]);
+      })
+  );
   test.effect(
     "binds sandbox refund acceptance, exact replay and bounded reservations to the original paid User",
     Effect.fnUntraced(function* () {
@@ -224,34 +382,7 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
     "a lost sandbox card-void response stays pending until exact read-only confirmation and never repeats the charge mutation",
     () =>
       Effect.gen(function* () {
-        const runtime = yield* (yield* nativeBillingPlatform)(),
-          owner = yield* paidOwner(runtime);
-
-        const provider = yield* native(() =>
-          runtime.unsafeGetDurableObjectStorage("wompi-fixture", "ProviderState", {
-            name: "provider",
-          })
-        );
-
-        yield* native(() =>
-          provider.exec(
-            "CREATE TABLE card_void_control(posts INTEGER,checks INTEGER,amount INTEGER,reference TEXT); INSERT INTO card_void_control VALUES(0,0,1,'foreign')"
-          )
-        );
-        const users = yield* native(() => runtime.getDurableObjectNamespace("USER_STORE", "core"));
-        const receipt = yield* submitTo(users)(alice.user, owner.now + 600000, { voidCard: true });
-        expect(receipt.status).toBe(202);
-
-        const accepted = yield* Schema.decodeUnknownEffect(
-          Schema.Struct({ data: Schema.Struct({ id: Schema.String }) })
-        )(yield* native(() => receipt.json()));
-
-        const id = accepted.data.id;
-        yield* settledCount(1)(
-          users.getByName(alice.user),
-          "SELECT id FROM refund_attempts WHERE id=? AND progress='outcome-unknown'",
-          id
-        );
+        const { users, id, owner, provider } = yield* lostVoid();
         const run = runVoidStep(users, id);
         yield* run(0);
         yield* run(1, bob.user);

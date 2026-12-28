@@ -7,6 +7,8 @@ model=Synchronization
 cp apps/server/src/transactions/formal/*.{tla,cfg} "$dir/"
 cp apps/server/src/connections/formal/*.{tla,cfg} "$dir/"
 cp apps/server/src/consent/formal/*.{tla,cfg} "$dir/"
+cp apps/server/src/erasure/formal/*.{tla,cfg} "$dir/"
+cp apps/server/src/{quotas,ingestion}/formal/*.{tla,cfg} "$dir/"
 if [[ -n ${TLC_JAR:-} ]]; then TLC_JAR=$(realpath "$TLC_JAR"); fi
 cd "$dir"
 cp Synchronization.tla original
@@ -376,3 +378,131 @@ verify 12 'Invariant Authorized is violated'
 cp original "$model.tla"
 echo 'INVARIANT RestartWitness' >> "$model.cfg"
 verify 12 'Invariant RestartWitness is violated'
+
+model=Custody
+cp "$model.tla" original
+verify 0 '(^| )39 distinct states found, 0 states left on queue'
+sed 's/~complete .*target = "exact"/~complete/' original > "$model.tla"
+verify 12 'Invariant Atomic is violated'
+sed "s/evidence' = IF success/evidence' = IF TRUE/" original > "$model.tla"
+verify 12 'Invariant Atomic is violated'
+sed 's/status # "unused"/TRUE/' original > "$model.tla"
+verify 12 'Invariant Applicable is violated'
+sed '/^VerifyPlatform ==/,/^Finish ==/s/elapsed .*platform = "pending"/platform = "pending"/' original > "$model.tla"
+verify 12 'Invariant Window is violated'
+sed '/^Finish ==/,/^Next ==/s/{"verified","unused"}/{"verified","unused","accepted"}/' original > "$model.tla"
+verify 12 'Invariant Closed is violated'
+sed '/^Finish ==/,/^Next ==/s/platform = "verified"/TRUE/' original > "$model.tla"
+verify 12 'Invariant Closed is violated'
+cp original "$model.tla"
+echo 'INVARIANT Witness' >> "$model.cfg"
+verify 12 'Invariant Witness is violated'
+
+model=Erasure
+cp "$model.tla" original
+verify 0 '(^| )18 distinct states found, 0 states left on queue'
+sed 's/proof = "fresh"/TRUE/' original > "$model.tla"
+verify 12 'Invariant Bound is violated'
+sed '/^Request(proof)/,/^Upload ==/s/phase = 0/phase <= 1/' original > "$model.tla"
+verify 12 'Invariant Bound is violated'
+sed '/^Upload ==/,/^Drain ==/s/phase = 0/phase <= 1/' original > "$model.tla"
+verify 12 'Invariant Fenced is violated'
+sed '/^Seal(n)/,/^Purge(target,ack)/s/~pending/TRUE/' original > "$model.tla"
+verify 12 'Invariant Sealed is violated'
+sed 's/n = 5/TRUE/' original > "$model.tla"
+verify 12 'Invariant Sealed is violated'
+sed 's/target = "subject"/TRUE/' original > "$model.tla"
+verify 12 'Invariant Isolated is violated'
+sed '/^Expire ==/,/^Forget ==/s/horizon .*expired </expired </' original > "$model.tla"
+verify 12 'Invariant Protected is violated'
+sed '/^Forget ==/,/^Next ==/s/expired = 3/TRUE/' original > "$model.tla"
+verify 12 'Invariant Protected is violated'
+cp original "$model.tla"
+cp "$model.cfg" original.cfg
+for witness in LostAckWitness ExpiryWitness; do
+  cp original.cfg "$model.cfg"
+  echo "INVARIANT $witness" >> "$model.cfg"
+  verify 12 "Invariant $witness is violated"
+done
+
+model=RefundDrain
+cp "$model.tla" original
+verify 0 '(^| )32 distinct states found, 0 states left on queue'
+sed '/^Seal ==/,/^Next ==/s/phase = "drain".*/phase = "drain"/' original > "$model.tla"
+verify 12 'Invariant Recoverable is violated'
+sed '/^Submit ==/,/^Fence ==/s/posts = 0/posts <= 1/' original > "$model.tla"
+verify 12 'Invariant Exact is violated'
+sed '/^Submit ==/,/^Fence ==/s/phase = "live"/phase # "sealed"/' original > "$model.tla"
+verify 12 'Invariant Exact is violated'
+sed 's/token = "exact"/TRUE/' original > "$model.tla"
+verify 12 'Invariant Exact is violated'
+sed '/^Reply(token)/,/^Seal ==/s/settled = 0/settled <= 1/' original > "$model.tla"
+verify 12 'Invariant Exact is violated'
+cp original "$model.tla"
+echo 'INVARIANT Witness' >> "$model.cfg"
+verify 12 'Invariant Witness is violated'
+
+model=ErasureHandoff
+cp "$model.tla" original
+verify 0 '(^| )12 distinct states found, 0 states left on queue'
+sed '/safe .*written$/d' original > "$model.tla"
+verify 12 'Invariant Anonymous is violated'
+sed '/rows = 1..3/d' original > "$model.tla"
+verify 12 'Invariant Contiguous is violated'
+cp original "$model.tla"
+echo 'INVARIANT Witness' >> "$model.cfg"
+verify 12 'Invariant Witness is violated'
+
+model=RetentionFence
+cp "$model.tla" original
+verify 0 '(^| )72 distinct states found, 0 states left on queue'
+sed '/^Dispose ==/,/^Advance ==/ { /~pending/d; }' original > "$model.tla"
+verify 12 'Invariant Custody is violated'
+sed '/^Offer ==/,/^Consume ==/ { /phase = 0/d; }' original > "$model.tla"
+verify 12 'Invariant NoOffer is violated'
+sed '/^Consume ==/,/^Next ==/ { /phase = 0/d; }' original > "$model.tla"
+verify 12 'Invariant Authority is violated'
+cp original "$model.tla"
+echo 'INVARIANT Witness' >> "$model.cfg"
+verify 12 'Invariant Witness is violated'
+
+model=Capacity
+cp "$model.tla" original
+verify 0 '(^| )16 distinct states found, 0 states left on queue'
+sed 's/holder = 0 .* generation = g$/generation = g/' original > "$model.tla"
+verify 12 'Invariant Isolated is violated'
+sed 's/Exact(g,r) == holder = r/Exact(g,r) == holder # 0/' original > "$model.tla"
+verify 12 'Invariant Isolated is violated'
+sed 's/Exact(g,r) == holder = r .*/Exact(g,r) == holder = r/' original > "$model.tla"
+verify 12 'Invariant Isolated is violated'
+cp original "$model.tla"
+echo 'INVARIANT Witness' >> "$model.cfg"
+verify 12 'Invariant Witness is violated'
+
+model=Allowance
+cp "$model.tla" original
+verify 0 '(^| )52 distinct states found, 0 states left on queue'
+sed '/id .*notin accepted/d' original > "$model.tla"
+verify 12 'Invariant Once is violated'
+sed 's/units < 2/units <= 2/' original > "$model.tla"
+verify 12 'Invariant Limit is violated'
+sed '/ saved$/d' original > "$model.tla"
+verify 12 'Invariant Proof is violated'
+cp original "$model.tla"
+echo 'INVARIANT Witness' >> "$model.cfg"
+verify 12 'Invariant Witness is violated'
+
+model=Ingestion
+cp "$model.tla" original
+verify 0 '(^| )26 distinct states found, 0 states left on queue'
+for guard in '~canceled' 'owner = 1' 'offset = cursor'; do
+  sed "/^Commit(/,/^Next ==/ { / $guard$/d; }" original > "$model.tla"
+  verify 12 'Invariant Authorized is violated'
+done
+sed 's/attempts < 3/attempts <= 3/' original > "$model.tla"
+verify 12 'Invariant Bounded is violated'
+sed '/ written$/d' original > "$model.tla"
+verify 12 'Invariant Complete is violated'
+cp original "$model.tla"
+echo 'INVARIANT Witness' >> "$model.cfg"
+verify 12 'Invariant Witness is violated'

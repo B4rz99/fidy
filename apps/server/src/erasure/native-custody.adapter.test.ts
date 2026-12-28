@@ -366,6 +366,40 @@ type Submission =
   | Readonly<{ custodian: string; after: number; deadlineMs: number }>;
 
 it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
+  test.effect.each(["status ON erasure_case_custodians", "next_check_ms ON erasure_cases"])(
+    "rolls back custody evidence when SQLite skips %s and accepts the retry",
+    (target) =>
+      Effect.gen(function* () {
+        const { driver, proof } = yield* custodyJourney();
+        const now = yield* Clock.currentTimeMillis;
+
+        yield* native(() =>
+          driver.storage.exec(
+            "CREATE TRIGGER ignore_status BEFORE UPDATE OF " +
+              target +
+              " BEGIN SELECT RAISE(IGNORE); END"
+          )
+        );
+        expect(yield* proof("Kapso", ["Verified", 11], now)).toBe(409);
+        expect(
+          yield* native(() =>
+            driver.storage.exec("SELECT count(*) AS n FROM erasure_case_evidence")
+          )
+        ).toEqual([{ n: 0 }]);
+        yield* native(() => driver.storage.exec("DROP TRIGGER ignore_status"));
+        expect(yield* proof("Kapso", ["Verified", 11], now)).toBe(202);
+        expect(yield* proof("Kapso", ["Verified", 11], now + 1)).toBe(202);
+        expect(yield* proof("Meta", ["Verified", 11], now + 1)).toBe(409);
+        expect(yield* proof("Kapso", ["Accepted", 12], now + 1)).toBe(409);
+        expect(
+          yield* native(() =>
+            driver.storage.exec(
+              "SELECT c.status,e.recorded_at_ms FROM erasure_case_custodians c JOIN erasure_case_evidence e ON e.id=c.event_id"
+            )
+          )
+        ).toEqual([{ status: "Verified", recorded_at_ms: now }]);
+      })
+  );
   test.effect("an unresolved custodian remains pending beyond the platform recovery horizon", () =>
     Effect.gen(function* () {
       const { submit, reference, tick, runtime } = yield* custodyJourney();

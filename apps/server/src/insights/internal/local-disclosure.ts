@@ -49,7 +49,7 @@ export const dispatchDisclosure = Effect.fn(function* (
   const id = "weekly" in delivery ? delivery.id : null;
 
   const [raw] =
-    yield* sql`UPDATE reminder_disclosures SET attempt_ms=min(expires_ms,${now + retryMs}) WHERE id=(SELECT id FROM reminder_disclosures WHERE state='ready' AND ((${id} IS NULL AND kind<>'weekly-summary' AND attempt_ms<=${now}) OR (kind='weekly-summary' AND id=${id})) ORDER BY attempt_ms LIMIT 1) RETURNING *`;
+    yield* sql`UPDATE reminder_disclosures SET attempt_ms=min(expires_ms,${now + retryMs}) WHERE id=(SELECT id FROM reminder_disclosures WHERE NOT EXISTS(SELECT 1 FROM erasure_requests) AND state='ready' AND ((${id} IS NULL AND kind<>'weekly-summary' AND attempt_ms<=${now}) OR (kind='weekly-summary' AND id=${id})) ORDER BY attempt_ms LIMIT 1) RETURNING *`;
 
   if (raw === undefined) return;
   const held = yield* Schema.decodeUnknownEffect(offer)(raw);

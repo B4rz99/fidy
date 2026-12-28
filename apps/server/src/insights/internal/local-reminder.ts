@@ -179,7 +179,7 @@ export const repairReminder = Effect.fn(function* (
   });
 
   const [time] = yield* sql.unsafe(
-    `SELECT min(at) AS at FROM (SELECT min(at) AS at FROM (${schedule.sql} UNION ALL SELECT d.offer_ms FROM reminder_deliveries d JOIN proactive_grants g ON g.id=d.grant_id WHERE d.state='ready' AND g.kind<>'weekly-summary' UNION ALL SELECT attempt_ms FROM reminder_disclosures WHERE state='ready' AND kind<>'weekly-summary' UNION ALL SELECT due_ms FROM category_alert_groups UNION ALL SELECT i.next_ms FROM recurring_digest_instructions i JOIN proactive_grants g ON g.id=i.grant_id AND g.revoked_at_ms IS NULL WHERE i.next_ms IS NOT NULL) UNION ALL SELECT next_ms FROM category_opportunities WHERE next_ms IS NOT NULL)`,
+    `SELECT min(at) AS at FROM (SELECT min(at) AS at FROM (${schedule.sql} UNION ALL SELECT d.offer_ms FROM reminder_deliveries d JOIN proactive_grants g ON g.id=d.grant_id WHERE d.state='ready' AND g.kind<>'weekly-summary' UNION ALL SELECT attempt_ms FROM reminder_disclosures WHERE state='ready' AND kind<>'weekly-summary' UNION ALL SELECT due_ms FROM category_alert_groups UNION ALL SELECT i.next_ms FROM recurring_digest_instructions i JOIN proactive_grants g ON g.id=i.grant_id AND g.revoked_at_ms IS NULL WHERE i.next_ms IS NOT NULL) UNION ALL SELECT next_ms FROM category_opportunities WHERE next_ms IS NOT NULL) WHERE NOT EXISTS(SELECT 1 FROM erasure_requests)`,
     schedule.params
   );
 
@@ -215,7 +215,11 @@ const postOffer = Effect.fn(function* (
           id: row.id,
         });
 
-  yield* sql`UPDATE reminder_deliveries SET offer_ms=min(deadline_ms,${now + secondOfferMs}) WHERE id=${row.id} AND state='ready'`;
+  const claimed =
+    yield* sql`UPDATE reminder_deliveries SET offer_ms=min(deadline_ms,${now + secondOfferMs}) WHERE id=${row.id} AND user_id=${row.user_id} AND state='ready' AND offer_ms<=${now} AND NOT EXISTS(SELECT 1 FROM erasure_requests) RETURNING id`;
+
+  if (claimed.length !== 1) return;
+
   yield* Effect.tryPromise(() => queue.send(work));
 });
 
@@ -226,7 +230,7 @@ export const offerDeliveries = Effect.fn(function* (env: QueueEnv, now: number, 
   const rows = yield* Schema.decodeUnknownEffect(
     Schema.Array(Schema.Struct({ id: InsightEventId, user_id: UserId, weekly: Schema.Int }))
   )(
-    yield* sql`SELECT d.id,d.user_id,(g.kind='weekly-summary') AS weekly FROM reminder_deliveries d JOIN proactive_grants g ON g.id=d.grant_id WHERE d.state='ready' AND d.offer_ms<=${now} AND (g.kind='weekly-summary')=${Number(weekly)} ORDER BY d.offer_ms,d.id LIMIT ${offerPage}`
+    yield* sql`SELECT d.id,d.user_id,(g.kind='weekly-summary') AS weekly FROM reminder_deliveries d JOIN proactive_grants g ON g.id=d.grant_id WHERE NOT EXISTS(SELECT 1 FROM erasure_requests) AND d.state='ready' AND d.offer_ms<=${now} AND (g.kind='weekly-summary')=${Number(weekly)} ORDER BY d.offer_ms,d.id LIMIT ${offerPage}`
   );
 
   const queue = env.WEEKLY_DELIVERY_QUEUE;
@@ -350,7 +354,7 @@ export const deliverReminder = Effect.fn(function* (
     now = yield* DateTime.now;
 
   const [raw] =
-    yield* sql`SELECT d.*,e.event_json FROM reminder_deliveries d JOIN insight_events e ON e.user_id=d.user_id AND e.id=d.id JOIN proactive_grants g ON g.id=d.grant_id AND g.user_id=d.user_id AND g.revoked_at_ms IS NULL WHERE d.user_id=${work.userId} AND d.id=${work.id} AND d.state='ready' AND (g.kind='weekly-summary')=${Number("weekly" in sender)}`;
+    yield* sql`SELECT d.*,e.event_json FROM reminder_deliveries d JOIN insight_events e ON e.user_id=d.user_id AND e.id=d.id JOIN proactive_grants g ON g.id=d.grant_id AND g.user_id=d.user_id AND g.revoked_at_ms IS NULL WHERE NOT EXISTS(SELECT 1 FROM erasure_requests) AND d.user_id=${work.userId} AND d.id=${work.id} AND d.state='ready' AND (g.kind='weekly-summary')=${Number("weekly" in sender)}`;
 
   if (raw === undefined) return ActivityResult.Done();
   const held = yield* Schema.decodeUnknownEffect(deliveryRow)(raw);

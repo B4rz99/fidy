@@ -174,6 +174,14 @@ const cappedEvidence = Effect.gen(function* () {
     owner.fetch("https://fixture.invalid/rows-read").then((reply) => reply.json())
   ).pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Int)));
 
+  yield* exec(
+    "CREATE TRIGGER omit_review BEFORE INSERT ON ingestion_review_items WHEN NEW.record_number=2 BEGIN SELECT RAISE(IGNORE); END"
+  );
+  expect(yield* settleChunk).toBe(503);
+  expect(
+    yield* exec("SELECT processed_rows FROM statement_submissions WHERE id=?", incoming)
+  ).toEqual([{ processed_rows: 0 }]);
+  yield* exec("DROP TRIGGER omit_review");
   yield* takeRowsRead;
   expect(yield* settleChunk).toBe(202);
   expect(yield* settleChunk).toBe(200);
@@ -794,7 +802,7 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
     "refuses unsupported file signatures without holding the Free backfill or staging bytes",
     () =>
       Effect.gen(function* () {
-        const { runtime, owner, deliver, user } = yield* documentJourney("media_statement_pdf");
+        const { runtime, owner, deliver } = yield* documentJourney("media_statement_pdf");
         expect((yield* deliver()).status).toBe(422);
         expect((yield* deliver()).status).toBe(422);
         expect(yield* owner.exec("SELECT submission_id FROM statement_backfill")).toEqual([]);

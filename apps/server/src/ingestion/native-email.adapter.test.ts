@@ -13,6 +13,7 @@ import {
   type EmailCapacityCommand,
   directoryName,
   emailCapacityUrl,
+  mediaCapacityUrl,
   outstandingEmailLimit,
   retainedEmailLimit,
 } from "~/directory/directory-contract";
@@ -261,7 +262,120 @@ const fixtureControl = Effect.fn(function* (
   return yield* native(() => user.fetch("https://fixture.invalid/" + path, { method: "POST" }));
 });
 
+const protectSlot = Effect.fn(function* (pool: "email" | "media") {
+  const { runtime, owner } = yield* emailJourney();
+  const ns = yield* native(() => runtime.getDurableObjectNamespace("DIRECTORY", "core"));
+
+  const mutate = Effect.fnUntraced(function* (
+    action: "Claim" | "Release" | "Settle",
+    generation: number,
+    receipt: string
+  ) {
+    const body = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(
+      CapacityCommandWire[action]({
+        slot: 1,
+        generation,
+        receipt,
+        expires: owner.now + 86400000,
+      })
+    );
+
+    const reply = yield* native(() =>
+      ns.getByName(directoryName).fetch(pool === "email" ? emailCapacityUrl : mediaCapacityUrl, {
+        method: "POST",
+        body,
+      })
+    );
+
+    return reply.status;
+  });
+
+  expect(yield* mutate("Release", 0, alice.user)).toBe(204);
+  expect(yield* mutate("Claim", 0, alice.user)).toBe(409);
+  expect(yield* mutate("Claim", 1, alice.user)).toBe(204);
+  expect(yield* mutate("Claim", 1, alice.user)).toBe(204);
+  expect(yield* mutate("Claim", 1, bob.user)).toBe(409);
+  expect(yield* mutate("Release", 1, alice.user)).toBe(204);
+  expect(yield* mutate("Claim", 2, bob.user)).toBe(204);
+  expect(yield* mutate("Release", 1, alice.user)).toBe(204);
+  expect(yield* mutate("Settle", 1, alice.user)).toBe(204);
+  expect(yield* mutate("Claim", 1, alice.user)).toBe(409);
+
+  const read =
+    pool === "email"
+      ? "SELECT generation,receipt,state FROM email_capacity_slots WHERE slot=1"
+      : "SELECT generation,receipt,state FROM media_capacity_slots WHERE slot=1";
+
+  expect(yield* native(() => owner.directory.exec(read))).toEqual([
+    { generation: 3, receipt: bob.user, state: "outstanding" },
+  ]);
+});
+
 it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
+  test.effect("never dispatches when allowance consumption silently fails", () =>
+    Effect.gen(function* () {
+      const { owner, send } = yield* emailJourney();
+      yield* owner.exec(
+        "CREATE TRIGGER omit_unit BEFORE INSERT ON commercial_allowance_consumptions BEGIN SELECT RAISE(IGNORE); END"
+      );
+      yield* Effect.exit(send());
+      expect(
+        yield* owner.exec(
+          "SELECT id FROM forwarded_email_receipts WHERE state='queued' AND deferred_checked_at_ms IS NULL"
+        )
+      ).toEqual([]);
+      yield* owner.exec("DROP TRIGGER omit_unit");
+      expect((yield* send()).status).toBe(204);
+      expect(
+        yield* owner.exec(
+          "SELECT units FROM commercial_allowance_consumptions WHERE allowance='forwarded_email'"
+        )
+      ).toEqual([{ units: 1 }]);
+    })
+  );
+  test.effect.each(["email", "media"] as const)(
+    "protects the next %s slot holder against reordered claims and releases",
+    protectSlot
+  );
+  test.effect("retains responsibility for a delayed upload after expiry", () =>
+    Effect.gen(function* () {
+      const runtime = yield* (yield* nativePurgePlatform)();
+      const journey = yield* emailRecipient(runtime, alice);
+
+      const user = (yield* native(() =>
+        runtime.getDurableObjectNamespace("USER_STORE", "core")
+      )).getByName(alice.user);
+
+      yield* fixtureControl(user, "hold-original");
+      const sending = yield* journey.send().pipe(Effect.forkScoped);
+
+      const [writer] = yield* settledCount(1)(
+        journey.owner.user,
+        "SELECT nonce,object_key FROM original_writers"
+      );
+
+      const key = storedText(writer?.object_key);
+      const bucket = yield* native(() => runtime.getR2Bucket("EMAIL_BUCKET", "core"));
+      yield* journey.owner.exec(
+        "UPDATE forwarded_email_receipts SET received_at_ms=0,expires_at_ms=7776000000"
+      );
+      const alarm = yield* fixtureControl(user, "user-alarm");
+
+      const during = yield* journey.owner.exec(
+        "SELECT state,object_key IS NULL AS forgotten FROM forwarded_email_receipts"
+      );
+
+      yield* fixtureControl(user, "release-original");
+      yield* Fiber.await(sending);
+      yield* fixtureControl(user, "user-alarm");
+      const found = yield* native(() => bucket.head(key));
+      const writers = yield* journey.owner.exec("SELECT count(*) n FROM original_writers");
+      expect(alarm.status).toBe(204);
+      expect(during).toEqual([{ state: "storing", forgotten: 0 }]);
+      expect(found).toBeNull();
+      expect(writers).toEqual([{ n: 0 }]);
+    })
+  );
   test.effect(
     "uses only native Email Routing events on the Email Worker while User alarms own retained work",
     () =>

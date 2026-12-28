@@ -1,12 +1,12 @@
 import { DateTime, Schema } from "effect";
-import { expect, it } from "vitest";
+import { expect, it } from "@effect/vitest";
 import {
   ConsumptionDecision,
   allowancePeriod,
   decideConsumption,
   projectQuotaStatus,
 } from "./decisions.pure";
-import { type AllowanceKind, AllowanceMeter } from "./model.pure";
+import { AllowanceKind, AllowanceMeter, freeAllowanceLimits } from "./model.pure";
 
 const Meter = AllowanceMeter.pipe(Schema.toTaggedUnion("_tag")).cases;
 
@@ -83,5 +83,27 @@ it.each([
       canonicalCalls: Meter.Uncapped.make({}),
     });
     expect(decideConsumption(pro)).toEqual(ConsumptionDecision.Uncapped());
+  }
+);
+
+it.prop(
+  "a Pro interval preserves the Free balance for every allowance",
+  {
+    allowance: AllowanceKind,
+    consumed: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 100 })),
+  },
+  ({ allowance, consumed }) => {
+    const now = DateTime.makeUnsafe("2026-07-01T05:00:00Z");
+    const input = { allowance, consumed, now };
+    const limit = freeAllowanceLimits[allowance];
+    expect(decideConsumption({ ...input, accessTier: "pro" })).toEqual(
+      ConsumptionDecision.Uncapped()
+    );
+    const free = decideConsumption({ ...input, accessTier: "free" });
+    expect(free).toEqual(
+      consumed >= limit
+        ? ConsumptionDecision.Exhausted({ allowance, resetsAt: allowancePeriod(now).resetsAt })
+        : ConsumptionDecision.Consume({ remaining: limit - consumed - 1 })
+    );
   }
 );
