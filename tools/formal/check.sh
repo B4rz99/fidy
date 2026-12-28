@@ -506,3 +506,24 @@ verify 12 'Invariant Complete is violated'
 cp original "$model.tla"
 echo 'INVARIANT Witness' >> "$model.cfg"
 verify 12 'Invariant Witness is violated'
+
+model=VoidRecovery
+cp "$model.tla" original
+verify 0 '(^| )78 distinct states found, 0 states left on queue'
+for guard in 'authorized' 'kind = "void"' 'attempts = 8' 'ready' 'result = "pending"'; do
+  sed "/^Claim(/,/^Reply(/ { / $guard$/d; }" original > "$model.tla"
+  verify 12 'Invariant Authorized is violated'
+done
+for guard in 'saved' 'in used'; do
+  sed "/$guard$/d" original > "$model.tla"
+  verify 12 'Invariant Audited is violated'
+done
+for guard in exact written; do
+  sed "/result' = IF/s/ $guard/ TRUE/" original > "$model.tla"
+  verify 12 'Invariant Exact is violated'
+done
+sed '/^Seal ==/,/^Next ==/ { / result = "verified"$/d; }' original > "$model.tla"
+verify 12 'Invariant Exact is violated'
+cp original "$model.tla"
+echo 'INVARIANT Witness' >> "$model.cfg"
+verify 12 'Invariant Witness is violated'

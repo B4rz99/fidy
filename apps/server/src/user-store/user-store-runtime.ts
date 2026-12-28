@@ -1543,7 +1543,7 @@ export class UserStore extends DurableObject<UserStoreEnvironment> {
           handleNativeRefund(request, {
             owns,
             storage: this.ctx.storage,
-            environment: this.env.WOMPI_ENVIRONMENT,
+            env: this.env,
           })
         )
       );

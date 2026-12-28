@@ -13,6 +13,10 @@ const cases = [
     path: "/internal/support/billing-refunds/10000000-0000-4000-8000-000000000051/10000000-0000-4000-8000-000000000052",
     method: "GET",
   },
+  {
+    path: "/internal/support/billing-refunds/10000000-0000-4000-8000-000000000051/10000000-0000-4000-8000-000000000052",
+    method: "POST",
+  },
 ];
 
 it.each(cases)(
