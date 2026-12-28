@@ -22,6 +22,12 @@
   ],
   "deferredUpdates": [
     {
+      "name": "react-native-worklets",
+      "manifest": "apps/mobile/package.json",
+      "reason": "Worklets 0.15.0 requires WORKLETS_STABLE_API_TARGET. Reanimated 4.8.1 still uses WORKLETS_STABLE_API_VERSION and lists only 0.14.x in compatibility.json. Android assembleDebug failed in job 162066238777. Upgrade together when Reanimated supports 0.15.x.",
+      "until": "2027-01-15T00:00:00Z"
+    },
+    {
       "name": "eslint-plugin-ai-guard",
       "manifest": "package.json",
       "reason": "1.4.10 no longer counts assertions inside test helpers declared with Effect.fn or Effect.fnUntraced, so no-assertionless-test reports 83 false positives across 28 unchanged server and infra test files (for example `() => expiredConfirmationJourney()` in apps/server/src/agent/user-store.adapter.test.ts). Reproduced on 2026-12-13 with oxlint 1.94.0. Revisit when ai-guard recognises Effect generator helpers again, then rerun lint before updating.",
