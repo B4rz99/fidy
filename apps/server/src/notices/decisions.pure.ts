@@ -27,6 +27,8 @@ const unsupportedSenderCap = 3;
 
 const gmailVerificationCap = 5;
 
+const photoOutcomeCap = 64;
+
 const welcomeText = TranscriptText.make(
   "¡Listo! Ya tienes tu cuenta en Fidy. Cuéntame tus gastos como se los contarías a un amigo y yo los registro.\n\nPrueba: *almuerzo 25 mil*"
 );
@@ -71,6 +73,10 @@ const policyOf = (notice: Notice): Policy =>
     WhatsAppConnected: () => windowText(connectedText, ""),
     ForwardingAddress: ({ address, enablement }) => windowText(address, enablement),
     ManualForwardOutcome: ({ text, receipt }) => windowText(text, receipt),
+    PhotoOutcome: ({ text, message }) => ({
+      ...windowText(text, message),
+      dailyCap: Option.some(photoOutcomeCap),
+    }),
     UnsupportedSender: ({ text, digest }) => ({
       ...windowText(text, digest),
       timing: retained(dayMs, dayMs),

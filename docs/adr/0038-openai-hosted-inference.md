@@ -56,3 +56,11 @@ egress, including failed calls. Only the exact still-Pending admitted Turn can r
 basis through withdrawal. Standalone work and preflight need current standing. Unmetered runs
 belong to private provider-conformance fixtures, with no owner mutation bindings. Install no
 inference for unavailable configuration while keeping unrelated canonical owners available.
+
+## Receipt photos
+
+A receipt photo reaches the model as an image. The masking that removes long digit runs from text
+cannot apply to it, so an account number printed on a receipt leaves Fidy with the photo. The
+request asks only for the facts of one movement, sets `store: false` and offers no tools, so text
+inside the image cannot start an operation. Admission reserves a fixed 8,000 units for each image,
+because its bytes say nothing about its tokens.

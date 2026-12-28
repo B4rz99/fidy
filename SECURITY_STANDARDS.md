@@ -446,6 +446,10 @@ extension, MIME type, dimensions, row/page count, and embedded content do not es
 Active content, formulas, macros, external references, archive expansion, user-controlled storage
 paths, and parser output cannot become executable authority.
 
+A receipt photo reaches hosted inference unmasked. It is admitted only under current Consent, sent with
+no tools and no response storage, and never sent once erasure starts. Fidy keeps its facts instead of
+the image; a photo from the app stays in private storage until it is read, at most twenty-four hours. Its bytes establish its format and dimensions before egress.
+
 Original material is never served back as active content. Passwords and temporary plaintext have a
 bounded in-memory lifetime.
 

@@ -3,8 +3,8 @@ import { admitXlsxArchive } from "./xlsx-admission";
 import { type Options, parse } from "csv-parse/sync";
 import type { CellObject, Range, WorkBook, WorkSheet } from "xlsx";
 import * as XLSX from "xlsx/xlsx.mjs";
-import type { ParsedStatementRow, XlsxCellEvidence } from "~/ingestion/model.pure";
-import type { StatementMappingSample } from "./material";
+import type { ParsedStatementRow, StatementSheet, XlsxCellEvidence } from "~/ingestion/model.pure";
+import { readsAsMovement } from "./statement-cells.pure";
 import {
   type ParsedStatement,
   StatementParseFailed,
@@ -27,15 +27,11 @@ const maximumCsvRecordBytes = maximumCsvRecordKibibytes * bytesPerKibibyte;
 
 const maximumSheets = 20;
 
-const mappingSampleSize = 5;
-
 const isoDateLength = 10;
 
 const carriageReturnCodePoint = 13;
 
 const lineFeedCodePoint = 10;
-
-type ParsedStatementMaterial = ParsedStatement & StatementMappingSample;
 
 const CsvRecord = Schema.Struct({
   record: Schema.Array(Schema.String),
@@ -45,35 +41,44 @@ const CsvRecord = Schema.Struct({
 
 type CsvRecord = typeof CsvRecord.Type;
 
+const delimiters = [";", ",", "\t"] as const;
+
+const delimiterSampleCharacters = 65_536;
+
+const cellsOf = (line: string, delimiter: string): ReadonlyArray<string> =>
+  Array.from(
+    line.matchAll(
+      new RegExp(
+        `(?:^|${delimiter})(?:"((?:[^"]|"")*)"|([^${delimiter}]*))(?=${delimiter}|$)`,
+        "gu"
+      )
+    ),
+    ([, quoted, plain]) => quoted ?? plain ?? ""
+  );
+
+const highest = (count: (delimiter: string) => number): string =>
+  delimiters.reduce((best, delimiter) => (count(delimiter) > count(best) ? delimiter : best));
+
 const delimiterFor = (text: string): string => {
-  const candidates = [
-    { delimiter: ";", count: 0 },
-    { delimiter: ",", count: 0 },
-    { delimiter: "\t", count: 0 },
-  ];
+  const lines = text
+    .slice(0, delimiterSampleCharacters)
+    .replace(/^\uFEFF/u, "")
+    .split(/[\r\n]+/u);
 
-  let quoted = false;
-  const headerStart = Math.max(0, text.search(/[^\uFEFF\r\n]/u));
+  const movements = (delimiter: string): number =>
+    lines.filter((line) => readsAsMovement(cellsOf(line, delimiter))).length;
 
-  for (let index = headerStart; index < text.length; index += 1) {
-    const character = text[index];
+  const fromMovements = highest(movements);
 
-    if (character === '"') {
-      quoted = !quoted;
-      continue;
-    }
+  if (movements(fromMovements) > 0) return fromMovements;
 
-    if (quoted) continue;
+  const firstDelimited = text
+    .slice(0, delimiterSampleCharacters)
+    .replaceAll(/"[^"]*"/gu, "")
+    .split(/[\r\n]+/u)
+    .find((line) => delimiters.some((delimiter) => line.includes(delimiter)));
 
-    if (character === "\r" || character === "\n") break;
-
-    for (const candidate of candidates) {
-      if (character === candidate.delimiter) candidate.count += 1;
-    }
-  }
-
-  return candidates.reduce((best, candidate) => (candidate.count > best.count ? candidate : best))
-    .delimiter;
+  return highest((delimiter) => (firstDelimited ?? "").split(delimiter).length);
 };
 
 const enforceCsvPhysicalLineLimit = (text: string): void => {
@@ -116,14 +121,29 @@ const enforceCsvDimensions = (text: string, options: Options): void => {
   });
 };
 
-export const parseCsv = (bytes: Uint8Array): ParsedStatementMaterial => {
-  const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+const binaryControl = /[\u0000-\u0008\u000E-\u001F]/u;
+
+const decodedText = (bytes: Uint8Array): string => {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    const text = new TextDecoder("windows-1252").decode(bytes);
+
+    if (binaryControl.test(text)) throw new StatementParseFailed({ safeReason: "malformed-file" });
+
+    return text;
+  }
+};
+
+export const parseCsv = (bytes: Uint8Array): ParsedStatement => {
+  const text = decodedText(bytes);
   enforceCsvPhysicalLineLimit(text);
 
   const options = {
     bom: true,
     delimiter: delimiterFor(text),
     relax_column_count: true,
+    relax_quotes: true,
     skip_empty_lines: true,
     max_record_size: maximumCsvRecordBytes,
   };
@@ -134,13 +154,7 @@ export const parseCsv = (bytes: Uint8Array): ParsedStatementMaterial => {
     parse(text, { ...options, info: true, raw: true })
   );
 
-  const [header, ...data] = records;
-
-  if (header === undefined || header.record.length === 0) {
-    throw new StatementParseFailed({ safeReason: "malformed-file" });
-  }
-
-  const rows = data.map((record, index): ParsedStatementRow => {
+  const [first, ...others] = records.map((record, index): ParsedStatementRow => {
     const terminators = record.raw.match(/\r\n|\n|\r/gu)?.length ?? 0;
     const finalLine = /(?:\r\n|\n|\r)$/u.test(record.raw) ? 0 : 1;
     const physicalLines = Math.max(1, terminators + finalLine);
@@ -162,12 +176,9 @@ export const parseCsv = (bytes: Uint8Array): ParsedStatementMaterial => {
     };
   });
 
-  return {
-    sourceFormat: "csv",
-    headers: [String(header.record[0]), ...header.record.slice(1).map(String)],
-    sampleRows: rows.slice(0, mappingSampleSize).map((row) => row.fields),
-    rows,
-  };
+  if (first === undefined) throw new StatementParseFailed({ safeReason: "malformed-file" });
+
+  return { sourceFormat: "csv", sheets: [{ name: Option.none(), rows: [first, ...others] }] };
 };
 
 const cellText = (cell: Option.Option<CellObject>): string =>
@@ -222,6 +233,20 @@ type SelectedSheet = Readonly<{
   originalRange: Range;
 }>;
 
+const startAtContent = (sheet: WorkSheet, range: Range): Range => {
+  const rows = Array.from({ length: range.e.r - range.s.r + 1 }, (_, index) => range.s.r + index);
+
+  const first = rows.find((row) =>
+    Array.from({ length: range.e.c - range.s.c + 1 }, (_, index) =>
+      cellText(
+        Option.fromUndefinedOr(sheet[XLSX.utils.encode_cell({ r: row, c: range.s.c + index })])
+      )
+    ).some((text) => text.length > 0)
+  );
+
+  return first === undefined ? range : { s: { r: first, c: range.s.c }, e: range.e };
+};
+
 const selectedSheets = (workbook: WorkBook): ReadonlyArray<SelectedSheet> => {
   if (workbook.SheetNames.length > maximumSheets) {
     throw new StatementParseFailed({ safeReason: "resource-limit" });
@@ -240,7 +265,7 @@ const selectedSheets = (workbook: WorkBook): ReadonlyArray<SelectedSheet> => {
 
     assertSheetLimits(originalRange);
 
-    return [{ sheetIndex, sheetName, sheet, range, originalRange }];
+    return [{ sheetIndex, sheetName, sheet, range: startAtContent(sheet, range), originalRange }];
   });
 
   if (sheets.length === 0) throw new StatementParseFailed({ safeReason: "malformed-file" });
@@ -267,7 +292,7 @@ const xlsxRows = (
 ): ReadonlyArray<ParsedStatementRow> => {
   const rows: Array<ParsedStatementRow> = [];
 
-  for (let rowIndex = selected.range.s.r + 1; rowIndex <= selected.range.e.r; rowIndex += 1) {
+  for (let rowIndex = selected.range.s.r; rowIndex <= selected.range.e.r; rowIndex += 1) {
     const cells = Array.from({ length: columnCount }, (_, offset) => {
       const address = XLSX.utils.encode_cell({
         r: rowIndex,
@@ -297,21 +322,7 @@ const xlsxRows = (
   return rows;
 };
 
-const sheetHeaders = (selected: SelectedSheet, columnCount: number): ReadonlyArray<string> =>
-  Array.from({ length: columnCount }, (_, offset) =>
-    cellText(
-      Option.fromUndefinedOr(
-        selected.sheet[
-          XLSX.utils.encode_cell({ r: selected.range.s.r, c: selected.range.s.c + offset })
-        ]
-      )
-    )
-  );
-
-const sameHeaders = (left: ReadonlyArray<string>, right: ReadonlyArray<string>): boolean =>
-  left.length === right.length && left.every((header, index) => header === right[index]);
-
-export const parseXlsx = (bytes: Uint8Array): ParsedStatementMaterial => {
+export const parseXlsx = (bytes: Uint8Array): ParsedStatement => {
   const admitted = admitXlsxArchive(bytes);
 
   const options = {
@@ -327,12 +338,10 @@ export const parseXlsx = (bytes: Uint8Array): ParsedStatementMaterial => {
   } as const;
 
   const workbook = XLSX.read(admitted, options);
-  const sheets = selectedSheets(workbook);
   let totalCells = 0;
-  let expectedHeaders = Option.none<ReadonlyArray<string>>();
-  const rows: Array<ParsedStatementRow> = [];
+  let recordCount = 0;
 
-  for (const selected of sheets) {
+  const sheets = selectedSheets(workbook).map((selected): StatementSheet => {
     const columnCount = assertSheetLimits(selected.range);
     totalCells += columnCount * (selected.originalRange.e.r - selected.originalRange.s.r + 1);
 
@@ -340,34 +349,24 @@ export const parseXlsx = (bytes: Uint8Array): ParsedStatementMaterial => {
       throw new StatementParseFailed({ safeReason: "resource-limit" });
     }
 
-    const headers = sheetHeaders(selected, columnCount);
+    const [first, ...others] = xlsxRows(selected, columnCount, recordCount);
 
-    if (headers.every((header) => header.length === 0)) {
-      throw new StatementParseFailed({ safeReason: "malformed-file" });
-    }
+    if (first === undefined) throw new StatementParseFailed({ safeReason: "malformed-file" });
 
-    if (Option.isSome(expectedHeaders) && !sameHeaders(expectedHeaders.value, headers)) {
-      throw new StatementParseFailed({ safeReason: "malformed-file" });
-    }
+    recordCount += others.length + 1;
 
-    expectedHeaders = Option.some(headers);
-    rows.push(...xlsxRows(selected, columnCount, rows.length));
+    return { name: Option.some(selected.sheetName), rows: [first, ...others] };
+  });
 
-    if (rows.length > maximumRows) {
-      throw new StatementParseFailed({ safeReason: "resource-limit" });
-    }
-  }
+  const [first, ...others] = sheets;
 
-  if (Option.isNone(expectedHeaders)) {
+  if (first === undefined) {
     throw new StatementParseFailed({ safeReason: "malformed-file" });
   }
 
-  const headers = expectedHeaders.value;
+  if (recordCount - sheets.length > maximumRows) {
+    throw new StatementParseFailed({ safeReason: "resource-limit" });
+  }
 
-  return {
-    sourceFormat: "xlsx",
-    headers: [String(headers[0]), ...headers.slice(1)],
-    sampleRows: rows.slice(0, mappingSampleSize).map((row) => row.fields),
-    rows,
-  };
+  return { sourceFormat: "xlsx", sheets: [first, ...others] };
 };

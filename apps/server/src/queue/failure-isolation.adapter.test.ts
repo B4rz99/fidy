@@ -38,6 +38,8 @@ const userId = alice.user;
 const identity = (index: number): string =>
   `20000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`;
 
+const statementInstance = (index: number): string => `${userId}_${identity(index)}`;
+
 const unused = (): Promise<never> => Promise.reject(new Error("Unexpected platform operation"));
 
 const instance = (id: string): WorkflowInstance => ({
@@ -209,8 +211,13 @@ it.each(
         let failedLookups = 0;
         let coordinatorCalls = 0;
 
-        const workflowId = (index: number): string =>
-          owner === "billing" ? "collect-" + userId + "-" + identity(index) : identity(index);
+        const workflowIds = {
+          statement: statementInstance,
+          billing: (index: number): string => "collect-" + userId + "-" + identity(index),
+          pairing: identity,
+        };
+
+        const workflowId = workflowIds[owner];
 
         const workflow: Workflow = {
           create: ({ id } = {}) => {
@@ -345,13 +352,13 @@ it("retains statement ownership and expiry guards while acknowledging confirmed 
 
       const workflow: Workflow = {
         create: ({ id } = {}) => {
-          expect(id).toBe(identity(9));
+          expect(id).toBe(statementInstance(9));
           creates += 1;
 
           return unused();
         },
         get: (id) => {
-          expect(id).toBe(identity(9));
+          expect(id).toBe(statementInstance(9));
           lookups += 1;
 
           return Promise.resolve(instance(id));
@@ -400,7 +407,8 @@ it("contains a defective acknowledgement and an ordinary handoff failure in one 
       const privateFailure = "private-acknowledgement-failure-sentinel";
 
       const workflow: Workflow = {
-        create: ({ id } = {}) => (id === identity(2) ? Promise.resolve(instance(id)) : unused()),
+        create: ({ id } = {}) =>
+          id === statementInstance(2) ? Promise.resolve(instance(id)) : unused(),
         get: unused,
         createBatch: unused,
         deleteBatch: unused,
@@ -605,16 +613,18 @@ it("retains input-order failure selection when independent handoffs fail in reve
         create: ({ id } = {}) => {
           if (id === undefined) return unused();
 
-          if (id === identity(0)) {
+          if (id === statementInstance(0)) {
             return release.pipe(Deferred.await, run).then(() => Promise.reject(first));
           }
 
-          return id === identity(1) ? Promise.reject(second) : Promise.resolve(instance(id));
+          return id === statementInstance(1)
+            ? Promise.reject(second)
+            : Promise.resolve(instance(id));
         },
         get: (id) => {
-          if (id === identity(1)) Deferred.doneUnsafe(release, Effect.void);
+          if (id === statementInstance(1)) Deferred.doneUnsafe(release, Effect.void);
 
-          return Promise.reject(id === identity(0) ? first : second);
+          return Promise.reject(id === statementInstance(0) ? first : second);
         },
         createBatch: unused,
         deleteBatch: unused,

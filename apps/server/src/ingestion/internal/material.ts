@@ -9,7 +9,6 @@ import {
   EmailSourceFormat,
   IngestSampleId,
   ReceivedEmailId,
-  StatementSourceFormat,
   maximumEmailAddressCharacters,
   maximumEmailEvidenceIdCharacters,
   maximumEmailHtmlCharacters,
@@ -18,8 +17,6 @@ import {
   maximumEmailSubjectCharacters,
   maximumEmailTextCharacters,
 } from "~/ingestion/model.pure";
-
-const maximumMappingSampleRows = 5;
 
 export const ReceivedInlineImage = Schema.Struct({
   contentId: Schema.NonEmptyString.check(
@@ -95,13 +92,3 @@ export const AnonymizedEmailIngestSample = Schema.Struct({
 }).annotate({ identifier: "AnonymizedEmailIngestSample" });
 
 export type AnonymizedEmailIngestSample = typeof AnonymizedEmailIngestSample.Type;
-
-export const StatementMappingSample = Schema.Struct({
-  sourceFormat: StatementSourceFormat,
-  headers: Schema.NonEmptyArray(Schema.String),
-  sampleRows: Schema.String.pipe(Schema.Array, Schema.Array).check(
-    Schema.isMaxLength(maximumMappingSampleRows)
-  ),
-});
-
-export type StatementMappingSample = typeof StatementMappingSample.Type;

@@ -42,6 +42,9 @@ const attempt = <A>(run: () => PromiseLike<A>): Effect.Effect<A, StatementDelive
 export const isStatementExtractionWork = (body: unknown): boolean =>
   Option.isSome(Schema.decodeUnknownOption(Work)(body));
 
+const instanceId = ({ userId, submissionId }: typeof Work.Type): string =>
+  `${userId}_${submissionId}`;
+
 const missingWorkStatus = 404;
 
 type MessagePage = ReadonlyArray<Readonly<{ body: unknown; ack: () => void }>>;
@@ -74,7 +77,7 @@ const handoffStatements = (input: {
       const started = yield* Effect.exit(
         attempt(() =>
           input.workflow.create({
-            id: work.value.submissionId,
+            id: instanceId(work.value),
             params,
             retention,
           })
@@ -125,7 +128,7 @@ export const receiveNativeStatementExtraction = (input: {
       }),
     reconcile: (work) =>
       Effect.gen(function* () {
-        const state = yield* workflowState(workflow, work.submissionId);
+        const state = yield* workflowState(workflow, instanceId(work));
 
         if (["errored", "terminated", "complete"].includes(state.status)) {
           const owner = users;

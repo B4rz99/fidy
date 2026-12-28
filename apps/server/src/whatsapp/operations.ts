@@ -116,12 +116,14 @@ export const authenticateIdentityChange = Effect.fn(function* (input: {
   return changes;
 });
 
-export const formatWhatsAppMoney = (money: ReadonlyMoney): string => {
-  const [whole = "", fraction] = encodeMoneyAmount(money.amount).split(".");
-  const amount = `${whole.replace(/\B(?=(\d{3})+(?!\d))/gu, ".")}${fraction === undefined ? "" : `,${fraction}`}`;
+export const formatWhatsAppAmount = ({ amount }: ReadonlyMoney): string => {
+  const [whole = "", fraction] = encodeMoneyAmount(amount).split(".");
 
-  return `${amount} ${money.currency === "COP" ? "pesos" : money.currency}`;
+  return `${whole.replace(/\B(?=(\d{3})+(?!\d))/gu, ".")}${fraction === undefined ? "" : `,${fraction}`}`;
 };
+
+export const formatWhatsAppMoney = (money: ReadonlyMoney): string =>
+  `${formatWhatsAppAmount(money)} ${money.currency === "COP" ? "pesos" : money.currency}`;
 
 const months = [
   "enero",

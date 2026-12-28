@@ -4,11 +4,7 @@ import { listLaunchCategories } from "~/categories/decisions.pure";
 import { UserId } from "~/identity/model.pure";
 import { EmailInterpretationReviewReason } from "~/ingestion/model.pure";
 import { CapturedInterpretationContext } from "~/interpretation-evidence/model.pure";
-import {
-  HostedInferenceError,
-  HostedInferenceFailureReason,
-  type HostedInferenceService,
-} from "~/hosted-inference/declarations";
+import type { HostedInferenceError, HostedInferenceService } from "~/hosted-inference/declarations";
 import {
   NotificationEmailInterpretation,
   NotificationEmailModelOutcome,
@@ -22,13 +18,10 @@ import type { OpenAiEnvironment } from "~/ai/ai-contract";
 import { LocalHostedInference } from "~/ai/ai-runtime";
 import { matchLocalKeywordRule } from "~/categories/categories";
 import { userPrivateObjectPrefix } from "~/private-objects/private-objects";
-import {
-  chargeLocalProvider,
-  reserveSharedProviderSpend,
-} from "~/resource-admission/resource-admission";
 import { withStoreCapacity } from "~/runtime/sqlite/sqlite";
 import { ForwardedEmailWork, type LocalIngestionEnvironment } from "~/ingestion/ingestion-contract";
 import { settleSharedEmailCapacity } from "~/ingestion/internal/email-capacity";
+import { admitIngestionModel } from "~/ingestion/internal/model-admission";
 import { type ReadableEmail, fail, nothing, parseReadableEmail } from "./hops";
 import { EmailReading, type Receipt, anonymizeStructure } from "./reading";
 import { findLiveReceipt, findPriorCapture, settleEmail } from "./receipts";
@@ -37,40 +30,6 @@ type Inference<Requirements> = Effect.Effect<
   HostedInferenceService<Requirements>,
   HostedInferenceError
 >;
-
-const admitEmailModel = Effect.fn(
-  function* (input: {
-    directory: LocalIngestionEnvironment["DIRECTORY"];
-    user: UserId;
-    receiptId: string;
-    units: number;
-  }) {
-    const work = { phase: "model" as const, units: input.units };
-    const now = yield* Clock.currentTimeMillis;
-
-    if (Option.isNone(yield* findLiveReceipt(input.user, input.receiptId, now))) return false;
-
-    if (!(yield* reserveSharedProviderSpend(input.directory, work))) return false;
-
-    return yield* Effect.gen(function* () {
-      const current = yield* Clock.currentTimeMillis;
-
-      return (
-        Option.isSome(yield* findLiveReceipt(input.user, input.receiptId, current)) &&
-        (yield* chargeLocalProvider(work, "user", current))
-      );
-    }).pipe(withStoreCapacity("required"));
-  },
-  Effect.tapError(Effect.logDebug),
-  Effect.mapError(
-    () =>
-      new HostedInferenceError({
-        reason: HostedInferenceFailureReason.AdmissionUnavailable(),
-        retryable: false,
-        retryAfter: Option.none(),
-      })
-  )
-);
 
 const matchesEmailObject = (object: R2ObjectBody, receipt: Receipt): boolean =>
   object.size === receipt.byte_length &&
@@ -178,8 +137,10 @@ export const processEmail = Effect.fn(function* ({
 
   const inference = LocalHostedInference.make({
     environment: env,
-    admit: (units) =>
-      admitEmailModel({ directory: env.DIRECTORY, user, receiptId: receipt.id, units }),
+    admit: admitIngestionModel({
+      directory: env.DIRECTORY,
+      findLive: (current) => findLiveReceipt(user, receipt.id, current),
+    }),
   });
 
   const reading = yield* Option.match(email, {

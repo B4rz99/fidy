@@ -284,12 +284,6 @@ const start = Effect.fn(function* (
     return false;
   }
 
-  if (!(yield* chargeLocalProvider(spend, "user", now))) {
-    yield* logRetry(due.notice, "user_spend_unavailable");
-
-    return false;
-  }
-
   if (!(yield* startDelivery(work, now))) {
     yield* settle(due, "withdrawn");
 
@@ -359,6 +353,12 @@ const dispatch = Effect.fn(function* (
   }
 
   if (!reserved.success) return yield* logRetry(due.notice, "delivery_conflict");
+
+  const charged = yield* withStoreCapacity("required")(
+    chargeLocalProvider(spend, "user", yield* Clock.currentTimeMillis)
+  );
+
+  if (!charged) return yield* logRetry(due.notice, "user_spend_unavailable");
 
   if (!(yield* reserveSharedProviderSpend(env.DIRECTORY, spend))) {
     return yield* logRetry(due.notice, "shared_spend_unavailable");

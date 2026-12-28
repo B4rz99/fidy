@@ -135,18 +135,18 @@ establishes the routes; a failed commit releases the reservation. While the User
 ProviderCredential, the application session context reports it.
 
 Onboarding, WhatsApp connection and email-capture announcements are Notices from one closed set:
-the welcome, the WhatsApp connection, the Forwarding address, a Manual forward outcome, an
-unsupported-sender explanation, the Gmail forwarding verification and the trial-end linking
+the welcome, the WhatsApp connection, the Forwarding address, a Manual forward outcome, a photo
+outcome, an unsupported-sender explanation, the Gmail forwarding verification and the trial-end linking
 reminder. The next-day onboarding offer, the weekly summary and the reminders are proactive
 messages outside that set; Insights delivers them with their own Consent decision, caps and
 retries. The owner of the
 fact stages the Notice in the same SQLite transaction through the WhatsApp slice's `stageNotice`;
 staging is idempotent per User, kind and natural key and enforces the daily caps (three
-unsupported-sender explanations, five Gmail verifications). The User's alarm delivers due Notices
+unsupported-sender explanations, five Gmail verifications, 64 photo outcomes). The User's alarm delivers due Notices
 before it offers a Turn answer; answers that mention a Notice do not depend on that order.
-Delivery waits for the User's established WhatsApp route in the Directory, charges shared and
-User spend, records delivery evidence and starts the send in one transaction that rechecks
-Consent, erasure and the 24-hour window. A failure before the start is logged and retried until the
+Delivery waits for the User's established WhatsApp route in the Directory, charges the User's spend
+and then the shared spend, and keeps both charges when nothing is sent. It then records delivery
+evidence and starts the send in one transaction that rechecks Consent, erasure and the 24-hour window. A failure before the start is logged and retried until the
 Notice expires; a started send is never repeated, so ambiguous and rejected sends are final. Window
 text outside the 24-hour window is dropped and logged. The Gmail verification and the linking
 reminder use the approved templates of the single `NOTICE_TEMPLATES_JSON` configuration; the
@@ -183,7 +183,8 @@ transaction as the User's first Transaction. The first
 committed WhatsApp answer after Activation asks once about email capture, and every forwarding
 enablement, direct, single or in a batch, stages the Forwarding address as its own Notice inside the
 ingestion commit. Each forwarded Email receipt records whether it arrived as a Manual forward or Automatic
-forwarding; only a Manual forward gets a Notice with its capture or NeedsReview outcome.
+forwarding; only a Manual forward gets a Notice with its capture or NeedsReview outcome. A receipt photo
+sent by WhatsApp gets one Notice with its outcome or its spent allowance; an app photo gets none.
 Email capture is one ingestion module entered only through the Email Worker's reception, the User's
 private arrival and work hops, and the User alarm. A capture whose direction, Money, minute and
 Counterparty match an earlier accepted Email capture of the User links that Transaction as a
@@ -206,7 +207,8 @@ portfolio, endpoint, recipient, provider message, and event time before recordin
 Verified delivery can resume the Agent’s retained Turn or proactive occurrence through its private
 User store. In-flight and rejected effects keep their original identity.
 
-The User stages signed WhatsApp statement documents and eligible private Email in its R2 prefix.
+The User stages signed WhatsApp statement documents, files sent from an app WebSession and eligible
+private Email in its R2 prefix.
 User SQLite retains each source identity, digest, original deadline, and processing intent. Queue
 messages and Workflow activities carry the User and source IDs. User alarms recover unfinished
 stages and remove expired originals and derived material. A forwarded Email's deadline is 90 days

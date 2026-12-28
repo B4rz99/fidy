@@ -78,7 +78,13 @@ const ConnectionMovementSource = Schema.Struct({
   kind: Schema.Literal("connection-movement"),
 });
 
+const ReceiptPhotoSource = Schema.Struct({
+  ...SourceAttestationCommon.fields,
+  kind: Schema.Literal("receipt-photo"),
+});
+
 export const SourceAttestation = Schema.Union([
+  ReceiptPhotoSource,
   ConnectionMovementSource,
   ManualSourceAttestation,
   StatementLineSourceAttestation,
@@ -88,6 +94,7 @@ export const SourceAttestation = Schema.Union([
 export type SourceAttestation = typeof SourceAttestation.Type;
 
 export const SourceAttestationKind = Schema.Union([
+  ReceiptPhotoSource.fields.kind,
   ConnectionMovementSource.fields.kind,
   ManualSourceAttestation.fields.kind,
   StatementLineSourceAttestation.fields.kind,

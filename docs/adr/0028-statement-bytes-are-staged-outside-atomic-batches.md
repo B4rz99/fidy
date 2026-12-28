@@ -4,7 +4,8 @@
 - **Date:** 2026-09-24
 
 `ingestion.submitForExtraction` remains the only canonical operation that creates statement
-authority, and it stays a derived atomic-batch child with no eligibility exemption. Its bounded input
+authority; the app's file entry, added in the amendment below, publishes under a live app WebSession
+and records that session under the same operation name. The operation stays a derived atomic-batch child with no eligibility exemption. Its bounded input
 cites staged material by `StagedStatementReference` — identity, actual byte length, and actual
 SHA-256 digest — instead of carrying bytes. Raw bytes reach private R2 through a bounded,
 User-authenticated staging transport that is not a canonical operation, is not an agent or MCP tool,
@@ -102,9 +103,10 @@ separate extraction deadline and cannot be revived when that deadline passes.
 
 A failed run with partial progress counts only finalized input rows. Preserve original row
 evidence while a review can still act on it, without evaluating spreadsheet formulas. A safe
-review summary can remain available independently of its raw evidence. Mechanical capture uses
-only the exact structurally evidenced format and explicitly sourced Currency. Uncertain field
-mapping or Currency requires review instead of applying a regional default to the statement.
+review summary can remain available independently of its raw evidence. Capture
+reads each sheet by one layout, known or observed by the model. An uncertain
+layout, an ambiguous amount or date, or a Currency Fidy does not recognize requires review. Only a
+statement that names no Currency is in COP.
 Use zero-based column indexes, one Currency source, and a closed refusal projection that leaves
 the original bytes and parser internals private.
 
@@ -170,3 +172,90 @@ including headers, repeated references and escaped text. Request-local byte coun
 reused while each occurrence is charged. Metadata reads never load the raw row, and filtering
 precedes pagination. A verified origin session is required to continue the hosted clarification.
 The inbox can retain its independently expiring review material after that session closes.
+
+## Amendment, 2026-12-28: one intake for statements and receipt photos
+
+WhatsApp and an app WebSession submit CSV, XLSX, JPEG and PNG files to one server intake. The app
+names each file with its own id, so sending it again returns the first submission, and a different file
+under that id conflicts. Fidy forgets the id of a photo after one year. The Free statement or photo is held when the upload is
+reserved, before its bytes are stored. PATs, OAuth agents, browser sessions and hosted Turns cannot use the
+app's entry. Callers read every submission, photo or statement, through the same operation.
+
+The model observes the layout of each sheet: its header, its columns, and which of the first twenty
+rows are money in or out. Core reads the whole sheet once and stores one reading per row, so writing the
+rows in chunks decides nothing. The table settles what one cell leaves open: its own amounts decide the
+decimal mark, its dates decide the order of day and month, and the rows the model recognized decide what
+a sign or a marker means. An unsigned amount or a marker means something only when every label agrees,
+including the labels of rows whose amount cannot be read, and when no dated movement was left unclear.
+A file whose negative amounts are money out may leave some unclear, because its signs already separate the
+directions. A negative amount and separate debit and credit columns carry their own meaning, so they
+tolerate one contrary label for more than five that agree, and that row alone goes to review.
+
+Each row starts from one Currency: the one its Currency column names or, in a file without values in that
+column, the one the model read for the sheet, or COP. The rest of the file can only object, and a row with
+an objection goes to review. The amount as the spreadsheet shows it always objects when it names another
+Currency, and so does the heading of the amount when it is understood. In a file without a Currency column
+the undated rows of the table object too. So do the sheet name, the titles, the other headings and the
+short cells of the row other than its description, unless the heading of the amount says pesos. COP is not
+assumed when another amount is headed in pesos, or when the Currency column is empty and the row holds
+another amount.
+
+How a text is read depends on where it stands. In a Currency column every word must be understood, so an
+unknown, blank or numeric cell objects. In the heading of the amount an unknown abbreviation, or an unknown
+word after "en", objects. Anywhere else a name counts only where a Currency is expected, such as after "en",
+"moneda" or "cuenta", because titles and cells hold merchants and people named like Currencies. In a text
+of seven words or more a symbol or "moneda extranjera" says nothing, because it is a note. A Currency
+named elsewhere in a title, slang, and a converted amount that no heading announces are not noticed.
+
+No amount is read under a heading or a title that states thousands or millions.
+
+The names of the Currencies come from ISO 4217 and the platform's Spanish and English display names. A
+runtime update can change a name, which is accepted: the code itself always counts, and an unknown name in a
+Currency column goes to review.
+
+A foreign Currency from the column is believed only when its heading describes the amount that was read, no
+other heading announces an original amount, and the row holds no other amount, except balances and
+identifiers. Otherwise the column may describe the purchase and not the charge. The attestation of each row
+recorded automatically says "default" when nothing in the sheet named a Currency, and "explicit" otherwise.
+
+An unread row of the sample still speaks for the direction, through the sign in the cell where its amount
+stands, shifted by the extra cells of its row. An amount of zero says nothing. A labelled row without
+digits may carry either sign, so it blocks a meaning and never gives one, except in separate debit and
+credit columns, where it says nothing. In a single signed column, a sign has no meaning when at least half
+of the labels contradict it, once those of the opposite sign are counted in reverse.
+
+A row whose cells do not line up with the header, a CSV record that spans several lines, a balance, a
+row above the header with a date and another number, and a sampled row the model did not recognize go to
+review. Other rows above the header are titles and are left out, and so are those that start with a label
+such as "Fecha de corte" and hold no date in the date column.
+Beside a sheet that is a statement, a sheet the model calls something else keeps only the rows with a date
+and another number, even when that date cannot be read.
+
+A submission remembers whether it used the Free statement. Restoring its rows takes that allowance back only
+then, and one request cannot restore two statements that both need it.
+
+A statement or photo that names no Currency is in COP. Uncertain rows and photos wait thirty days in
+review.
+
+Some files still read wrong because nothing in them shows the mistake: an unquoted decimal comma in a
+row that also omits its last cell; dates that never pass day twelve when the model names the wrong
+order; a balance after row twenty written in unusual words; and an unsigned deposit after row twenty in a
+file that had shown only purchases.
+
+A receipt photo makes at most one Transaction. The model reports only what it sees; Core applies the
+rules. Fidy does not tell pending, rejected or cancelled payments apart, because the User decides
+what to send. A photo that shows several movements, cannot be read, or meets a failing provider
+records nothing, creates no review item and spends no Free submission. An unread photo holds one
+Free submission of the month it was sent in, so concurrent photos cannot exceed the allowance. A photo
+refused in WhatsApp for a spent allowance stays refused.
+
+Each User may submit twenty statements an hour, with five unfinished, counting WhatsApp and the app
+together. Photos from the app have the same limits, counted apart. The shared media pool bounds only WhatsApp photos, because those are downloaded from Kapso.
+
+A timeout, malformed output or unavailable admission is tried again, and only the last attempt sends a
+statement to review or apologizes for a photo. A lasting refusal, such as a spent budget, ends at once.
+
+Fidy never stores a WhatsApp photo: the extraction activity downloads it, reads it and keeps its
+facts. An app photo stays in the User's private staging prefix until it is read, and twenty-four
+hours at most. File bytes, not the declared type, decide the format, and a photo beyond 10,000
+pixels a side or 40 million pixels is refused before egress.

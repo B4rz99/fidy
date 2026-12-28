@@ -2,6 +2,7 @@ import { type ConfirmationRead, describeConfirmation } from "./confirmation-desc
 import { meterHistory } from "./local-history";
 import { stageChallenge } from "./local-challenge";
 import {
+  CanonicalAdmissionUnavailable,
   type CanonicalRejection,
   type CanonicalWireOutcome,
   type LocalMutationPlan,
@@ -103,25 +104,6 @@ const decodedOutcome = Effect.fn(function* (
   return Outcome.Succeeded({ output: classified.body });
 });
 
-const approve = Effect.fn(function* (
-  plan: LocalMutationPlan,
-  tool: HostedTextToolCall,
-  { action, required }: { action: Action; required: boolean }
-) {
-  if (!required) return true;
-
-  if (Option.isNone(plan.review)) return false;
-  const fresh = yield* plan.review.value;
-
-  if (action.confirmed !== undefined) {
-    return action.confirmed.effect === fresh.effect && action.confirmed.revision === fresh.revision;
-  }
-
-  yield* stageChallenge(action.turn, tool, fresh);
-
-  return false;
-});
-
 const channelContext = (
   turn: LocalTurn
 ): { accountability: { turnId: string; sessionId: string } } & Partial<{ hostedTurn: string }> => {
@@ -133,7 +115,7 @@ const channelContext = (
   });
 };
 
-const describeBatchChild = Effect.fnUntraced(function* (
+const describeChange = Effect.fnUntraced(function* (
   { turn, storage, catalog: allowed }: Action,
   current: number
 ) {
@@ -159,7 +141,7 @@ const describeBatchChild = Effect.fnUntraced(function* (
         Effect.catchIf(isCanonicalRejection, (rejection) =>
           Effect.logDebug({
             component: "agent",
-            operation: "describeBatchChild",
+            operation: "describeChange",
             outcome: rejection.code,
           }).pipe(Effect.as(Option.none<Schema.Json>()))
         )
@@ -168,7 +150,7 @@ const describeBatchChild = Effect.fnUntraced(function* (
       Effect.tapError(() =>
         Effect.logWarning({
           component: "agent",
-          operation: "describeBatchChild",
+          operation: "describeChange",
           outcome: "undescribed",
         })
       ),
@@ -180,6 +162,43 @@ const describeBatchChild = Effect.fnUntraced(function* (
     input: Schema.Json
   ): Effect.Effect<Option.Option<string>, never, SqliteClient> =>
     describeConfirmation({ context: { timeZone: user.timeZone, read }, operation, input });
+});
+
+const reviewEditOperation = "ingestion.applyReviewEdit";
+
+const confirmationFacts = Effect.fnUntraced(function* (
+  facts: LocalReviewFacts,
+  { operation, params }: Readonly<{ operation: string; params: unknown }>,
+  { action, now }: { action: Action; now: number }
+) {
+  if (operation !== reviewEditOperation) return facts;
+  const describe = yield* describeChange(action, now);
+
+  const text = yield* describe(
+    operation,
+    yield* Schema.decodeUnknownEffect(CanonicalToolEvidence)(params)
+  );
+
+  return { ...facts, effect: Option.getOrElse(text, () => facts.effect) };
+});
+
+const approve = Effect.fn(function* (
+  plan: LocalMutationPlan,
+  tool: HostedTextToolCall,
+  { action, now, required }: { action: Action; now: number; required: boolean }
+) {
+  if (!required) return true;
+
+  if (Option.isNone(plan.review)) return false;
+  const fresh = yield* confirmationFacts(yield* plan.review.value, tool, { action, now });
+
+  if (action.confirmed !== undefined) {
+    return action.confirmed.effect === fresh.effect && action.confirmed.revision === fresh.revision;
+  }
+
+  yield* stageChallenge(action.turn, tool, fresh);
+
+  return false;
 });
 
 const ownerForTool = Effect.fnUntraced(function* (
@@ -205,7 +224,11 @@ const ownerForTool = Effect.fnUntraced(function* (
           ...context,
           turnId: turn.id,
           toolCallId: tool.id,
-          describe: yield* describeBatchChild(action, now),
+          describe: yield* describeChange(action, now),
+          present: (facts, child) =>
+            confirmationFacts(facts, child, { action, now }).pipe(
+              Effect.mapError((cause) => new CanonicalAdmissionUnavailable({ cause }))
+            ),
           allowed: (child) => action.catalog.some((op) => op.id === child.id),
         })
       )
@@ -289,6 +312,7 @@ const executeOwner = Effect.fn(function* (
   if (
     !(yield* approve(prepared.plan.value, tool, {
       action,
+      now,
       required: operation.policy.agentConfirmation === "required",
     }))
   ) {

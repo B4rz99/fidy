@@ -28,7 +28,7 @@ import { deriveAnonymousSource } from "~/anonymous-admission/anonymous-admission
 import { keywordRulePath, listCategoriesPath } from "~/categories/declarations";
 import { atomicBatchOperation } from "~/operations/declarations";
 import { emailReplacementOperations } from "~/email-authentication/operations";
-import { statementStagingPath } from "~/ingestion/declarations";
+import { statementStagingPath, submittedFileId } from "~/ingestion/declarations";
 import { paymentEnrollmentTransport } from "~/subscription/runtime";
 import { transactionMethods, ownsTransactionPath as transactionPath } from "~/transactions/runtime";
 import { ownsMemoryPath as memoryPath } from "~/memory/runtime";
@@ -349,13 +349,17 @@ const dedicatedBrowserPath = (path: string): boolean =>
   Option.isSome(connectionBrowserTransport(path)) ||
   Option.isSome(processingConsentTransport(path));
 
+const filePath = (path: string): boolean => Option.isSome(submittedFileId(path));
+
+const directPath = (path: string): boolean => filePath(path) || transactionPath(path);
+
 const ownedPath = (path: string): boolean =>
   dedicatedBrowserPath(path) ||
   oauthPath(path) ||
   ownedPaths.has(path) ||
   refundSupportPath(path) ||
   enrollmentPath(path) ||
-  transactionPath(path) ||
+  directPath(path) ||
   patRoute(path) ||
   canonicalRoute(path);
 
@@ -380,6 +384,8 @@ const specialMethods = (path: string): Option.Option<ReadonlyArray<string>> => {
   );
 
   if (Option.isSome(browserTransport)) return Option.some([browserTransport.value.method]);
+
+  if (filePath(path)) return Option.some(["PUT"]);
 
   if (oauthPath(path)) return Option.some(oauthMethods(path));
 
@@ -462,7 +468,11 @@ const forwardsSession = (request: Request, path: string): boolean =>
   (path === listCategoriesPath && request.headers.has("cookie"));
 
 const credentialPath = (path: string): boolean =>
-  path === userPath || path === appLoginPaths.logout || transactionPath(path) || memoryPath(path);
+  path === userPath ||
+  path === appLoginPaths.logout ||
+  filePath(path) ||
+  transactionPath(path) ||
+  memoryPath(path);
 
 const browserHeldSessionBearer = (request: Request): boolean =>
   request.headers.has("origin") &&
@@ -776,7 +786,9 @@ const mixedConsentCredentials = (request: Request, path: string): boolean =>
   request.headers.has("cookie");
 
 const appPath = (path: string): boolean =>
-  Object.values(appLoginPaths).some((owned) => owned === path) || appProviderPosts.includes(path);
+  filePath(path) ||
+  Object.values(appLoginPaths).some((owned) => owned === path) ||
+  appProviderPosts.includes(path);
 
 const browserCarrierOnAppPath = (request: Request, path: string): boolean =>
   appPath(path) && hasBrowserCarrier(request);

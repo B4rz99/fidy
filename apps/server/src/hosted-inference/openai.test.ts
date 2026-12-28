@@ -29,7 +29,7 @@ import {
   approvedOpenAiModel,
 } from "./declarations";
 import { hostedInitialTextContext } from "./inference-context.test-fixture";
-import { openAiHostedInference } from "./runtime";
+import { openAiHostedInference, openAiRequestUnits } from "./runtime";
 import { openAiProviderSchema } from "~/hosted-inference/internal/provider-schema";
 
 const hostedFailure = (
@@ -1515,4 +1515,49 @@ it.effect("reports OpenAI cached input tokens separately from total input usage"
       cachedInputTokens: 10,
     });
   })
+);
+
+it.effect(
+  "sends a phone photo as an image and charges it by what a photo costs, not by its size",
+  () =>
+    Effect.gen(function* () {
+      const provider = captureRun(() =>
+        Promise.resolve(
+          completed({
+            choices: [
+              {
+                message: { role: "assistant", content: '{"total":"45000"}' },
+                finish_reason: "stop",
+              },
+            ],
+          })
+        )
+      );
+
+      const service = yield* makeConfiguredInference(provider.run);
+      const base64 = "A".repeat(6_000_000);
+
+      const prepared = yield* service.prepareStructured({
+        purpose: "receipt-reading",
+        context: { mediaType: "image/jpeg", base64 },
+        outputSchema: Schema.Struct({ total: Schema.String }),
+      });
+
+      expect(yield* prepared.execute).toEqual({ total: "45000" });
+
+      const request = provider.calls[0]?.request;
+
+      assert(request !== undefined);
+      expect(request.messages[1]).toEqual({
+        role: "user",
+        content: [
+          {
+            type: "image_url",
+            image_url: { url: "data:image/jpeg;base64," + base64, detail: "high" },
+          },
+        ],
+      });
+      expect(openAiRequestUnits(request)).toBeGreaterThan(8_000);
+      expect(openAiRequestUnits(request)).toBeLessThan(20_000);
+    })
 );

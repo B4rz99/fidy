@@ -96,7 +96,7 @@ const documentJourney = Effect.fn(function* (mediaId: string = "media_statement_
       at = Math.floor(owner.now / 1000) * 1000;
 
     yield* owner.exec(
-      "INSERT INTO statement_documents VALUES(?,?,?,?,?,?,?,?,?,?,?, ?,0,0)",
+      "INSERT INTO statement_documents VALUES(?,?,?,?,?,?,?,?,?,?,?, ?,0,0,'statement')",
       id,
       alice.user,
       portfolio,
@@ -147,7 +147,7 @@ const cappedEvidence = Effect.gen(function* () {
   yield* publish(incoming, 64);
   yield* exec(
     `WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<64)
-    INSERT INTO statement_parts SELECT ?,i-1,json_object('recordNumber',i,'fields',json_array('2025-11-01','-8'),
+    INSERT INTO statement_parts SELECT ?,i-1,json_object('outcome','needs-review','recordNumber',i,'reason','mapping-unavailable','issues',json_array(),
       'evidence',json_object('sourceFormat','csv','recordNumber',i,'startLine',i+1,'endLine',i+1,'rawRecord','2025-11-01,-8','fields',json_array('2025-11-01','-8'))) FROM n`,
     incoming
   );
@@ -216,7 +216,7 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
 
         expect(rows).toEqual([{ status: "completed", processed_review_rows: 2 }]);
         yield* owner.exec(
-          "WITH RECURSIVE n(x) AS(VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<10000) INSERT INTO ingestion_review_items(id,user_id,source_kind,statement_submission_id,record_number,reason,created_at_ms,evidence_expires_at_ms,service_market,locale,time_zone,source_format,parser_revision,extractor_revision,issues_json,evidence_state) SELECT '90000000-0000-4000-8000-'||printf('%012d',x),user_id,'statement',statement_submission_id,x+2,reason,created_at_ms,1,service_market,locale,time_zone,source_format,parser_revision,extractor_revision,issues_json,'expired' FROM ingestion_review_items,n WHERE record_number=1"
+          "WITH RECURSIVE n(x) AS(VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<10000) INSERT INTO ingestion_review_items(id,user_id,source_kind,statement_submission_id,record_number,reason,created_at_ms,evidence_expires_at_ms,service_market,locale,time_zone,source_format,parser_revision,extractor_revision,issues_json,evidence_state) SELECT '90000000-0000-4000-8000-'||printf('%012d',x),user_id,'statement',statement_submission_id,x+3,reason,created_at_ms,1,service_market,locale,time_zone,source_format,parser_revision,extractor_revision,issues_json,'expired' FROM ingestion_review_items,n WHERE record_number=2"
         );
 
         const plan = yield* owner.exec(
@@ -566,7 +566,7 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       "SELECT answer FROM hosted_turns WHERE answer IS NOT NULL"
     );
 
-    expect(reply?.answer).toContain("fila 1");
+    expect(reply?.answer).toContain("fila 2");
     expect(yield* owner.exec("SELECT operation,outcome FROM hosted_tool_calls")).toEqual([
       { operation: "ingestion.submitForExtraction", outcome: "Succeeded" },
     ]);
@@ -660,7 +660,7 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
         expect((yield* deliver()).status).toBe(202);
         expect(
           yield* owner.exec("SELECT statement_record_number,kind FROM source_attestations")
-        ).toEqual([{ statement_record_number: 1, kind: "statement-line" }]);
+        ).toEqual([{ statement_record_number: 2, kind: "statement-line" }]);
         const [item] = yield* owner.exec("SELECT id FROM ingestion_review_items");
 
         if (item === undefined) return yield* Effect.die("Expected ambiguous line");
@@ -797,6 +797,79 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
           { clarification_state: "completed" },
         ]);
       })
+  );
+  test.effect("records a bank statement whose columns only the model could name", () =>
+    Effect.gen(function* () {
+      const { runtime, owner, deliver, holdUnboundStage, user } =
+        yield* documentJourney("media_statement_bank");
+
+      const provider = yield* native(() =>
+        runtime.unsafeGetDurableObjectStorage("wompi-fixture", "ProviderState", {
+          name: "provider",
+        })
+      );
+
+      yield* native(() =>
+        provider.exec("CREATE TABLE layout_model_replies(content TEXT NOT NULL)")
+      );
+      yield* native(() =>
+        provider.exec(
+          "INSERT INTO layout_model_replies VALUES(?)",
+          JSON.stringify({
+            isStatement: true,
+            header: 1,
+            date: 0,
+            description: 1,
+            amount: null,
+            debit: 2,
+            credit: 3,
+            type: null,
+            currency: null,
+            currencyCode: null,
+            dateOrder: "day-first",
+            movements: [
+              { row: 2, direction: "outflow" },
+              { row: 3, direction: "inflow" },
+            ],
+          })
+        )
+      );
+      yield* holdUnboundStage();
+      expect((yield* deliver()).status).toBe(202);
+      yield* settledRows(
+        user,
+        "SELECT * FROM (SELECT status FROM statement_submissions) WHERE (SELECT status FROM (SELECT status FROM statement_submissions) LIMIT 1)='completed'"
+      );
+      expect(
+        yield* owner.exec(
+          "SELECT amount,currency,direction,counterparty FROM transactions ORDER BY occurred_at_ms"
+        )
+      ).toEqual([
+        {
+          amount: "210000",
+          currency: "COP",
+          direction: "outflow",
+          counterparty: "PAGO PSE CLARO",
+        },
+        {
+          amount: "120000.5",
+          currency: "COP",
+          direction: "inflow",
+          counterparty: "TRANSF DE ANDRES",
+        },
+      ]);
+      expect(
+        yield* owner.exec(
+          "SELECT record_number,reason,evidence_expires_at_ms-created_at_ms AS lifetime FROM ingestion_review_items"
+        )
+      ).toEqual([{ record_number: 5, reason: "missing-required-fact", lifetime: 2_592_000_000 }]);
+
+      const requests = yield* native(() => provider.exec("SELECT body FROM layout_model_requests"));
+      const bodies = Array.from(requests, ({ body }) => storedText(body));
+      expect(bodies).toHaveLength(1);
+      expect(bodies[0]).toContain("PAGO PSE CLARO");
+      expect(bodies[0]).not.toContain("4111111111111111");
+    })
   );
   test.effect(
     "refuses unsupported file signatures without holding the Free backfill or staging bytes",

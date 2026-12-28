@@ -3,7 +3,7 @@ import { Buffer } from "node:buffer";
 import { expect, it } from "@effect/vitest";
 import { Effect, Exit, Predicate, Schema } from "effect";
 import { StatementParseFailed } from "./declarations";
-import { parseStatementFile } from "./operations";
+import { parseStatementTable } from "./statement-table.test-fixture";
 
 const encode = (text: string): Uint8Array => new TextEncoder().encode(text);
 
@@ -27,7 +27,7 @@ it.effect("rejects delimiter-only maximum-byte uploads as resource limits", () =
     (delimiter) =>
       Effect.gen(function* () {
         const result = yield* Effect.exit(
-          parseStatementFile(encode(delimiter.repeat(maximumBytes)))
+          parseStatementTable(encode(delimiter.repeat(maximumBytes)))
         );
 
         assert.deepStrictEqual(result, resourceLimit);
@@ -42,7 +42,7 @@ it.effect("stops on the first surplus header or data field before a malformed ta
     (prefix) =>
       Effect.gen(function* () {
         const result = yield* Effect.exit(
-          parseStatementFile(encode(`${prefix}${",".repeat(maximumColumns + 1)}"unterminated`))
+          parseStatementTable(encode(`${prefix}${",".repeat(maximumColumns + 1)}"unterminated`))
         );
 
         assert.deepStrictEqual(result, resourceLimit);
@@ -55,11 +55,11 @@ it.effect("counts empty header and data cells exactly and refuses the first surp
   Effect.gen(function* () {
     const recordCount = maximumCells / maximumColumns;
     const exact = `${fullRow}\n`.repeat(recordCount);
-    const accepted = yield* parseStatementFile(encode(exact));
+    const accepted = yield* parseStatementTable(encode(exact));
     expect(accepted.headers).toHaveLength(maximumColumns);
     expect(accepted.rows).toHaveLength(recordCount - 1);
     expect(accepted.rows.at(-1)?.fields).toEqual(Array.from({ length: maximumColumns }, () => ""));
-    const rejected = yield* Effect.exit(parseStatementFile(encode(`${exact},"unterminated`)));
+    const rejected = yield* Effect.exit(parseStatementTable(encode(`${exact},"unterminated`)));
     assert.deepStrictEqual(rejected, resourceLimit);
   })
 );
@@ -67,9 +67,9 @@ it.effect("counts empty header and data cells exactly and refuses the first surp
 it.effect("bounds the final logical record even when it has no trailing newline", () =>
   Effect.gen(function* () {
     const exact = `Header\n${"value\n".repeat(maximumRows - 1)}value`;
-    const parsed = yield* parseStatementFile(encode(exact));
+    const parsed = yield* parseStatementTable(encode(exact));
     expect(parsed.rows).toHaveLength(maximumRows);
-    const rejected = yield* Effect.exit(parseStatementFile(encode(`${exact}\nvalue`)));
+    const rejected = yield* Effect.exit(parseStatementTable(encode(`${exact}\nvalue`)));
     assert.deepStrictEqual(rejected, resourceLimit);
   })
 );
@@ -80,13 +80,13 @@ it.effect("preserves quoted delimiters, escaped quotes, raw records and physical
     (newline) =>
       Effect.gen(function* () {
         const rawRecord = `00123,"a,b;\t""quoted""${newline}next",""${newline}`;
-        const parsed = yield* parseStatementFile(encode(`\ufeffA,B,C${newline}${rawRecord}`));
+        const parsed = yield* parseStatementTable(encode(`\ufeffA,B,C${newline}${rawRecord}`));
         expect(parsed.headers).toEqual(["A", "B", "C"]);
         expect(parsed.rows).toHaveLength(1);
         expect(parsed.rows[0]?.fields).toEqual(["00123", `a,b;\t"quoted"${newline}next`, ""]);
         expect(parsed.rows[0]?.evidence).toEqual({
           sourceFormat: "csv",
-          recordNumber: 1,
+          recordNumber: 2,
           startLine: newline === "\r\n" ? 3 : 2,
           endLine: newline === "\r\n" ? 4 : 3,
           rawRecord: newline === "\r\n" ? rawRecord.slice(0, -1) : rawRecord,
@@ -99,7 +99,7 @@ it.effect("preserves quoted delimiters, escaped quotes, raw records and physical
 
 it.effect("keeps empty-line, ragged-record, delimiter tie and string-value semantics", () =>
   Effect.gen(function* () {
-    const tied = yield* parseStatementFile(
+    const tied = yield* parseStatementTable(
       encode('A;B,C\n"";00123\n\n"a;b"\ntrue;2026-01-01;extra')
     );
 
@@ -109,9 +109,9 @@ it.effect("keeps empty-line, ragged-record, delimiter tie and string-value seman
       ["a;b"],
       ["true", "2026-01-01", "extra"],
     ]);
-    const mixedLines = yield* parseStatementFile(encode('A,B\n"",1\r2\n'));
+    const mixedLines = yield* parseStatementTable(encode('A,B\n"",1\r2\n'));
     expect(mixedLines.rows[0]?.fields).toEqual(["", "1\r2"]);
-    const malformed = yield* Effect.exit(parseStatementFile(encode('A,B\n"unterminated')));
+    const malformed = yield* Effect.exit(parseStatementTable(encode('A,B\n"unterminated')));
     assert.deepStrictEqual(
       malformed,
       Exit.fail(new StatementParseFailed({ safeReason: "malformed-file" }))
@@ -122,7 +122,7 @@ it.effect("keeps empty-line, ragged-record, delimiter tie and string-value seman
 it.effect("does not count quoted delimiters or escaped quotes as additional cells", () =>
   Effect.gen(function* () {
     const punctuation = ",;\t".repeat(maximumColumns + 1);
-    const parsed = yield* parseStatementFile(encode(`A,B\n"${punctuation}""quoted""",00123`));
+    const parsed = yield* parseStatementTable(encode(`A,B\n"${punctuation}""quoted""",00123`));
     expect(parsed.rows[0]?.fields).toEqual([`${punctuation}"quoted"`, "00123"]);
   })
 );
@@ -148,7 +148,7 @@ it.effect("bounds decoding work for long leading fields followed by many empty c
 
     assert.ok(Reflect.set(prototype, "toString", observeDecoding));
 
-    const parsed = yield* parseStatementFile(bytes).pipe(
+    const parsed = yield* parseStatementTable(bytes).pipe(
       Effect.ensuring(Effect.sync(() => Reflect.set(prototype, "toString", decodeBuffer)))
     );
 

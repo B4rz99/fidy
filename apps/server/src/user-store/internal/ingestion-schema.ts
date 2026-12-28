@@ -160,15 +160,36 @@ const widenedEmailReasons = (tables: ReadonlyArray<string>): string => {
   );
 };
 
-export const emailModelReviewReasonSchema = (): ReadonlyArray<string> => [
+const rebuiltReviewItems = ({
+  table,
+  selection,
+}: Readonly<{ table: string; selection: string }>): ReadonlyArray<string> => [
   "DROP VIEW ingestion_review_sources",
   "DROP VIEW statement_review_context",
   "DROP VIEW ingestion_statement_review_decisions",
   "ALTER TABLE ingestion_review_items RENAME TO previous_review_items",
-  widenedEmailReasons(
-    history.filter((statement) => statement.startsWith("CREATE TABLE ingestion_review_items ("))
-  ),
-  `INSERT INTO ingestion_review_items(${reviewColumns}) SELECT ${reviewColumns} FROM previous_review_items`,
+  table,
+  `INSERT INTO ingestion_review_items(${reviewColumns}) SELECT ${selection} FROM previous_review_items`,
   "DROP TABLE previous_review_items",
   ...history.filter(dependsOnReviewItems),
 ];
+
+const reviewItemsWithEmailReasons = (): string =>
+  widenedEmailReasons(
+    history.filter((statement) => statement.startsWith("CREATE TABLE ingestion_review_items ("))
+  );
+
+export const emailModelReviewReasonSchema = (): ReadonlyArray<string> =>
+  rebuiltReviewItems({ table: reviewItemsWithEmailReasons(), selection: reviewColumns });
+
+export const photoReviewReasonSchema = (): ReadonlyArray<string> =>
+  rebuiltReviewItems({
+    table: reviewItemsWithEmailReasons().replace(
+      "'extraction-unavailable','unparseable-material'",
+      "'missing-required-fact','canonical-validation-failed','invalid-occurrence'"
+    ),
+    selection: reviewColumns.replace(
+      ",reason,",
+      ",CASE source_kind WHEN 'media' THEN 'missing-required-fact' ELSE reason END,"
+    ),
+  });

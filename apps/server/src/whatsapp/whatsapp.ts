@@ -1,4 +1,4 @@
-export { forwardingAddressStanding } from "~/whatsapp/internal/notice-standing";
+export { forwardingAddressStanding, noticeWasStaged } from "~/whatsapp/internal/notice-standing";
 
 export { claimRegisteredSend, recordRegisteredSend } from "~/whatsapp/internal/registered-send";
 

@@ -1,4 +1,4 @@
-import { SourceAttestationKind } from "~/source-attestation/model.pure";
+import { SourceAttestation, SourceAttestationKind } from "~/source-attestation/model.pure";
 import { TransactionInspection, TransactionListResponse } from "~/transactions/declarations";
 import { nextTransactionPage } from "~/transactions/operations";
 import {
@@ -31,6 +31,8 @@ import {
   transactionUnavailable as unavailable,
 } from "~/canonical-work/canonical-work";
 
+const maximumSourceKinds = SourceAttestation.members.length;
+
 type BoundStatement = Readonly<{
   sql: string;
   bindings: ReadonlyArray<string | number | Uint8Array>;
@@ -60,6 +62,7 @@ const Query = TransactionQueryValues.mapFields((fields) => ({
   direction: Schema.OptionFromOptionalKey(fields.direction),
   currency: Schema.OptionFromOptionalKey(fields.currency),
   amount: Schema.OptionFromOptionalKey(fields.amount),
+  submissionId: Schema.OptionFromOptionalKey(fields.submissionId),
   cursor: Schema.OptionFromOptionalKey(fields.cursor),
   q: Schema.OptionFromOptionalKey(TransactionSearchQuery.fields.q),
 }));
@@ -73,6 +76,7 @@ const filters = new Set([
   "direction",
   "currency",
   "amount",
+  "submissionId",
   "cursor",
 ]);
 
@@ -214,7 +218,27 @@ const unaccented = (text: string): string =>
 const containsText = (column: "counterparty" | "notes"): string =>
   `instr(lower(${unaccented(column)}), lower(${unaccented("?")})) > 0`;
 
+const recordedFrom = `id IN (SELECT coalesce(decision.visible_transaction_id, source.transaction_id)
+  FROM source_attestations source LEFT JOIN transaction_reconciliation_decisions decision
+    ON decision.user_id = source.user_id AND decision.state = 'linked'
+    AND source.transaction_id IN (decision.first_transaction_id, decision.second_transaction_id)
+  WHERE source.statement_submission_id = ? OR source.media_submission_id = ?)`;
+
 export type HistoryQuery = typeof Query.Type;
+
+const textAndFileConditions = ({
+  q,
+  submissionId,
+}: HistoryQuery): ReadonlyArray<Readonly<{ sql: string; value: ReadonlyArray<string> }>> => [
+  ...Option.toArray(q).map((text) => ({
+    sql: `(${containsText("counterparty")} OR ${containsText("notes")})`,
+    value: [text, text],
+  })),
+  ...Option.toArray(submissionId).map((file) => ({
+    sql: recordedFrom,
+    value: [file, file],
+  })),
+];
 
 type VersionedHistory = HistoryQuery & Readonly<{ revision: string; restarted: boolean }>;
 
@@ -267,9 +291,9 @@ const listFilters = ({
     }
   }
 
-  if (Option.isSome(query.q)) {
-    conditions.push(`(${containsText("counterparty")} OR ${containsText("notes")})`);
-    values.push(query.q.value, query.q.value);
+  for (const { sql, value } of textAndFileConditions(query)) {
+    conditions.push(sql);
+    values.push(...value);
   }
 
   const cursor = Option.flatMap(query.cursor, decodeCursor);
@@ -346,7 +370,7 @@ const originalProjection = (member: "first" | "second"): string => `(SELECT json
   'source_kinds', json((SELECT json_group_array(kind) FROM (
     SELECT DISTINCT kind FROM source_attestations attestation
     WHERE attestation.user_id = original.user_id AND attestation.transaction_id = original.id
-    ORDER BY kind LIMIT 4))))
+    ORDER BY kind LIMIT ${maximumSourceKinds}))))
   FROM transactions original WHERE original.user_id = requested.user_id
     AND original.id = requested.reconciliation_${member}_id
     AND original.deleted_at_ms IS NULL) AS ${member}_original`;
@@ -458,7 +482,7 @@ export type StoredTransaction = typeof TransactionOutput.Type;
 
 const InspectionOriginal = Schema.Struct({
   ...Row.fields,
-  source_kinds: Schema.Array(SourceAttestationKind).check(Schema.isMaxLength(4)),
+  source_kinds: Schema.Array(SourceAttestationKind).check(Schema.isMaxLength(maximumSourceKinds)),
 });
 
 const InspectionRow = Schema.Struct({

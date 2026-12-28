@@ -4,7 +4,7 @@ import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import * as XLSX from "xlsx/xlsx.mjs";
 import type { WorkBook, WorkSheet } from "xlsx";
 import { statementParserLimits } from "./declarations";
-import { parseStatementFile } from "./operations";
+import { parseStatementTable } from "./statement-table.test-fixture";
 
 const XlsxArrayBuffer = Schema.instanceOf(ArrayBuffer);
 
@@ -66,7 +66,7 @@ const replacePart = (
 
 const reject = (source: Uint8Array, reason = "resource-limit"): Effect.Effect<void> =>
   Effect.gen(function* () {
-    const result = yield* Effect.result(parseStatementFile(source));
+    const result = yield* Effect.result(parseStatementTable(source));
     assert(Predicate.isTagged(result, "Failure"));
     expect(result.failure.safeReason).toBe(reason);
   });
@@ -79,7 +79,7 @@ it.effect("preserves ordinary core-property date typing", () =>
       );
     });
 
-    const parsed = yield* parseStatementFile(source);
+    const parsed = yield* parseStatementTable(source);
     expect(parsed.rows[0]?.fields[0]).toBe("normal");
   })
 );
@@ -169,7 +169,7 @@ it.effect("bounds optional sheet-metadata matching before workbook construction"
         );
       });
 
-    const parsed = yield* parseStatementFile(metadataSource(32));
+    const parsed = yield* parseStatementTable(metadataSource(32));
     expect(parsed.rows[0]?.fields[0]).toBe("normal");
     yield* Effect.forEach([33, 1000], (count) => reject(metadataSource(count)), { discard: true });
   })
@@ -183,7 +183,7 @@ it.effect("admits the exact repeated-text work boundary and rejects its next byt
       [-1, 0],
       (adjustment) =>
         Effect.gen(function* () {
-          const parsed = yield* parseStatementFile(workbook("x".repeat(length + adjustment)));
+          const parsed = yield* parseStatementTable(workbook("x".repeat(length + adjustment)));
           expect(parsed.rows[0]?.fields[0]?.length).toBe(length + adjustment);
         }),
       { discard: true }
@@ -196,7 +196,7 @@ it.effect("admits the exact repeated-text work boundary and rejects its next byt
 it.effect("bounds numeric text before shared and inline strings reach interpretation", () =>
   Effect.gen(function* () {
     const maximumDigits = 128;
-    const parsed = yield* parseStatementFile(workbook("1".repeat(maximumDigits)));
+    const parsed = yield* parseStatementTable(workbook("1".repeat(maximumDigits)));
     expect(parsed.rows[0]?.fields[0]).toBe("1".repeat(maximumDigits));
     yield* reject(workbook("1".repeat(maximumDigits + 1)));
     yield* reject(workbook("_x0031_".repeat(maximumDigits + 1)));
@@ -384,7 +384,7 @@ it.effect("rejects nested markup inside shared, inline and scalar text leaves", 
 
 it.effect("rejects text-prefix elements whose foreign string parsing retains raw markup", () =>
   Effect.gen(function* () {
-    const rich = yield* parseStatementFile(
+    const rich = yield* parseStatementTable(
       rewritePart(workbook("normal"), "xl/sharedStrings.xml", (xml) =>
         xml.replace("<t>normal</t>", "<r><t>normal</t></r>")
       )
@@ -418,7 +418,7 @@ const withColumns = (markup: string): Uint8Array =>
 it.effect("bounds column-style range expansion and repeated metadata before construction", () =>
   Effect.gen(function* () {
     expect(
-      (yield* parseStatementFile(withColumns('<col min="1" max="200" width="10"/>'))).rows
+      (yield* parseStatementTable(withColumns('<col min="1" max="200" width="10"/>'))).rows
     ).toHaveLength(1);
     yield* reject(withColumns('<col min="1" max="201" width="10"/>'));
     yield* reject(withColumns('<col min="1" max="1000000000" width="10"/>'));
@@ -436,7 +436,7 @@ const withHyperlinks = (markup: string): Uint8Array =>
 it.effect("bounds hyperlink destinations before foreign cell construction", () =>
   Effect.gen(function* () {
     expect(
-      (yield* parseStatementFile(withHyperlinks('<hyperlink ref="A2:A2" location="local"/>'))).rows
+      (yield* parseStatementTable(withHyperlinks('<hyperlink ref="A2:A2" location="local"/>'))).rows
     ).toHaveLength(1);
     yield* reject(withHyperlinks('<hyperlink ref="A1:XFD1048576" location="local"/>'));
     yield* reject(withHyperlinks('<hyperlink ref="A1:GR20001" location="local"/>'));
@@ -528,7 +528,7 @@ it.effect("counts actual expanded archive bytes at the boundary before workbook 
       (extra) =>
         Effect.gen(function* () {
           expect(
-            (yield* parseStatementFile(withPadding(source, padding + extra))).rows
+            (yield* parseStatementTable(withPadding(source, padding + extra))).rows
           ).toHaveLength(1);
         }),
       { discard: true }
@@ -563,7 +563,7 @@ it.effect("admits 100000 XLSX cells and rejects the first surplus cell", () =>
         .replace(/<sheetData>[\s\S]*?<\/sheetData>/u, `<sheetData>${sheetData}</sheetData>`)
     );
 
-    expect((yield* parseStatementFile(source)).rows).toHaveLength(rows - 1);
+    expect((yield* parseStatementTable(source)).rows).toHaveLength(rows - 1);
     yield* reject(
       rewritePart(source, "xl/worksheets/sheet1.xml", (xml) =>
         xml.replace("</sheetData>", '<row r="501"><c r="A501" t="s"><v>0</v></c></row></sheetData>')

@@ -1,6 +1,6 @@
-import { hostedStatements } from "./local-statement-scope";
+import { hostedReviews, hostedStatements, hostedSubmissions } from "./local-statement-scope";
 import { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
-import { DateTime, Effect, Option, Schema } from "effect";
+import { Clock, DateTime, Effect, Option, Schema } from "effect";
 import {
   MediaNeedsReviewItem,
   NeedsReviewItem,
@@ -11,6 +11,7 @@ import type { UserId } from "~/identity/model.pure";
 import { CanonicalAdmissionUnavailable } from "~/canonical-admission/canonical-admission-contract";
 import {
   decodeOwnedSubmission,
+  ownedPhotoSelection,
   ownedSubmissionSelection,
   submissionProjection,
 } from "./statement-staging";
@@ -21,6 +22,7 @@ import {
   projectReviewRow,
   reviewRow,
 } from "./statement-review";
+import { appPhotoOrigin } from "./local-media";
 import { missing, result } from "./local-review-snapshot";
 
 export const localSubmission = Effect.fn(function* (
@@ -31,12 +33,15 @@ export const localSubmission = Effect.fn(function* (
   const sql = yield* SqliteClient;
 
   if (Option.isSome(hosted)) {
-    const scope = yield* hostedStatements(hosted.value.turn, user, hosted.value.current);
+    const scope = yield* hostedSubmissions({ ...hosted.value, user });
 
     if ((yield* sql`SELECT 1 WHERE ${id} IN (${scope})`).length === 0) return yield* missing();
   }
 
-  const [raw] = yield* sql.unsafe(ownedSubmissionSelection, [id, user]);
+  const [raw] = [
+    ...(yield* sql.unsafe(ownedSubmissionSelection, [id, user])),
+    ...(yield* sql.unsafe(ownedPhotoSelection, [yield* Clock.currentTimeMillis, id, user])),
+  ];
 
   if (raw === undefined) return yield* missing();
   const found = Option.flatMap(yield* decodeOwnedSubmission(raw), submissionProjection);
@@ -59,12 +64,13 @@ export const localReviewPage = Effect.fn(function* (
   const origin =
     page.hostedTurn === undefined
       ? sql`1`
-      : sql`statement_submission_id IN (${yield* hostedStatements(page.hostedTurn, user, current)})`;
+      : sql`id IN (${yield* hostedReviews({ turn: page.hostedTurn, user, current })})`;
 
   const rows =
     yield* sql`SELECT * FROM (SELECT id,source_kind,reason,created_at_ms,evidence_expires_at_ms,service_market,locale,time_zone,
     CASE WHEN workspace_state='created' THEN 'resolved' WHEN workspace_state='abandoned' THEN 'abandoned' WHEN evidence_expires_at_ms<=${current} THEN 'expired' ELSE coalesce(workspace_state,'pending') END AS status,
-    statement_submission_id AS submission_id,record_number,source_format,parser_revision,extractor_revision,transaction_id,workspace_updated_at_ms AS decided_at_ms,email_receipt_id AS receipt_id,media_submission_id
+    statement_submission_id AS submission_id,record_number,source_format,parser_revision,extractor_revision,transaction_id,workspace_updated_at_ms AS decided_at_ms,email_receipt_id AS receipt_id,media_submission_id,
+    CASE (SELECT portfolio_id FROM media_submissions m WHERE m.id=media_submission_id) WHEN ${appPhotoOrigin} THEN 'app' ELSE 'whatsapp' END AS media_channel
     FROM ingestion_review_items WHERE user_id=${user} AND (${origin}) AND (source_kind='statement' OR coalesce(workspace_state,'pending')='pending'))
     WHERE (${status} IS NULL OR status=${status}) ORDER BY created_at_ms DESC,id DESC LIMIT ${page.limit} OFFSET ${page.offset}`;
 
@@ -102,7 +108,7 @@ export const localReviewPage = Effect.fn(function* (
             serviceMarket: raw.service_market,
             locale: raw.locale,
             timeZone: raw.time_zone,
-            sourceChannel: "whatsapp",
+            sourceChannel: raw.media_channel,
             sourceFormat: "image",
             status: raw.status,
           })

@@ -101,7 +101,9 @@ import {
   localMediaUrl,
   localSampleReviewUrl,
 } from "~/ingestion/ingestion-contract";
+import { submittedFileId } from "~/ingestion/declarations";
 import {
+  admitAppFile,
   admitLocalDocument,
   admitLocalMedia,
   localPendingStatement,
@@ -462,6 +464,21 @@ const deliverThenOffer = Effect.fn(
   },
   Effect.mapError((cause) => new Cause.UnknownError(cause))
 );
+
+const answeredWithOutbound = <Failure, Requirements>(
+  work: Effect.Effect<Response, Failure, Requirements>
+): Effect.Effect<Response, never, Exclude<Requirements, HttpClient.HttpClient>> =>
+  OutboundHttpLive.pipe(
+    Layer.build,
+    Effect.flatMap((clients) =>
+      work.pipe(
+        Effect.provideService(HttpClient.HttpClient, Context.get(clients, HttpClient.HttpClient))
+      )
+    ),
+    Effect.scoped,
+    Effect.tapCause(Effect.logDebug),
+    Effect.catchCause(() => Effect.succeed(canonicalAdmissionUnavailable()))
+  );
 
 export class UserStore extends DurableObject<UserStoreEnvironment> {
   protected connectionAdapters(): ConnectionAdapters {
@@ -1031,24 +1048,13 @@ export class UserStore extends DurableObject<UserStoreEnvironment> {
       case voiceRefusalUrl:
         return Option.some(
           this.runtime.runPromise(
-            OutboundHttpLive.pipe(
-              Layer.build,
-              Effect.flatMap((clients) =>
-                nativeVoiceRefusal({
-                  request,
-                  environment: this.env,
-                  owns,
-                  storage: this.ctx.storage,
-                }).pipe(
-                  Effect.provideService(
-                    HttpClient.HttpClient,
-                    Context.get(clients, HttpClient.HttpClient)
-                  )
-                )
-              ),
-              Effect.scoped,
-              Effect.tapCause(Effect.logDebug),
-              Effect.catchCause(() => Effect.succeed(canonicalAdmissionUnavailable()))
+            answeredWithOutbound(
+              nativeVoiceRefusal({
+                request,
+                environment: this.env,
+                owns,
+                storage: this.ctx.storage,
+              })
             )
           )
         );
@@ -1084,13 +1090,8 @@ export class UserStore extends DurableObject<UserStoreEnvironment> {
       case "https://coordinator.internal/statement-work":
         return Option.some(
           this.runtime.runPromise(
-            localStatementActivity(
-              request,
-              { bucket: this.env.STATEMENT_STAGING_BUCKET, storage: this.ctx.storage },
-              owns
-            ).pipe(
-              Effect.tapCause(Effect.logDebug),
-              Effect.catchCause(() => Effect.succeed(canonicalAdmissionUnavailable()))
+            answeredWithOutbound(
+              localStatementActivity(request, { env: this.env, storage: this.ctx.storage }, owns)
             )
           )
         );
@@ -1106,20 +1107,7 @@ export class UserStore extends DurableObject<UserStoreEnvironment> {
       case localDocumentUrl:
         return Option.some(
           this.runtime.runPromise(
-            OutboundHttpLive.pipe(
-              Layer.build,
-              Effect.flatMap((clients) =>
-                admitLocalDocument(unit, admitLocalHostedDocument).pipe(
-                  Effect.provideService(
-                    HttpClient.HttpClient,
-                    Context.get(clients, HttpClient.HttpClient)
-                  )
-                )
-              ),
-              Effect.scoped,
-              Effect.tapCause(Effect.logDebug),
-              Effect.catchCause(() => Effect.succeed(canonicalAdmissionUnavailable()))
-            )
+            answeredWithOutbound(admitLocalDocument(unit, admitLocalHostedDocument))
           )
         );
       default:
@@ -1383,6 +1371,21 @@ export class UserStore extends DurableObject<UserStoreEnvironment> {
 
     return this.runtime.runPromise(decideConnection(connection));
   }
+  private fileRequest(
+    request: Request,
+    owns: (id: string) => boolean,
+    path: string
+  ): Option.Option<Promise<Response>> {
+    return Option.map(submittedFileId(path), (id) =>
+      this.runtime.runPromise(
+        admitAppFile({ id, request, env: this.env, owns, storage: this.ctx.storage }).pipe(
+          Effect.tapCause(Effect.logDebug),
+          Effect.catchCause(() => Effect.succeed(canonicalAdmissionUnavailable()))
+        )
+      )
+    );
+  }
+
   private registeredRequest(request: Request, registered: boolean): Promise<Response> {
     const owns = (userId: string): boolean => registered && this.owns(userId);
 
@@ -1581,8 +1584,9 @@ export class UserStore extends DurableObject<UserStoreEnvironment> {
     const command = request.method + " " + path;
     const owns = (userId: string): boolean => registered && this.owns(userId);
 
-    const family = Option.orElse(this.agentRequest(request, owns), () =>
-      this.connectionRequest({ request, owns }, path, command)
+    const family = this.fileRequest(request, owns, path).pipe(
+      Option.orElse(() => this.agentRequest(request, owns)),
+      Option.orElse(() => this.connectionRequest({ request, owns }, path, command))
     );
 
     if (Option.isSome(family)) return family.value;

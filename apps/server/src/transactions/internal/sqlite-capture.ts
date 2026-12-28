@@ -41,17 +41,30 @@ const captureDecisionKeys = (input: CreateTransactionInput): ReadonlyArray<strin
 
 type CaptureSource = Readonly<{ context: UserContext; revision: string }> &
   (
-    | { kind: "manual"; reviewId: string }
+    | {
+        kind: "manual";
+        reviewId: string;
+        statementId: Option.Option<string>;
+        mediaId: Option.Option<string>;
+      }
     | {
         kind: "statement-line";
         submissionId: string;
         recordNumber: number;
         sha256: string;
         format: string;
+        interpretation: string;
       }
     | {
         kind: "notification-email";
         receiptId: string;
+        sha256: string;
+        format: string;
+        interpretation: string;
+      }
+    | {
+        kind: "receipt-photo";
+        submissionId: string;
         sha256: string;
         format: string;
         interpretation: string;
@@ -69,6 +82,8 @@ const sourceFields = Effect.fnUntraced(function* (
     case "manual":
       return {
         review_item_id: value.reviewId,
+        statement_submission_id: Option.getOrNull(value.statementId),
+        media_submission_id: Option.getOrNull(value.mediaId),
         user_provided_fields: yield* Schema.encodeEffect(
           Schema.String.pipe(Schema.Array, Schema.fromJsonString)
         )(captureDecisionKeys(input)),
@@ -79,10 +94,18 @@ const sourceFields = Effect.fnUntraced(function* (
         statement_record_number: value.recordNumber,
         content_sha256: value.sha256,
         source_format: value.format,
+        interpretation_json: value.interpretation,
       };
     case "notification-email":
       return {
         received_email_id: value.receiptId,
+        content_sha256: value.sha256,
+        source_format: value.format,
+        interpretation_json: value.interpretation,
+      };
+    case "receipt-photo":
+      return {
+        media_submission_id: value.submissionId,
         content_sha256: value.sha256,
         source_format: value.format,
         interpretation_json: value.interpretation,

@@ -1,7 +1,10 @@
 import {
   type ModelSafeText,
+  ReceiptReading,
+  StatementLayout,
   type StatementSourceFormat,
   maximumStatementBytes,
+  readModelSafeText,
   toModelSafeText,
 } from "./model.pure";
 import { Array as Arr, Effect, Option, Predicate, Schema } from "effect";
@@ -11,6 +14,7 @@ import { TransactionExtraction } from "~/transactions/model.pure";
 import {
   type HostedInferenceError,
   type HostedInferenceService,
+  type HostedPhoto,
   approvedOpenAiModel,
 } from "~/hosted-inference/declarations";
 import {
@@ -25,12 +29,15 @@ import {
 } from "./declarations";
 
 import { parseEmailDocument } from "~/ingestion/internal/email-interpretation/document";
+import { startsWith } from "~/ingestion/internal/receipt-photo";
+
+export { receiptPhotoType } from "~/ingestion/internal/receipt-photo";
 
 export { readNotificationEmail } from "~/ingestion/internal/email-interpretation/interpret";
 
 export { verifyEmailAuthentication } from "~/ingestion/internal/dkim-verification";
 
-export { readWhatsAppStatementMedia } from "~/ingestion/internal/whatsapp-media";
+export { readWhatsAppMedia } from "~/ingestion/internal/whatsapp-media";
 
 export const readableEmailHtml = (html: string): Option.Option<string> =>
   Option.map(parseEmailDocument(html), ({ text }) => text.readable);
@@ -45,12 +52,9 @@ const unsupportedSignatures = ["JVBERg==", "iVBORw==", "/9j/", "R0lGOA==", "Qk0=
 
 const protectedOfficeSignature = Uint8Array.fromBase64("0M8R4KGxGuE=");
 
-const startsWith = (bytes: Uint8Array, signature: Uint8Array): boolean =>
-  signature.every((value, index) => bytes[index] === value);
-
 export const knownUnsupportedStatementBytes = (bytes: Uint8Array): boolean =>
-  unsupportedSignatures.some((signature) => startsWith(bytes, signature)) ||
-  startsWith(bytes, protectedOfficeSignature);
+  unsupportedSignatures.some((signature) => startsWith({ bytes, signature })) ||
+  startsWith({ bytes, signature: protectedOfficeSignature });
 
 export const statementSourceFormat = (bytes: Uint8Array): StatementSourceFormat =>
   bytes.slice(0, 2).join(",") === `${zipFirstByte},${zipSecondByte}` ? "xlsx" : "csv";
@@ -86,14 +90,8 @@ export const parseStatementFile = (
     );
 
     return yield* Effect.try({
-      try: () => {
-        const parsed =
-          statementSourceFormat(bytes) === "xlsx"
-            ? parser.parseXlsx(bytes)
-            : parser.parseCsv(bytes);
-
-        return { sourceFormat: parsed.sourceFormat, headers: parsed.headers, rows: parsed.rows };
-      },
+      try: () =>
+        statementSourceFormat(bytes) === "xlsx" ? parser.parseXlsx(bytes) : parser.parseCsv(bytes),
       catch: statementParseFailure,
     });
   });
@@ -152,6 +150,47 @@ export const extractNotificationEmail = <Requirements>(
     Effect.map(decodeModelOutput),
     Effect.tapError(Effect.logDebug),
     Effect.catchTag("HostedInferenceError", () => Effect.succeed(modelReview))
+  );
+
+export const readReceiptPhoto = <Requirements>({
+  photo,
+  inference,
+}: Readonly<{
+  photo: HostedPhoto;
+  inference: Effect.Effect<HostedInferenceService<Requirements>, HostedInferenceError>;
+}>): Effect.Effect<ReceiptReading, HostedInferenceError, Requirements> =>
+  inference.pipe(
+    Effect.flatMap((service) =>
+      service.prepareStructured({
+        purpose: "receipt-reading",
+        context: photo,
+        outputSchema: ReceiptReading,
+      })
+    ),
+    Effect.flatMap((prepared) => prepared.execute)
+  );
+
+const maximumLayoutCellCharacters = 120;
+
+const layoutCell = (cell: string): ModelSafeText =>
+  toModelSafeText(readModelSafeText(toModelSafeText(cell)).slice(0, maximumLayoutCellCharacters));
+
+export const recognizeStatementLayout = <Requirements>({
+  rows,
+  inference,
+}: Readonly<{
+  rows: ReadonlyArray<ReadonlyArray<string>>;
+  inference: Effect.Effect<HostedInferenceService<Requirements>, HostedInferenceError>;
+}>): Effect.Effect<StatementLayout, HostedInferenceError, Requirements> =>
+  inference.pipe(
+    Effect.flatMap((service) =>
+      service.prepareStructured({
+        purpose: "statement-layout",
+        context: { rows: rows.map((row) => row.map(layoutCell)) },
+        outputSchema: StatementLayout,
+      })
+    ),
+    Effect.flatMap((prepared) => prepared.execute)
   );
 
 const chosenCategory = (

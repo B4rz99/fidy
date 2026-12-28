@@ -1,8 +1,17 @@
-import { Option, Schema } from "effect";
+import { Option, Predicate, Schema } from "effect";
+
+const Photo = Schema.Tuple([
+  Schema.Struct({
+    type: Schema.Literal("image_url"),
+    image_url: Schema.Struct({ url: Schema.String.check(Schema.isStartingWith("data:image/")) }),
+  }),
+]);
 
 const ChatRequest = Schema.fromJsonString(
   Schema.Struct({
-    messages: Schema.Array(Schema.Struct({ content: Schema.NullOr(Schema.String) })),
+    messages: Schema.Array(
+      Schema.Struct({ content: Schema.NullOr(Schema.Union([Schema.String, Photo])) })
+    ),
   })
 );
 
@@ -29,5 +38,5 @@ export const breaksModelSafety = (body: string): boolean =>
   Option.match(Schema.decodeOption(ChatRequest)(body), {
     onNone: () => true,
     onSome: ({ messages }) =>
-      messages.some(({ content }) => content !== null && unsafeText(content)),
+      messages.some(({ content }) => Predicate.isString(content) && unsafeText(content)),
   });

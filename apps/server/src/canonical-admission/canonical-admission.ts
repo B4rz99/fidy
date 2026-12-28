@@ -32,6 +32,7 @@ export {
   sweepLocalReceipts,
   sweepReceiptWork as recoverLocalReceipts,
   localPreparationSubject,
+  localSessionAuthority,
   isNativeAccountQuery,
   readNativeAccountQuery,
   externalRead as dispatchNativeExternalRead,

@@ -1,9 +1,15 @@
 import { assert, expect, it } from "@effect/vitest";
 import { BigDecimal, DateTime, Option, Predicate, Result, Schema, Struct } from "effect";
 import { Currency } from "~/kernel/money.pure";
-import { CaptureInterpretation, CaptureOccurrence, CaptureProposal } from "./model.pure";
+import {
+  CaptureInterpretation,
+  CaptureOccurrence,
+  CaptureProposal,
+  type ReceiptReading,
+  type ReviewDraft,
+} from "./model.pure";
 import { IanaTimeZone, Locale, ServiceMarket } from "~/kernel/context.pure";
-import { interpretCapture } from "./decisions.pure";
+import { captureReviewDraft, interpretCapture, proposeReceiptCapture } from "./decisions.pure";
 
 const context = {
   serviceMarket: ServiceMarket.make("CO"),
@@ -27,8 +33,8 @@ const encodeOccurrence = Schema.encodeSync(CaptureOccurrence);
 
 const singleMovement = (): SingleMovement =>
   Proposal.SingleMovement.make({
-    completion: "completed",
-    money: Option.some({ amount: BigDecimal.fromStringUnsafe("35000"), currency: Option.none() }),
+    amount: Option.some(BigDecimal.fromStringUnsafe("35000")),
+    currency: Option.none(),
     direction: Option.some("outflow"),
     counterparty: Option.none(),
     occurrence: Option.none(),
@@ -56,8 +62,8 @@ it("defaults missing Currency and date without substituting processing time", ()
 it("preserves explicit foreign Currency and interprets a source date in its captured time zone", () => {
   const proposal = Proposal.SingleMovement.make(
     Schema.decodeSync(Proposal.SingleMovement.mapFields(Struct.omit(["_tag"])))({
-      completion: "completed",
-      money: { amount: "12.50", currency: "USD" },
+      amount: "12.50",
+      currency: "USD",
       direction: "outflow",
       counterparty: "Ejemplo",
       occurrence: encodeOccurrence(
@@ -97,14 +103,10 @@ it("uses explicit local time and historical time zone rather than the Bogotá al
   expect(DateTime.formatIso(result.extraction.occurredAt)).toBe("2026-09-30T16:34:56.000Z");
 });
 
-it("reviews multiple, unparseable and unfinished movements instead of selecting or completing one", () => {
+it("refuses multiple and unparseable movements instead of selecting one", () => {
   const cases: ReadonlyArray<Readonly<{ proposal: CaptureProposal; reason: NeedsReviewReason }>> = [
     { proposal: Proposal.MultipleMovements.make({}), reason: "multiple-movements" },
     { proposal: Proposal.Unparseable.make({}), reason: "unparseable-material" },
-    ...(["pending", "rejected", "cancelled", "unclear"] as const).map((completion) => ({
-      proposal: { ...singleMovement(), completion },
-      reason: "movement-not-completed" as const,
-    })),
   ];
 
   for (const { proposal, reason } of cases) {
@@ -116,7 +118,7 @@ it("reviews multiple, unparseable and unfinished movements instead of selecting 
 
 it("reviews missing financial facts and Money invalid for its Currency without fabricating replacements", () => {
   const cases: ReadonlyArray<Readonly<{ proposal: CaptureProposal; reason: NeedsReviewReason }>> = [
-    { proposal: { ...singleMovement(), money: Option.none() }, reason: "missing-required-fact" },
+    { proposal: { ...singleMovement(), amount: Option.none() }, reason: "missing-required-fact" },
     {
       proposal: { ...singleMovement(), direction: Option.none() },
       reason: "missing-required-fact",
@@ -124,13 +126,15 @@ it("reviews missing financial facts and Money invalid for its Currency without f
     ...["0", "-1", "12.345"].map((amount) => ({
       proposal: {
         ...singleMovement(),
-        money: Option.some({
-          amount: BigDecimal.fromStringUnsafe(amount),
-          currency: Option.some(Currency.make("USD")),
-        }),
+        amount: Option.some(BigDecimal.fromStringUnsafe(amount)),
+        currency: Option.some("USD"),
       },
       reason: "canonical-validation-failed" as const,
     })),
+    {
+      proposal: { ...singleMovement(), currency: Option.some("BTC") },
+      reason: "canonical-validation-failed",
+    },
   ];
 
   for (const { proposal, reason } of cases) {
@@ -144,6 +148,7 @@ it("does not replace invalid source dates or future instants with the submission
   const invalid: ReadonlyArray<SingleMovement["occurrence"]> = [
     Option.some(Occurrence.LocalDate.make({ date: "2026-02-30", time: Option.none() })),
     Option.some(Occurrence.LocalDate.make({ date: "0000-01-01", time: Option.none() })),
+    Option.some(Occurrence.LocalDate.make({ date: "1999-12-31", time: Option.none() })),
     Option.some(
       Occurrence.Instant.make({ value: DateTime.makeUnsafe("2026-10-02T12:00:00.000Z") })
     ),
@@ -209,7 +214,7 @@ it("rejects malformed explicitly supplied Currency and date shapes at the propos
     Option.isNone(
       Schema.decodeUnknownOption(CaptureProposal)({
         ...valid,
-        money: { amount: "35000", currency: "???" },
+        currency: "???",
       })
     )
   ).toBe(true);
@@ -259,13 +264,13 @@ it("bounds explicit local occurrence spellings before calendar interpretation", 
   }
 });
 
-it("accepts an explicit source date in the first supported Gregorian year", () => {
+it("accepts an explicit source date in the first plausible year", () => {
   const result = interpretCapture({
     context: { ...context, timeZone: IanaTimeZone.make("Etc/UTC") },
     proposal: {
       ...singleMovement(),
       occurrence: Option.some(
-        Occurrence.LocalDate.make({ date: "0001-01-01", time: Option.none() })
+        Occurrence.LocalDate.make({ date: "2000-01-01", time: Option.none() })
       ),
     },
     submittedAt,
@@ -278,10 +283,7 @@ it("accepts an explicit source date in the first supported Gregorian year", () =
 it("reports invalid Money before an independently invalid occurrence", () => {
   const proposal = {
     ...singleMovement(),
-    money: Option.some({
-      amount: BigDecimal.make(-1n, 0),
-      currency: Option.some(Currency.make("COP")),
-    }),
+    amount: Option.some(BigDecimal.make(-1n, 0)),
     occurrence: Option.some(
       Occurrence.Instant.make({
         value: DateTime.makeUnsafe("2027-01-01T00:00:00Z"),
@@ -308,4 +310,71 @@ it("rejects year zero as an invalid occurrence even for the GMT named-zone alias
   });
 
   expect(result).toEqual(Interpretation.NeedsReview.make({ reason: "invalid-occurrence" }));
+});
+
+const receipt: ReceiptReading = {
+  outcome: "single",
+  amount: "23.99",
+  currency: "USD",
+  direction: "outflow",
+  counterparty: " Café Uno ",
+  date: "2026-09-30",
+  time: null,
+  category: null,
+};
+
+const interpretReceipt = (reading: ReceiptReading): CaptureInterpretation =>
+  interpretCapture({
+    context,
+    proposal: proposeReceiptCapture(reading),
+    submittedAt,
+    now: submittedAt,
+  });
+
+it("records a read receipt with its own Currency, and in COP on the day sent when it names neither", () => {
+  const explicit = interpretReceipt(receipt);
+
+  assert(Predicate.isTagged(explicit, "Extracted"));
+  expect(explicit.extraction.money.currency).toBe("USD");
+  expect(BigDecimal.format(explicit.extraction.money.amount)).toBe("23.99");
+  expect(explicit.extraction.counterparty).toEqual(Option.some("Café Uno"));
+  expect(DateTime.formatIso(explicit.extraction.occurredAt)).toBe("2026-09-30T05:00:00.000Z");
+
+  const timed = interpretReceipt({ ...receipt, time: "14:35" });
+
+  assert(Predicate.isTagged(timed, "Extracted"));
+  expect(DateTime.formatIso(timed.extraction.occurredAt)).toBe("2026-09-30T19:35:00.000Z");
+
+  const bare = interpretReceipt({ ...receipt, currency: null, date: null, amount: "45000" });
+
+  assert(Predicate.isTagged(bare, "Extracted"));
+  expect(bare.extraction.money.currency).toBe("COP");
+  expect(bare.extraction.occurredAt).toEqual(submittedAt);
+});
+
+it("keeps the facts read from an uncertain receipt and offers none for several movements", () => {
+  const draft = (reading: ReceiptReading): Option.Option<ReviewDraft> =>
+    captureReviewDraft({ context, proposal: proposeReceiptCapture(reading), submittedAt });
+
+  expect(draft({ ...receipt, direction: null, date: "2026-02-30" })).toEqual(
+    Option.some({
+      amount: "23.99",
+      currency: Option.some(Currency.make("USD")),
+      direction: Option.none(),
+      counterparty: "Café Uno",
+      occurredAt: "",
+      categoryId: Option.none(),
+      userProvidedFields: [],
+    })
+  );
+  expect(draft({ ...receipt, outcome: "multiple" })).toEqual(Option.none());
+  expect(draft({ ...receipt, outcome: "unreadable" })).toEqual(Option.none());
+});
+
+it("sends an amount that may group thousands to review instead of recording it 1,000 times smaller", () => {
+  for (const amount of ["45.000", "12.500"]) {
+    expect(interpretReceipt({ ...receipt, currency: null, amount })).toEqual(
+      Interpretation.NeedsReview.make({ reason: "missing-required-fact" })
+    );
+  }
 });

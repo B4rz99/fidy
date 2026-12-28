@@ -41,7 +41,7 @@ const seedMedia = Effect.fn(function* (
   );
   yield* native(() =>
     local.exec(
-      "INSERT INTO ingestion_review_items(id,user_id,source_kind,media_submission_id,reason,created_at_ms,evidence_expires_at_ms,service_market,locale,time_zone) VALUES(?,?,'media',?,'unparseable-material',?,?,'CO','es-CO','America/Bogota')",
+      "INSERT INTO ingestion_review_items(id,user_id,source_kind,media_submission_id,reason,created_at_ms,evidence_expires_at_ms,service_market,locale,time_zone) VALUES(?,?,'media',?,'missing-required-fact',?,?,'CO','es-CO','America/Bogota')",
       id,
       user.user,
       id,

@@ -309,15 +309,21 @@ const openAiModel = Effect.fnUntraced(function* (request: Request, db: SqlStorag
     return structuredModel(body, db, "email_model");
   }
 
+  if (body.includes('"statement_layout"')) return structuredModel(body, db, "layout_model");
+
+  if (body.includes('"receipt_reading"')) return structuredModel(body, db, "receipt_model");
+
   return body.includes('"notification_email_categorization"')
     ? structuredModel(body, db, "category_model")
     : yield* statementModel(request);
 });
 
+const layoutRefusal = (): Response => new Response(null, { status: 400 });
+
 const structuredModel = (
   body: string,
   db: SqlStorage,
-  purpose: "email_model" | "category_model"
+  purpose: "email_model" | "category_model" | "layout_model" | "receipt_model"
 ): Response => {
   db.exec(`CREATE TABLE IF NOT EXISTS ${purpose}_requests(body TEXT NOT NULL)`);
   db.exec(`CREATE TABLE IF NOT EXISTS ${purpose}_replies(content TEXT NOT NULL)`);
@@ -334,7 +340,9 @@ const structuredModel = (
     .exec(`SELECT content FROM ${purpose}_replies ORDER BY rowid LIMIT 1`)
     .toArray();
 
-  if (reply === undefined) return new Response(null, { status: 503 });
+  if (reply === undefined) {
+    return purpose === "layout_model" ? layoutRefusal() : new Response(null, { status: 503 });
+  }
 
   return Response.json({
     choices: [{ message: { role: "assistant", content: reply.content }, finish_reason: "stop" }],
@@ -404,7 +412,19 @@ const mixedBytes = new TextEncoder().encode(
 
 const defaultBytes = new TextEncoder().encode("encabezado,valor\nprimero,20\nsegundo,50\n");
 
+const bankBytes = new TextEncoder().encode(
+  "Extracto de cuenta 4111111111111111\nFecha;Detalle;Retiros;Abonos;Saldo\n02/08/2026;PAGO PSE CLARO;$ 210.000,00;0,00;$ 790.000,00\n03/08/2026;TRANSF DE ANDRES;0,00;$ 120.000,50;$ 910.000,50\n04/08/2026;AJUSTE;0,00;0,00;$ 910.000,50\n"
+);
+
+const photo = "media_photo_receipt";
+
+const photoBytes = Uint8Array.fromBase64("/9j/wAALCAZABLABAREA/9k=");
+
+const mediaMimeType = (id: string): string => (id === photo ? "image/jpeg" : "text/csv");
+
 const mediaVariants = new Map([
+  [photo, photoBytes],
+  ["media_statement_bank", bankBytes],
   [media, defaultBytes],
   [mixed, mixedBytes],
   ["media_statement_pdf", new TextEncoder().encode("%PDF-1.7")],
@@ -451,7 +471,7 @@ const statementProvider = (request: Request): Promise<Response> =>
       if (url.pathname.endsWith("/" + id)) {
         return Response.json({
           id,
-          mime_type: "text/csv",
+          mime_type: mediaMimeType(id),
           file_size: bytes.length,
           sha256: Hex.encode(
             new Uint8Array(yield* Effect.tryPromise(() => crypto.subtle.digest("SHA-256", bytes)))

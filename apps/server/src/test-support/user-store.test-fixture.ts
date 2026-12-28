@@ -65,7 +65,7 @@ export type SettledOwner = Readonly<{
   fetch: (
     input: string,
     init: { method: "POST"; body: string }
-  ) => Promise<{ text: () => Promise<string> }>;
+  ) => Promise<{ status: number; text: () => Promise<string> }>;
 }>;
 
 const SettledRowsReply = Schema.Record(

@@ -1,7 +1,7 @@
 import { assert, expect, it } from "@effect/vitest";
 import { Effect, Option, Predicate, Schema } from "effect";
 import { StatementRowEvidence } from "./model.pure";
-import { parseStatementFile } from "./operations";
+import { parseStatementTable } from "./statement-table.test-fixture";
 
 const bytes = (name: string): Effect.Effect<Uint8Array> =>
   Effect.tryPromise(() =>
@@ -13,7 +13,7 @@ const evidenceCodec = Schema.fromJsonString(StatementRowEvidence);
 it.effect("preserves a small shared-string workbook without expanding the source fixture", () =>
   Effect.gen(function* () {
     const source = yield* bytes("shared-string-small");
-    const parsed = yield* parseStatementFile(source);
+    const parsed = yield* parseStatementTable(source);
     expect(source.byteLength).toBeLessThan(3_000);
     expect(parsed.headers).toHaveLength(64);
     expect(parsed.rows).toHaveLength(1);
@@ -39,7 +39,7 @@ it.effect("preserves a small shared-string workbook without expanding the source
 it.effect("measures the serialized row evidence from a highly compressed shared string", () =>
   Effect.gen(function* () {
     const source = yield* bytes("shared-string-row-limit");
-    const parsed = yield* parseStatementFile(source);
+    const parsed = yield* parseStatementTable(source);
     expect(source.byteLength).toBeLessThan(3_000);
     expect(parsed.rows).toHaveLength(1);
     const row = parsed.rows[0];
@@ -58,7 +58,7 @@ it.effect("rejects aggregate shared-string amplification before retaining parsed
   Effect.gen(function* () {
     const source = yield* bytes("shared-string-total-limit");
     expect(source.byteLength).toBeLessThan(8_000);
-    const result = yield* Effect.result(parseStatementFile(source));
+    const result = yield* Effect.result(parseStatementTable(source));
     assert(Predicate.isTagged(result, "Failure"));
     expect(result.failure.safeReason).toBe("resource-limit");
   })

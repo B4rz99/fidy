@@ -279,6 +279,7 @@ describe("Production topology contract", () => {
     }
 
     for (const prefix of [
+      "/ingestion/files/",
       "/web/subscription/payment-enrollments/",
       "/web/subscription/billing-attempts/",
       "/internal/support/billing-refunds/",

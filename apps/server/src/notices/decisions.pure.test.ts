@@ -161,7 +161,7 @@ it("expires window text after a day and remembers a Gmail verification for a wee
   );
 });
 
-it("caps unsupported-sender Notices at three and Gmail verifications at five in any 24 hours", () => {
+it("caps unsupported senders at three, Gmail verifications at five and photos at 64 in any 24 hours", () => {
   const unsupported = Notice.cases.UnsupportedSender.make({
     digest: Sha256Digest.make("c".repeat(64)),
     text: outcome,
@@ -183,6 +183,18 @@ it("caps unsupported-sender Notices at three and Gmail verifications at five in 
   ).toBe("staged");
   expect(decideNoticeAdmission({ ...cap, notice: verified, staged: recent(4) })).toBe("staged");
   expect(decideNoticeAdmission({ ...cap, notice: verified, staged: recent(5) })).toBe("limited");
+
+  const photo = Notice.cases.PhotoOutcome.make({
+    message: "wamid.photo",
+    text: TranscriptText.make("Ya usaste tus fotos."),
+  });
+
+  expect(
+    decideNoticeAdmission({ ...cap, notice: photo, staged: Array.from({ length: 63 }, () => now) })
+  ).toBe("staged");
+  expect(
+    decideNoticeAdmission({ ...cap, notice: photo, staged: Array.from({ length: 64 }, () => now) })
+  ).toBe("limited");
   expect(decideNoticeAdmission({ ...cap, notice: facts().notice, staged: recent(40) })).toBe(
     "staged"
   );

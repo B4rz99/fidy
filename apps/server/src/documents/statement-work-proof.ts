@@ -1,27 +1,28 @@
-import { Effect, Option, Schema } from "effect";
-import { StatementRowEvidence } from "~/ingestion/model.pure";
-import { interpretStatementRows, mechanicalMappingFor } from "~/ingestion/decisions.pure";
-import { TransactionExtraction } from "~/transactions/model.pure";
+import { DateTime, Effect, Option, Schema } from "effect";
+import { StatementRowEvidence, type StatementSheet } from "~/ingestion/model.pure";
+import { readStatement } from "~/ingestion/statement-reading.pure";
 import type { ParsedStatement } from "~/ingestion/declarations";
-
-const chunkSize = 32;
 
 const encoder = new TextEncoder();
 
 const evidenceCodec = Schema.fromJsonString(StatementRowEvidence);
 
-const extractionDecoder = Schema.decodeUnknownEffect(Schema.toCodecJson(TransactionExtraction));
-
 const byteSize = (value: string): number => encoder.encode(value).length;
+
+const unread = (sheet: StatementSheet): Parameters<typeof readStatement>[0]["sheets"][number] => ({
+  sheet,
+  layout: Option.none(),
+});
 
 export const measureStatementWork = Effect.fn(function* (parsed: ParsedStatement) {
   let logicalTextBytes = 0;
+  const sourceRows = parsed.sheets.flatMap(({ rows }) => rows);
 
-  const encodedEvidence = yield* Effect.forEach(parsed.rows, (row) =>
+  const encodedEvidence = yield* Effect.forEach(sourceRows, (row) =>
     Schema.encodeEffect(evidenceCodec)(row.evidence)
   );
 
-  for (const row of parsed.rows) {
+  for (const row of sourceRows) {
     logicalTextBytes += row.fields.reduce((sum, field) => sum + byteSize(field), 0);
 
     if (row.evidence.sourceFormat === "xlsx") {
@@ -37,41 +38,23 @@ export const measureStatementWork = Effect.fn(function* (parsed: ParsedStatement
     0
   );
 
-  const mapping = mechanicalMappingFor(parsed.headers);
-  let interpretedRows = 0;
-  let acceptedRows = 0;
-  let reviewRows = 0;
+  const [first, ...others] = parsed.sheets;
   const startedAt = performance.now();
 
-  if (Option.isSome(mapping)) {
-    const starts = Array.from(
-      { length: Math.ceil(parsed.rows.length / chunkSize) },
-      (_, index) => index * chunkSize
-    );
+  const { rows } = readStatement({
+    sheets: [unread(first), ...others.map(unread)],
+    timeZone: "America/Bogota",
+    readAt: yield* DateTime.now,
+  });
 
-    const chunks = yield* Effect.forEach(starts, (start) =>
-      interpretStatementRows(
-        {
-          rows: parsed.rows.slice(start, start + chunkSize),
-          mapping: mapping.value,
-          timeZone: "America/Bogota",
-        },
-        extractionDecoder
-      )
-    );
-
-    const outcomes = chunks.flatMap((results) => results.outcomes);
-    interpretedRows = outcomes.length;
-    acceptedRows = outcomes.filter((row) => row.outcome === "accepted").length;
-    reviewRows = outcomes.filter((row) => row.outcome === "needs-review").length;
-  }
+  const acceptedRows = rows.filter(({ outcome }) => outcome === "accepted").length;
 
   return {
     logicalTextBytes,
     serializedEvidenceBytes,
-    interpretedRows,
+    interpretedRows: rows.length,
     acceptedRows,
-    reviewRows,
+    reviewRows: rows.length - acceptedRows,
     interpretationMilliseconds: performance.now() - startedAt,
   };
 });

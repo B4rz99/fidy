@@ -8,6 +8,8 @@ import {
 } from "./declarations";
 import { makeOpenAiInferenceServiceInternal } from "~/hosted-inference/internal/openai";
 
+export { openAiRequestUnits } from "~/hosted-inference/internal/request-units";
+
 const unavailableProvider = (): HostedInferenceError =>
   new HostedInferenceError({
     reason: HostedInferenceFailureReason.ProviderUnavailable(),

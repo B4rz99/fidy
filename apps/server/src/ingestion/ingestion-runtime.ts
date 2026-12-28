@@ -26,6 +26,8 @@ export { receiveForwardedEmailWork } from "~/ingestion/internal/forwarded-email-
 
 export { admitLocalDocument } from "~/ingestion/internal/local-document";
 
+export { admitAppFile } from "~/ingestion/internal/app-file";
+
 export {
   localPendingStatement,
   localStatementActivity,

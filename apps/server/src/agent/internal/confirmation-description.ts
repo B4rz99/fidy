@@ -31,6 +31,7 @@ import {
 import { AtomicBatchAdmission } from "~/operations/declarations";
 import {
   formatWhatsAppCategory as categoryText,
+  formatWhatsAppCounterparty as counterpartyText,
   formatWhatsAppDate as dateText,
   formatWhatsAppLocalDate as localDateText,
   formatWhatsAppMoney as moneyText,
@@ -60,6 +61,12 @@ const allPresent = <Item, Value>(
 const addressed = Schema.Struct({ params: Schema.Struct({ id: Schema.String }) });
 
 const quote = (text: string): string => `«${text}»`;
+
+const quoteUntrusted = (text: string): string => {
+  const shown = Option.getOrElse(counterpartyText(text.replaceAll(/[«»\p{Cf}]/gu, " ")), () => "");
+
+  return quote(shown === text.trim() ? shown : `${shown}…`);
+};
 
 const decode = <A>(schema: Schema.Decoder<A>, input: unknown): Option.Option<A> =>
   Schema.decodeUnknownOption(schema)(input);
@@ -719,7 +726,7 @@ const previewText = (preview: ReviewDetail["item"]["preview"]): string =>
   Option.match(preview, {
     onNone: () => "",
     onSome: (value) =>
-      `, con importe ${quote(value.amount)}${Option.isSome(value.currency) ? ` ${value.currency.value}` : ""}${value.counterparty === "" ? "" : `, de ${quote(value.counterparty)}`}`,
+      `, con importe ${quoteUntrusted(value.amount)}${Option.isSome(value.currency) ? ` ${value.currency.value}` : ""}${value.counterparty === "" ? "" : `, de ${quoteUntrusted(value.counterparty)}`}`,
   });
 
 const reviewName = (
@@ -790,12 +797,12 @@ const describeReviewEdit = (
       return Option.map(
         localDateText({ date: edit.extraction.occurredAt, timeZone: context.timeZone }),
         (date) =>
-          `Guardar el ${name.value} como ${edit.extraction.direction === "inflow" ? "ingreso" : "gasto"} de ${moneyText(edit.extraction.money)}, del ${date}${Option.isSome(edit.extraction.counterparty) ? `, con ${quote(edit.extraction.counterparty.value)}` : ""}${Option.isSome(edit.categoryId) ? `, en ${Option.getOrElse(categoryText(edit.categoryId.value), () => "la categoría elegida")}` : ""}.`
+          `Guardar el ${name.value} como ${edit.extraction.direction === "inflow" ? "ingreso" : "gasto"} de ${moneyText(edit.extraction.money)}, del ${date}${Option.match(edit.extraction.counterparty, { onNone: () => "", onSome: (name) => `, con ${quoteUntrusted(name)}` })}${Option.isSome(edit.categoryId) ? `, en ${Option.getOrElse(categoryText(edit.categoryId.value), () => "la categoría elegida")}` : ""}.`
       );
     }
 
     return Option.some(
-      `Guardar un borrador para el ${name.value}: importe ${quote(edit.draft.amount)}, moneda ${Option.getOrElse(edit.draft.currency, () => "por definir")}, ${Option.match(edit.draft.direction, { onNone: () => "tipo por definir", onSome: (direction) => (direction === "inflow" ? "ingreso" : "gasto") })}, persona o negocio ${quote(edit.draft.counterparty)}, fecha ${quote(edit.draft.occurredAt)}${Option.isSome(edit.draft.categoryId) ? `, categoría ${Option.getOrElse(categoryText(edit.draft.categoryId.value), () => "por definir")}` : ""}. Todavía no se registra como gasto o ingreso.`
+      `Guardar un borrador para el ${name.value}: importe ${quoteUntrusted(edit.draft.amount)}, moneda ${Option.getOrElse(edit.draft.currency, () => "por definir")}, ${Option.match(edit.draft.direction, { onNone: () => "tipo por definir", onSome: (direction) => (direction === "inflow" ? "ingreso" : "gasto") })}, persona o negocio ${quoteUntrusted(edit.draft.counterparty)}, fecha ${quoteUntrusted(edit.draft.occurredAt)}${Option.isSome(edit.draft.categoryId) ? `, categoría ${Option.getOrElse(categoryText(edit.draft.categoryId.value), () => "por definir")}` : ""}. Todavía no se registra como gasto o ingreso.`
     );
   });
 

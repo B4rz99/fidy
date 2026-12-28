@@ -1,19 +1,22 @@
+import { hourMs } from "~/kernel/time.pure";
 import { CanonicalAdmissionUnavailable } from "~/canonical-admission/canonical-admission-contract";
 import { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
 import { Clock, DateTime, Effect, Schema } from "effect";
 import { Hex } from "effect/encoding";
 import { UserId } from "~/identity/model.pure";
-import { AllowanceMeter, freeAllowanceLimits } from "~/quotas/model.pure";
-import { allowancePeriod, projectQuotaStatus } from "~/quotas/decisions.pure";
+import { freeAllowanceLimits } from "~/quotas/model.pure";
+import { allowancePeriod } from "~/quotas/decisions.pure";
 import { activeProUserCondition } from "~/access-tier/operations";
 import { protectConsentStatement } from "~/consent/operations";
 import { ConsentSubject } from "~/consent/declarations";
 import { allowanceConsumptionCount } from "~/quotas/quotas";
 import { preserveStoreAlarm, withStoreAdmission, withStoreCapacity } from "~/runtime/sqlite/sqlite";
 import { newId } from "~/secret-material/secret-material";
+import { noticeWasStaged } from "~/whatsapp/whatsapp";
 import { type LocalIngestionRequest, NativeMedia } from "~/ingestion/ingestion-contract";
 import { claimIngestionCapacity, updateSharedCapacity } from "./email-capacity";
-import { mediaEvidenceLifetimeMs } from "./media-retention-policy";
+import { PhotoAnswer, answerPhoto } from "./photo-notices";
+import { reviewEvidenceLifetimeMs } from "./review-retention";
 
 const isResponse = Schema.is(Schema.instanceOf(Response));
 
@@ -25,7 +28,9 @@ const stageLifetimeMs = 60_000,
   userLimit = 50,
   pageSize = 32;
 
-const denied = 403,
+const answered = 200,
+  paymentRequired = 402,
+  denied = 403,
   conflict = 409,
   limited = 429,
   unavailable = 503,
@@ -48,6 +53,37 @@ const failure = (code: string, status: number): Response =>
     { status, headers: code === "rate_limited" ? { ...noStore, "retry-after": "1" } : noStore }
   );
 
+export const appPhotoOrigin = "app";
+
+type PhotoMoment = Readonly<{ user: UserId; current: number; sentAt: number }>;
+
+export const photoStanding = Effect.fn(function* ({ user, current, sentAt }: PhotoMoment) {
+  const sql = yield* SqliteClient;
+  const { startsAt, resetsAt } = allowancePeriod(DateTime.makeUnsafe(sentAt));
+  const month = [DateTime.toEpochMillis(startsAt), DateTime.toEpochMillis(resetsAt)];
+
+  const pro = activeProUserCondition({ userId: user, nowEpochMs: sentAt }),
+    used = allowanceConsumptionCount({
+      userId: user,
+      allowance: "media_submission",
+      current: sentAt,
+    });
+
+  const [raw] = yield* sql.unsafe(
+    `SELECT ${pro.sql} AS pro,(${used.sql})
+      +(SELECT count(*) FROM media_submissions WHERE user_id=? AND work_published_at_ms IS NOT NULL AND sent_at_ms>=? AND sent_at_ms<?)
+      +(SELECT count(*) FROM statement_documents d WHERE d.user_id=? AND d.kind='photo' AND d.disposition=0 AND d.expires_at_ms>? AND d.received_at_ms>=? AND d.received_at_ms<? AND NOT EXISTS(SELECT 1 FROM media_submissions m WHERE m.id=d.id)) AS used`,
+    [...pro.params, ...used.params, user, ...month, user, current, ...month]
+  );
+
+  return yield* Schema.decodeUnknownEffect(Schema.Struct({ pro: Schema.Int, used: Schema.Int }))(
+    raw
+  );
+});
+
+const sentTime = ({ occurredAt }: Inbound, current: number): number =>
+  Math.min(occurredAt, current);
+
 const standing = Effect.fn(function* (input: Inbound, current: number) {
   const user = UserId.make(input.userId),
     sql = yield* SqliteClient;
@@ -65,66 +101,36 @@ const standing = Effect.fn(function* (input: Inbound, current: number) {
     return failure("user_action_required", denied);
   }
 
-  const pro = activeProUserCondition({ userId: user, nowEpochMs: current }),
-    used = allowanceConsumptionCount({ userId: user, allowance: "media_submission", current });
-
-  const [raw] = yield* sql.unsafe(`SELECT ${pro.sql} AS pro,(${used.sql}) AS used`, [
-    ...pro.params,
-    ...used.params,
-  ]);
-
-  return yield* Schema.decodeUnknownEffect(Schema.Struct({ pro: Schema.Int, used: Schema.Int }))(
-    raw
-  );
+  return yield* photoStanding({ user, current, sentAt: sentTime(input, current) });
 });
 
 type Standing = Exclude<Effect.Success<ReturnType<typeof standing>>, Response>;
 
-const response = Effect.fn(function* (id: string, current: number, meter: Standing) {
-  const status = projectQuotaStatus({
-    accessTier: meter.pro === 1 ? "pro" : "free",
-    now: DateTime.makeUnsafe(current),
-    consumed: {
-      forwarded_email: 0,
-      canonical_call: 0,
-      hosted_history_turn: 0,
-      media_submission: meter.used,
-    },
-  });
-
-  const allowance = yield* Schema.encodeEffect(Schema.toCodecJson(AllowanceMeter))(
-    status.mediaSubmissions
-  );
-
-  return Response.json(
-    {
-      data: {
-        submissionId: id,
-        status: "needs-review",
-        reason: "extraction-unavailable",
-        allowance,
-      },
-      next: [],
-    },
+const queued = (id: string): Response =>
+  Response.json(
+    { data: { submissionId: id, status: "queued" }, next: [] },
     { status: accepted, headers: noStore }
   );
-});
 
 const freeLimit = freeAllowanceLimits.media_submission;
 
-const checkLimit = (current: number): Response =>
+export const freePhotosSpent = ({ pro, used }: Standing): boolean => pro === 0 && used >= freeLimit;
+
+export const refuseSpentPhotos = (sentAt: number): Response =>
   Response.json(
     {
       error: {
         code: "quota_exhausted",
         message: "Your Free receipt/screenshot allowance is exhausted.",
         allowance: "media_submission",
-        resetsAt: DateTime.formatIso(allowancePeriod(DateTime.makeUnsafe(current)).resetsAt),
+        resetsAt: DateTime.formatIso(allowancePeriod(DateTime.makeUnsafe(sentAt)).resetsAt),
       },
       next: [],
     },
-    { status: limited, headers: noStore }
+    { status: paymentRequired, headers: noStore }
   );
+
+const acknowledged = (): Response => new Response(null, { status: answered, headers: noStore });
 
 type Publication = { input: Inbound; digest: string; current: number };
 
@@ -138,15 +144,19 @@ const inspect = Effect.fn(function* ({ input, digest, current }: Publication) {
     yield* sql`SELECT id,input_digest FROM media_submissions WHERE user_id=${input.userId} AND portfolio_id=${input.portfolio} AND message_id=${input.message}`;
 
   if (published === undefined) {
-    return meter.pro === 0 && meter.used >= freeLimit ? checkLimit(current) : meter;
+    const answeredBefore = yield* noticeWasStaged({
+      user: UserId.make(input.userId),
+      kind: "PhotoOutcome",
+      naturalKey: input.message,
+    });
+
+    if (answeredBefore) return acknowledged();
+
+    return freePhotosSpent(meter) ? refuseSpentPhotos(sentTime(input, current)) : meter;
   }
 
   return published.input_digest === digest
-    ? yield* response(
-        yield* Schema.decodeUnknownEffect(Schema.String)(published.id),
-        current,
-        meter
-      )
+    ? queued(yield* Schema.decodeUnknownEffect(Schema.String)(published.id))
     : failure("validation_failed", conflict);
 });
 
@@ -174,7 +184,7 @@ const hold = Effect.fn(function* (
       }
 
       const [size] =
-        yield* sql`SELECT count(*) AS used FROM (SELECT id FROM media_capacity_receipts WHERE user_id=${input.userId} UNION SELECT id FROM media_submissions WHERE user_id=${input.userId} AND capacity_held=1)`;
+        yield* sql`SELECT count(*) AS used FROM (SELECT id FROM media_capacity_receipts WHERE user_id=${input.userId} UNION SELECT id FROM media_submissions WHERE user_id=${input.userId} AND (capacity_held=1 OR accepted_at_ms>${current - hourMs}))`;
 
       if ((yield* Schema.decodeUnknownEffect(Schema.Int)(size?.used)) >= userLimit) {
         return failure("rate_limited", limited);
@@ -185,7 +195,7 @@ const hold = Effect.fn(function* (
       const id = newId(),
         due = current + stageLifetimeMs;
 
-      yield* sql`INSERT INTO media_capacity_receipts(id,user_id,portfolio,message,input_digest,accepted_at_ms,expires_at_ms,due_ms,state) VALUES(${id},${input.userId},${input.portfolio},${input.message},${digest},${current},${current + mediaEvidenceLifetimeMs},${due},'storing')`;
+      yield* sql`INSERT INTO media_capacity_receipts(id,user_id,portfolio,message,input_digest,accepted_at_ms,expires_at_ms,due_ms,state) VALUES(${id},${input.userId},${input.portfolio},${input.message},${digest},${current},${current + reviewEvidenceLifetimeMs},${due},'storing')`;
       yield* preserveStoreAlarm(storage, due);
 
       return id;
@@ -193,7 +203,11 @@ const hold = Effect.fn(function* (
   );
 });
 
-const publish = Effect.fn(function* ({ input, digest, current }: Publication, id: string) {
+const publish = Effect.fn(function* (
+  { input, digest, current }: Publication,
+  id: string,
+  storage: DurableObjectStorage
+) {
   const sql = yield* SqliteClient,
     meter = yield* inspect({ input, digest, current });
 
@@ -203,23 +217,40 @@ const publish = Effect.fn(function* ({ input, digest, current }: Publication, id
     yield* sql`UPDATE media_capacity_receipts SET state='retained',due_ms=expires_at_ms WHERE id=${id} AND user_id=${input.userId} AND input_digest=${digest} AND state='storing' AND capacity_claimed=1 AND due_ms>${current} RETURNING id`;
 
   if (claimed === undefined) return failure("unavailable", unavailable);
-  yield* sql`INSERT INTO media_submissions(id,user_id,portfolio_id,bsuid,message_id,input_digest,media_id,caption,accepted_at_ms,expires_at_ms,service_market,locale,time_zone) SELECT r.id,u.id,r.portfolio,${input.bsuid},r.message,r.input_digest,${input.mediaId},nullif(${input.caption},''),r.accepted_at_ms,r.expires_at_ms,u.service_market,u.locale,u.time_zone FROM media_capacity_receipts r JOIN users u ON u.id=r.user_id WHERE r.id=${id}`;
-  yield* sql`INSERT INTO ingestion_review_items(id,user_id,source_kind,media_submission_id,reason,created_at_ms,evidence_expires_at_ms,service_market,locale,time_zone) SELECT id,user_id,'media',id,'extraction-unavailable',accepted_at_ms,expires_at_ms,service_market,locale,time_zone FROM media_submissions WHERE id=${id}`;
-
-  const units = meter.pro === 1 ? 0 : 1,
-    period = DateTime.toEpochMillis(allowancePeriod(DateTime.makeUnsafe(current)).startsAt);
-
-  yield* sql`INSERT INTO commercial_allowance_consumptions VALUES(${input.userId},'media_submission',${id},${period},${current},${units})`;
+  yield* sql`INSERT INTO media_submissions(id,user_id,portfolio_id,bsuid,message_id,input_digest,media_id,caption,accepted_at_ms,expires_at_ms,service_market,locale,time_zone,endpoint,sent_at_ms,work_published_at_ms) SELECT r.id,u.id,r.portfolio,${input.bsuid},r.message,r.input_digest,${input.mediaId},nullif(${input.caption},''),r.accepted_at_ms,r.expires_at_ms,u.service_market,u.locale,u.time_zone,${input.endpoint},${sentTime(input, current)},${current} FROM media_capacity_receipts r JOIN users u ON u.id=r.user_id WHERE r.id=${id}`;
   yield* sql`INSERT INTO audit_entries(record_type,id,user_id,outcome,occurred_at_ms) VALUES('media_admission',${id},${input.userId},'accepted',${current})`;
 
   const [evidence] =
-    yield* sql`SELECT 1 FROM media_submissions m JOIN ingestion_review_items r ON r.user_id=m.user_id AND r.media_submission_id=m.id JOIN commercial_allowance_consumptions c ON c.user_id=m.user_id AND c.allowance='media_submission' AND c.identity=m.id JOIN audit_entries a ON a.user_id=m.user_id AND a.record_type='media_admission' AND a.outcome='accepted' AND a.id=m.id WHERE m.id=${id} AND m.user_id=${input.userId} AND m.input_digest=${digest} AND c.units=${units}`;
+    yield* sql`SELECT 1 FROM media_submissions m JOIN audit_entries a ON a.user_id=m.user_id AND a.record_type='media_admission' AND a.outcome='accepted' AND a.id=m.id WHERE m.id=${id} AND m.user_id=${input.userId} AND m.input_digest=${digest}`;
 
   if (evidence === undefined) {
     return yield* new CanonicalAdmissionUnavailable({ cause: "media_publication" });
   }
 
-  return yield* response(id, current, { ...meter, used: meter.used + units });
+  yield* preserveStoreAlarm(storage, current);
+
+  return queued(id);
+});
+
+const admit = Effect.fn(function* (
+  { input, digest, current }: Publication,
+  { env, storage }: Pick<LocalIngestionRequest, "env" | "storage">
+) {
+  const id = yield* hold({ input, digest, current }, storage);
+
+  if (isResponse(id)) return id;
+
+  if (
+    !(yield* claimIngestionCapacity({ directory: env.DIRECTORY, purpose: "media" }, id, storage))
+  ) {
+    return failure("rate_limited", limited);
+  }
+
+  return yield* publish(
+    { input, digest, current: yield* Clock.currentTimeMillis },
+    id,
+    storage
+  ).pipe(withStoreCapacity("growth"));
 });
 
 export const admitLocalMedia = Effect.fn(function* ({
@@ -247,19 +278,21 @@ export const admitLocalMedia = Effect.fn(function* ({
   );
 
   const current = yield* Clock.currentTimeMillis;
-  const id = yield* hold({ input, digest, current }, storage);
+  const admission = yield* admit({ input, digest, current }, { env, storage });
 
-  if (isResponse(id)) return id;
+  if (admission.status !== paymentRequired) return admission;
+  const { resetsAt } = allowancePeriod(DateTime.makeUnsafe(sentTime(input, current)));
 
-  if (
-    !(yield* claimIngestionCapacity({ directory: env.DIRECTORY, purpose: "media" }, id, storage))
-  ) {
-    return failure("rate_limited", limited);
-  }
-
-  return yield* publish({ input, digest, current: yield* Clock.currentTimeMillis }, id).pipe(
-    withStoreCapacity("growth")
+  yield* withStoreCapacity("growth")(
+    answerPhoto({
+      user: UserId.make(input.userId),
+      message: input.message,
+      answer: PhotoAnswer.Exhausted({ resetsAt }),
+      storage,
+    })
   );
+
+  return acknowledged();
 });
 
 export const releaseDueMedia = Effect.fn(function* (

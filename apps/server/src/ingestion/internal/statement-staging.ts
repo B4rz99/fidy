@@ -1,4 +1,9 @@
-import { type StatementAccounting, StatementSubmissionStatus } from "~/ingestion/model.pure";
+import {
+  type StatementAccounting,
+  StatementSubmissionStatus,
+  SubmittedFileFormat,
+  captureInterpretationRevision,
+} from "~/ingestion/model.pure";
 import {
   StatementFailureReason,
   StatementSubmission,
@@ -12,7 +17,7 @@ export class StatementStagingUnavailable extends Data.TaggedError("StatementStag
 
 export type StoredStatementSubmission = Readonly<{
   readonly id: StatementSubmissionId;
-  readonly sourceFormat: "csv" | "xlsx";
+  readonly sourceFormat: typeof SubmittedFileFormat.Type;
   readonly parserRevision: string;
   readonly status: typeof StatementSubmissionStatus.Type;
   readonly submittedAt: DateTime.Utc;
@@ -34,7 +39,7 @@ const StoredSubmissionRow = Schema.Struct({
   input_rows: Schema.OptionFromNullOr(Schema.Int),
   needs_review_rows: Schema.OptionFromNullOr(Schema.Int),
   parser_revision: Schema.String,
-  source_format: Schema.Literals(["csv", "xlsx"]),
+  source_format: SubmittedFileFormat,
   started_at_ms: Schema.OptionFromNullOr(Schema.DateTimeUtcFromMillis),
   status: StatementSubmissionStatus,
   skipped_rows: Schema.Int,
@@ -48,7 +53,7 @@ const unavailable = (): StatementStagingUnavailable =>
 type SubmissionBase = Readonly<{
   readonly id: ReturnType<typeof StatementSubmissionId.make>;
   readonly parserRevision: string;
-  readonly sourceFormat: "csv" | "xlsx";
+  readonly sourceFormat: typeof SubmittedFileFormat.Type;
   readonly submittedAt: DateTime.Utc;
 }>;
 
@@ -175,6 +180,20 @@ export const ownedSubmissionSelection = `SELECT s.id, s.source_format, s.parser_
            (SELECT count(*) FROM ingestion_statement_review_decisions d WHERE d.submission_id = s.id AND d.decision = 'abandoned') AS abandoned_rows
          FROM statement_submission_context s
          WHERE s.id = ? AND s.user_id = ?`;
+
+export const ownedPhotoSelection = `SELECT id,'photo' AS source_format,'${captureInterpretationRevision}' AS parser_revision,
+  CASE WHEN outcome IS NULL THEN 'queued' WHEN outcome='recorded' THEN 'completed' WHEN outcome='needs-review'
+    THEN CASE review WHEN 'pending' THEN 'awaiting-clarification' WHEN 'abandoned' THEN 'abandoned' ELSE 'completed' END ELSE 'failed' END AS status,
+  sent_at_ms AS submitted_at_ms,settled_at_ms AS started_at_ms,settled_at_ms AS completed_at_ms,
+  CASE outcome WHEN 'several' THEN 'several-movements' WHEN 'unreadable' THEN 'unreadable-photo' WHEN 'failed' THEN 'reading-unavailable' END AS failure_reason,
+  CASE WHEN outcome IN('recorded','needs-review') THEN 1 END AS input_rows,
+  CASE WHEN outcome IN('recorded','needs-review') THEN outcome='recorded' OR review='created' END AS accepted_rows,
+  CASE WHEN outcome IN('recorded','needs-review') THEN outcome='needs-review' AND review='pending' END AS needs_review_rows,
+  review='skipped' AS skipped_rows,review='abandoned' AS abandoned_rows
+  FROM (SELECT m.id,m.outcome,m.sent_at_ms,m.settled_at_ms,
+    CASE WHEN coalesce(r.workspace_state,'pending')='pending' AND r.evidence_expires_at_ms<=? THEN 'abandoned' ELSE coalesce(r.workspace_state,'pending') END AS review
+    FROM media_submissions m LEFT JOIN ingestion_review_items r ON r.user_id=m.user_id AND r.media_submission_id=m.id
+    WHERE m.id=? AND m.user_id=? AND m.sent_at_ms IS NOT NULL)`;
 
 export const decodeOwnedSubmission = (
   value: unknown

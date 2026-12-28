@@ -69,7 +69,7 @@
             "$ref": "#/components/schemas/UtcTimestamp"
           },
           "lastUsedAt": {
-            "$ref": "#/components/schemas/Union_22"
+            "$ref": "#/components/schemas/Union_23"
           },
           "recipientLabel": {
             "$ref": "#/components/schemas/PATRecipientLabel"
@@ -2583,7 +2583,7 @@
                 "$ref": "#/components/schemas/InterpretationRevision"
               },
               "reason": {
-                "$ref": "#/components/schemas/Union_17"
+                "$ref": "#/components/schemas/Union_18"
               },
               "receivedEmailId": {
                 "maxLength": 256,
@@ -2670,7 +2670,7 @@
                 "$ref": "#/components/schemas/InterpretationRevision"
               },
               "reason": {
-                "$ref": "#/components/schemas/Union_18"
+                "$ref": "#/components/schemas/Union_19"
               },
               "receivedEmailId": {
                 "maxLength": 256,
@@ -2758,10 +2758,10 @@
               "reason": {
                 "anyOf": [
                   {
-                    "$ref": "#/components/schemas/Union_17"
+                    "$ref": "#/components/schemas/Union_18"
                   },
                   {
-                    "$ref": "#/components/schemas/Union_18"
+                    "$ref": "#/components/schemas/Union_19"
                   }
                 ]
               },
@@ -3602,8 +3602,9 @@
           },
           "reason": {
             "enum": [
-              "extraction-unavailable",
-              "unparseable-material"
+              "missing-required-fact",
+              "canonical-validation-failed",
+              "invalid-occurrence"
             ],
             "type": "string"
           },
@@ -3612,7 +3613,8 @@
           },
           "sourceChannel": {
             "enum": [
-              "whatsapp"
+              "whatsapp",
+              "app"
             ],
             "type": "string"
           },
@@ -5194,10 +5196,10 @@
             "type": "string"
           },
           "frequency": {
-            "$ref": "#/components/schemas/Union_20"
+            "$ref": "#/components/schemas/Union_21"
           },
           "kind": {
-            "$ref": "#/components/schemas/Union_19"
+            "$ref": "#/components/schemas/Union_20"
           },
           "money": {
             "$ref": "#/components/schemas/Objects_58"
@@ -5939,7 +5941,7 @@
             "$ref": "#/components/schemas/UtcTimestamp"
           },
           "lastUsedAt": {
-            "$ref": "#/components/schemas/Union_22"
+            "$ref": "#/components/schemas/Union_23"
           },
           "recipientLabel": {
             "$ref": "#/components/schemas/PATRecipientLabel"
@@ -7308,6 +7310,61 @@
               },
               "kind": {
                 "enum": [
+                  "receipt-photo"
+                ],
+                "type": "string"
+              },
+              "locale": {
+                "$ref": "#/components/schemas/Locale"
+              },
+              "serviceMarket": {
+                "$ref": "#/components/schemas/ServiceMarket"
+              },
+              "sourceChannel": {
+                "maxLength": 80,
+                "minLength": 1,
+                "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                "type": "string"
+              },
+              "sourceProvider": {
+                "maxLength": 80,
+                "minLength": 1,
+                "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                "type": "string"
+              },
+              "timeZone": {
+                "$ref": "#/components/schemas/IanaTimeZone"
+              },
+              "transactionId": {
+                "$ref": "#/components/schemas/TransactionId"
+              }
+            },
+            "required": [
+              "id",
+              "transactionId",
+              "serviceMarket",
+              "locale",
+              "timeZone",
+              "interpretationRevision",
+              "createdAt",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "createdAt": {
+                "$ref": "#/components/schemas/UtcTimestamp"
+              },
+              "id": {
+                "$ref": "#/components/schemas/SourceAttestationId"
+              },
+              "interpretationRevision": {
+                "$ref": "#/components/schemas/InterpretationRevision"
+              },
+              "kind": {
+                "enum": [
                   "connection-movement"
                 ],
                 "type": "string"
@@ -7594,6 +7651,7 @@
       },
       "SourceAttestationKind": {
         "enum": [
+          "receipt-photo",
           "connection-movement",
           "manual",
           "statement-line",
@@ -7892,7 +7950,7 @@
                 "type": "string"
               },
               "reason": {
-                "$ref": "#/components/schemas/Union_16"
+                "$ref": "#/components/schemas/Union_17"
               },
               "recordNumber": {
                 "exclusiveMinimum": 0,
@@ -7973,7 +8031,7 @@
                 "type": "string"
               },
               "reason": {
-                "$ref": "#/components/schemas/Union_16"
+                "$ref": "#/components/schemas/Union_17"
               },
               "recordNumber": {
                 "exclusiveMinimum": 0,
@@ -8180,7 +8238,7 @@
                 "type": "string"
               },
               "reason": {
-                "$ref": "#/components/schemas/Union_16"
+                "$ref": "#/components/schemas/Union_17"
               },
               "recordNumber": {
                 "exclusiveMinimum": 0,
@@ -8261,7 +8319,7 @@
                 "type": "string"
               },
               "reason": {
-                "$ref": "#/components/schemas/Union_16"
+                "$ref": "#/components/schemas/Union_17"
               },
               "recordNumber": {
                 "exclusiveMinimum": 0,
@@ -8342,7 +8400,7 @@
                 "type": "string"
               },
               "reason": {
-                "$ref": "#/components/schemas/Union_16"
+                "$ref": "#/components/schemas/Union_17"
               },
               "recordNumber": {
                 "exclusiveMinimum": 0,
@@ -8424,7 +8482,7 @@
                 "type": "string"
               },
               "sourceFormat": {
-                "$ref": "#/components/schemas/Union_12"
+                "$ref": "#/components/schemas/Union_16"
               },
               "status": {
                 "enum": [
@@ -8456,7 +8514,7 @@
                 "type": "string"
               },
               "sourceFormat": {
-                "$ref": "#/components/schemas/Union_12"
+                "$ref": "#/components/schemas/Union_16"
               },
               "startedAt": {
                 "$ref": "#/components/schemas/UtcTimestamp"
@@ -8495,7 +8553,7 @@
                 "type": "string"
               },
               "sourceFormat": {
-                "$ref": "#/components/schemas/Union_12"
+                "$ref": "#/components/schemas/Union_16"
               },
               "startedAt": {
                 "$ref": "#/components/schemas/UtcTimestamp"
@@ -8538,7 +8596,7 @@
                 "type": "string"
               },
               "sourceFormat": {
-                "$ref": "#/components/schemas/Union_12"
+                "$ref": "#/components/schemas/Union_16"
               },
               "startedAt": {
                 "$ref": "#/components/schemas/UtcTimestamp"
@@ -8582,7 +8640,7 @@
                 "type": "string"
               },
               "sourceFormat": {
-                "$ref": "#/components/schemas/Union_12"
+                "$ref": "#/components/schemas/Union_16"
               },
               "startedAt": {
                 "$ref": "#/components/schemas/UtcTimestamp"
@@ -8624,7 +8682,10 @@
                   "resource-limit",
                   "malformed-file",
                   "mapping-unavailable",
-                  "retention-expired"
+                  "retention-expired",
+                  "several-movements",
+                  "unreadable-photo",
+                  "reading-unavailable"
                 ],
                 "type": "string"
               },
@@ -8636,7 +8697,7 @@
                 "type": "string"
               },
               "sourceFormat": {
-                "$ref": "#/components/schemas/Union_12"
+                "$ref": "#/components/schemas/Union_16"
               },
               "startedAt": {
                 "$ref": "#/components/schemas/UtcTimestamp"
@@ -9609,6 +9670,11 @@
                       "limit": {
                         "type": "string"
                       },
+                      "submissionId": {
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                        "type": "string"
+                      },
                       "to": {
                         "$ref": "#/components/schemas/UtcTimestamp"
                       }
@@ -9681,6 +9747,11 @@
                       "q": {
                         "maxLength": 80,
                         "minLength": 1,
+                        "type": "string"
+                      },
+                      "submissionId": {
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
                         "type": "string"
                       },
                       "to": {
@@ -13442,7 +13513,7 @@
                   "items": {
                     "$ref": "#/components/schemas/SourceAttestationKind"
                   },
-                  "maxItems": 4,
+                  "maxItems": 5,
                   "type": "array"
                 },
                 "transactionId": {
@@ -14129,6 +14200,14 @@
       },
       "Union_16": {
         "enum": [
+          "csv",
+          "xlsx",
+          "photo"
+        ],
+        "type": "string"
+      },
+      "Union_17": {
+        "enum": [
           "malformed-source-row",
           "missing-required-fact",
           "ambiguous-direction",
@@ -14139,7 +14218,7 @@
         ],
         "type": "string"
       },
-      "Union_17": {
+      "Union_18": {
         "enum": [
           "canonical-validation-failed",
           "unsupported-content",
@@ -14151,19 +14230,11 @@
         ],
         "type": "string"
       },
-      "Union_18": {
+      "Union_19": {
         "enum": [
           "provider-retrieval-failed",
           "processing-interrupted",
           "consent-revoked"
-        ],
-        "type": "string"
-      },
-      "Union_19": {
-        "enum": [
-          "income",
-          "expense",
-          "transfer"
         ],
         "type": "string"
       },
@@ -14177,6 +14248,14 @@
       },
       "Union_20": {
         "enum": [
+          "income",
+          "expense",
+          "transfer"
+        ],
+        "type": "string"
+      },
+      "Union_21": {
+        "enum": [
           "weekly",
           "fortnightly",
           "twice-monthly",
@@ -14187,7 +14266,7 @@
         ],
         "type": "string"
       },
-      "Union_21": {
+      "Union_22": {
         "anyOf": [
           {
             "additionalProperties": false,
@@ -14256,7 +14335,7 @@
           }
         ]
       },
-      "Union_22": {
+      "Union_23": {
         "anyOf": [
           {
             "$ref": "#/components/schemas/UtcTimestamp"
@@ -18046,7 +18125,7 @@
     },
     "/ingestion/needs-review": {
       "get": {
-        "description": "List up to 100 of the caller's visible statement rows and forwarded emails requiring review, followed by retained resolution metadata. Use offset and limit to page, and status to filter. For one clarification question, request status=pending and limit=1. Pending statement items include parser-bounded original row evidence and email items reference their expiring IngestSample.",
+        "description": "List up to 100 of the caller's visible statement rows, receipt photos and forwarded emails requiring review, followed by retained resolution metadata. Use offset and limit to page, and status to filter. For one clarification question, request status=pending and limit=1. Pending statement items include parser-bounded original row evidence and email items reference their expiring IngestSample.",
         "operationId": "ingestion.listNeedsReviewItems",
         "parameters": [
           {
@@ -19212,7 +19291,7 @@
     },
     "/ingestion/review-workspace/edits": {
       "post": {
-        "description": "Autosave a draft, skip pending items, or restore skipped items using their observed revisions. Every item must remain unexpired. Bulk decisions are atomic; an uncertain outcome requires a reread.",
+        "description": "Record a pending item of any source as a Transaction, autosave a draft, skip pending items, or restore skipped items using their observed revisions. Every item must remain unexpired. Bulk decisions are atomic; an uncertain outcome requires a reread.",
         "operationId": "ingestion.applyReviewEdit",
         "parameters": [],
         "requestBody": {
@@ -19477,7 +19556,7 @@
     },
     "/ingestion/statements/{id}": {
       "get": {
-        "description": "Read one owned statement submission and its complete accepted/review row accounting.",
+        "description": "Read the progress of one submitted statement or receipt photo: how many movements were recorded, how many wait for review, or why it failed. List what it recorded with transactions.listTransactions and its id as submissionId.",
         "operationId": "ingestion.getStatementSubmission",
         "parameters": [
           {
@@ -22607,16 +22686,16 @@
                           "$ref": "#/components/schemas/AccessTier"
                         },
                         "canonicalCalls": {
-                          "$ref": "#/components/schemas/Union_21"
+                          "$ref": "#/components/schemas/Union_22"
                         },
                         "forwardedEmails": {
-                          "$ref": "#/components/schemas/Union_21"
+                          "$ref": "#/components/schemas/Union_22"
                         },
                         "hostedHistoryTurns": {
-                          "$ref": "#/components/schemas/Union_21"
+                          "$ref": "#/components/schemas/Union_22"
                         },
                         "mediaSubmissions": {
-                          "$ref": "#/components/schemas/Union_21"
+                          "$ref": "#/components/schemas/Union_22"
                         }
                       },
                       "required": [
@@ -22919,7 +22998,7 @@
             "name": "kind",
             "required": false,
             "schema": {
-              "$ref": "#/components/schemas/Union_19"
+              "$ref": "#/components/schemas/Union_20"
             }
           },
           {
@@ -22927,7 +23006,7 @@
             "name": "frequency",
             "required": false,
             "schema": {
-              "$ref": "#/components/schemas/Union_20"
+              "$ref": "#/components/schemas/Union_21"
             }
           },
           {
@@ -23124,7 +23203,7 @@
                                 "$ref": "#/components/schemas/Money_2"
                               },
                               "kind": {
-                                "$ref": "#/components/schemas/Union_19"
+                                "$ref": "#/components/schemas/Union_20"
                               },
                               "remaining": {
                                 "$ref": "#/components/schemas/Money_2"
@@ -24073,7 +24152,7 @@
     },
     "/transactions": {
       "get": {
-        "description": "List the caller's visible Transactions, newest occurrence first. Any combination of from (inclusive), to (exclusive), Category id, counterparty text, direction, Currency, and exact nominal amount narrows the history; omit every filter for all visible history. limit optionally bounds each response to 1–100 records (default 100); the keyset continuation remains valid when the limit changes. If history changed, restarted=true returns the first page with the same filters. Replace previously collected results.",
+        "description": "List the caller's visible Transactions, newest occurrence first. Any combination of from (inclusive), to (exclusive), Category id, counterparty text, direction, Currency, exact nominal amount, and submissionId narrows the history; submissionId keeps what one submitted statement or receipt photo recorded; omit every filter for all visible history. limit optionally bounds each response to 1–100 records (default 100); the keyset continuation remains valid when the limit changes. If history changed, restarted=true returns the first page with the same filters. Replace previously collected results.",
         "operationId": "transactions.listTransactions",
         "parameters": [
           {
@@ -24142,6 +24221,16 @@
             "schema": {
               "description": "A non-negative exact amount as plain decimal text. Responses remove insignificant trailing zeros and never use exponent or locale notation.",
               "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "submissionId",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
               "type": "string"
             }
           },
@@ -25344,6 +25433,16 @@
             "schema": {
               "description": "A non-negative exact amount as plain decimal text. Responses remove insignificant trailing zeros and never use exponent or locale notation.",
               "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "submissionId",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
               "type": "string"
             }
           },

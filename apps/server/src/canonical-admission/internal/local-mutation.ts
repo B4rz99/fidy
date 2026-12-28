@@ -185,6 +185,25 @@ export const localProof = Effect.fn(function* (
     resolveSession({ proof, carrier: sessionCarrier(request), owns, current, sessionLookup });
 });
 
+export const localSessionAuthority = Effect.fn(function* (
+  request: Request,
+  owns: (user: string) => boolean
+) {
+  const proof = yield* Effect.tryPromise(() => readBoundWebSessionProof(request));
+
+  return Effect.fn(function* (current: number) {
+    const session = yield* resolveSession({
+      proof,
+      carrier: sessionCarrier(request),
+      owns,
+      current,
+      sessionLookup: boundSessionLookup,
+    });
+
+    return Predicate.isString(session) ? Option.none() : Option.some(session);
+  });
+});
+
 type Mutation<A, E> = Readonly<{
   request: Request;
   storage: DurableObjectStorage;

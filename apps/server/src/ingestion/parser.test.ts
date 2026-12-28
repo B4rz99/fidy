@@ -2,8 +2,8 @@ import { expect, it } from "@effect/vitest";
 import { DateTime, Effect, Exit, Option, Schema } from "effect";
 import type { WorkBook, WorkSheet } from "xlsx";
 import * as XLSX from "xlsx/xlsx.mjs";
-import { ParsedStatementRow } from "./model.pure";
 import { parseStatementFile } from "./operations";
+import { parseStatementTable } from "./statement-table.test-fixture";
 
 const XlsxArrayBuffer = Schema.instanceOf(ArrayBuffer);
 
@@ -56,14 +56,14 @@ it.effect("preserves CSV records and multiline physical line positions", () =>
       'Date;Amount;Description;Type\n05/02/2026;25.000;"Mercado\ncentral";DEBIT\n06/02/2026;10.000;Taxi;DEBIT\n'
     );
 
-    const parsed = yield* parseStatementFile(bytes);
+    const parsed = yield* parseStatementTable(bytes);
 
     expect(parsed.sourceFormat).toBe("csv");
     expect(parsed.headers).toEqual(["Date", "Amount", "Description", "Type"]);
     expect(parsed.rows).toHaveLength(2);
     expect(parsed.rows[0]?.evidence).toMatchObject({
       sourceFormat: "csv",
-      recordNumber: 1,
+      recordNumber: 2,
       startLine: 2,
       endLine: 3,
     });
@@ -97,7 +97,7 @@ it.effect("ignores delimiters inside quoted CSV headers", () =>
     ],
     (fixture) =>
       Effect.gen(function* () {
-        const parsed = yield* parseStatementFile(new TextEncoder().encode(fixture.text));
+        const parsed = yield* parseStatementTable(new TextEncoder().encode(fixture.text));
         expect(parsed.headers[2]).toBe(fixture.heading);
         expect(parsed.headers).toHaveLength(3);
         expect(parsed.rows[0]?.fields).toEqual(["2026-08-01", "-100", "Cafe"]);
@@ -108,7 +108,7 @@ it.effect("ignores delimiters inside quoted CSV headers", () =>
 
 it.effect("detects CSV headers after empty leading lines and a UTF-8 BOM", () =>
   Effect.gen(function* () {
-    const parsed = yield* parseStatementFile(
+    const parsed = yield* parseStatementTable(
       new TextEncoder().encode("\uFEFF\r\n\r\nfecha,valor,descripcion\r\n2026-08-01,-100,Cafe\r\n")
     );
 
@@ -120,11 +120,11 @@ it.effect("detects CSV headers after empty leading lines and a UTF-8 BOM", () =>
 
 it.effect("sniffs CSV delimiters and rejects malformed or hostile bounds", () =>
   Effect.gen(function* () {
-    const comma = yield* parseStatementFile(new TextEncoder().encode("A,B\n1,2"));
-    const tab = yield* parseStatementFile(new TextEncoder().encode("A\tB\n1\t2"));
-    const carriageReturn = yield* parseStatementFile(new TextEncoder().encode("A,B\r1,2"));
+    const comma = yield* parseStatementTable(new TextEncoder().encode("A,B\n1,2"));
+    const tab = yield* parseStatementTable(new TextEncoder().encode("A\tB\n1\t2"));
+    const carriageReturn = yield* parseStatementTable(new TextEncoder().encode("A,B\r1,2"));
 
-    const carriageReturnLineFeed = yield* parseStatementFile(
+    const carriageReturnLineFeed = yield* parseStatementTable(
       new TextEncoder().encode("A,B\r\n1,2")
     );
 
@@ -135,7 +135,7 @@ it.effect("sniffs CSV delimiters and rejects malformed or hostile bounds", () =>
 
     const malformedInputs = [
       new Uint8Array(),
-      Uint8Array.from([0xff]),
+      Uint8Array.from([0x41, 0x00, 0xff]),
       new TextEncoder().encode('A,B\n"unterminated,2'),
       new TextEncoder().encode(
         `${Array.from({ length: 201 }, (_, index) => `H${index}`).join(",")}\n`
@@ -146,14 +146,14 @@ it.effect("sniffs CSV delimiters and rejects malformed or hostile bounds", () =>
       malformedInputs,
       (input) =>
         Effect.gen(function* () {
-          const failed = yield* Effect.exit(parseStatementFile(input));
+          const failed = yield* Effect.exit(parseStatementTable(input));
           expect(Exit.isFailure(failed)).toBe(true);
         }),
       { discard: true }
     );
 
     const manyRows = `A\n${"1\n".repeat(20_001)}`;
-    const rowLimit = yield* Effect.exit(parseStatementFile(new TextEncoder().encode(manyRows)));
+    const rowLimit = yield* Effect.exit(parseStatementTable(new TextEncoder().encode(manyRows)));
     expect(Exit.isFailure(rowLimit)).toBe(true);
 
     const headers = Array.from({ length: 200 }, (_, index) => `H${index}`).join(",");
@@ -161,7 +161,7 @@ it.effect("sniffs CSV delimiters and rejects malformed or hostile bounds", () =>
     const tooManyCells = `${headers}\n${`${row}\n`.repeat(1251)}`;
 
     const cellLimit = yield* Effect.exit(
-      parseStatementFile(new TextEncoder().encode(tooManyCells))
+      parseStatementTable(new TextEncoder().encode(tooManyCells))
     );
 
     expect(Exit.isFailure(cellLimit)).toBe(true);
@@ -189,9 +189,8 @@ it.effect("preserves XLSX blank, date, boolean, and error cell types", () =>
 
     if (!Schema.is(XlsxArrayBuffer)(buffer)) return yield* Effect.die("Expected XLSX ArrayBuffer");
 
-    const parsed = yield* parseStatementFile(new Uint8Array(buffer));
+    const parsed = yield* parseStatementTable(new Uint8Array(buffer));
     expect(parsed.rows).toHaveLength(2);
-    expect(Schema.is(ParsedStatementRow)(parsed.rows[0])).toBe(true);
     expect(parsed.rows[0]?.fields.slice(1)).toEqual(["true", "7", ""]);
     const evidence = parsed.rows[0]?.evidence;
     expect(evidence?.sourceFormat).toBe("xlsx");
@@ -243,7 +242,7 @@ it.effect("rejects forged ZIP expansion metadata before workbook parsing", () =>
         Effect.gen(function* () {
           const bytes = original.slice();
           mutate(new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength));
-          const failed = yield* Effect.exit(parseStatementFile(bytes));
+          const failed = yield* Effect.exit(parseStatementTable(bytes));
           expect(Exit.isFailure(failed)).toBe(true);
         }),
       { discard: true }
@@ -274,9 +273,9 @@ it.effect("accounts for rows across compatible XLSX worksheets", () =>
 
     if (!Schema.is(XlsxArrayBuffer)(buffer)) return yield* Effect.die("Expected XLSX ArrayBuffer");
 
-    const parsed = yield* parseStatementFile(new Uint8Array(buffer));
+    const parsed = yield* parseStatementTable(new Uint8Array(buffer));
     expect(parsed.rows).toHaveLength(2);
-    expect(parsed.rows.map((row) => row.recordNumber)).toEqual([1, 2]);
+    expect(parsed.rows.map((row) => row.recordNumber)).toEqual([2, 4]);
     expect(parsed.rows[1]?.evidence).toMatchObject({ sourceFormat: "xlsx", sheetName: "February" });
   })
 );
@@ -291,12 +290,12 @@ it.effect("rejects XLSX dimensions truncated by the bounded SheetJS read", () =>
 
     if (!Schema.is(XlsxArrayBuffer)(buffer)) return yield* Effect.die("Expected XLSX ArrayBuffer");
 
-    const result = yield* Effect.exit(parseStatementFile(new Uint8Array(buffer)));
+    const result = yield* Effect.exit(parseStatementTable(new Uint8Array(buffer)));
     expect(Exit.isFailure(result)).toBe(true);
   })
 );
 
-it.effect("rejects worksheets with incompatible tabular formats", () =>
+it.effect("keeps every row of worksheets that start differently", () =>
   Effect.gen(function* () {
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([["A"], ["one"]]), "One");
@@ -304,9 +303,13 @@ it.effect("rejects worksheets with incompatible tabular formats", () =>
     const buffer: unknown = XLSX.write(workbook, { type: "array", bookType: "xlsx" });
 
     if (!Schema.is(XlsxArrayBuffer)(buffer)) return yield* Effect.die("Expected XLSX ArrayBuffer");
-    expect(Exit.isFailure(yield* Effect.exit(parseStatementFile(new Uint8Array(buffer))))).toBe(
-      true
-    );
+
+    const { sheets } = yield* parseStatementFile(new Uint8Array(buffer));
+
+    expect(sheets.map(({ rows }) => rows.map(({ fields }) => fields))).toEqual([
+      [["A"], ["one"]],
+      [["B"], ["two"]],
+    ]);
   })
 );
 
@@ -318,7 +321,7 @@ it.effect("retains an external workbook formula as inert evidence", () =>
 
     if (!Schema.is(XlsxArrayBuffer)(buffer)) return yield* Effect.die("Expected XLSX ArrayBuffer");
 
-    const parsed = yield* parseStatementFile(new Uint8Array(buffer));
+    const parsed = yield* parseStatementTable(new Uint8Array(buffer));
     const evidence = parsed.rows[0]?.evidence;
     expect(evidence?.sourceFormat).toBe("xlsx");
 
@@ -338,7 +341,7 @@ it.effect("ignores a workbook VBA project while parsing statement cells", () =>
     const bytes = new Uint8Array(buffer);
     expect(new TextDecoder().decode(bytes)).toContain("vbaProject.bin");
 
-    const parsed = yield* parseStatementFile(bytes);
+    const parsed = yield* parseStatementTable(bytes);
     expect(parsed.rows[0]?.fields).toEqual(["2026-01-01", "10"]);
   })
 );
@@ -351,7 +354,7 @@ it.effect("reads XLSX cells directly and retains hidden/formula evidence", () =>
       )
     );
 
-    const parsed = yield* parseStatementFile(bytes);
+    const parsed = yield* parseStatementTable(bytes);
 
     expect(parsed.sourceFormat).toBe("xlsx");
     expect(parsed.headers).toEqual(["Date", "Amount", "Description", "Type"]);
@@ -364,5 +367,78 @@ it.effect("reads XLSX cells directly and retains hidden/formula evidence", () =>
     expect(evidence.hidden).toBe(true);
     expect(evidence.cells[1]?.formula).toEqual(Option.some("12500*2"));
     expect(evidence.cells[1]?.value).toBe("25000");
+  })
+);
+
+it.effect("finds the delimiter below title lines that carry none", () =>
+  Effect.gen(function* () {
+    const parsed = yield* parseStatementTable(
+      new TextEncoder().encode(
+        "Extracto de cuenta\nFecha,Detalle,Valor\n14/12/2026,Compra,-87450.00\n"
+      )
+    );
+
+    expect(parsed.rows.map(({ fields }) => fields)).toEqual([
+      ["Fecha", "Detalle", "Valor"],
+      ["14/12/2026", "Compra", "-87450.00"],
+    ]);
+  })
+);
+
+it.effect("chooses the delimiter of the rows, not one written in a title or an amount", () =>
+  Effect.gen(function* () {
+    const parsed = yield* parseStatementTable(
+      new TextEncoder().encode(
+        "Extracto de cuenta, diciembre 2026\nBogotá, Colombia\nFecha;Desc;Valor\n28/12/2026;A;-1.250,50\n"
+      )
+    );
+
+    expect(parsed.rows.at(-1)?.fields).toEqual(["28/12/2026", "A", "-1.250,50"]);
+  })
+);
+
+it.effect("reads an XLSX whose table starts below empty rows", () =>
+  Effect.gen(function* () {
+    const workbook = XLSX.utils.book_new();
+    const sheet = XLSX.utils.aoa_to_sheet([[], [], ["Date", "Amount"], ["2026-01-01", 10]]);
+    sheet["!ref"] = "A1:B4";
+    sheet.A1 = { t: "s", v: "" };
+    XLSX.utils.book_append_sheet(workbook, sheet, "Data");
+    const buffer: unknown = XLSX.write(workbook, { type: "array", bookType: "xlsx" });
+
+    if (!Schema.is(XlsxArrayBuffer)(buffer)) return yield* Effect.die("Expected XLSX ArrayBuffer");
+    const parsed = yield* parseStatementTable(new Uint8Array(buffer));
+
+    expect(parsed.headers).toEqual(["Date", "Amount"]);
+    expect(parsed.rows.map(({ fields }) => fields)).toEqual([["2026-01-01", "10"]]);
+    expect(parsed.rows[0]?.evidence).toMatchObject({ rowNumber: 4 });
+  })
+);
+
+it.effect.each([
+  { row: "01/12/2026;Arriendo;-1,500,000.00;12,345,678.00", copies: 3, delimiter: ";" },
+  { row: "01/12/2026;Cafe, Bogota, CO;-45.000,00;1.345.678,00", copies: 9, delimiter: ";" },
+  { row: "01/12/2026;A, B, C, D, E;-45000;1", copies: 3, delimiter: ";" },
+  { row: "01/12/2026\tEXITO, BOGOTA\t-1,450,000.00\t1,345,678.00", copies: 9, delimiter: "\t" },
+  { row: "01/12/2026,PAGO; PSE; CLARO; UNO; DOS,-45000,1", copies: 9, delimiter: "," },
+  { row: "01/12/2026;Compra;45.000,00", copies: 3, delimiter: ";" },
+  { row: "01/12/2026;Compra;-45.000,00;1.200,00", copies: 2, delimiter: ";", footers: 2 },
+  { row: "01/12/2026\tCompra\t-45.000,00\t1.200,00", copies: 1, delimiter: "\t", footers: 2 },
+])("splits $row by its own delimiter", ({ row, copies, delimiter, footers = 0 }) =>
+  Effect.gen(function* () {
+    const headers = ["Fecha", "Descripcion", "Valor", "Saldo"];
+
+    const parsed = yield* parseStatementTable(
+      new TextEncoder().encode(
+        [
+          headers.join(delimiter),
+          ...Array.from({ length: copies }, () => row),
+          ...Array.from({ length: footers }, () => "Total: 45.000,00"),
+        ].join("\n")
+      )
+    );
+
+    expect(parsed.headers).toEqual(headers);
+    expect(parsed.rows[0]?.fields).toEqual(row.split(delimiter));
   })
 );

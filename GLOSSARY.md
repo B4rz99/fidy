@@ -42,7 +42,8 @@ _Avoid_: Complete financial record, authoritative ledger, source of truth.
 
 **Transaction**:
 One completed movement of Money, with a direction, optional Counterparty, and Category. Provisional,
-rejected, and cancelled institution movements are neither shown nor made Transactions. It contains
+rejected, and cancelled institution movements are neither shown nor made Transactions. That exclusion
+covers a Connection only: a receipt photo is one movement, whatever payment status it shows. It contains
 normalized financial facts; where those facts came from and the context used to interpret them belong
 to its SourceAttestations.
 _Avoid_: Expense, payment, purchase, movimiento.
@@ -61,7 +62,7 @@ _Avoid_: Merchant, comercio, vendor, inferred business name, "Sin especificar".
 
 **SourceAttestation**:
 An append-only record of where a Transaction was learned from — a notification email, statement line,
-manual entry, or Connection movement — together with the captured ServiceMarket, locale, IANA time
+receipt photo, manual entry, or Connection movement — together with the captured ServiceMarket, locale, IANA time
 zone, source channel or institution, and interpretation revision needed to explain it later. While
 retained, its historical contents are not rewritten; personal evidence remains only for its documented
 purpose and period and may be suppressed, irreversibly anonymized where appropriate, or deleted when

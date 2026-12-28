@@ -255,7 +255,14 @@ const activatedUser = Effect.fn(function* (deployment: Readonly<Record<string, s
     );
   });
 
+  const sharedNotices = Effect.fn(function* () {
+    return yield* native(() =>
+      directory.exec("SELECT count(*) AS n FROM provider_spend_attempts WHERE phase='noticeSend'")
+    );
+  });
+
   return {
+    sharedNotices,
     runtime,
     provider,
     store,
@@ -616,9 +623,12 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
     "postpones the answer that announces the Forwarding address while its Notice is unsettled",
     () =>
       Effect.gen(function* () {
-        const { provider, turn, start, store, user, texts, alarmAt, send } = yield* activatedUser();
+        const { provider, turn, start, store, user, texts, alarmAt, send, sharedNotices } =
+          yield* activatedUser();
+
         yield* turn("almuerzo 25 mil", [expense("Almuerzo", "25000", start)]);
         const before = (yield* texts()).length;
+        const shared = yield* sharedNotices();
 
         yield* fillNoticeSpend(store, start);
         yield* native(() =>
@@ -643,6 +653,7 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
             store.exec("SELECT outcome FROM whatsapp_notices WHERE kind='ForwardingAddress'")
           )
         ).toEqual([{ outcome: null }]);
+        expect(yield* sharedNotices()).toEqual(shared);
       })
   );
   test.effect("keeps one email offer when the model already asked it", () =>

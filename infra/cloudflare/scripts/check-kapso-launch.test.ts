@@ -30,7 +30,7 @@ const ready = {
     analytics: "disabled",
   },
   deletionTestEvidence: "restricted/deletion-test",
-  policyRevision: "policy-2026-10-09-browser-agents",
+  policyRevision: "policy-2026-12-28-openai-receipts",
   onboardingRevision: "whatsapp-signup-2026-11-30",
 };
 

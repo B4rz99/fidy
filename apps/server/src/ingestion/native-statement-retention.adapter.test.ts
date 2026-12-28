@@ -2,6 +2,8 @@ import { NodeFileSystem } from "@effect/platform-node";
 import { it } from "@effect/vitest";
 import { Clock, Effect, Schema } from "effect";
 import { afterAll, expect } from "vitest";
+import { DisclosureSnapshot } from "~/consent/declarations";
+import { whatsappSignupDisclosure } from "~/consent/operations";
 import {
   type NativeSubject,
   closeSharedNativeRuntimes,
@@ -44,7 +46,7 @@ const setup = Effect.fn(function* () {
     yield* native(() => bucket.put(key, "original"));
     yield* native(() =>
       local.exec(
-        "INSERT INTO statement_documents VALUES(?,?,?,?,?,?,?,?,?,?,?,?,0,0)",
+        "INSERT INTO statement_documents VALUES(?,?,?,?,?,?,?,?,?,?,?,?,0,0,'statement')",
         user,
         user,
         "portfolio",
@@ -233,7 +235,7 @@ const boundedAlarm = Effect.gen(function* () {
       `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<2000)
       INSERT INTO media_submissions(id,user_id,portfolio_id,bsuid,message_id,input_digest,accepted_at_ms,expires_at_ms,service_market,locale,time_zone,capacity_held) SELECT 'media-'||i,?1,'portfolio','CO.Source','message-'||i,'digest',?2,?2+2592000000,'CO','es-CO','America/Bogota',0 FROM n`,
       `INSERT INTO ingestion_review_items(id,user_id,source_kind,media_submission_id,reason,created_at_ms,evidence_expires_at_ms,service_market,locale,time_zone)
-      SELECT 'review-'||id,?1,'media',id,'extraction-unavailable',?2,?2+2592000000,service_market,locale,time_zone FROM media_submissions`,
+      SELECT 'review-'||id,?1,'media',id,'missing-required-fact',?2,?2+2592000000,service_market,locale,time_zone FROM media_submissions`,
     ],
     (statement) => native(() => db.exec(statement, user, settled)),
     { discard: true }
@@ -254,8 +256,140 @@ const boundedAlarm = Effect.gen(function* () {
   expect(rowsRead).toBeLessThan(2000);
 });
 
+const day = 86_400_000;
+
+const openReview = Effect.gen(function* () {
+  const { db, alice, bucket, now, alarm, retain } = yield* setup(),
+    expires = now + day,
+    reviewEnds = now + 30 * day;
+
+  const key = yield* retain(alice, "queued", expires);
+  yield* native(() =>
+    db.exec(
+      `INSERT INTO ingestion_review_items(id,user_id,source_kind,statement_submission_id,record_number,source_format,parser_revision,extractor_revision,original_evidence,issues_json,evidence_state,reason,created_at_ms,evidence_expires_at_ms,service_market,locale,time_zone)
+      SELECT 'review',user_id,'statement',id,1,'csv','1','1','{}','[]','retained','missing-required-fact',?,?,'CO','es-CO','America/Bogota' FROM statement_submissions`,
+      now,
+      reviewEnds
+    )
+  );
+  yield* native(() =>
+    db.exec(
+      "UPDATE statement_submissions SET status='completed',started_at_ms=?1,completed_at_ms=?1,processed_rows=1,processed_review_rows=1,clarification_state='awaiting',clarification_expires_at_ms=?2",
+      now,
+      reviewEnds
+    )
+  );
+
+  const reserved = native(() => db.exec("SELECT count(*) n FROM statement_backfill"));
+
+  expect((yield* alarm(expires + 1)).status).toBe(204);
+  expect(yield* native(() => bucket.head(key))).toBeNull();
+  expect(yield* reserved).toEqual([{ n: 1 }]);
+  expect((yield* alarm(reviewEnds + 1)).status).toBe(204);
+  expect(yield* reserved).toEqual([{ n: 0 }]);
+});
+
+const queuePhoto = (
+  db: Effect.Success<ReturnType<typeof setup>>["db"],
+  { id, message, sentAt }: Readonly<{ id: string; message: string; sentAt: number }>
+): Effect.Effect<unknown> =>
+  native(() =>
+    db.exec(
+      "INSERT INTO media_submissions(id,user_id,portfolio_id,bsuid,endpoint,message_id,media_id,input_digest,accepted_at_ms,expires_at_ms,service_market,locale,time_zone,sent_at_ms,work_published_at_ms) VALUES(?1,?2,'123456789012345','CO.Source','123456789012345',?3,'media','digest',?4,?4+2592000000,'CO','es-CO','America/Bogota',?4,?4)",
+      id,
+      db.subjects[0].user,
+      message,
+      sentAt
+    )
+  );
+
+const unreadPhoto = Effect.gen(function* () {
+  const { db, alice, now, alarm } = yield* setup();
+  const id = "27480000-0000-4000-8000-000000000041";
+  const hour = 3_600_000;
+
+  yield* native(() =>
+    db.exec(
+      "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms,disclosure_json) VALUES('27480000-0000-4000-8000-000000000042',?,'processing_grant',?,?)",
+      alice.user,
+      now,
+      Schema.encodeSync(Schema.fromJsonString(DisclosureSnapshot))(whatsappSignupDisclosure())
+    )
+  );
+  yield* queuePhoto(db, { id, message: "wamid.unread", sentAt: now });
+
+  const state = native(() =>
+    db.exec(
+      "SELECT outcome,media_id,(SELECT json_extract(notice_json,'$.text') FROM whatsapp_notices WHERE kind='PhotoOutcome') AS told FROM media_submissions"
+    )
+  );
+
+  yield* alarm(now + 22 * hour);
+  expect(yield* state).toEqual([{ outcome: null, media_id: "media", told: null }]);
+  yield* alarm(now + 23 * hour);
+  expect(yield* state).toEqual([
+    {
+      outcome: "failed",
+      media_id: null,
+      told: "No pude leer tu foto por un problema de nuestro lado y no la conté entre tus fotos gratis. Envíamela otra vez en un rato.",
+    },
+  ]);
+});
+
+const unconsentedPhoto = Effect.gen(function* () {
+  const { db, alice, now, alarm } = yield* setup();
+  const id = "27480000-0000-4000-8000-000000000043";
+  const deadline = now + 82_800_000;
+
+  yield* queuePhoto(db, { id, message: "wamid.unconsented", sentAt: now });
+  yield* native(() =>
+    db.exec(
+      "INSERT INTO media_capacity_receipts(id,user_id,portfolio,message,input_digest,accepted_at_ms,expires_at_ms,due_ms,state) VALUES(?1,?2,'123456789012345','wamid.unconsented','digest',0,?3,?3,'retained')",
+      id,
+      alice.user,
+      now + 2_592_000_000
+    )
+  );
+  yield* alarm(deadline);
+  expect(
+    yield* native(() =>
+      db.exec(
+        "SELECT outcome,media_id,capacity_held,(SELECT count(*) FROM media_capacity_receipts WHERE due_ms>?) AS held,(SELECT count(*) FROM whatsapp_notices) AS told FROM media_submissions",
+        deadline
+      )
+    )
+  ).toEqual([{ outcome: "failed", media_id: null, capacity_held: 0, held: 0, told: 0 }]);
+});
+
+const stuckPhoto = Effect.gen(function* () {
+  const { db, alice, now, alarm, retain } = yield* setup();
+  const overdue = now - 82_800_000;
+
+  yield* retain(alice, "queued", now + 86_400_000);
+  yield* native(() =>
+    db.exec(
+      "UPDATE statement_submissions SET work_published_at_ms=?,work_last_attempt_at_ms=NULL",
+      now - 70_000
+    )
+  );
+  yield* queuePhoto(db, {
+    id: "27480000-0000-4000-8000-000000000044",
+    message: "wamid.stuck",
+    sentAt: overdue,
+  });
+  yield* native(() =>
+    db.exec(
+      "CREATE TRIGGER stuck BEFORE UPDATE OF outcome ON media_submissions BEGIN SELECT RAISE(ABORT,'stuck'); END"
+    )
+  );
+  expect((yield* alarm(now)).status).toBe(503);
+  expect(
+    yield* native(() => db.exec("SELECT work_last_attempt_at_ms FROM statement_submissions"))
+  ).toEqual([{ work_last_attempt_at_ms: now }]);
+});
+
 it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
-  test.effect("suppresses statement dispatch during drain", () =>
+  test.effect("suppresses statement and photo dispatch during drain", () =>
     Effect.gen(function* () {
       const { db, alice, now, alarm, retain } = yield* setup();
       yield* alarm(now - 1);
@@ -272,14 +406,24 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
           now - 70000
         )
       );
+      yield* queuePhoto(db, {
+        id: "27480000-0000-4000-8000-000000000045",
+        message: "wamid.draining",
+        sentAt: now - 70000,
+      });
       const response = yield* alarm(now);
 
       const rows = yield* native(() =>
         db.exec("SELECT status,work_last_attempt_at_ms FROM statement_submissions")
       );
 
+      const photos = yield* native(() =>
+        db.exec("SELECT outcome,work_last_attempt_at_ms FROM media_submissions")
+      );
+
       expect(response.status).toBe(204);
       expect(rows).toEqual([{ status: "queued", work_last_attempt_at_ms: null }]);
+      expect(photos).toEqual([{ outcome: null, work_last_attempt_at_ms: null }]);
     })
   );
   test.effect("waits for an unconfirmed statement write before marking disposal", () =>
@@ -318,6 +462,19 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
         { n: 0 },
       ]);
     })
+  );
+  test.effect(
+    "offers statements again although an unread photo cannot be closed",
+    () => stuckPhoto
+  );
+  test.effect("frees the slot of an unread photo without current Consent", () => unconsentedPhoto);
+  test.effect(
+    "apologizes for a photo nobody could read while WhatsApp still accepts the answer",
+    () => unreadPhoto
+  );
+  test.effect(
+    "holds the Free backfill while its rows can still be reviewed, after the original is erased",
+    () => openReview
   );
   test.effect(
     "runs the User alarm without work proportional to retained Turns, media and reviews",

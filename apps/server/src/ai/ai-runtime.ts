@@ -1,6 +1,6 @@
 import type { OutboundHttpFailure } from "~/outbound-http/declarations";
 import { type OpenAiEnvironment } from "./ai-contract";
-import { openAiHostedInference } from "~/hosted-inference/runtime";
+import { openAiHostedInference, openAiRequestUnits } from "~/hosted-inference/runtime";
 import { Context, Effect, Layer, Option, Redacted, Schema } from "effect";
 import { FetchHttpClient, HttpClient } from "effect/http";
 import {
@@ -92,25 +92,7 @@ const makeLocalHostedInference = <Requirements = never>({
 
       return (model, request) =>
         Effect.gen(function* () {
-          const encoded = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(
-            request
-          ).pipe(
-            Effect.tapError(Effect.logError),
-            Effect.mapError(
-              () =>
-                new HostedInferenceError({
-                  reason: HostedInferenceFailureReason.InvalidAuthority(),
-                  retryable: false,
-                  retryAfter: Option.none(),
-                })
-            )
-          );
-
-          if (
-            !(yield* admit(
-              new TextEncoder().encode(encoded).length + request.max_completion_tokens
-            ))
-          ) {
+          if (!(yield* admit(openAiRequestUnits(request) + request.max_completion_tokens))) {
             return yield* new HostedInferenceError({
               reason: HostedInferenceFailureReason.ResourceLimit(),
               retryable: false,

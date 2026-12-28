@@ -3,6 +3,7 @@ import { localClarificationReview } from "./oauth-review";
 import { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
 import { Clock, Effect, Option, Schema } from "effect";
 import { UserContext, type UserId } from "~/identity/model.pure";
+import { StatementLineInterpretation } from "~/ingestion/model.pure";
 import type { TransactionExtraction } from "~/transactions/model.pure";
 import { protectConsentStatement } from "~/consent/operations";
 import { ConsentSubject } from "~/consent/declarations";
@@ -112,6 +113,9 @@ const reviewedLineCapture = Effect.fn(function* (
           recordNumber: row.record,
           sha256: row.sha,
           format: row.format,
+          interpretation: Schema.encodeSync(StatementLineInterpretation)({
+            currencyBasis: "reviewed",
+          }),
         }
       )
     ),

@@ -2401,6 +2401,12 @@
               "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$",
               "description": "A non-negative exact amount as plain decimal text. Responses remove insignificant trailing zeros and never use exponent or locale notation.\nShape: string matching /^(?:0|[1-9]\\d*)(?:\\.\\d+)?$/"
             },
+            "submissionId": {
+              "type": "string",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+              "format": "uuid",
+              "description": "Shape: string(uuid)"
+            },
             "cursor": {
               "type": "string",
               "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z\\|\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z\\|[0-9a-f-]{36}\\|[1-9]\\d{0,18}$",
@@ -2635,6 +2641,12 @@
               "type": "string",
               "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$",
               "description": "A non-negative exact amount as plain decimal text. Responses remove insignificant trailing zeros and never use exponent or locale notation.\nShape: string matching /^(?:0|[1-9]\\d*)(?:\\.\\d+)?$/"
+            },
+            "submissionId": {
+              "type": "string",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+              "format": "uuid",
+              "description": "Shape: string(uuid)"
             },
             "cursor": {
               "type": "string",

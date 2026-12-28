@@ -5,15 +5,13 @@ import { Notice, type NoticeAdmission } from "~/notices/model.pure";
 import { decideNoticeAdmission, scheduleNotice } from "~/notices/decisions.pure";
 import { preserveStoreAlarm } from "~/runtime/sqlite/sqlite";
 import { newId } from "~/secret-material/secret-material";
+import { noticeWasStaged } from "./notice-standing";
 
 const StagedTimes = Schema.Array(Schema.Struct({ staged_ms: Schema.Int }));
 
 const admission = Effect.fn(function* (user: UserId, notice: Notice, now: number) {
   const sql = yield* SqliteClient;
   const { naturalKey } = scheduleNotice({ notice, stagedAt: now });
-
-  const [repeated] =
-    yield* sql`SELECT 1 FROM whatsapp_notices WHERE user_id=${user} AND kind=${notice._tag} AND natural_key=${naturalKey}`;
 
   const staged = yield* Schema.decodeUnknownEffect(StagedTimes)(
     yield* sql`SELECT staged_ms FROM whatsapp_notices WHERE user_id=${user} AND kind=${notice._tag}`
@@ -22,7 +20,7 @@ const admission = Effect.fn(function* (user: UserId, notice: Notice, now: number
   return decideNoticeAdmission({
     notice,
     now,
-    repeated: repeated !== undefined,
+    repeated: yield* noticeWasStaged({ user, kind: notice._tag, naturalKey }),
     staged: staged.map((row) => row.staged_ms),
   });
 });

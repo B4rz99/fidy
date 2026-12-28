@@ -116,7 +116,9 @@ const recoverBacklog = Effect.fn(function* (
       now + 600000
     )
   );
-  yield* Effect.tryPromise(() => db.exec("INSERT INTO blocked VALUES(?)", identity(4)));
+  yield* Effect.tryPromise(() =>
+    db.exec("INSERT INTO blocked VALUES(?)", `${userId}_${identity(4)}`)
+  );
   const started = performance.now();
   expect(
     (yield* Effect.tryPromise(() =>
@@ -148,7 +150,7 @@ const recoverBacklog = Effect.fn(function* (
   if (measureQueueGrowth) {
     const rows = yield* Effect.tryPromise(() =>
       db.exec(
-        "SELECT h.completed_at_ms-s.queued_at_ms AS delay FROM handoffs h JOIN statement_submissions s ON h.id=s.id ORDER BY delay"
+        "SELECT h.completed_at_ms-s.queued_at_ms AS delay FROM handoffs h JOIN statement_submissions s ON h.id=s.user_id||'_'||s.id ORDER BY delay"
       )
     );
 

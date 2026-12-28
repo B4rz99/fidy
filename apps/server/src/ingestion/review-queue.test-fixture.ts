@@ -79,7 +79,7 @@ const soonestReviews = ({ yesterday }: Days): ReadonlyArray<Review> => [
   },
   {
     material: { source: "media", caption: Option.some("almuerzo con el equipo") },
-    reason: "unparseable-material",
+    reason: "missing-required-fact",
     left: "29 days",
     suggestions: {
       ...unknownFacts,
@@ -152,7 +152,7 @@ const worstReviews = ({ earlier }: Days): ReadonlyArray<Review> => [
   },
   {
     material: { source: "media", caption: Option.none() },
-    reason: "extraction-unavailable",
+    reason: "missing-required-fact",
     left: "12 days",
     suggestions: unknownFacts,
   },
@@ -170,7 +170,7 @@ const worstReviews = ({ earlier }: Days): ReadonlyArray<Review> => [
 const repeatedReviews = ({ yesterday }: Days): ReadonlyArray<Review> =>
   Array.from({ length: manyReviews }, (_, index) => ({
     material: { source: "media", caption: Option.some(`recibo ${index + 1}`) },
-    reason: "unparseable-material",
+    reason: "missing-required-fact",
     left: `${firstRepeatedHoursLeft + index} hours`,
     suggestions: {
       ...unknownFacts,

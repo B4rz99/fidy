@@ -86,7 +86,7 @@ import { type CatalogOperation } from "~/canonical-catalog/declarations";
 
 import { contractDigestPattern, gitRevisionPattern } from "~/runtime/runtime-contract";
 
-import { statementStagingPath } from "~/ingestion/declarations";
+import { statementStagingPath, submittedFileId } from "~/ingestion/declarations";
 
 import { WhatsAppInboundAdmission } from "~/whatsapp/whatsapp-contract";
 
@@ -532,10 +532,13 @@ const nativeSessionWrite = (path: string, nativePrivacy: boolean): boolean =>
     path
   );
 
-const appSessionPath = (request: Request, path: string): boolean =>
-  request.method === "POST"
-    ? path === appLoginPaths.logout
-    : request.method === "GET" && path === "/user" && Option.isSome(sessionBearer(request));
+const appSessionPath = (request: Request, path: string): boolean => {
+  if (request.method === "POST") return path === appLoginPaths.logout;
+
+  if (request.method === "PUT") return Option.isSome(submittedFileId(path));
+
+  return request.method === "GET" && path === "/user" && Option.isSome(sessionBearer(request));
+};
 
 const bearerIdentityResponse = (
   input: RequestExecution,

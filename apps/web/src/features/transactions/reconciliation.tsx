@@ -105,6 +105,7 @@ const captureLabels: Readonly<Record<CaptureSources[number]["kinds"][number], st
   manual: "Registro manual",
   "connection-movement": "Movimiento bancario",
   "notification-email": "Correo de notificación",
+  "receipt-photo": "Foto de recibo",
   "statement-line": "Línea de extracto",
 };
 

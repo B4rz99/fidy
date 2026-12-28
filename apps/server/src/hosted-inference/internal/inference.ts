@@ -9,6 +9,7 @@ import {
   HostedInferenceError,
   HostedInferenceFailureReason,
   type HostedInferenceService,
+  type HostedStatementLayoutContext,
   type HostedStructuredContext,
   type HostedStructuredInput,
   type HostedStructuredPurpose,
@@ -40,6 +41,8 @@ import { maximumActiveRequestTokens, maximumHostedProviderAttempts } from "./lim
 import {
   projectHostedEmailCategorizationInternal,
   projectHostedEmailExtractionInternal,
+  projectHostedReceiptReadingInternal,
+  projectHostedStatementLayoutInternal,
   projectHostedStructuredContextInternal,
   projectHostedTextContextInternal,
 } from "./prompt";
@@ -98,10 +101,18 @@ const isolateEmailCategorizationContext = (
     categories: [...context.categories],
   });
 
+const isolateStatementLayoutContext = (
+  context: HostedStatementLayoutContext
+): HostedStatementLayoutContext => freezeDeep({ rows: context.rows.map((row) => [...row]) });
+
 const structuredMessages = (input: HostedStructuredInput): ReadonlyArray<Prompt.MessageEncoded> => {
   switch (input.purpose) {
     case "conversation-compaction":
       return projectHostedStructuredContextInternal(isolateStructuredContext(input.context));
+    case "receipt-reading":
+      return projectHostedReceiptReadingInternal(input.context);
+    case "statement-layout":
+      return projectHostedStatementLayoutInternal(isolateStatementLayoutContext(input.context));
     case "notification-email-extraction":
       return projectHostedEmailExtractionInternal(isolateEmailExtractionContext(input.context));
     case "notification-email-categorization":
@@ -497,6 +508,8 @@ export const hostedStructuredCompactionObjectName = "compacted_conversation";
 
 const hostedStructuredObjectNames: Readonly<Record<HostedStructuredPurpose, string>> = {
   "conversation-compaction": hostedStructuredCompactionObjectName,
+  "receipt-reading": "receipt_reading",
+  "statement-layout": "statement_layout",
   "notification-email-extraction": "notification_email_extraction",
   "notification-email-categorization": "notification_email_categorization",
 };

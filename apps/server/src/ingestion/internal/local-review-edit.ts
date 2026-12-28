@@ -11,6 +11,11 @@ import {
   validationRejection,
 } from "~/canonical-admission/canonical-admission-contract";
 import { prepareSourcedCapture } from "~/transactions/transactions";
+import {
+  mayReclaimFreeStatement,
+  reclaimFreeStatement,
+  releaseFreeStatement,
+} from "./local-document";
 import { reviewDraftJson } from "./review-store";
 import { readOwnedDetail, result } from "./local-review-snapshot";
 
@@ -19,21 +24,35 @@ export const invalid = (): CanonicalRejection =>
 
 const captured = Schema.Struct({ data: Schema.Struct({ id: Schema.String }) });
 
+const ReviewOrigin = Schema.Struct({
+  ...UserContext.fields,
+  statementId: Schema.OptionFromNullOr(Schema.String),
+  mediaId: Schema.OptionFromNullOr(Schema.String),
+});
+
 const reviewCapture = Effect.fn(function* (command: ReviewCommand, user: UserId, current: number) {
   const sql = yield* SqliteClient;
 
   if (!Predicate.isTagged(command, "Create")) return Option.none();
 
   const [owner] =
-    yield* sql`SELECT service_market AS serviceMarket,locale,time_zone AS timeZone FROM ingestion_review_items WHERE user_id=${user} AND id=${command.id}`;
+    yield* sql`SELECT service_market AS serviceMarket,locale,time_zone AS timeZone,statement_submission_id AS statementId,media_submission_id AS mediaId FROM ingestion_review_items WHERE user_id=${user} AND id=${command.id}`;
 
-  const context = yield* Schema.decodeUnknownEffect(UserContext)(owner);
+  const { statementId, mediaId, ...context } =
+    yield* Schema.decodeUnknownEffect(ReviewOrigin)(owner);
 
   return Option.some(
     yield* prepareSourcedCapture(
       { ...command.extraction, categoryId: command.categoryId, notes: Option.none() },
       { userId: user, current },
-      { kind: "manual", context, revision: "user-reviewed-v1", reviewId: command.id }
+      {
+        kind: "manual",
+        context,
+        revision: "user-reviewed-v1",
+        reviewId: command.id,
+        statementId,
+        mediaId,
+      }
     )
   );
 });
@@ -86,6 +105,22 @@ const completeReviewStatements = Effect.fnUntraced(function* (
   );
 });
 
+const settleStatements = Effect.fnUntraced(function* (
+  command: ReviewCommand,
+  statements: ReadonlySet<string>,
+  { user, current }: Editor
+) {
+  if (Predicate.isTagged(command, "Create")) {
+    yield* completeReviewStatements(statements, user, current);
+  }
+
+  if (Predicate.isTagged(command, "Skip")) yield* releaseFreeStatement(current);
+
+  if (Predicate.isTagged(command, "Restore")) {
+    yield* reclaimFreeStatement({ statements, user, current });
+  }
+});
+
 const capturedTransaction = Effect.fnUntraced(function* (
   capture: Option.Option<LocalMutationPlan>
 ) {
@@ -109,6 +144,12 @@ export const prepareLocalReviewEdit = Effect.fn(function* (command: ReviewComman
 
   if (Option.isNone(eligible)) return yield* invalid();
   const statements = eligible.value;
+
+  if (Predicate.isTagged(command, "Restore")) {
+    if (!(yield* mayReclaimFreeStatement({ statements, user, current }))) {
+      return yield* validationRejection("Tu extracto gratis ya está en uso con otro archivo.");
+    }
+  }
 
   const capture = yield* reviewCapture(command, user, current).pipe(
     Effect.catchTag("CanonicalRejection", () => Effect.fail(invalid()))
@@ -152,9 +193,7 @@ export const prepareLocalReviewEdit = Effect.fn(function* (command: ReviewComman
         })
       );
 
-      if (Predicate.isTagged(command, "Create")) {
-        yield* completeReviewStatements(statements, user, current);
-      }
+      yield* settleStatements(command, statements, editor);
 
       return result(yield* Schema.encodeEffect(Schema.toCodecJson(ReviewEditResult))(details));
     }),

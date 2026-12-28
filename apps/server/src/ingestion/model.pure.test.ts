@@ -12,7 +12,6 @@ import {
   NeedsReviewItem,
   NeedsReviewReason,
   NeedsReviewStatus,
-  ParsedStatementRow,
   ReviewCommand,
   ReviewStatus,
   ReviewSummary,
@@ -176,50 +175,6 @@ it("accepts both parser evidence shapes", () => {
         formattedText: "10.00",
       })
     )
-  ).toBe(true);
-});
-
-it("requires ParsedStatementRow facts to match its CSV evidence", () => {
-  const evidence: typeof CsvRowEvidence.Encoded = {
-    sourceFormat: "csv",
-    recordNumber: 1,
-    startLine: 2,
-    endLine: 2,
-    rawRecord: "date;amount",
-    fields: ["2026-08-01", "10"],
-  };
-
-  const decode = Schema.decodeUnknownResult(ParsedStatementRow);
-
-  expect(
-    Result.isSuccess(decode({ recordNumber: 1, fields: ["2026-08-01", "10"], evidence }))
-  ).toBe(true);
-
-  const mismatchedFields = decode({
-    recordNumber: 1,
-    fields: ["2026-08-01", "11"],
-    evidence,
-  });
-
-  expect(Result.isFailure(mismatchedFields)).toBe(true);
-  expect(Result.isFailure(mismatchedFields) ? String(mismatchedFields.failure) : "").toContain(
-    "evidence"
-  );
-  expect(Result.isFailure(decode({ recordNumber: 1, fields: ["2026-08-01"], evidence }))).toBe(
-    true
-  );
-
-  const xlsxEvidence: typeof XlsxRowEvidence.Encoded = {
-    sourceFormat: "xlsx",
-    sheetName: "Statement",
-    sheetIndex: 0,
-    rowNumber: 2,
-    hidden: false,
-    cells: [],
-  };
-
-  expect(
-    Result.isSuccess(decode({ recordNumber: 1, fields: ["2026-08-01"], evidence: xlsxEvidence }))
   ).toBe(true);
 });
 
@@ -453,7 +408,7 @@ it("roundtrips media review after acceptance and after raw material expiry", () 
     const value = {
       id: reviewId,
       mediaSubmissionId: submissionId,
-      reason: "extraction-unavailable",
+      reason: "missing-required-fact",
       serviceMarket: "CO",
       locale: "es-CO",
       timeZone: "America/Bogota",

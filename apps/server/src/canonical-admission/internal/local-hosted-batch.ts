@@ -7,6 +7,7 @@ import {
   CanonicalAdmissionUnavailable,
   type CanonicalOutcome,
   type LocalMutationPlan,
+  type LocalReviewFacts,
   validationRejection,
 } from "~/canonical-admission/canonical-admission-contract";
 import { admissionFailure } from "./rejection";
@@ -29,6 +30,10 @@ type HostedContext = Context & {
     operation: string,
     input: Schema.Json
   ) => Effect.Effect<Option.Option<string>, never, SqliteClient>;
+  present: (
+    facts: LocalReviewFacts,
+    child: Readonly<{ operation: string; params: Schema.Json }>
+  ) => Effect.Effect<LocalReviewFacts, CanonicalAdmissionUnavailable, SqliteClient>;
   allowed: (operation: CatalogOperation) => boolean;
 };
 
@@ -49,7 +54,7 @@ const hostedAudit = (context: HostedContext): Audit =>
 
 const reviewPlans = Effect.fn(function* (
   plans: Effect.Success<ReturnType<typeof prepareChildren>>,
-  describe: HostedContext["describe"]
+  { describe, present }: Pick<HostedContext, "describe" | "present">
 ) {
   const effects: string[] = [];
   const revisions: string[] = [];
@@ -58,7 +63,12 @@ const reviewPlans = Effect.fn(function* (
     plans,
     Effect.fnUntraced(function* ({ child, plan }) {
       const facts = Option.isSome(plan.review)
-        ? Option.some(yield* plan.review.value)
+        ? Option.some(
+            yield* present(yield* plan.review.value, {
+              operation: child.operation.id,
+              params: child.input,
+            })
+          )
         : Option.none();
 
       const description = Option.isSome(facts)
@@ -147,9 +157,7 @@ export const prepareHostedBatch = Effect.fn(function* (
       removedTarget: Option.none(),
       premises: [],
       transaction: "self",
-      review: Option.some(
-        reviewPlans(plans, context.describe).pipe(Effect.mapError(admissionFailure))
-      ),
+      review: Option.some(reviewPlans(plans, context).pipe(Effect.mapError(admissionFailure))),
       commit: commitChildren(plans, context, audit).pipe(Effect.mapError(admissionFailure)),
     })),
     Effect.catchTag("ChildRefused", (failure) => refuseChild(failure, audit))

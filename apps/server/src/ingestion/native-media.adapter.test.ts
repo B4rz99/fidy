@@ -79,7 +79,7 @@ const setup = Effect.fn(function* (bsuid: string = "CO.13491208655302741918") {
 
 it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
   test.effect(
-    "publishes a signed image only in its active User, atomically charging and retaining its original Review and media Audit",
+    "queues a signed image only in its active User and holds a Free photo while it is unread",
     () =>
       Effect.gen(function* () {
         const { owner, other, deliver, grant } = yield* setup();
@@ -93,21 +93,14 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
         const first = yield* deliver("wamid.media1", "original");
         expect(first.status).toBe(202);
         const result = yield* native(() => first.json());
-        expect(result).toMatchObject({
-          data: {
-            status: "needs-review",
-            reason: "extraction-unavailable",
-            allowance: { consumed: 1, remaining: 1 },
-          },
-        });
-        expect(result).toHaveProperty("data.allowance._tag", "Limited");
+        expect(result).toMatchObject({ data: { status: "queued" } });
         const replay = yield* deliver("wamid.media1", "original");
         expect(yield* native(() => replay.json())).toEqual(result);
         expect((yield* deliver("wamid.media1", "changed")).status).toBe(409);
-        expect(yield* owner.exec(counts)).toEqual([{ media: 1, review: 1, audit: 1, units: 1 }]);
+        expect(yield* owner.exec(counts)).toEqual([{ media: 1, review: 0, audit: 1, units: 0 }]);
         expect((yield* deliver("wamid.media2", "next")).status).toBe(202);
-        expect((yield* deliver("wamid.media3", "exhausted")).status).toBe(429);
-        expect(yield* owner.exec(counts)).toEqual([{ media: 2, review: 2, audit: 2, units: 2 }]);
+        expect((yield* deliver("wamid.media3", "exhausted")).status).toBe(200);
+        expect(yield* owner.exec(counts)).toEqual([{ media: 2, review: 0, audit: 2, units: 0 }]);
         expect(yield* other.exec(counts)).toEqual([{ media: 0, review: 0, audit: 0, units: 0 }]);
       })
   );
@@ -147,7 +140,7 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
         expect(yield* owner.exec(evidence)).toEqual([{ media: 0, reviews: 0, charges: 0 }]);
         yield* owner.exec("DROP TRIGGER no_media_audit");
         expect((yield* deliver("wamid.audit-delay", "photo")).status).toBe(202);
-        expect(yield* owner.exec(evidence)).toEqual([{ media: 1, reviews: 1, charges: 1 }]);
+        expect(yield* owner.exec(evidence)).toEqual([{ media: 1, reviews: 0, charges: 0 }]);
       })
   );
   test.effect(

@@ -29,8 +29,8 @@
     },
     {
       "name": "miniflare",
-      "reason": "5.20261207.0 and 5.20261207.1 (the first stable releases after the pinned 5.20260911.1-alpha) break Miniflare.dispatchFetch under Bun 1.4.5: requests go to the real network instead of the local workerd, so the Cloudflare adapter, infrastructure, headless app and Android suites fail. Reproduced in CI on PR #2629 on 2026-12-16 (getaddrinfo ENOTFOUND parser.internal, and 401 and 403 answers from the real ingress host) and locally on PR #2623 on 2026-12-15; the same script on Node reaches the local Worker. The stable releases also refuse `workers[].config.type`, which the alpha still requires. Update when a Miniflare release dispatches locally under Bun, or when the Cloudflare suites run on Node, and remove `config.type` from the fixtures in the same change.",
-      "until": "2026-12-29T00:00:00Z"
+      "reason": "5.20261207.0 and 5.20261207.1 (the first stable releases after the pinned 5.20260911.1-alpha) break Miniflare.dispatchFetch under Bun 1.4.5: requests go to the real network instead of the local workerd, so the Cloudflare adapter, infrastructure, headless app and Android suites fail. Reproduced in CI on PR #2629 on 2026-12-16 (getaddrinfo ENOTFOUND parser.internal, and 401 and 403 answers from the real ingress host) and locally on PR #2623 on 2026-12-15; the same script on Node reaches the local Worker. The stable releases also refuse `workers[].config.type`, which the alpha still requires. Rechecked on 2026-12-28 with 5.20261216.0: it still refuses `workers[].config.type`, and without that field all 22 app-file adapter tests fail because dispatchFetch addresses https://api.fidyapp.com under Bun. Update when a Miniflare release dispatches locally under Bun, or when the Cloudflare suites run on Node, and remove `config.type` from the fixtures in the same change.",
+      "until": "2027-01-15T00:00:00Z"
     },
     {
       "name": "@interfere/landmines",

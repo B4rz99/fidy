@@ -1,9 +1,9 @@
 import { expect, layer } from "@effect/vitest";
-import { Effect, Predicate } from "effect";
+import { Effect, Option, Predicate } from "effect";
 import { WhatsAppBusinessPhoneNumberId, WhatsAppMediaId } from "~/whatsapp/declarations";
 import type { OutboundHttpService } from "~/outbound-http/operations";
 import { TestCrypto } from "~/test-support/crypto-harness";
-import { readWhatsAppStatementMedia } from "./operations";
+import { readWhatsAppMedia } from "./operations";
 
 const bytes = new TextEncoder().encode("date,amount,currency\n2026-04-01,13000,COP");
 
@@ -32,10 +32,9 @@ layer(TestCrypto)((it) => {
           }),
       };
 
-      expect(yield* readWhatsAppStatementMedia({ ...input, outbound })).toEqual({
+      expect(yield* readWhatsAppMedia({ ...input, outbound })).toEqual({
         bytes,
         sha256,
-        mimeType: "text/csv",
       });
     })
   );
@@ -63,9 +62,9 @@ layer(TestCrypto)((it) => {
               ),
           };
 
-          expect(
-            (yield* readWhatsAppStatementMedia({ ...input, outbound }).pipe(Effect.flip))._tag
-          ).toBe("StatementMediaUnavailable");
+          expect((yield* readWhatsAppMedia({ ...input, outbound }).pipe(Effect.flip))._tag).toBe(
+            "WhatsAppMediaUnavailable"
+          );
         }),
       { discard: true }
     )
@@ -83,13 +82,14 @@ layer(TestCrypto)((it) => {
           }),
       };
 
-      expect(
-        (yield* readWhatsAppStatementMedia({ ...input, outbound }).pipe(Effect.flip))._tag
-      ).toBe("StatementMediaUnavailable");
+      expect((yield* readWhatsAppMedia({ ...input, outbound }).pipe(Effect.flip))._tag).toBe(
+        "WhatsAppMediaUnavailable"
+      );
     })
   );
 
   const input = {
+    kind: "statement" as const,
     mediaId: WhatsAppMediaId.make("statement123"),
     businessPhoneNumberId: WhatsAppBusinessPhoneNumberId.make("12345"),
     current: Date.parse("2026-04-03T12:10:00Z"),
@@ -115,12 +115,44 @@ layer(TestCrypto)((it) => {
           },
         };
 
-        expect(yield* readWhatsAppStatementMedia({ ...input, outbound })).toEqual({
+        expect(yield* readWhatsAppMedia({ ...input, outbound })).toEqual({
           bytes,
           sha256,
-          mimeType: "text/csv",
         });
         expect(calls).toBe(2);
+      })
+  );
+
+  it.effect.each([
+    { kind: "photo" as const, mime_type: "image/jpeg", calls: 2 },
+    { kind: "photo" as const, mime_type: "image/png", calls: 2 },
+    { kind: "photo" as const, mime_type: "text/csv", calls: 1 },
+    { kind: "photo" as const, mime_type: "image/webp", calls: 1 },
+    { kind: "statement" as const, mime_type: "image/png", calls: 1 },
+  ])(
+    "downloads $mime_type as a $kind only when that kind admits it",
+    ({ calls, kind, mime_type }) =>
+      Effect.gen(function* () {
+        let requests = 0;
+
+        const outbound: OutboundHttpService = {
+          execute: (request) => {
+            requests += 1;
+
+            return Effect.succeed({
+              status: 200,
+              headers: {},
+              body: Predicate.isTagged(request, "KapsoMediaMetadata")
+                ? new TextEncoder().encode(JSON.stringify({ ...metadata, mime_type }))
+                : bytes,
+            });
+          },
+        };
+
+        const read = yield* readWhatsAppMedia({ ...input, kind, outbound }).pipe(Effect.option);
+
+        expect(Option.isSome(read)).toBe(calls === 2);
+        expect(requests).toBe(calls);
       })
   );
 
@@ -170,9 +202,9 @@ layer(TestCrypto)((it) => {
           },
         };
 
-        expect(
-          (yield* readWhatsAppStatementMedia({ ...input, outbound }).pipe(Effect.flip))._tag
-        ).toBe("StatementMediaUnavailable");
+        expect((yield* readWhatsAppMedia({ ...input, outbound }).pipe(Effect.flip))._tag).toBe(
+          "WhatsAppMediaUnavailable"
+        );
         expect(calls).toBe(1);
       })
   );

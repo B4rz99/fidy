@@ -718,6 +718,11 @@
               {
                 "from": "package",
                 "package": "effect",
+                "name": "Result"
+              },
+              {
+                "from": "package",
+                "package": "effect",
                 "name": "Json"
               },
               {

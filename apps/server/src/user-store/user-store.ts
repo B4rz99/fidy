@@ -6,6 +6,7 @@ import { hostedSchema } from "~/user-store/internal/hosted-schema";
 import {
   emailModelReviewReasonSchema,
   ingestionSchema,
+  photoReviewReasonSchema,
 } from "~/user-store/internal/ingestion-schema";
 import {
   emailCaptureFingerprintSchema,
@@ -67,6 +68,60 @@ const transactionFactAttestation = `CREATE TRIGGER transaction_fact_attestation 
       THEN NEW.time_zone ELSE time_zone END
   WHERE user_id = NEW.user_id AND fact_revision IS NOT NULL;
 END`;
+
+const orderedFactAttestation = `CREATE TRIGGER transaction_fact_attestation AFTER INSERT ON source_attestations BEGIN
+  UPDATE transaction_projection_state SET fact_revision = fact_revision + 1,
+    time_zone = CASE WHEN EXISTS (SELECT 1 FROM transactions attested WHERE attested.user_id = NEW.user_id AND attested.id = NEW.transaction_id
+        AND NOT EXISTS (SELECT 1 FROM transactions earlier WHERE earlier.user_id = attested.user_id
+          AND (earlier.created_at_ms, earlier.id) < (attested.created_at_ms, attested.id)))
+      AND (SELECT count(*) FROM source_attestations WHERE user_id = NEW.user_id AND transaction_id = NEW.transaction_id) = 1
+      THEN NEW.time_zone ELSE time_zone END
+  WHERE user_id = NEW.user_id AND fact_revision IS NOT NULL;
+END`;
+
+const attestationsWithPhotos = [
+  "CREATE TABLE saved_attestations AS SELECT * FROM source_attestations",
+  "DROP TABLE source_attestations",
+  sourceTable.replace(
+    "'notification-email'",
+    "'notification-email','connection-movement','receipt-photo'"
+  ),
+  ...ingestionSchema().filter((statement) =>
+    statement.startsWith("ALTER TABLE source_attestations ADD COLUMN")
+  ),
+  "INSERT INTO source_attestations SELECT * FROM saved_attestations",
+  "DROP TABLE saved_attestations",
+  "ALTER TABLE source_attestations ADD COLUMN media_submission_id TEXT",
+  "CREATE INDEX source_attestation_transaction ON source_attestations(user_id,transaction_id,kind)",
+  attestationImmutable,
+  dashboardAttestedMember,
+  orderedFactAttestation,
+];
+
+const noticesWithPhotos = [
+  "ALTER TABLE whatsapp_notices RENAME TO saved_notices",
+  "DROP INDEX whatsapp_notice_due",
+  "DROP INDEX whatsapp_notice_retention",
+  "DROP INDEX whatsapp_notice_caps",
+  ...whatsappNoticeSchema().map((statement) =>
+    statement.replace("'ManualForwardOutcome'", "'ManualForwardOutcome','PhotoOutcome'")
+  ),
+  "INSERT INTO whatsapp_notices SELECT * FROM saved_notices",
+  "DROP TABLE saved_notices",
+];
+
+const retainedReviewIndex =
+  "CREATE INDEX retained_review_content ON ingestion_review_items(evidence_expires_at_ms) WHERE evidence_state='retained' OR draft_json IS NOT NULL OR suggestions_json IS NOT NULL";
+
+const photoReading = [
+  "ALTER TABLE media_submissions ADD COLUMN endpoint TEXT",
+  "ALTER TABLE media_submissions ADD COLUMN work_published_at_ms INTEGER",
+  "ALTER TABLE media_submissions ADD COLUMN work_last_attempt_at_ms INTEGER",
+  "ALTER TABLE media_submissions ADD COLUMN sent_at_ms INTEGER",
+  "ALTER TABLE media_submissions ADD COLUMN settled_at_ms INTEGER",
+  "ALTER TABLE media_submissions ADD COLUMN outcome TEXT CHECK(outcome IN('recorded','needs-review','several','unreadable','failed'))",
+  "CREATE INDEX media_reading_work ON media_submissions(work_published_at_ms) WHERE work_published_at_ms IS NOT NULL",
+];
 
 const initialUserSchema = [
   `CREATE TABLE users (
@@ -1378,18 +1433,7 @@ export const userStoreHistory: BaselinedStoreHistory = {
     {
       version: 51,
       id: "bounded-transaction-fact-attestation",
-      statements: [
-        "DROP TRIGGER transaction_fact_attestation",
-        `CREATE TRIGGER transaction_fact_attestation AFTER INSERT ON source_attestations BEGIN
-  UPDATE transaction_projection_state SET fact_revision = fact_revision + 1,
-    time_zone = CASE WHEN EXISTS (SELECT 1 FROM transactions attested WHERE attested.user_id = NEW.user_id AND attested.id = NEW.transaction_id
-        AND NOT EXISTS (SELECT 1 FROM transactions earlier WHERE earlier.user_id = attested.user_id
-          AND (earlier.created_at_ms, earlier.id) < (attested.created_at_ms, attested.id)))
-      AND (SELECT count(*) FROM source_attestations WHERE user_id = NEW.user_id AND transaction_id = NEW.transaction_id) = 1
-      THEN NEW.time_zone ELSE time_zone END
-  WHERE user_id = NEW.user_id AND fact_revision IS NOT NULL;
-END`,
-      ],
+      statements: ["DROP TRIGGER transaction_fact_attestation", orderedFactAttestation],
     },
     {
       version: 52,
@@ -1399,7 +1443,7 @@ END`,
         "CREATE INDEX hosted_turn_session ON hosted_turns(session_id)",
         "CREATE INDEX media_acceptance ON media_submissions(accepted_at_ms,id)",
         "CREATE INDEX retained_media_content ON media_submissions(expires_at_ms) WHERE capacity_held=1 OR media_id IS NOT NULL OR caption IS NOT NULL",
-        "CREATE INDEX retained_review_content ON ingestion_review_items(evidence_expires_at_ms) WHERE evidence_state='retained' OR draft_json IS NOT NULL OR suggestions_json IS NOT NULL",
+        retainedReviewIndex,
       ],
     },
     {
@@ -1413,6 +1457,22 @@ END`,
     },
     { version: 54, id: "transaction-field-authority", statements: transactionAuthority },
     { version: 55, id: "signed-projection-buckets", statements: signedProjectionBuckets },
+    {
+      version: 56,
+      id: "single-file-intake",
+      statements: [
+        "ALTER TABLE statement_documents RENAME TO saved_documents",
+        "CREATE TABLE statement_documents(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),portfolio TEXT,bsuid TEXT,message TEXT,endpoint TEXT,media_id TEXT,occurred_at_ms INTEGER NOT NULL,received_at_ms INTEGER NOT NULL,expires_at_ms INTEGER NOT NULL,object_key TEXT NOT NULL UNIQUE,last_stage_attempt_at_ms INTEGER NOT NULL,unsupported INTEGER NOT NULL DEFAULT 0 CHECK(unsupported IN(0,1)),disposition INTEGER NOT NULL DEFAULT 0 CHECK(disposition BETWEEN 0 AND 2),kind TEXT NOT NULL CHECK(kind IN('statement','photo')),UNIQUE(user_id,portfolio,message),CHECK((message IS NULL)=(portfolio IS NULL) AND (message IS NULL)=(bsuid IS NULL) AND (message IS NULL)=(endpoint IS NULL))) STRICT",
+        "INSERT INTO statement_documents SELECT *,'statement' FROM saved_documents",
+        "DROP TABLE saved_documents",
+        ...photoReviewReasonSchema(),
+        retainedReviewIndex,
+        ...attestationsWithPhotos,
+        ...noticesWithPhotos,
+        ...photoReading,
+        "ALTER TABLE statement_submissions ADD COLUMN used_free_statement INTEGER NOT NULL DEFAULT 0 CHECK(used_free_statement IN(0,1))",
+      ],
+    },
   ],
 };
 
