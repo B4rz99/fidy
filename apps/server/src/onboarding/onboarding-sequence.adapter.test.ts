@@ -83,20 +83,20 @@ const activatedUser = Effect.fn(function* (deployment: Readonly<Record<string, s
   );
 
   const start = yield* Clock.currentTimeMillis;
-  let sent = 0;
+  let occurredMs = start;
 
   const send = Effect.fn(function* (
     content: InboundContent,
     options: Partial<Readonly<{ reply: string }>> = {}
   ) {
-    sent += 1;
+    occurredMs = Math.max(occurredMs, yield* Clock.currentTimeMillis) + 1000;
 
     const response = yield* inboundWith(runtime, {
       ...options,
       caller,
       secret,
       content,
-      occurredMs: start + sent * 1000,
+      occurredMs,
     });
 
     yield* native(() => response.arrayBuffer());

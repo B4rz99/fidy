@@ -48,7 +48,10 @@ export const ProcessingAuthorization = Schema.Struct({
 
 export type ProcessingAuthorization = typeof ProcessingAuthorization.Type;
 
+const decisionReference = Schema.NonEmptyString;
+
 export const GrantedProcessingConsent = Schema.Struct({
+  decisionReference,
   status: Schema.Literal("Granted"),
   withdrawal: Schema.Null,
 });
@@ -74,7 +77,10 @@ export const ProcessingConsentStatus = Schema.Union([
 
 export type ProcessingConsentStatus = typeof ProcessingConsentStatus.Type;
 
-export const ProcessingConsentWithdrawal = Schema.Struct({ confirm: Schema.Literal(true) });
+export const ProcessingConsentWithdrawal = Schema.Struct({
+  confirm: Schema.Literal(true),
+  decisionReference,
+});
 
 export const ProcessingConsentRenewal = Schema.Struct({
   confirm: Schema.Literal(true),

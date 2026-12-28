@@ -80,12 +80,18 @@ const auditDecision = Effect.fnUntraced(function* (
   if (changed.length !== 1) return yield* Effect.fail("consent_audit_unavailable" as const);
 });
 
-const withdraw = Effect.fnUntraced(function* (subject: WebSessionSubject, current: number) {
+const withdraw = Effect.fnUntraced(function* (
+  subject: WebSessionSubject,
+  current: number,
+  reference: string
+) {
   const previous = yield* receipt(subject, current);
 
   if (Option.isNone(previous)) return noAuthority();
 
   if (previous.value.status !== "Granted") return ok(previous.value);
+
+  if (reference !== previous.value.decisionReference) return consentResponse(forbidden);
   const sql = yield* SqliteClient;
 
   const updated =
@@ -160,7 +166,8 @@ const renew = Effect.fnUntraced(function* (
 });
 
 type Decision =
-  | { action: "status" | "authorization" | "withdraw" }
+  | { action: "status" | "authorization" }
+  | { action: "withdraw"; body: typeof ProcessingConsentWithdrawal.Type }
   | { action: "renew"; body: typeof ProcessingConsentRenewal.Type };
 
 const readDecision = Effect.fnUntraced(function* (request: Request, action: string) {
@@ -174,7 +181,7 @@ const readDecision = Effect.fnUntraced(function* (request: Request, action: stri
     return Option.flatMap(
       raw,
       Schema.decodeUnknownOption(ProcessingConsentWithdrawal, strict)
-    ).pipe(Option.map((): Decision => ({ action: "withdraw" })));
+    ).pipe(Option.map((body): Decision => ({ action: "withdraw", body })));
   }
 
   return Option.flatMap(raw, Schema.decodeUnknownOption(ProcessingConsentRenewal, strict)).pipe(
@@ -189,7 +196,7 @@ const observeDecision = Effect.fnUntraced(function* (
 ) {
   switch (decision.action) {
     case "withdraw":
-      return yield* withdraw(subject, current);
+      return yield* withdraw(subject, current, decision.body.decisionReference);
     case "renew":
       return yield* renew(subject, current, decision.body);
     case "authorization": {

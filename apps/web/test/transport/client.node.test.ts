@@ -1457,14 +1457,22 @@ describe("canonical browser transport", () => {
           expect(canonicalPhase(registry.get(atom))).toEqual({ phase: "Failure", waiting: true });
           yield* Deferred.succeed(
             recovery,
-            responseJson(Option.getOrThrow(pendingRequest), { status: "Granted", withdrawal: null })
+            responseJson(Option.getOrThrow(pendingRequest), {
+              status: "Granted",
+              decisionReference: "80000000-0000-4000-8000-000000000001",
+              withdrawal: null,
+            })
           );
           yield* atomReaches(registry, atom, AsyncResult.isSuccess);
           yield* AtomRegistry.getResult(registry, atom);
           expect(canonicalPhase(registry.get(atom))).toEqual({ phase: "Ready", waiting: false });
           expect(canonicalFailurePhase(registry.get(atom))).toEqual(Option.none());
           expect(canonicalReadyValue(registry.get(atom))).toEqual(
-            Option.some({ status: "Granted", withdrawal: null })
+            Option.some({
+              status: "Granted",
+              decisionReference: "80000000-0000-4000-8000-000000000001",
+              withdrawal: null,
+            })
           );
           expect(requests.current()).toBe(2);
         } finally {

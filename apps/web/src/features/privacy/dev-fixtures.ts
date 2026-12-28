@@ -11,7 +11,11 @@ export const fixtureConsent = ({
 }>): ProcessingConsentStatus => {
   switch (dataset) {
     case "granted":
-      return { status: "Granted", withdrawal: null };
+      return {
+        status: "Granted",
+        decisionReference: "80000000-0000-4000-8000-000000000001",
+        withdrawal: null,
+      };
     case "missing":
       return { status: "Missing", withdrawal: null };
     case "revoked":

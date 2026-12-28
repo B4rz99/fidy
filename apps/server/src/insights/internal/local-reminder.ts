@@ -24,7 +24,7 @@ import {
   PreparedProactivityTemplate,
   type ProactivityTemplateSender,
 } from "~/whatsapp/declarations";
-import { protectConsentStatement } from "~/consent/operations";
+import { laterProcessingRenewal, protectConsentStatement } from "~/consent/operations";
 import { digestBytes, newId } from "~/secret-material/secret-material";
 import {
   chargeLocalProvider,
@@ -115,6 +115,13 @@ const materialize = Effect.fn(function* (
   yield* sql`UPDATE reminder_schedules SET next_at_ms=${next.epochMilliseconds},snapshot_json=${instructions} WHERE user_id=${held.user_id} AND revision=${schedule.version}`;
 
   if (until.epochMilliseconds <= now) return;
+
+  const renewal = laterProcessingRenewal({
+    user: held.user_id,
+    scheduledAtMs: at.epochMilliseconds,
+  });
+
+  if ((yield* sql.unsafe(renewal.sql, renewal.params)).length > 0) return;
 
   const charged = yield* chargeLocalProvider(
     { phase: "reminderGeneration", units: 1 },

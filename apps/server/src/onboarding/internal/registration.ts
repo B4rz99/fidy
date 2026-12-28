@@ -4,6 +4,7 @@ import { DisclosureSnapshot } from "~/consent/model.pure";
 import type { UserId } from "~/identity/model.pure";
 import { Notice } from "~/notices/model.pure";
 import {
+  matchesDisclosure,
   recordWhatsAppGrant,
   recordedWhatsAppGrantQuery,
   whatsappSignupDisclosure,
@@ -27,7 +28,7 @@ export const isCurrentSignup = Effect.fn(function* (reservation: typeof SignupRe
     reservation.consent.disclosure
   );
 
-  return disclosure.revision === whatsappSignupDisclosure().revision;
+  return matchesDisclosure(disclosure, whatsappSignupDisclosure());
 });
 
 export const isSignupRecorded = Effect.fn(function* (reservation: typeof SignupReservation.Type) {

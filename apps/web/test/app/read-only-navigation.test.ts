@@ -54,7 +54,15 @@ const refusedPage = (
 
     if (pathname === "/web/consent" && consent !== "Unavailable") {
       return Effect.succeed(
-        HttpClientResponse.fromWeb(request, Response.json({ status: consent, withdrawal: null }))
+        HttpClientResponse.fromWeb(
+          request,
+          Response.json({
+            status: consent,
+            withdrawal: null,
+            decisionReference:
+              consent === "Granted" ? "80000000-0000-4000-8000-000000000001" : undefined,
+          })
+        )
       );
     }
 

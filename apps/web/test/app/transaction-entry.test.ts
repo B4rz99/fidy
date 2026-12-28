@@ -38,6 +38,7 @@ const initial = Schema.decodeUnknownSync(BrowserSessionBindingSchema)({
   binding: "20000000-0000-4000-8000-000000000001",
   initial: {
     status: "Granted",
+    decisionReference: "80000000-0000-4000-8000-000000000001",
     withdrawal: null,
     profile,
     providerCredential: "established",
@@ -211,7 +212,13 @@ const entryFixture = (age: Option.Option<number>, entry = "/app/transactions"): 
         return HttpClientResponse.fromWeb(
           request,
           Response.json(
-            control.consent === "Revoked" ? revoked : { status: "Granted", withdrawal: null },
+            control.consent === "Revoked"
+              ? revoked
+              : {
+                  status: "Granted",
+                  decisionReference: "80000000-0000-4000-8000-000000000001",
+                  withdrawal: null,
+                },
             { status: control.consent === "Unavailable" ? 503 : 200 }
           )
         );

@@ -19,7 +19,8 @@ import {
   providerPaths,
   webProviderPaths,
 } from "~/provider-authentication/declarations";
-import { webSignupDisclosure } from "~/consent/operations";
+import { DisclosureSnapshot } from "~/consent/model.pure";
+import { matchesDisclosure, webSignupDisclosure } from "~/consent/operations";
 import { boundedJsonBody, readBoundedRequestBody } from "~/http/http";
 import { RequestBodyPolicy } from "~/http/http-contract";
 import { WebSessionCarrier } from "~/canonical-policy/declarations";
@@ -325,6 +326,7 @@ const requireWrite = (
   rows.length === 1 ? Effect.void : Effect.fail(new DirectoryWriteUnavailable());
 
 const Attempt = Schema.Struct({
+  disclosure: Schema.NullOr(Schema.String),
   id: Schema.String,
   intent: Schema.String,
   state: Schema.String,
@@ -351,6 +353,14 @@ const reserveProvider = Effect.fn(function* (
   if (!completableSubject(attempt)) return invalidProvider();
 
   if (attempt.intent === "signup") {
+    const snapshot = Schema.decodeUnknownOption(Schema.fromJsonString(DisclosureSnapshot))(
+      attempt.disclosure
+    );
+
+    if (!Option.exists(snapshot, (record) => matchesDisclosure(record, webSignupDisclosure()))) {
+      return invalidProvider();
+    }
+
     yield* sql`INSERT INTO provider_routes(issuer,subject,user_id,creation_attempt) VALUES(${attempt.issuer},${attempt.subject},${newId()},${attempt.id}) ON CONFLICT DO NOTHING`;
   }
 
@@ -391,7 +401,7 @@ const prepareHandoff = Effect.fn(function* (
   const { pairingId } = proof;
 
   const [raw] =
-    yield* sql`SELECT attempt.id,attempt.intent,attempt.state,attempt.issuer,attempt.subject,p.user_id,(attempt.carrier='browser' OR attempt.return_digest=${Option.getOrNull(proof.returnDigest)}) AS returned FROM provider_attempts attempt JOIN browser_pairings p ON p.id=attempt.pairing_id WHERE attempt.pairing_id=${pairingId} AND attempt.provider=${provider} AND attempt.carrier=${carrier} AND NOT EXISTS(SELECT 1 FROM erasure_barriers WHERE user_id=p.user_id) AND attempt.expires_at_ms>${yield* Clock.currentTimeMillis}`;
+    yield* sql`SELECT attempt.id,attempt.intent,attempt.state,attempt.disclosure,attempt.issuer,attempt.subject,p.user_id,(attempt.carrier='browser' OR attempt.return_digest=${Option.getOrNull(proof.returnDigest)}) AS returned FROM provider_attempts attempt JOIN browser_pairings p ON p.id=attempt.pairing_id WHERE attempt.pairing_id=${pairingId} AND attempt.provider=${provider} AND attempt.carrier=${carrier} AND NOT EXISTS(SELECT 1 FROM erasure_barriers WHERE user_id=p.user_id) AND attempt.expires_at_ms>${yield* Clock.currentTimeMillis}`;
 
   if (raw === undefined) return invalidProvider();
   const attempt = yield* Schema.decodeUnknownEffect(Attempt)(raw);

@@ -13,7 +13,7 @@ const LifecycleWire = Data.taggedEnum<typeof WhatsAppLifecycleWork.Encoded>();
 const claimStateOf = (beforeClaim: boolean): "staged" | "ambiguous" =>
   beforeClaim ? "staged" : "ambiguous";
 
-const testReminder = Effect.fn(function* (beforeClaim: boolean, attention: boolean = false) {
+const scheduledReminder = Effect.fn(function* () {
   const create = yield* nativeHostedPlatform,
     runtime = yield* create();
 
@@ -47,7 +47,7 @@ const testReminder = Effect.fn(function* (beforeClaim: boolean, attention: boole
     "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms) VALUES(?,?,'processing_grant',?)",
     schedule,
     alice.user,
-    owner.now
+    due.epochMilliseconds - 1000
   );
   yield* owner.exec(
     "UPDATE users SET whatsapp_portfolio_id='123456789012345',whatsapp_bsuid='CO.13491208655302741918',whatsapp_verified_at_ms=? WHERE id=?",
@@ -78,6 +78,12 @@ const testReminder = Effect.fn(function* (beforeClaim: boolean, attention: boole
       users.getByName(alice.user).fetch(ownerCheckUrl, { method: "POST" })
     );
   });
+
+  return { owner, users, check, due, grant, runtime, schedule, current };
+});
+
+const testReminder = Effect.fn(function* (beforeClaim: boolean, attention: boolean = false) {
+  const { owner, users, check, due, grant, runtime, current } = yield* scheduledReminder();
 
   if (beforeClaim) {
     yield* owner.exec(
@@ -191,6 +197,42 @@ const testReminder = Effect.fn(function* (beforeClaim: boolean, attention: boole
 });
 
 it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
+  test.effect(
+    "skips a reminder due during withdrawal even if processing resumes before the next alarm",
+    () =>
+      Effect.gen(function* () {
+        const { owner, check, due, schedule, users } = yield* scheduledReminder();
+        const at = due.epochMilliseconds;
+
+        yield* owner.exec(
+          "INSERT INTO consent_history(id,user_id,record_type,grant_record_id,occurred_at_ms) VALUES('pause',?,'processing_withdrawal',?,?)",
+          alice.user,
+          schedule,
+          at - 1
+        );
+        expect((yield* check()).status).toBe(204);
+        expect(yield* owner.exec("SELECT count(*) AS n FROM reminder_deliveries")).toEqual([
+          { n: 0 },
+        ]);
+        yield* owner.exec(
+          "INSERT INTO consent_history(id,user_id,record_type,grant_record_id,withdrawal_id,occurred_at_ms) VALUES('resume',?,'processing_renewal',?,'pause',?)",
+          alice.user,
+          schedule,
+          at + 1
+        );
+        expect((yield* check()).status).toBe(204);
+        expect(
+          yield* settledRows(
+            users.getByName(alice.user),
+            "SELECT 1 AS advanced FROM reminder_schedules WHERE next_at_ms>?",
+            at
+          )
+        ).toEqual([{ advanced: 1 }]);
+        expect(yield* owner.exec("SELECT count(*) AS n FROM reminder_deliveries")).toEqual([
+          { n: 0 },
+        ]);
+      })
+  );
   test.effect(
     "counts a verified Reminder only once and asks after three unanswered deliveries",
     () => testReminder(false, true)

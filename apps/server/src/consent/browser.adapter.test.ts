@@ -74,7 +74,12 @@ const refusedConsentRead = Effect.fn(function* (db: Journey, testPath: string) {
   const reply = yield* send(
     db,
     testPath === withdrawal
-      ? { user: alice, path: testPath, method: "POST", body: { confirm: true } }
+      ? {
+          user: alice,
+          path: testPath,
+          method: "POST",
+          body: { confirm: true, decisionReference: grantId },
+        }
       : { user: alice, path: testPath }
   );
 
@@ -136,11 +141,16 @@ const setup = Effect.fn(function* () {
   return { db, alice, bob, first, second };
 });
 
-const withdraw = (db: Journey): ReturnType<typeof send> =>
-  send(db, { user: db.subjects[0], path: withdrawal, method: "POST", body: { confirm: true } });
+const withdraw = (db: Journey, decisionReference: string = grantId): ReturnType<typeof send> =>
+  send(db, {
+    user: db.subjects[0],
+    path: withdrawal,
+    method: "POST",
+    body: { confirm: true, decisionReference },
+  });
 
-const decision = Effect.fn(function* (db: Journey) {
-  const reply = yield* json(yield* withdraw(db), ProcessingConsentStatus);
+const decision = Effect.fn(function* (db: Journey, reference: string = grantId) {
+  const reply = yield* json(yield* withdraw(db, reference), ProcessingConsentStatus);
 
   if (reply.status !== "Revoked") throw Error("Missing native withdrawal");
 
@@ -171,7 +181,10 @@ const counts = Effect.fn(function* (db: Journey, user: NativeSubject) {
 
 const cancelledDelivery = Effect.fn(function* (db: Journey, target: string) {
   const [alice] = db.subjects;
-  const body = target === withdrawal ? { confirm: true } : yield* decision(db);
+
+  const body =
+    target === withdrawal ? { confirm: true, decisionReference: grantId } : yield* decision(db);
+
   const before = yield* counts(db, alice);
   const encoded = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(body);
 
@@ -228,7 +241,10 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
         expect(yield* native(() => repeated.text())).toBe(yield* native(() => one.text()));
         expect(yield* counts(db, alice)).toEqual([{ decisions: 2, audit: 2 }]);
         expect(yield* counts(db, bob)).toEqual([{ decisions: 0, audit: 0 }]);
-        const next = yield* decision(db);
+        const active = yield* json(yield* send(db, { user: alice, path }), ProcessingConsentStatus);
+
+        if (active.status !== "Granted") throw Error("Missing renewal");
+        const next = yield* decision(db, active.decisionReference);
         expect(next.withdrawalReference).not.toBe(body.withdrawalReference);
         expect((yield* renew()).status).toBe(403);
       })
@@ -243,6 +259,7 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
           { headers: { origin: "https://other.example" }, status: 403 },
           { headers: { authorization: "Bearer forbidden" }, status: 403 },
           { headers: { "fidy-session-binding": bob.session }, status: 401 },
+          { body: { confirm: true }, status: 400 },
           { body: { confirm: false }, status: 400 },
           { body: { confirm: true, extra: "x" }, status: 400 },
           { body: { confirm: "x".repeat(2048) }, status: 400 },
@@ -258,7 +275,7 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
                 user: alice,
                 path: withdrawal,
                 method: "POST",
-                body: { confirm: true },
+                body: { confirm: true, decisionReference: grantId },
                 ...request,
               },
               status
@@ -322,6 +339,31 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
         expect(yield* counts(db, alice)).toEqual([{ decisions: 2, audit: 2 }]);
       })
   );
+  test.effect.each(["withdraw", "renew"] as const)(
+    "prevents %s after erasure starts without appending decision or audit",
+    (action) =>
+      Effect.gen(function* () {
+        const { db, alice } = yield* setup();
+
+        const body =
+          action === "renew" ? yield* decision(db) : { confirm: true, decisionReference: grantId };
+
+        const before = yield* counts(db, alice);
+
+        yield* native(() =>
+          db.exec(
+            "INSERT INTO erasure_requests(id,user_id,state) VALUES('erase',?,'Draining')",
+            alice.user
+          )
+        );
+        yield* expectStatus(
+          db,
+          { user: alice, path: action === "renew" ? renewal : withdrawal, method: "POST", body },
+          401
+        );
+        expect(yield* counts(db, alice)).toEqual(before);
+      })
+  );
   test.effect.each(["idle", "hard", "revoked", "foreign-route", "retired-binding"] as const)(
     "revalidates %s proof inside the original User before any disclosure or new decision",
     (mode) =>
@@ -367,7 +409,8 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
     (mode) =>
       Effect.gen(function* () {
         const { db, alice, bob } = yield* setup(),
-          body = mode === "renew" ? yield* decision(db) : { confirm: true };
+          body =
+            mode === "renew" ? yield* decision(db) : { confirm: true, decisionReference: grantId };
 
         const before = yield* counts(db, alice);
         yield* native(() => db.exec("DELETE FROM canonical_request_buckets"));

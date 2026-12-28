@@ -6,6 +6,7 @@ trap 'rm -rf "$dir"' EXIT
 model=Synchronization
 cp apps/server/src/transactions/formal/*.{tla,cfg} "$dir/"
 cp apps/server/src/connections/formal/*.{tla,cfg} "$dir/"
+cp apps/server/src/consent/formal/*.{tla,cfg} "$dir/"
 if [[ -n ${TLC_JAR:-} ]]; then TLC_JAR=$(realpath "$TLC_JAR"); fi
 cd "$dir"
 cp Synchronization.tla original
@@ -306,3 +307,72 @@ sed "/^Retry ==/,/^Next ==/s/charges' = charges/charges' = charges + 1/" origina
 verify 12 'Invariant Atomic is violated'
 sed "/^Prepare ==/,/^Finish(/s/UNCHANGED <<refusal,effects,charges,delivered>>/delivered' = TRUE \\/\\\\ UNCHANGED <<refusal,effects,charges>>/" original > "$model.tla"
 verify 12 'Invariant SafeResponse is violated'
+
+model=Consent
+cp "$model.tla" original
+verify 0 '(^| )344 distinct states found, 0 states left on queue'
+for condition in otherUser expired staleProof wrongDocument auditFailure; do
+  sed "s/condition # \"$condition\"/TRUE/" original > "$model.tla"
+  verify 12 'Invariant Evidence is violated'
+done
+sed 's/ELSE active .*ref = Revision/ELSE active/' original > "$model.tla"
+verify 12 'Invariant Evidence is violated'
+sed '/THEN ~active/s/ref = Revision/TRUE/' original > "$model.tla"
+verify 12 'Invariant Evidence is violated'
+sed "s/audits' = Append(audits,kind)/audits' = audits/" original > "$model.tla"
+verify 12 'Invariant Evidence is violated'
+sed '/^Admit ==/,/^Next ==/s/ active$/ TRUE/' original > "$model.tla"
+verify 12 'Invariant Admission is violated'
+sed "s/active' = renewal/active' = active/" original > "$model.tla"
+verify 12 'Invariant Effective is violated'
+
+model=ConsentWork
+cp "$model.tla" original
+verify 0 '(^| )510 distinct states found, 0 states left on queue'
+sed 's/phase # 1/TRUE/' original > "$model.tla"
+verify 12 'Invariant NoNewWork is violated'
+sed '/^Admit(source)/,/^Cancel ==/s/fence = 3/TRUE/' original > "$model.tla"
+verify 12 'Invariant NoNewWork is violated'
+sed 's/renewedAt <= 1/TRUE/' original > "$model.tla"
+verify 12 'Invariant NoBackfill is violated'
+sed 's/token = "exact"/TRUE/' original > "$model.tla"
+verify 12 'Invariant Exact is violated'
+sed '/^Finish(token)/,/^Next ==/s/now < 3/now <= 3/' original > "$model.tla"
+verify 12 'Invariant Terminal is violated'
+sed '/^Finish(token)/,/^Next ==/s/job = "queued"/job # "absent"/' original > "$model.tla"
+verify 12 'Invariant Terminal is violated'
+sed '/^Decision ==/,/^Erase ==/s/fence = 3/TRUE/' original > "$model.tla"
+verify 12 'Invariant Frozen is violated'
+sed 's/result\[3\] = 1 => origin\[2\] = 0/result[3] # 1/' original > "$model.tla"
+verify 12 'Invariant Exact is violated'
+
+model=Signup
+cp "$model.tla" original
+verify 0 '(^| )74 distinct states found, 0 states left on queue'
+sed 's/input = "exact"/TRUE/' original > "$model.tla"
+verify 12 'Invariant Authorized is violated'
+sed '/^Accept(input)/,/^Decline ==/s/now < 2/now <= 2/' original > "$model.tla"
+verify 12 'Invariant Authorized is violated'
+sed '/^Decline ==/,/^Replace(sent)/s/Open/TRUE/' original > "$model.tla"
+verify 12 'Invariant Exclusive is violated'
+sed 's/sent >= 2/TRUE/' original > "$model.tla"
+verify 12 'Invariant Fresh is violated'
+sed '/^Publish ==/,/^Next ==/s/users = 0 .*current/users = 0/' original > "$model.tla"
+verify 12 'Invariant Valid is violated'
+sed '/^Publish ==/,/^Next ==/s/users = 0/TRUE/' original > "$model.tla"
+verify 12 'Invariant Atomic is violated'
+
+model=SignupRefusal
+cp "$model.tla" original
+verify 0 '(^| )5 distinct states found, 0 states left on queue'
+sed "s/receipt' = 0/receipt' = 1/" original > "$model.tla"
+verify 12 'Invariant NoReceipt is violated'
+sed "s/delivery' = 0/delivery' = 1/" original > "$model.tla"
+verify 12 'Invariant Clean is violated'
+sed 's/reply = delivery/reply <= delivery/' original > "$model.tla"
+verify 12 'Invariant NoReuse is violated'
+sed "s/grant' = offer/grant' = 0/" original > "$model.tla"
+verify 12 'Invariant Authorized is violated'
+cp original "$model.tla"
+echo 'INVARIANT RestartWitness' >> "$model.cfg"
+verify 12 'Invariant RestartWitness is violated'

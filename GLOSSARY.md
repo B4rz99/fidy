@@ -441,6 +441,12 @@ A tracked support decision that uses a User's pre-issued BackupRecoveryCode to a
 BrowserLoginPairing. Its evidence is closed, metadata-only, and never redefines User ownership.
 _Avoid_: Manual account transfer, support note, identity review, WhatsApp reassociation.
 
+**Initial signup refusal**:
+A person's decision to decline the disclosure before a User exists. It closes the pending signup
+and removes its temporary delivery records. It produces no ConsentRecord and leaves the person
+free to start again with a new offer.
+_Avoid_: Withdrawal, revocation, account deletion.
+
 **ConsentRecord**:
 An append-only entry recording that a stable User agreed to a specific disclosure at a specific UTC
 instant — onboarding, a PAT grant, a proactivity opt-in, or a revocation. It retains the exact

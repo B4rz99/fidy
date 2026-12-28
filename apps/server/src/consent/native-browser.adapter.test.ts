@@ -58,7 +58,7 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
             call(alice, {
               path: "/web/consent/withdraw",
               method: "POST",
-              body: { confirm: true },
+              body: { confirm: true, decisionReference: grant },
             }).pipe(
               Effect.flatMap(statusBody),
               Effect.flatMap(Schema.decodeUnknownEffect(ProcessingConsentStatus))
@@ -105,7 +105,33 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
         expect(accepted.status).toBe(200);
         const replay = yield* restore();
         expect(yield* native(() => replay.json())).toEqual(yield* native(() => accepted.json()));
+
+        const delayed = yield* call(alice, {
+          path: "/web/consent/withdraw",
+          method: "POST",
+          body: { confirm: true, decisionReference: grant },
+        });
+
+        expect(delayed.status).toBe(403);
+
+        const active = yield* call(alice, { path: "/web/consent", method: "GET" }).pipe(
+          Effect.flatMap(statusBody),
+          Effect.flatMap(Schema.decodeUnknownEffect(ProcessingConsentStatus))
+        );
+
+        if (active.status !== "Granted") throw new Error("Lost renewal");
+        expect(active.decisionReference).not.toBe(grant);
         expect((yield* native(() => journey.browser(0))).status).toBe(200);
+
+        const second = yield* call(alice, {
+          path: "/web/consent/withdraw",
+          method: "POST",
+          body: { confirm: true, decisionReference: active.decisionReference },
+        });
+
+        expect(second.status).toBe(200);
+        expect((yield* restore()).status).toBe(403);
+        expect((yield* native(() => journey.browser(0))).status).toBe(401);
       })
   );
 });

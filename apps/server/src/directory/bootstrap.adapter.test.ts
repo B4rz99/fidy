@@ -19,6 +19,34 @@ const readBody = (response: Pick<Response, "json">): Effect.Effect<unknown> =>
   native(() => response.json());
 
 it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
+  test.effect(
+    "rejects disclosure drift within a revision before establishing a provider route",
+    () =>
+      Effect.gen(function* () {
+        const runtime = yield* (yield* nativeBrowserPlatform)();
+        const { verified, post } = browser(runtime);
+        const { proof, attempt } = yield* verified("disclosure-drift");
+
+        const directory = yield* native(() =>
+          runtime.unsafeGetDurableObjectStorage("core", "Directory", { name: "directory-v1" })
+        );
+
+        yield* native(() =>
+          directory.exec(
+            "UPDATE provider_attempts SET disclosure=json_set(disclosure,'$.policy.revision','policy-changed') WHERE id=?",
+            attempt
+          )
+        );
+        const response = yield* post("/web/providers/google/complete", proof);
+
+        expect(response.status).toBe(400);
+        expect(
+          yield* native(() =>
+            directory.exec("SELECT count(*) AS n FROM provider_routes WHERE established=1")
+          )
+        ).toEqual([{ n: 0 }]);
+      })
+  );
   test.effect("starts and polls a browser-private pairing without a User", () =>
     Effect.gen(function* () {
       const create = yield* nativeBrowserPlatform;

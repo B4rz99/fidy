@@ -1,6 +1,10 @@
 import { expect, it } from "@effect/vitest";
 import { Data, Effect } from "effect";
-import { whatsappConnectDisclosure, whatsappSignupDisclosure } from "./operations";
+import {
+  webSignupDisclosure,
+  whatsappConnectDisclosure,
+  whatsappSignupDisclosure,
+} from "./operations";
 
 class PolicyFixtureUnavailable extends Data.TaggedError("PolicyFixtureUnavailable")<{}> {}
 
@@ -17,6 +21,8 @@ it.effect("pins the web-owned policy metadata the signup disclosure cites", () =
     });
 
     expect(sha256(policy)).toBe(disclosure.policy.contentSha256);
+    expect(webSignupDisclosure().policy).toEqual(disclosure.policy);
+    expect(sha256(webSignupDisclosure().text)).toBe(webSignupDisclosure().contentSha256);
   })
 );
 

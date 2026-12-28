@@ -28,7 +28,9 @@ export const whatsappCallerRequest = Effect.fn(function* (
 
   if (Option.isSome(code)) return yield* requestChannelConfirmation(inbound, code.value);
 
-  yield* drainBootstrapExpiry(yield* Clock.currentTimeMillis).pipe(withStoreCapacity("required"));
+  yield* drainBootstrapExpiry(yield* Clock.currentTimeMillis, inbound).pipe(
+    withStoreCapacity("required")
+  );
 
   return yield* admitDirectoryCaller(inbound, users);
 });

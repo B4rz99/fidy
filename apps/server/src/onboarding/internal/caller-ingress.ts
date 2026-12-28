@@ -163,6 +163,13 @@ const sendReply = Effect.fn(function* (
         }
       : { text: replyTexts[kind], confirmation: Option.none() };
 
+  if (kind === "declined") {
+    return yield* send({ ...reply, contact: contactOf(inbound) }).pipe(
+      Effect.result,
+      Effect.as(settled)
+    );
+  }
+
   const sent = yield* Effect.result(send({ ...reply, contact: contactOf(inbound) }));
 
   const message = inbound.event.messageEvidence.providerMessageId;
@@ -248,6 +255,5 @@ export const admitWhatsAppCaller = Effect.fn(
         }),
     });
   },
-  Effect.tapCause(Effect.logDebug),
   Effect.catchCause(() => Effect.succeed(retry))
 );

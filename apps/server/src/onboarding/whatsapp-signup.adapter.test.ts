@@ -157,7 +157,6 @@ const voiceNote: InboundContent = {
 };
 
 const firstMessages: ReadonlyArray<readonly [string, InboundContent]> = [
-  ["typed refusal", { type: "text", text: { body: "no" } }],
   ["photo", photo],
   ["voice note", voiceNote],
   ["unusable voice note", { type: "audio", audio: { id: "media.silent" } }],
@@ -170,6 +169,55 @@ const firstMessages: ReadonlyArray<readonly [string, InboundContent]> = [
 ];
 
 it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
+  test.effect.each([1, 6])(
+    "forgets the declined signup after %i invitation sends, even on replay",
+    (count) =>
+      Effect.gen(function* () {
+        const { send, directory, routes, outbound } = yield* setup;
+
+        const statuses = yield* Effect.forEach(
+          Array.from({ length: count }),
+          () => send(text("Hola")),
+          { concurrency: 1 }
+        );
+
+        expect(statuses).toEqual(Array.from({ length: count }, () => 200));
+
+        const [first] = yield* outbound(caller);
+
+        if (first === undefined) return yield* Effect.die("Missing invitation");
+
+        const refusal = { message: "wamid.refusal", reply: first.id };
+
+        expect(yield* send(text("No acepto"), refusal)).toBe(200);
+        expect(yield* send(text("No acepto"), refusal)).toBe(200);
+        expect(
+          yield* native(() =>
+            directory.exec(
+              "SELECT (SELECT count(*) FROM whatsapp_consent_exchanges) AS offers,(SELECT count(*) FROM whatsapp_consent_sends) AS sends"
+            )
+          )
+        ).toEqual([{ offers: 0, sends: 0 }]);
+        expect(yield* routes).toEqual([{ n: 0 }]);
+      })
+  );
+  test.effect("a new signup cannot accept the invitation that was declined", () =>
+    Effect.gen(function* () {
+      const { send, outbound, routes } = yield* setup;
+
+      expect(yield* send(text("Hola"))).toBe(200);
+      const [first] = yield* outbound(caller);
+
+      if (first === undefined) return yield* Effect.die("Missing invitation");
+
+      expect(yield* send(text("No acepto"))).toBe(200);
+      expect(yield* send(text("Hola de nuevo"))).toBe(200);
+      const now = yield* Clock.currentTimeMillis;
+
+      expect(yield* send(acepto, { reply: first.id, occurredMs: now + 2000 })).toBe(200);
+      expect(yield* routes).toEqual([{ n: 0 }]);
+    })
+  );
   test.effect.each(firstMessages)(
     "answers an unknown caller's first %s with the invitation without processing its content",
     ([, content]) =>
@@ -255,12 +303,12 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       Effect.gen(function* () {
         const subject = yield* setup;
         const { send, outbound, outboundAfter } = subject;
-        const now = yield* Clock.currentTimeMillis;
-
         expect(yield* send(voiceNote)).toBe(200);
         const [invitation] = yield* outbound(caller);
 
         if (invitation === undefined) return yield* Effect.die("Missing invitation");
+
+        const now = yield* Clock.currentTimeMillis;
 
         const accepted = { reply: invitation.id, message: "wamid.accept", occurredMs: now + 2000 };
         expect(yield* send(acepto, accepted)).toBe(200);
@@ -289,12 +337,12 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
     () =>
       Effect.gen(function* () {
         const { runtime, directory, send, outbound } = yield* setup;
-        const now = yield* Clock.currentTimeMillis;
-
         expect(yield* send(text("Hola"))).toBe(200);
         const [invitation] = yield* outbound(caller);
 
         if (invitation === undefined) return yield* Effect.die("Missing invitation");
+
+        const now = yield* Clock.currentTimeMillis;
 
         const accepted = { reply: invitation.id, message: "wamid.accept", occurredMs: now + 2000 };
         yield* native(() =>
@@ -345,12 +393,12 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       Effect.gen(function* () {
         const subject = yield* setup;
         const { runtime, send, outbound, outboundAfter } = subject;
-        const now = yield* Clock.currentTimeMillis;
-
         expect(yield* send(text("Hola"))).toBe(200);
         const [invitation] = yield* outbound(caller);
 
         if (invitation === undefined) return yield* Effect.die("Missing invitation");
+
+        const now = yield* Clock.currentTimeMillis;
 
         const accepted = { reply: invitation.id, message: "wamid.accept", occurredMs: now + 2000 };
         expect(yield* send(acepto, accepted)).toBe(200);
@@ -379,12 +427,12 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       Effect.gen(function* () {
         const subject = yield* setup;
         const { send, outbound, outboundAfter } = subject;
-        const now = yield* Clock.currentTimeMillis;
-
         expect(yield* send(text("Hola"))).toBe(200);
         const [invitation] = yield* outbound(caller);
 
         if (invitation === undefined) return yield* Effect.die("Missing invitation");
+
+        const now = yield* Clock.currentTimeMillis;
 
         const accepted = { reply: invitation.id, message: "wamid.accept", occurredMs: now + 2000 };
         expect(yield* send(acepto, accepted)).toBe(200);
@@ -411,12 +459,12 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       Effect.gen(function* () {
         const subject = yield* setup;
         const { runtime, provider, directory, send, outbound, outboundAfter } = subject;
-        const now = yield* Clock.currentTimeMillis;
-
         expect(yield* send(text("Hola"))).toBe(200);
         const [invitation] = yield* outbound(caller);
 
         if (invitation === undefined) return yield* Effect.die("Missing invitation");
+
+        const now = yield* Clock.currentTimeMillis;
 
         yield* native(() =>
           directory.exec(
@@ -509,12 +557,12 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       Effect.gen(function* () {
         const subject = yield* setup;
         const { directory, send, outbound, outboundAfter } = subject;
-        const now = yield* Clock.currentTimeMillis;
-
         expect(yield* send(text("Hola"))).toBe(200);
         const [invitation] = yield* outbound(caller);
 
         if (invitation === undefined) return yield* Effect.die("Missing invitation");
+
+        const now = yield* Clock.currentTimeMillis;
 
         expect(
           yield* send(acepto, {
@@ -562,7 +610,6 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
     Effect.gen(function* () {
       const subject = yield* setup;
       const { runtime, directory, send, outbound } = subject;
-      const now = yield* Clock.currentTimeMillis;
 
       const maintenance = yield* native(() =>
         runtime.unsafeGetDurableObjectStorage("core", "Maintenance", {
@@ -574,6 +621,8 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       const [invitation] = yield* outbound(caller);
 
       if (invitation === undefined) return yield* Effect.die("Missing invitation");
+
+      const now = yield* Clock.currentTimeMillis;
 
       yield* native(() =>
         maintenance.exec(
@@ -635,12 +684,12 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       Effect.gen(function* () {
         const subject = yield* setup;
         const { runtime, directory, send, outbound } = subject;
-        const now = yield* Clock.currentTimeMillis;
-
         expect(yield* send(text("Hola"))).toBe(200);
         const [invitation] = yield* outbound(caller);
 
         if (invitation === undefined) return yield* Effect.die("Missing invitation");
+
+        const now = yield* Clock.currentTimeMillis;
 
         expect(
           yield* send(acepto, {
@@ -691,12 +740,12 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
     Effect.gen(function* () {
       const subject = yield* setup;
       const { runtime, directory, send, outbound } = subject;
-      const now = yield* Clock.currentTimeMillis;
-
       expect(yield* send(text("Hola"))).toBe(200);
       const [invitation] = yield* outbound(caller);
 
       if (invitation === undefined) return yield* Effect.die("Missing invitation");
+
+      const now = yield* Clock.currentTimeMillis;
 
       expect(
         yield* send(acepto, {
@@ -756,12 +805,12 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       Effect.gen(function* () {
         const subject = yield* setup;
         const { runtime, directory, send, outbound } = subject;
-        const now = yield* Clock.currentTimeMillis;
-
         expect(yield* send(text("Hola"))).toBe(200);
         const [invitation] = yield* outbound(caller);
 
         if (invitation === undefined) return yield* Effect.die("Missing invitation");
+
+        const now = yield* Clock.currentTimeMillis;
 
         expect(
           yield* send(acepto, {
@@ -806,7 +855,6 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
     Effect.gen(function* () {
       const subject = yield* setup;
       const { runtime, directory, send, outbound } = subject;
-      const now = yield* Clock.currentTimeMillis;
 
       const maintenance = yield* native(() =>
         runtime.unsafeGetDurableObjectStorage("core", "Maintenance", {
@@ -818,6 +866,8 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       const [invitation] = yield* outbound(caller);
 
       if (invitation === undefined) return yield* Effect.die("Missing invitation");
+
+      const now = yield* Clock.currentTimeMillis;
 
       yield* native(() =>
         maintenance.exec(
@@ -854,7 +904,6 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
     Effect.gen(function* () {
       const subject = yield* setup;
       const { runtime, directory, send, outbound } = subject;
-      const now = yield* Clock.currentTimeMillis;
 
       const maintenance = yield* native(() =>
         runtime.unsafeGetDurableObjectStorage("core", "Maintenance", {
@@ -866,6 +915,8 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       const [invitation] = yield* outbound(caller);
 
       if (invitation === undefined) return yield* Effect.die("Missing invitation");
+
+      const now = yield* Clock.currentTimeMillis;
 
       yield* native(() =>
         maintenance.exec(
@@ -921,12 +972,12 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
     Effect.gen(function* () {
       const subject = yield* setup;
       const { runtime, send, outbound } = subject;
-      const now = yield* Clock.currentTimeMillis;
-
       expect(yield* send(text("Hola"))).toBe(200);
       const [invitation] = yield* outbound(caller);
 
       if (invitation === undefined) return yield* Effect.die("Missing invitation");
+
+      const now = yield* Clock.currentTimeMillis;
       expect(
         yield* send(acepto, {
           reply: invitation.id,
@@ -976,12 +1027,12 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
     Effect.gen(function* () {
       const subject = yield* setup;
       const { runtime, send, outbound } = subject;
-      const now = yield* Clock.currentTimeMillis;
-
       expect(yield* send(text("Hola"))).toBe(200);
       const [invitation] = yield* outbound(caller);
 
       if (invitation === undefined) return yield* Effect.die("Missing invitation");
+
+      const now = yield* Clock.currentTimeMillis;
       expect(
         yield* send(acepto, {
           reply: invitation.id,
@@ -1042,7 +1093,6 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       Effect.gen(function* () {
         const subject = yield* setup;
         const { runtime, directory, send, outbound, outboundAfter } = subject;
-        const now = yield* Clock.currentTimeMillis;
 
         const maintenance = yield* native(() =>
           runtime.unsafeGetDurableObjectStorage("core", "Maintenance", {
@@ -1054,6 +1104,8 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
         const [invitation] = yield* outbound(caller);
 
         if (invitation === undefined) return yield* Effect.die("Missing invitation");
+
+        const now = yield* Clock.currentTimeMillis;
 
         const accepted = { reply: invitation.id, message: "wamid.accept", occurredMs: now + 2000 };
         yield* native(() =>
@@ -1125,12 +1177,12 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
     () =>
       Effect.gen(function* () {
         const { send, outbound, routes } = yield* setup;
-        const now = yield* Clock.currentTimeMillis;
-
         expect(yield* send(text("Hola"))).toBe(200);
         const [invitation] = yield* outbound(caller);
 
         if (invitation === undefined) return yield* Effect.die("Missing invitation");
+
+        const now = yield* Clock.currentTimeMillis;
 
         expect(yield* send(acepto, { reply: invitation.id, occurredMs: now - 60000 })).toBe(409);
         expect(
@@ -1156,13 +1208,14 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       Effect.gen(function* () {
         const subject = yield* setup;
         const { send, outbound, directory } = subject;
-        const now = yield* Clock.currentTimeMillis;
         const intruder = "CO.Intruder";
 
         expect(yield* send(text("Hola"))).toBe(200);
         const [invitation] = yield* outbound(caller);
 
         if (invitation === undefined) return yield* Effect.die("Missing invitation");
+
+        const now = yield* Clock.currentTimeMillis;
 
         const hijack = {
           caller: intruder,
@@ -1215,12 +1268,12 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       Effect.gen(function* () {
         const subject = yield* setup;
         const { send, outbound, provider } = subject;
-        const now = yield* Clock.currentTimeMillis;
-
         expect(yield* send(text("Hola"))).toBe(200);
         const [invitation] = yield* outbound(caller);
 
         if (invitation === undefined) return yield* Effect.die("Missing invitation");
+
+        const now = yield* Clock.currentTimeMillis;
         expect(yield* send(acepto, { reply: invitation.id, occurredMs: now + 2000 })).toBe(200);
 
         const expense = {
@@ -1260,12 +1313,12 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
     Effect.gen(function* () {
       const subject = yield* setup;
       const { directory, send, outbound } = subject;
-      const now = yield* Clock.currentTimeMillis;
-
       expect(yield* send(text("Hola"))).toBe(200);
       const [invitation] = yield* outbound(caller);
 
       if (invitation === undefined) return yield* Effect.die("Missing invitation");
+
+      const now = yield* Clock.currentTimeMillis;
 
       const [accepted, declined] = yield* Effect.all(
         [
@@ -1307,12 +1360,12 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
     Effect.gen(function* () {
       const subject = yield* setup;
       const { send, outbound, outboundAfter } = subject;
-      const now = yield* Clock.currentTimeMillis;
-
       expect(yield* send(text("Hola"))).toBe(200);
       const [invitation] = yield* outbound(caller);
 
       if (invitation === undefined) return yield* Effect.die("Missing invitation");
+
+      const now = yield* Clock.currentTimeMillis;
 
       const taps = yield* Effect.forEach(
         ["wamid.tap-1", "wamid.tap-2"],
@@ -1334,10 +1387,31 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       ).toEqual([{ users: 1, consents: 1 }]);
     })
   );
+  test.effect("a delayed message from an expired exchange cannot open its replacement", () =>
+    Effect.gen(function* () {
+      const { directory, send, outbound, routes } = yield* setup;
+
+      expect(yield* send(text("Hola"))).toBe(200);
+      const cutoff = yield* Clock.currentTimeMillis;
+
+      yield* native(() =>
+        directory.exec("UPDATE whatsapp_consent_exchanges SET expires_at_ms=?", cutoff)
+      );
+      expect(yield* send(text("Hola"), { message: "wamid.late", occurredMs: cutoff - 2000 })).toBe(
+        409
+      );
+      expect(yield* outbound(caller)).toHaveLength(1);
+      expect(yield* routes).toEqual([{ n: 0 }]);
+    })
+  );
   test.effect.each([
     [
       "the disclosure revision changed",
       "UPDATE whatsapp_consent_exchanges SET disclosure_json=json_set(disclosure_json,'$.revision','whatsapp-signup-2026-01-01')",
+    ],
+    [
+      "the disclosure text drifted within a revision",
+      "UPDATE whatsapp_consent_exchanges SET disclosure_json=json_set(disclosure_json,'$.text','different text')",
     ],
     ["the exchange expired", "UPDATE whatsapp_consent_exchanges SET expires_at_ms=1"],
   ] as const)(
@@ -1345,12 +1419,12 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
     ([, aging]) =>
       Effect.gen(function* () {
         const { directory, send, outbound, routes } = yield* setup;
-        const now = yield* Clock.currentTimeMillis;
-
         expect(yield* send(text("Hola"))).toBe(200);
         const [invitation] = yield* outbound(caller);
 
         if (invitation === undefined) return yield* Effect.die("Missing invitation");
+
+        const now = yield* Clock.currentTimeMillis;
         yield* native(() => directory.exec(aging));
 
         const accepted = { reply: invitation.id, message: "wamid.accept", occurredMs: now + 2000 };
@@ -1364,7 +1438,13 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
         const [fresh] = (yield* outbound(caller)).slice(1);
 
         if (fresh === undefined) return yield* Effect.die("Missing fresh invitation");
-        const again = { reply: fresh.id, message: "wamid.again", occurredMs: now + 3000 };
+
+        const again = {
+          reply: fresh.id,
+          message: "wamid.again",
+          occurredMs: (yield* Clock.currentTimeMillis) + 2000,
+        };
+
         expect(yield* send(acepto, again)).toBe(200);
         expect(
           yield* native(() =>
@@ -1378,7 +1458,6 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
     () =>
       Effect.gen(function* () {
         const { runtime, directory, send, outbound, routes } = yield* setup;
-        const now = yield* Clock.currentTimeMillis;
 
         const maintenance = yield* native(() =>
           runtime.unsafeGetDurableObjectStorage("core", "Maintenance", {
@@ -1390,6 +1469,8 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
         const [invitation] = yield* outbound(caller);
 
         if (invitation === undefined) return yield* Effect.die("Missing invitation");
+
+        const now = yield* Clock.currentTimeMillis;
         const accepted = { reply: invitation.id, message: "wamid.accept", occurredMs: now + 2000 };
         yield* native(() =>
           maintenance.exec(
@@ -1419,12 +1500,12 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       Effect.gen(function* () {
         const subject = yield* setup;
         const { runtime, directory, send, outbound } = subject;
-        const now = yield* Clock.currentTimeMillis;
-
         expect(yield* send(text("Hola"))).toBe(200);
         const [invitation] = yield* outbound(caller);
 
         if (invitation === undefined) return yield* Effect.die("Missing invitation");
+
+        const now = yield* Clock.currentTimeMillis;
         expect(yield* send(acepto, { reply: invitation.id, occurredMs: now + 2000 })).toBe(200);
         const { userId } = yield* registered(subject);
 

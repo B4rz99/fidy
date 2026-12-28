@@ -44,8 +44,19 @@ validates representation. Correlation binds the callback to delivery evidence wi
 provider ids or tokens reusable User authority.
 
 Processing Consent withdrawal and exact reacceptance append to the current same-User basis.
-Operational cleanup removes expired undecided offers, while accepted or rejected legal
-evidence stays retained. Original queued work can finish only with its exact unexpired admitted
+Accepted disclosures and subsequent withdrawals retain their evidence.
+Operational cleanup removes expired undecided offers.
+
+Initial signup refusal creates no User, processing grant or refusal receipt. WhatsApp removes
+the pending signup and its delivery records even if the acknowledgement cannot be sent.
+That acknowledgement is best effort and has no stored replay key. A repeated refusal without
+a pending offer does nothing. Starting again requires a fresh disclosure and acceptance.
+Web signup requires an affirmative choice before starting provider authorization. Leaving the
+checkbox unchecked produces no refusal event. General anti-abuse limits still apply to sends
+and carry no decision or disclosure. This rule does not change connection refusals or withdrawal
+of an existing grant.
+
+Original queued work can finish only with its exact unexpired admitted
 identity and the owner's remaining guards. Category-specific authority and physical erasure
 remain separate. Consent rechecks immediately before egress under User coordination, without
 holding a storage transaction open across provider work.

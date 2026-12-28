@@ -51,6 +51,7 @@ const sessionEntry = (whatsapp: Standing): typeof BrowserSessionBindingSchema.Ty
     binding: "20000000-0000-4000-8000-000000000001",
     initial: {
       status: "Granted",
+      decisionReference: "80000000-0000-4000-8000-000000000001",
       withdrawal: null,
       profile,
       providerCredential: "established",

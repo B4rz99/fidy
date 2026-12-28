@@ -49,7 +49,9 @@ export const initialApplicationValues = ({
 
   {
     const status: ProcessingConsentStatus =
-      context.status === "Granted" ? { status: "Granted", withdrawal: null } : context;
+      context.status === "Granted"
+        ? { status: "Granted", decisionReference: context.decisionReference, withdrawal: null }
+        : context;
 
     values.push([
       initialConsentObservation(webAuthClient),

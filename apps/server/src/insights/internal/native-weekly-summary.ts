@@ -15,7 +15,7 @@ import {
 import { WeeklySummaryPayload } from "~/insights/weekly-summary/model.pure";
 import { buildWeeklySummary, presentWeeklySummary } from "~/insights/weekly-summary/decisions.pure";
 import { type InsightTemplateSender, InsightTemplateSummary } from "~/whatsapp/declarations";
-import { protectConsentStatement } from "~/consent/operations";
+import { laterProcessingRenewal, protectConsentStatement } from "~/consent/operations";
 import { withStoreAdmission } from "~/runtime/sqlite/sqlite";
 import { digestBytes, newId } from "~/secret-material/secret-material";
 import { readLocalFactSnapshot, readLocalTransactionAggregate } from "~/transactions/transactions";
@@ -163,6 +163,10 @@ export const materializeWeekly = Effect.fn(function* (now: number, sender: Insig
       if (advanced.length !== 1) return;
 
       if (expires.epochMilliseconds <= now) return;
+
+      const renewal = laterProcessingRenewal({ user, scheduledAtMs: at.epochMilliseconds });
+
+      if ((yield* sql.unsafe(renewal.sql, renewal.params)).length > 0) return;
       const payload = yield* frozenPayload(user, at, schedule);
 
       if (Option.isNone(payload)) return;

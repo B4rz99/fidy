@@ -299,7 +299,12 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
           (yield* Clock.currentTimeMillis) - 1000,
           disclosure
         );
-        expect((yield* post(alice, "/web/consent/withdraw", { confirm: true })).status).toBe(200);
+        expect(
+          (yield* post(alice, "/web/consent/withdraw", {
+            confirm: true,
+            decisionReference: "22570000-0000-4000-8000-000000000011",
+          })).status
+        ).toBe(200);
 
         const signedOut = [
           yield* post(alice, "/dashboard/initialize", {}),

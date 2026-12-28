@@ -3,7 +3,7 @@ import { Hex } from "effect/encoding";
 import { Clock, Data, Effect, Option, Schema } from "effect";
 import { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
 import { DisclosureSnapshot } from "~/consent/model.pure";
-import { webSignupDisclosure } from "~/consent/operations";
+import { matchesDisclosure, webSignupDisclosure } from "~/consent/operations";
 import { ProviderBrowserProof } from "~/provider-authentication/declarations";
 import { BrowserLoginPairingId } from "~/browser-login/model.pure";
 import { withStoreCapacity } from "~/runtime/sqlite/sqlite";
@@ -117,7 +117,7 @@ const establishUser = Effect.fn(function* (
     handoff.disclosure
   );
 
-  if (disclosure.revision !== webSignupDisclosure().revision) return false;
+  if (!matchesDisclosure(disclosure, webSignupDisclosure())) return false;
   yield* requireCreated(yield* registerWebUser(handoff.user_id, now));
   yield* requireWrite(
     yield* sql`INSERT INTO provider_credentials(issuer,subject,user_id,contact_email,established_at_ms) VALUES(${handoff.issuer},${handoff.subject},${handoff.user_id},${handoff.contact_email},${now}) RETURNING 1`

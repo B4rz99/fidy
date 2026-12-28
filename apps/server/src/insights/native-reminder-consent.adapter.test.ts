@@ -42,7 +42,8 @@ const foreignButton = (kind: OfferKind, qualified: string): string =>
     : qualified.replace(kind, "manual-entry-reminder");
 
 const signedReminderJourney = Effect.fnUntraced(function* (
-  kind: OfferKind = "manual-entry-reminder"
+  kind: OfferKind = "manual-entry-reminder",
+  missedDigest: boolean = false
 ) {
   const runtime = yield* (yield* nativeHostedPlatform)(undefined, [], launchFor(kind)),
     owner = yield* seed(runtime, alice);
@@ -66,7 +67,7 @@ const signedReminderJourney = Effect.fnUntraced(function* (
     "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms,disclosure_json) VALUES(?,?,'processing_grant',?,?)",
     alice.user,
     alice.user,
-    owner.now,
+    owner.now - 2 * 86400000,
     yield* Schema.encodeEffect(Schema.fromJsonString(DisclosureSnapshot))(
       whatsappSignupDisclosure()
     )
@@ -235,6 +236,15 @@ const signedReminderJourney = Effect.fnUntraced(function* (
     expect(yield* owner.exec("SELECT count(*) n FROM proactive_transcript")).toEqual([{ n: 1 }]);
   });
 
+  const checkMissedDigest = Effect.gen(function* () {
+    const days = yield* settledCount(1)(user, "SELECT event_id FROM recurring_digest_days");
+
+    expect(days).toEqual([{ event_id: null }]);
+    expect(yield* owner.exec("SELECT count(*) AS n FROM recurring_digest_reports")).toEqual([
+      { n: 0 },
+    ]);
+  });
+
   const materializeDigest = Effect.gen(function* () {
     const now = yield* DateTime.now,
       offset = 12 - DateTime.getPartUtc(now, "hour"),
@@ -304,8 +314,26 @@ const signedReminderJourney = Effect.fnUntraced(function* (
       projection.first_captured_at_ms,
       zone
     );
+
+    if (missedDigest) {
+      yield* owner.exec(
+        "INSERT INTO consent_history(id,user_id,record_type,grant_record_id,occurred_at_ms) VALUES('digest-pause',?,'processing_withdrawal',?,?)",
+        alice.user,
+        alice.user,
+        yesterday.epochMilliseconds
+      );
+      yield* owner.exec(
+        "INSERT INTO consent_history(id,user_id,record_type,grant_record_id,withdrawal_id,occurred_at_ms) VALUES('digest-resume',?,'processing_renewal',?,'digest-pause',?)",
+        alice.user,
+        alice.user,
+        now.epochMilliseconds
+      );
+    }
+
     const users = yield* native(() => runtime.getDurableObjectNamespace("USER_STORE", "core"));
     yield* native(() => users.getByName(alice.user).fetch(ownerCheckUrl, { method: "POST" }));
+
+    if (missedDigest) return yield* checkMissedDigest;
 
     const [frozen] = yield* settledCount(1)(
       user,
@@ -349,6 +377,40 @@ const signedReminderJourney = Effect.fnUntraced(function* (
     const local = DateTime.setZoneNamedUnsafe(now, zone);
     const before = DateTime.subtract(now, { minutes: 2 });
     const timing = DateTime.setZoneNamedUnsafe(before, zone);
+    const missed = before.pipe(DateTime.subtract({ minutes: 2 }), DateTime.startOf("minute"));
+    const localMissed = DateTime.setZoneNamedUnsafe(missed, zone);
+
+    yield* owner.exec(
+      "INSERT INTO consent_history(id,user_id,record_type,grant_record_id,occurred_at_ms) VALUES('weekly-pause',?,'processing_withdrawal',?,?)",
+      alice.user,
+      alice.user,
+      missed.epochMilliseconds - 1
+    );
+    yield* owner.exec(
+      "INSERT INTO consent_history(id,user_id,record_type,grant_record_id,withdrawal_id,occurred_at_ms) VALUES('weekly-resume',?,'processing_renewal',?,'weekly-pause',?)",
+      alice.user,
+      alice.user,
+      missed.epochMilliseconds + 1
+    );
+    yield* owner.exec(
+      "UPDATE weekly_schedules SET next_ms=?,snapshot_json=json_set(snapshot_json,'$.timeZone',?,'$.timing.weekday',?,'$.timing.hour',?,'$.timing.minute',?,'$.nextScheduledAt',?)",
+      missed.epochMilliseconds,
+      zone,
+      DateTime.getPart(localMissed, "weekDay"),
+      DateTime.getPart(localMissed, "hour"),
+      DateTime.getPart(localMissed, "minute"),
+      DateTime.formatIso(missed)
+    );
+    yield* native(() => user.fetch(ownerCheckUrl, { method: "POST" }));
+    yield* settledCount(1)(
+      user,
+      "SELECT id FROM weekly_schedules WHERE next_ms>?",
+      missed.epochMilliseconds
+    );
+    expect(yield* owner.exec("SELECT count(*) AS n FROM weekly_summary_reports")).toEqual([
+      { n: 0 },
+    ]);
+
     yield* owner.exec(
       "UPDATE weekly_schedules SET next_ms=?,snapshot_json=json_set(snapshot_json,'$.timeZone',?,'$.timing.weekday',?,'$.timing.hour',?,'$.timing.minute',?,'$.nextScheduledAt',?)",
       before.epochMilliseconds,
@@ -591,6 +653,9 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
   test.effect(
     "activates a Reminder only from a signed explicit reply to the delivered original disclosure and revokes the same grant",
     () => signedReminderJourney()
+  );
+  test.effect("closes a missed digest day without creating a report on renewal", () =>
+    signedReminderJourney("new-recurring-series", true)
   );
   test.effect.each(["budget-threshold", "new-recurring-series"] as const)(
     "requires the delivered opt-in for %s and refuses a different grant kind",

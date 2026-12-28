@@ -551,7 +551,8 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
   );
 
   const rejectDelayedPage = Effect.fn(function* (reason: string, change: string) {
-    const { journey, provider, facts, user } = yield* runningSynchronization();
+    const { journey, provider, facts, user, resume, packet, stats } =
+      yield* runningSynchronization();
 
     yield* native(() => journey.exec(change));
     yield* native(() => provider.fetch("https://fixture.invalid/release"));
@@ -562,6 +563,27 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       )
     ).toEqual([{ state: "cancelled" }]);
     expect(yield* native(facts)).toEqual([{ movements: 0, audits: 0, completed: 0 }]);
+
+    const now = yield* Clock.currentTimeMillis;
+
+    yield* native(() =>
+      journey.exec(
+        "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms) VALUES('withdrawn',?,'processing_withdrawal',?)",
+        alice.user,
+        now
+      )
+    );
+    yield* native(() =>
+      journey.exec(
+        "INSERT INTO consent_history(id,user_id,withdrawal_id,record_type,occurred_at_ms) VALUES('renewed',?,'withdrawn','processing_renewal',?)",
+        alice.user,
+        now
+      )
+    );
+    expect((yield* resume(alice.user, packet.jobId)).status).toBe(204);
+    expect((yield* native(stats)).calls).toBe(1);
+    expect(yield* native(facts)).toEqual([{ movements: 0, audits: 0, completed: 0 }]);
+
     expect(
       yield* native(() => journey.exec("SELECT cursor,last_success_ms FROM connection_refresh"))
     ).toEqual([{ cursor: reason === "changed cursor" ? "advanced" : null, last_success_ms: null }]);

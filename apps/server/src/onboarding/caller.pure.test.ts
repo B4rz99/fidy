@@ -1,5 +1,5 @@
 import { expect, it } from "@effect/vitest";
-import { Option } from "effect";
+import { Option, Schema } from "effect";
 import {
   CallerContent,
   type CallerMessage,
@@ -8,7 +8,7 @@ import {
   ConnectCodeLookup,
   ExchangePurpose,
 } from "./model.pure";
-import { DisclosureRevision, PendingConsentExchangeId, Sha256Digest } from "~/consent/model.pure";
+import { PendingConsentExchangeId, Sha256Digest } from "~/consent/model.pure";
 import { WhatsAppProviderMessageId } from "~/provider-evidence/model.pure";
 import { decideCaller } from "./decisions.pure";
 import { UserId, WhatsAppBusinessPhoneNumberId } from "~/identity/model.pure";
@@ -22,16 +22,10 @@ const message = (overrides: Partial<CallerMessage> = {}): CallerMessage => ({
   replyTo: Option.none(),
   endpoint,
   occurredAt: now,
-  followsDisclosure: false,
   ...overrides,
 });
 
-const revisions = {
-  signup: DisclosureRevision.make("whatsapp-signup-2026-11-30"),
-  connect: DisclosureRevision.make("whatsapp-connect-2026-12-01"),
-};
-
-const context = { now, revisions };
+const context = { now };
 
 const decide = (state: CallerState, arriving: CallerMessage, at: typeof context): CallerStep =>
   decideCaller({ state, message: arriving, ...at });
@@ -39,7 +33,7 @@ const decide = (state: CallerState, arriving: CallerMessage, at: typeof context)
 it.each([
   ["text", CallerContent.Text()],
   ["an «Acepto» with no invitation", CallerContent.Accept()],
-  ["a typed refusal", CallerContent.Decline()],
+
   ["a sticker, video, location, contact card or reaction", CallerContent.Other()],
 ])("invites an unknown caller whose first message is %s to sign up", (_, content) => {
   expect(decide(CallerState.Stranger(), message({ content }), context)).toEqual(
@@ -85,17 +79,41 @@ const invited = (overrides: Partial<Parameters<typeof CallerState.Invited>[0]> =
   CallerState.Invited({
     exchange,
     purpose: ExchangePurpose.Signup(),
-    revision: revisions.signup,
+    currentDisclosure: true,
     endpoint,
     expiresAt: now + 3_600_000,
     invitation: Option.some({ outbound, sentAt: now - 60_000 }),
     ...overrides,
   });
 
+it("does not reopen an expired signup with a delayed message from its previous window", () => {
+  const expired = invited({ expiresAt: now });
+
+  expect(decide(expired, message({ occurredAt: now - 1 }), context)).toEqual(CallerStep.Conflict());
+});
+
+it.prop(
+  "a signup refusal closes only the pending invitation and cannot reopen it on replay",
+  { currentDisclosure: Schema.Boolean, lifetime: Schema.Int, delivered: Schema.Boolean },
+  ({ currentDisclosure, lifetime, delivered }) => {
+    const refusal = message({ content: CallerContent.Decline() });
+
+    const state = invited({
+      currentDisclosure,
+      expiresAt: now + lifetime,
+      invitation: delivered ? Option.some({ outbound, sentAt: now - 1 }) : Option.none(),
+    });
+
+    expect(decide(state, refusal, context)).toEqual(
+      CallerStep.Decline({ close: exchange, purpose: ExchangePurpose.Signup() })
+    );
+    expect(decide(CallerState.Stranger(), refusal, context)).toEqual(CallerStep.Ignore());
+  }
+);
+
 const acepto = message({
   content: CallerContent.Accept(),
   replyTo: Option.some(outbound),
-  followsDisclosure: true,
 });
 
 it("accepts an «Acepto» that replies to the caller's delivered invitation from its endpoint", () => {
@@ -105,7 +123,7 @@ it("accepts an «Acepto» that replies to the caller's delivered invitation from
 });
 
 it("accepts an «Acepto» on a live connection invitation that showed the connection disclosure", () => {
-  const invitation = invited({ purpose: connection, revision: revisions.connect });
+  const invitation = invited({ purpose: connection });
 
   expect(decide(invitation, acepto, context)).toEqual(
     CallerStep.Accept({ exchange, purpose: connection })
@@ -113,10 +131,7 @@ it("accepts an «Acepto» on a live connection invitation that showed the connec
 });
 
 it.each([
-  [
-    "the disclosure revision changed",
-    invited({ revision: DisclosureRevision.make("whatsapp-signup-2026-01-01") }),
-  ],
+  ["the disclosure revision changed", invited({ currentDisclosure: false })],
   ["the exchange expired", invited({ expiresAt: now })],
 ])("answers an «Acepto» with a fresh invitation instead of accepting it when %s", (_, stale) => {
   expect(decide(stale, acepto, context)).toEqual(
@@ -126,6 +141,8 @@ it.each([
 
 it.each([
   ["from another endpoint", message({ endpoint: WhatsAppBusinessPhoneNumberId.make("999999999") })],
+  ["at the instant of delivery", message({ occurredAt: now - 60_000 })],
+  ["at the expiry deadline", message({ occurredAt: now + 3_600_000 })],
   ["dated before the invitation was sent", message({ occurredAt: now - 120_000 })],
 ])("refuses an «Acepto» %s", (_, sent) => {
   const bound = { ...sent, content: acepto.content, replyTo: acepto.replyTo };
@@ -151,7 +168,7 @@ it("resends the live invitation for each new message before acceptance", () => {
 it.each([
   ["a live signup", invited(), ExchangePurpose.Signup()],
   ["an expired signup", invited({ expiresAt: now }), ExchangePurpose.Signup()],
-  ["a live connection", invited({ purpose: connection, revision: revisions.connect }), connection],
+  ["a live connection", invited({ purpose: connection }), connection],
 ])("acknowledges a typed refusal and closes %s exchange", (_, state, purpose) => {
   expect(decide(state, message({ content: CallerContent.Decline() }), context)).toEqual(
     CallerStep.Decline({ close: exchange, purpose })
@@ -217,7 +234,7 @@ it.each([
 ])(
   "answers %s after a connection attempt with the expiry reply and closes the exchange, never a signup invitation",
   (_, content) => {
-    const stale = invited({ purpose: connection, revision: revisions.connect, expiresAt: now });
+    const stale = invited({ purpose: connection, expiresAt: now });
 
     expect(decide(stale, message({ content }), context)).toEqual(
       CallerStep.Refuse({
@@ -230,7 +247,7 @@ it.each([
 );
 
 it("invites a stale connection caller who sends a fresh valid code", () => {
-  const stale = invited({ purpose: connection, revision: revisions.connect, expiresAt: now });
+  const stale = invited({ purpose: connection, expiresAt: now });
 
   expect(decide(stale, message({ content: live }), context)).toEqual(
     CallerStep.Invite({ purpose: connection, reuse: Option.none() })
@@ -238,14 +255,8 @@ it("invites a stale connection caller who sends a fresh valid code", () => {
 });
 
 it.each([
-  [
-    "the code expired",
-    invited({ purpose: { ...connection, expiresAt: now }, revision: revisions.connect }),
-  ],
-  [
-    "the disclosure revision changed",
-    invited({ purpose: connection, revision: DisclosureRevision.make("older") }),
-  ],
+  ["the code expired", invited({ purpose: { ...connection, expiresAt: now } })],
+  ["the disclosure revision changed", invited({ purpose: connection, currentDisclosure: false })],
   [
     "the confirmation window closed",
     CallerState.Confirming({ user: other, exchange, expiresAt: now }),

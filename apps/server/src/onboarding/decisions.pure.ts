@@ -1,4 +1,5 @@
 import { Option, type Types } from "effect";
+import { followsDisclosure } from "~/consent/decisions.pure";
 import { dayMs } from "~/kernel/time.pure";
 import type { PendingConsentExchangeId } from "~/consent/model.pure";
 import type { UserId } from "~/identity/model.pure";
@@ -37,7 +38,7 @@ const connect = (lookup: ConnectCodeLookup): CallerStep =>
 
 const stranger = (message: CallerMessage): CallerStep =>
   CallerContent.$match(message.content, {
-    Decline: () => invite(ExchangePurpose.Signup()),
+    Decline: () => CallerStep.Ignore(),
     Connect: ({ lookup }) => connect(lookup),
     Accept: () => invite(ExchangePurpose.Signup()),
     Text: () => invite(ExchangePurpose.Signup()),
@@ -77,8 +78,11 @@ const repliesTo = (invited: Invited, message: CallerMessage): Option.Option<Sent
 const accepted = (invited: Invited, message: CallerMessage): CallerStep =>
   Option.match(repliesTo(invited, message), {
     onNone: () => resend(invited),
-    onSome: () =>
-      message.followsDisclosure
+    onSome: (sent) =>
+      followsDisclosure({
+        disclosure: { endpoint: invited.endpoint, at: sent.sentAt },
+        decision: { endpoint: message.endpoint, at: message.occurredAt },
+      }) && message.occurredAt < invited.expiresAt
         ? CallerStep.Accept({ exchange: invited.exchange, purpose: invited.purpose })
         : CallerStep.Conflict(),
   });
@@ -93,11 +97,11 @@ const invitedCaller = (invited: Invited, message: CallerMessage): CallerStep =>
   });
 
 const isLive = (invited: Invited, context: CallerContext): boolean =>
+  invited.currentDisclosure &&
   invited.expiresAt > context.now &&
   ExchangePurpose.$match(invited.purpose, {
-    Signup: () => invited.revision === context.revisions.signup,
-    Connect: ({ expiresAt }) =>
-      invited.revision === context.revisions.connect && expiresAt > context.now,
+    Signup: () => true,
+    Connect: ({ expiresAt }) => expiresAt > context.now,
   });
 
 const expiredConnection = (
@@ -116,12 +120,17 @@ const expiredConnection = (
       CallerStep.Refuse({ reply: "connection_expired", connection: Option.none(), close }),
   });
 
-const staleCaller = (invited: Invited, message: CallerMessage): CallerStep =>
+const staleCaller = (invited: Invited, message: CallerMessage, now: number): CallerStep =>
   ExchangePurpose.$match(invited.purpose, {
-    Signup: () =>
-      CallerContent.$is("Decline")(message.content)
+    Signup: () => {
+      if (now >= invited.expiresAt && message.occurredAt < invited.expiresAt) {
+        return CallerStep.Conflict();
+      }
+
+      return CallerContent.$is("Decline")(message.content)
         ? CallerStep.Decline({ close: invited.exchange, purpose: invited.purpose })
-        : stranger(message),
+        : stranger(message);
+    },
     Connect: () => expiredConnection(Option.some(invited.exchange), message),
   });
 
@@ -130,7 +139,9 @@ export const decideCaller = ({ state, message, ...context }: CallerFacts): Calle
     Stranger: () => stranger(message),
     Fenced: () => CallerStep.Ignore(),
     Invited: (invited) =>
-      isLive(invited, context) ? invitedCaller(invited, message) : staleCaller(invited, message),
+      isLive(invited, context)
+        ? invitedCaller(invited, message)
+        : staleCaller(invited, message, context.now),
     Confirming: ({ exchange, expiresAt }) =>
       expiresAt > context.now
         ? CallerStep.AwaitConfirmation()

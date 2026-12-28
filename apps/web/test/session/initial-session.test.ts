@@ -28,6 +28,7 @@ const granted = {
   binding: first,
   initial: {
     status: "Granted",
+    decisionReference: "80000000-0000-4000-8000-000000000001",
     withdrawal: null,
     providerCredential: "established",
     whatsapp: { status: "connected" },
