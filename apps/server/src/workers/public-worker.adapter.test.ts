@@ -251,6 +251,39 @@ it.effect("forwards a browser's Category listing without its version override", 
   })
 );
 
+it.effect.each([
+  ["/health", { cookie: session.cookie }, ["cookie"]],
+  ["/categories", { authorization: "Bearer opaque" }, ["authorization", "x-canonical-source"]],
+  ["/budgets", { authorization: "Bearer opaque" }, ["authorization", "x-canonical-source"]],
+  [
+    "/web/privacy/erasure",
+    { ...session, origin: browser, "content-type": "application/json" },
+    ["content-type", "cookie", "fidy-session-binding", "origin"],
+  ],
+] as const)("gives Core only the headers of %s that Fidy reads", ([path, sent, read]) =>
+  Effect.gen(function* () {
+    const { forwarded, send } = gateway();
+
+    yield* send(path, {
+      method: path === "/web/privacy/erasure" ? "POST" : "GET",
+      headers: {
+        ...sent,
+        baggage: "claimed=1",
+        "cloudflare-workers-version-overrides": 'core="private"',
+        "fidy-indexed-recovery": "1",
+        "fidy-internal-pat-reference": "claimed",
+        "Fidy-Trace-Id": "1".repeat(32),
+        traceparent: `00-${"1".repeat(32)}-${"2".repeat(16)}-01`,
+        "x-fidy-session-carrier": "app",
+      },
+    });
+
+    expect(forwarded.map(({ headers }) => Array.from(headers.keys()).toSorted())).toEqual([
+      [...read, "x-fidy-traceparent"],
+    ]);
+  })
+);
+
 it.effect("forwards retained-Turn recovery exactly and refuses other Origins and methods", () =>
   Effect.gen(function* () {
     const path = "/web/hosted-turns/progress";

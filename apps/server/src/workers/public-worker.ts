@@ -517,6 +517,14 @@ const directHeaders = (request: Request, path: string): Option.Option<Headers> =
   return Option.none();
 };
 
+const copyHeaders = (request: Request, headers: Headers, names: ReadonlyArray<string>): void => {
+  for (const name of names) {
+    const value = request.headers.get(name);
+
+    if (value !== null) headers.set(name, value);
+  }
+};
+
 const fallbackHeaders = (request: Request, path: string): Headers => {
   if (forwardsSession(request, path)) {
     const headers = new Headers({
@@ -534,7 +542,10 @@ const fallbackHeaders = (request: Request, path: string): Headers => {
     return headers;
   }
 
-  return new Headers(request.headers);
+  const headers = new Headers();
+  copyHeaders(request, headers, ["authorization", "content-type", "cookie", "origin"]);
+
+  return headers;
 };
 
 const oauthHeaders = (request: Request, path: string): Headers => {
@@ -546,7 +557,7 @@ const oauthHeaders = (request: Request, path: string): Headers => {
   }
 
   if (path === oauthPaths.mcp) {
-    for (const name of [
+    copyHeaders(request, headers, [
       "authorization",
       "accept",
       "origin",
@@ -554,11 +565,7 @@ const oauthHeaders = (request: Request, path: string): Headers => {
       "mcp-session-id",
       "mcp-method",
       "mcp-name",
-    ]) {
-      const value = request.headers.get(name);
-
-      if (value !== null) headers.set(name, value);
-    }
+    ]);
   }
 
   return headers;
