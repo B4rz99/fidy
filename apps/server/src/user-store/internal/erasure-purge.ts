@@ -30,6 +30,8 @@ const conflict = 409;
 
 const pageSize = 32;
 
+const sourceRequestLimitMs = 60_000;
+
 const result = (ready: boolean): Response =>
   new Response(null, { status: ready ? acknowledged : conflict });
 
@@ -176,7 +178,7 @@ export const drainLocalUser = Effect.fn(function* (
       AND NOT EXISTS(SELECT 1 FROM billing_attempts WHERE collection_state='sent' AND status='pending' AND no_charge_confirmed_at_ms IS NULL)
       AND NOT EXISTS(SELECT 1 FROM refund_attempts WHERE status='pending' AND submission_claimed_at_ms IS NOT NULL)
       AND NOT EXISTS(SELECT 1 FROM subscription_cancellations WHERE source_cancellation_state='void-pending' AND void_started_at_ms IS NOT NULL)
-      AND NOT EXISTS(SELECT 1 FROM payment_enrollments WHERE source_creation='issued' OR state IN('creating','verifying'))
+      AND NOT EXISTS(SELECT 1 FROM payment_enrollments WHERE source_creation='issued' AND deadline_ms>${now - sourceRequestLimitMs})
       AND NOT EXISTS(SELECT 1 FROM login_email_proofs WHERE state='sending')
       AND NOT EXISTS(SELECT 1 FROM email_replacements WHERE state='sending')
       AND NOT EXISTS(SELECT 1 FROM hosted_turns WHERE state IN('queued','running','proposed'))

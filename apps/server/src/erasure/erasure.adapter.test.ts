@@ -1370,6 +1370,31 @@ it.effect("stops waiting for a WhatsApp reply whose receipt arrived after its de
   })
 );
 
+it.effect("stops waiting for an interrupted Wompi source request once its enrollment is over", () =>
+  Effect.gen(function* () {
+    const fleet = yield* seededFleet();
+    const deadline = start + 15 * minute;
+    exec(
+      fleet.user(alice),
+      "INSERT INTO payment_enrollments(id,user_id,environment,method,price_id,prepared_at_ms,deadline_ms,state,source_creation) VALUES('enrollment',?,'sandbox','card','price',?,?,'creating','issued')",
+      alice.user,
+      start,
+      deadline
+    );
+    yield* opened(fleet);
+    at(deadline - 2 * minute - 1);
+    yield* drains(fleet);
+    expect(now()).toBe(deadline + minute - 1);
+    yield* reach(fleet, "ExternalPending");
+    expect(
+      exec(
+        fleet.registry,
+        "SELECT observed_use,status FROM erasure_case_custodians WHERE custodian='Wompi'"
+      )
+    ).toStrictEqual([{ observed_use: 1, status: "Pending" }]);
+  })
+);
+
 const scopePage = (fleet: Fleet, custodian: string): Effect.Effect<Response> =>
   operate(fleet, "custody-scope", { custodian, after: 0 });
 
