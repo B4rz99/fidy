@@ -1,10 +1,15 @@
 import type { OpenAiEnvironment } from "~/ai/ai-contract";
 import { preflightRefusal, validateAdmission } from "./local-inference";
-import { observedReminderChoice } from "~/insights/insights-runtime";
+import { observedReminderChoice, proactivityOfferOpen } from "~/insights/insights-runtime";
+import { withdrawThroughWhatsApp } from "~/consent/consent-runtime";
+import { withdrawsConsent } from "~/consent/decisions.pure";
+import { OutboundHttpLive } from "~/outbound-http/outbound-http-runtime";
+import { whatsAppDirectSender } from "~/whatsapp/runtime";
 import type { NativeReminderEnvironment } from "~/insights/insights-contract";
 import { CanonicalAdmissionUnavailable } from "~/canonical-admission/canonical-admission-contract";
 import { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
-import { Clock, Effect, Option, Schema } from "effect";
+import { Clock, Context, Effect, Layer, Option, Redacted, Schema } from "effect";
+import { HttpClient } from "effect/http";
 import { TranscriptText } from "~/agent/model.pure";
 import { hostedSessionIdleMilliseconds } from "~/agent/decisions.pure";
 import { UserId } from "~/identity/model.pure";
@@ -21,6 +26,7 @@ import {
   isResponse,
   unavailable,
 } from "./local-turn-store";
+import { challengeOpen } from "./local-challenge";
 
 const dayMs = 86400000,
   futureToleranceMs = 300000,
@@ -105,6 +111,65 @@ export const hostedDocument = Effect.fn(
   Effect.mapError((cause) => new CanonicalAdmissionUnavailable({ cause }))
 );
 
+type HostedTextEnvironment = NativeReminderEnvironment &
+  OpenAiEnvironment &
+  Readonly<{ BROWSER_ORIGIN: string; KAPSO_API_KEY: string }> &
+  Partial<Readonly<{ WHATSAPP_SANDBOX_PHONE_NUMBER_ID: string }>>;
+
+const confirmWithdrawal = Effect.fn(
+  function* (event: WhatsAppTurnAdmission, env: HostedTextEnvironment) {
+    const clients = yield* Layer.build(OutboundHttpLive);
+
+    const send = whatsAppDirectSender({
+      apiKey: Redacted.make(env.KAPSO_API_KEY),
+      httpClient: Context.get(clients, HttpClient.HttpClient),
+      sandboxPhoneNumberId: Option.fromUndefinedOr(env.WHATSAPP_SANDBOX_PHONE_NUMBER_ID),
+    });
+
+    yield* send({
+      contact: {
+        businessPhoneNumberId: event.businessPhoneNumberId,
+        recipient: event.bsuid,
+        sandboxPhone: event.sandboxPhone,
+      },
+      text: TranscriptText.make(
+        `Retiraste tu autorización. No trataré datos nuevos ni responderé por este chat. Tu cuenta y tus datos siguen guardados. Para autorizarme de nuevo o eliminar tu cuenta, entra a ${env.BROWSER_ORIGIN}/settings/privacy`
+      ),
+      confirmation: Option.none(),
+    });
+  },
+  Effect.scoped,
+  Effect.catchCause(() =>
+    Effect.logWarning({
+      component: "agent",
+      operation: "confirmWithdrawal",
+      outcome: "unavailable",
+    })
+  )
+);
+
+const otherDecisionOpen = Effect.gen(function* () {
+  return (yield* challengeOpen) || (yield* proactivityOfferOpen);
+});
+
+const observedWithdrawal = Effect.fn(function* (
+  event: WhatsAppTurnAdmission,
+  env: HostedTextEnvironment
+) {
+  if (!withdrawsConsent(event.text)) return Option.none<Response>();
+
+  const withdrawal = yield* otherDecisionOpen.pipe(
+    Effect.flatMap((open) => withdrawThroughWhatsApp(event, open)),
+    withStoreCapacity("required")
+  );
+
+  if (withdrawal === "none") return Option.none<Response>();
+
+  if (withdrawal === "recorded") yield* confirmWithdrawal(event, env);
+
+  return Option.some(channelReply(channelStatus.accepted)({ status: "consent_withdrawn" }));
+});
+
 export const hostedText = Effect.fn(
   function* (
     request: Request,
@@ -114,7 +179,7 @@ export const hostedText = Effect.fn(
       env,
     }: {
       storage: DurableObjectStorage;
-      env: NativeReminderEnvironment & OpenAiEnvironment;
+      env: HostedTextEnvironment;
     }
   ) {
     const event = yield* Schema.decodeUnknownEffect(WhatsAppTurnAdmission)(
@@ -124,6 +189,10 @@ export const hostedText = Effect.fn(
     if (!owns(event.userId)) {
       return channelReply(channelStatus.forbidden)({ status: "unauthenticated" });
     }
+
+    const withdrawal = yield* observedWithdrawal(event, env);
+
+    if (Option.isSome(withdrawal)) return withdrawal.value;
 
     const choice = yield* observedReminderChoice(event, env, storage);
 

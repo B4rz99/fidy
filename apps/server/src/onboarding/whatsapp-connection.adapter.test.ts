@@ -353,22 +353,38 @@ it.live.each([
     })
 );
 
-it.live("ends the connection that its caller refuses and lets the web start another", () =>
-  Effect.gen(function* () {
-    const { webUser, say, exchanges, routes } = yield* openConnectionJourney();
-    const web = yield* webUser;
-    const { code } = yield* web.issued;
-    yield* say(caller, connectMessage(code));
+it.live.each([
+  { limit: "below", sends: 0, reply: says(caller, declined) },
+  { limit: "at", sends: 999, reply: [] },
+])(
+  "keeps only the send limits of a caller who refuses a connection $limit the shared limit",
+  ({ sends, reply }) =>
+    Effect.gen(function* () {
+      const { fidy, webUser, say, exchanges, routes } = yield* openConnectionJourney();
+      const web = yield* webUser;
+      const { code } = yield* web.issued;
+      fidy.directory.rows(
+        "WITH RECURSIVE n(i) AS(VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<?) INSERT INTO bootstrap_admissions(scope,expires_at_ms) SELECT 'whatsapp-sends',4102444800000 FROM n WHERE ?>0",
+        sends,
+        sends
+      );
+      yield* say(caller, connectMessage(code));
 
-    expect(yield* say(caller, typed("No acepto"))).toEqual(says(caller, declined));
-    expect(yield* web.standing).toEqual({ status: "declined" });
-    expect(yield* web.records).toEqual(unconnected);
-    expect(yield* exchanges).toEqual([]);
-    expect(yield* routes).toEqual([]);
+      expect(yield* say(caller, typed("No acepto"))).toEqual(reply);
+      expect(yield* say(caller, typed("No acepto"))).toEqual([]);
+      expect(yield* web.standing).toEqual({ status: "declined" });
+      expect(yield* web.records).toEqual(unconnected);
+      expect(yield* exchanges).toEqual([]);
+      expect(yield* routes).toEqual([]);
+      expect(
+        fidy.directory.rows(
+          "SELECT bsuid FROM whatsapp_consent_sends WHERE bsuid IS NOT NULL UNION ALL SELECT bsuid FROM whatsapp_connect_codes WHERE bsuid IS NOT NULL"
+        )
+      ).toEqual([]);
 
-    const { expiresAt } = yield* web.issued;
-    expect(yield* web.standing).toEqual({ status: "waiting", expiresAt });
-  })
+      const { expiresAt } = yield* web.issued;
+      expect(yield* web.standing).toEqual({ status: "waiting", expiresAt });
+    })
 );
 
 it.live.each([

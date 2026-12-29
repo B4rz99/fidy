@@ -104,3 +104,8 @@ caller scope and expiry for up to a day without the message, outcome or
 offer. Previously written acknowledgement rows expire under normal cleanup.
 Without a refusal ledger a repeated unbound “no” arriving during a fresh
 offer can decline that offer. It can never authorize it.
+
+Refusing a WhatsApp connection follows the same cleanup and is checked by its adapter tests. An existing
+User's «No acepto» is a withdrawal decision. Consent.tla covers its order. The adapter tests cover its
+message evidence, replay, stale delivery and open questions. It has no audit row, so CN-08 to CN-10
+apply only to browser decisions.

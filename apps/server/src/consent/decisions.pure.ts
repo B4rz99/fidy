@@ -12,7 +12,11 @@ import {
   type PATRevocationDisclosures,
   type PATRevocationOrigin,
 } from "./model.pure";
-import { declinedReplies, normalizeReply } from "~/consent/internal/replies.pure";
+import {
+  declinedReplies,
+  normalizeReply,
+  withdrawalReplies,
+} from "~/consent/internal/replies.pure";
 
 const patRevocationRevision = "pat-revocation-2026-09";
 
@@ -56,6 +60,9 @@ export const decideConsentReply = (
       })
     )
   );
+
+export const withdrawsConsent = (text: string): boolean =>
+  withdrawalReplies.has(normalizeReply(text));
 
 export const pendingConsentLifetime = Duration.days(1);
 

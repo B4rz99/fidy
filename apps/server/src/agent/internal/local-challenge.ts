@@ -47,6 +47,15 @@ export const visibleChallenge = Effect.fn(function* (turnId: string, now: number
   );
 });
 
+export const challengeOpen = Effect.gen(function* () {
+  const sql = yield* SqliteClient;
+
+  const open =
+    yield* sql`SELECT 1 FROM hosted_confirmations WHERE expires_ms>${yield* Clock.currentTimeMillis} AND consumed_turn IS NULL LIMIT 1`;
+
+  return open.length > 0;
+});
+
 export const takeChallenge = Effect.fn(function* (turn: LocalTurn) {
   const sql = yield* SqliteClient,
     now = yield* Clock.currentTimeMillis;

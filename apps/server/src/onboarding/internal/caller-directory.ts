@@ -735,12 +735,15 @@ const deleteExchange = Effect.fn(function* (close: PendingConsentExchangeId) {
   ]);
 });
 
-const acknowledgeRefusal = Effect.fn(function* (inbound: CallerInbound) {
+const acknowledgeRefusal = Effect.fn(function* (
+  inbound: CallerInbound,
+  kind: "declined" | "connection_declined"
+) {
   const limited = yield* chargeReply(inbound);
 
   if (Option.isSome(limited)) return yield* answered("settled");
 
-  return yield* answer(CallerAnswer.cases.Reply.make({ kind: "declined" }));
+  return yield* answer(CallerAnswer.cases.Reply.make({ kind }));
 });
 
 const declineSignup = Effect.fn(function* (
@@ -759,7 +762,20 @@ const declineSignup = Effect.fn(function* (
 
   if (removed.length === 0) return yield* answered("conflict");
 
-  return yield* acknowledgeRefusal(inbound);
+  return yield* acknowledgeRefusal(inbound, "declined");
+});
+
+const declineConnection = Effect.fn(function* (
+  inbound: CallerInbound,
+  step: ConnectStep,
+  users: Users
+) {
+  const sql = yield* SqliteClient;
+  yield* reportSetback(users, Option.some(step), "declined");
+  yield* deleteExchange(step.exchange);
+  yield* sql`DELETE FROM whatsapp_connect_codes WHERE digest=${step.code}`;
+
+  return yield* acknowledgeRefusal(inbound, "connection_declined");
 });
 
 const cancelReserved = Effect.fn(function* (inbound: CallerInbound, user: UserId, users: Users) {
@@ -806,12 +822,6 @@ const decide = Effect.fn(function* (inbound: CallerInbound, now: number) {
   });
 });
 
-const connectionOf = (purpose: ExchangePurpose): Option.Option<ConnectionRef> =>
-  ExchangePurpose.$match(purpose, {
-    Signup: () => Option.none(),
-    Connect: ({ user, code }) => Option.some({ user, code }),
-  });
-
 const setbacks: Readonly<Record<CallerRefusal, Option.Option<WhatsAppConnectionSetback>>> = {
   code_refused: Option.none(),
   connection_expired: Option.none(),
@@ -851,16 +861,10 @@ const applyStep = (
     Invite: (invitation) => contain(invite(inbound, invitation, context.now)),
     Decline: ({ close, purpose }) =>
       contain(
-        Effect.gen(function* () {
-          if (ExchangePurpose.$is("Signup")(purpose)) return yield* declineSignup(inbound, close);
-
-          yield* reportSetback(context.users, connectionOf(purpose), "declined");
-
-          return yield* reply(inbound, {
-            kind: "connection_declined",
-            exchange: Option.none(),
-            before: deleteExchange(close).pipe(contain),
-          });
+        ExchangePurpose.$match(purpose, {
+          Signup: () => declineSignup(inbound, close),
+          Connect: ({ user, code }) =>
+            declineConnection(inbound, { exchange: close, user, code }, context.users),
         })
       ),
     Refuse: ({ reply: kind, connection, close }) =>
@@ -911,7 +915,9 @@ const cancelSignup = (
   cancelReserved(inbound, user, context.users).pipe(
     contain,
     Effect.flatMap((cancelled) =>
-      cancelled ? contain(acknowledgeRefusal(inbound)) : resumeSignup(inbound, user, context)
+      cancelled
+        ? contain(acknowledgeRefusal(inbound, "declined"))
+        : resumeSignup(inbound, user, context)
     )
   );
 
