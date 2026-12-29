@@ -45,7 +45,6 @@ export const submission = (row: typeof RefundSubmissionSnapshot.Type): RefundSub
   originalCents: row.original_cents,
   originalReference: row.wompi_reference,
   sourceId: row.wompi_source_id,
-  reason: "Support billing correction",
 });
 
 export const receiveRefunds = (

@@ -569,3 +569,20 @@ verify 12 'Invariant Exclusive is violated'
 cp original "$model.tla"
 echo 'INVARIANT Witness' >> "$model.cfg"
 verify 12 'Invariant Witness is violated'
+
+model=RefundBudget
+cp "$model.tla" original
+cp "$model.cfg" budget.cfg
+verify 0 '(^| )94 distinct states found, 0 states left on queue'
+sed 's/posts\[i\] = 0/posts[i] < 2/' original > "$model.tla"
+verify 12 'Invariant Once is violated'
+sed 's/i \\in approved /posts[i] > 0 /' original > "$model.tla"
+verify 12 'Invariant Evidence is violated'
+sed 's/i \\in declined/posts[i] > 0 \/\\ i \\notin approved/' original > "$model.tla"
+verify 12 'Invariant Evidence is violated'
+sed '/INVARIANT Evidence/d' budget.cfg > "$model.cfg"
+verify 12 'Invariant WithinCharge is violated'
+cp original "$model.tla"
+cp budget.cfg "$model.cfg"
+echo 'INVARIANT Witness' >> "$model.cfg"
+verify 12 'Invariant Witness is violated'
