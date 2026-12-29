@@ -51,6 +51,17 @@ Read with `GET /internal/support/billing-refunds/{userId}/{refundAttemptId}` und
 Views expose Fidy identities, Money, reason, policy, lifecycle and UTC times, not provider ids,
 payment-source details, private keys, assertions or arbitrary support notes.
 
+Pending attempts include a `recovery` field based on the durable submission claim and check count.
+It describes the recovery path even if a crash left `progress` at `verifying`. It never authorizes
+a POST, proves that Wompi received the request or establishes the financial outcome.
+
+| Recovery                     | Operator action                                                                       |
+| ---------------------------- | ------------------------------------------------------------------------------------- |
+| `unclaimed`                  | Inspect dispatch and erasure status. An erasure fence can prevent initial submission. |
+| `provider-evidence-required` | Keep the reservation. No verified Refund V2 lookup is available. Do not resubmit.     |
+| `automatic-void-checks`      | Check the workflow and wait for the remaining scheduled transaction reads.            |
+| `operator-void-check`        | Follow the audited recheck procedure below. Cooldown and authorization still apply.   |
+
 ## Lifecycle and policy
 
 | Observation                                                     | Correction                | Access and renewals                                                    |

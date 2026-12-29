@@ -472,6 +472,12 @@ export const RefundAttempt = Schema.Union([
     ...RefundSnapshot,
     status: Schema.Literal("pending"),
     progress: Schema.Literals(["queued", "verifying", "outcome-unknown"]),
+    recovery: Schema.Literals([
+      "unclaimed",
+      "provider-evidence-required",
+      "automatic-void-checks",
+      "operator-void-check",
+    ]),
   }),
   Schema.Struct({
     ...RefundSnapshot,
