@@ -28,3 +28,18 @@ sca:
     - CVE: CVE-2026-159115
       paths:
         - bun.lock
+    - CVE: CVE-2026-159116
+      paths:
+        - bun.lock
+    - CVE: CVE-2026-159117
+      paths:
+        - bun.lock
+    - CVE: CVE-2026-159118
+      paths:
+        - bun.lock
+    - CVE: CVE-2026-159119
+      paths:
+        - bun.lock
+    - CVE: CVE-2026-161164
+      paths:
+        - bun.lock
