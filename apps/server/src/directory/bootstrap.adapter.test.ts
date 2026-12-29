@@ -382,6 +382,55 @@ it.effect("recovers the acknowledgement of a committed User through cancellation
 
 it.effect.each([
   {
+    settlement: "forgets an interrupted signup",
+    event: "INSERT ON recovery_routes",
+    remaining: [],
+    kept: [{ users: 0, evidence: 0 }],
+    next: created,
+  },
+  {
+    settlement: "keeps the User whose signup reply was lost",
+    event: "UPDATE OF established ON provider_routes",
+    remaining: [{ subject: "ana", established: 1 }],
+    kept: [{ users: 1, evidence: 1 }],
+    next: { status: "approved" },
+  },
+])("$settlement once its pairing expires", ({ event, remaining, kept, next }) =>
+  Effect.gen(function* () {
+    const fleet = yield* openFleet;
+    const signup = yield* fleet.verified("ana");
+    const interruption = interrupt(fleet.directory, event);
+    expect((yield* fleet.complete(signup)).status).toBe(503);
+    interruption.repair();
+    const owner = yield* fleet.ownerOf(signup);
+
+    const [pairing] = rowsOf(
+      fleet.directory,
+      "SELECT expires_at_ms AS expiry FROM browser_pairings"
+    );
+
+    const expiry = Number(pairing?.["expiry"]);
+    const attempts = "SELECT id FROM provider_attempts";
+    vi.setSystemTime(expiry - 1);
+    yield* native(() => fleet.directory.runAlarm());
+    expect(rowsOf(fleet.directory, attempts)).toEqual([{ id: signup.attempt }]);
+
+    vi.setSystemTime(expiry);
+    yield* native(() => fleet.directory.runAlarm());
+    expect(rowsOf(fleet.directory, attempts)).toEqual([]);
+    expect(rowsOf(fleet.directory, routes)).toEqual(remaining);
+    expect(
+      rowsOf(
+        owner,
+        "SELECT (SELECT count(*) FROM users) AS users,(SELECT count(*) FROM browser_handoffs WHERE evidence_json IS NOT NULL) AS evidence"
+      )
+    ).toEqual(kept);
+    expect((yield* fleet.complete(yield* fleet.verified("ana"))).body).toEqual(next);
+  })
+);
+
+it.effect.each([
+  {
     outcome: "cancelled",
     during: reserveRecoveryUrl,
     completion: 400,

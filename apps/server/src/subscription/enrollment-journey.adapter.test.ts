@@ -124,7 +124,11 @@ type Journey = Effect.Success<typeof openJourney>;
 
 const Prepared = Schema.Struct({ enrollmentId: Schema.String });
 
-const submit = Effect.fn(function* (journey: Journey, cardToken: string) {
+const submit = Effect.fn(function* (
+  journey: Journey,
+  cardToken: string,
+  billingEmail: string = "payer@example.com"
+) {
   const prepared = yield* journey.write(`${enrollments}prepare`, {
     priceId: monthlyPrice,
     method: "card",
@@ -141,7 +145,7 @@ const submit = Effect.fn(function* (journey: Journey, cardToken: string) {
     paymentRequestId: "20000000-0000-4000-8000-000000000001",
     method: "card",
     paymentSourceMode: "create",
-    billingEmail: "payer@example.com",
+    billingEmail,
     cardToken,
     decisions: {
       acceptedEndUserPolicy: true,
@@ -149,6 +153,20 @@ const submit = Effect.fn(function* (journey: Journey, cardToken: string) {
       authorizedRecurringCharges: true,
     },
   });
+});
+
+const cancelRegistration = Effect.fn(function* (journey: Journey) {
+  const [admission] = yield* journey.exec("SELECT request FROM billing_admissions");
+  const body = yield* Schema.decodeUnknownEffect(Schema.String)(admission?.request);
+
+  const response = yield* native(() =>
+    journey.user.fetch("https://user.invalid/billing/registration-cancel", {
+      method: "POST",
+      body,
+    })
+  );
+
+  return response.status;
 });
 
 const Posted = Schema.Struct({
@@ -403,17 +421,7 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
         yield* settledRows(journey.providerRows, "SELECT 1 FROM held_source WHERE issued=1");
         const driver = yield* caseDriver(journey.runtime);
 
-        const [admission] = yield* journey.exec("SELECT request FROM billing_admissions");
-        const body = yield* Schema.decodeUnknownEffect(Schema.String)(admission?.request);
-
-        const cancel = native(() =>
-          journey.user.fetch("https://user.invalid/billing/registration-cancel", {
-            method: "POST",
-            body,
-          })
-        ).pipe(Effect.map(({ status }) => status));
-
-        expect(yield* cancel).toBe(200);
+        expect(yield* cancelRegistration(journey)).toBe(200);
         expect((yield* admitPurge(journey.runtime)).status).toBe(202);
         expect(yield* driver.step()).toBe("Draining");
         expect(yield* driver.step()).toBe("Draining");
@@ -424,5 +432,31 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
           { issued: 1 },
         ]);
       })
+  );
+
+  test.effect.each([
+    {
+      ending: "failed without saying whether it exists",
+      cardToken: "tok_test_lost_source",
+      billingEmail: "payer@example.com",
+      status: "source-verifying",
+    },
+    {
+      ending: "belongs to another email",
+      cardToken: "tok_test_card",
+      billingEmail: "other@example.com",
+      status: "refused",
+    },
+  ])("erases a User whose Wompi source $ending", ({ cardToken, billingEmail, status }) =>
+    Effect.gen(function* () {
+      const journey = yield* openJourney;
+      yield* journey.grant;
+      const submitted = yield* submit(journey, cardToken, billingEmail);
+      expect(yield* native(() => submitted.json())).toMatchObject({ status });
+      expect(yield* cancelRegistration(journey)).toBe(200);
+      const driver = yield* caseDriver(journey.runtime);
+      expect((yield* admitPurge(journey.runtime)).status).toBe(202);
+      yield* reachExternalPending(driver);
+    })
   );
 });

@@ -140,7 +140,7 @@ export const TransactionsGroup = HttpApiGroup.make("transactions")
     })
       .annotate(
         OpenApi.Description,
-        "List the caller's visible Transactions, newest occurrence first. Any combination of from (inclusive), to (exclusive), Category id, counterparty text, direction, Currency, exact nominal amount, and submissionId narrows the history; submissionId keeps what one submitted statement or receipt photo recorded; omit every filter for all visible history. limit optionally bounds each response to 1–100 records (default 100); the keyset continuation remains valid when the limit changes. If history changed, restarted=true returns the first page with the same filters. Replace previously collected results."
+        "List the caller's visible Transactions, newest occurrence first. Any combination of from (inclusive), to (exclusive), Category id, counterparty text, direction, Currency, exact nominal amount, and submissionId narrows the history; submissionId keeps what one submitted statement or receipt photo recorded; omit every filter for all visible history. limit optionally bounds each response to 1–100 records (default 100); the keyset continuation remains valid when the limit changes. If history changed, restarted=true returns the first page with the same filters. Replace previously collected results. Your own changes restart it too, so read every page before you change any Transaction."
       )
       .annotateMerge(read)
   )
@@ -152,7 +152,7 @@ export const TransactionsGroup = HttpApiGroup.make("transactions")
     })
       .annotate(
         OpenApi.Description,
-        "Search the caller's FinancialRecord by literal Counterparty or notes text, ignoring case and Spanish accents. Supply 2–80 characters and optionally combine the history date, direction, Currency, exact nominal amount and Category filters. limit bounds each response to 1–100 records (default 100). Results use effective Transactions and are ordered newest first; amounts compare exactly without currency conversion. Follow the returned continuation to browse further matches. If history changed, restarted=true returns the first page with the same filters. Replace previously collected results."
+        "Search the caller's FinancialRecord by literal Counterparty or notes text, ignoring case and Spanish accents. Supply 2–80 characters and optionally combine the history date, direction, Currency, exact nominal amount and Category filters. limit bounds each response to 1–100 records (default 100). Results use effective Transactions and are ordered newest first; amounts compare exactly without currency conversion. Follow the returned continuation to browse further matches. If history changed, restarted=true returns the first page with the same filters. Replace previously collected results. Your own changes restart it too, so read every page before you change any Transaction."
       )
       .annotateMerge(read)
   )

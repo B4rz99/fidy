@@ -136,11 +136,25 @@ const refreshCorrectedProjection = Effect.fn(function* (
   id: string,
   member: OwnedMember
 ) {
-  yield* refresh(
-    user,
-    { first: member.reconciliation_first_id ?? id, second: member.reconciliation_second_id ?? id },
-    1
+  const pair = {
+    first: member.reconciliation_first_id ?? id,
+    second: member.reconciliation_second_id ?? id,
+  };
+
+  yield* refresh(user, pair, 1);
+  const sql = yield* SqliteClient;
+
+  const [row] =
+    yield* sql`SELECT * FROM transaction_effective_source WHERE user_id=${user} AND id IN (${pair.first},${pair.second})`;
+
+  const effective = yield* Effect.fromOption(decodeTransactionRow(row), () =>
+    unavailable("effective_transaction")
   );
+
+  return yield* Schema.encodeEffect(TransactionOutput)({
+    ...effective,
+    revision: member.record.revision + 1,
+  });
 });
 
 const correctionTargets = (id: string, member: OwnedMember): ReadonlyArray<string> =>
@@ -214,10 +228,10 @@ export const prepareLocalCorrection = Effect.fn(function* (
         return yield* unavailable("correction_commit");
       }
 
-      yield* refreshCorrectedProjection(user, id, owned.value);
+      const effective = yield* refreshCorrectedProjection(user, id, owned.value);
       yield* (yield* BudgetThresholdEvaluation)(user, current);
 
-      return success(yield* Schema.encodeEffect(TransactionOutput)(updated));
+      return success(effective);
     }),
   });
 });

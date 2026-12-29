@@ -1495,6 +1495,11 @@ export const userStoreHistory: BaselinedStoreHistory = {
         "CREATE INDEX original_writer_target ON original_writers(bucket,object_key,checked_ms)",
       ],
     },
+    {
+      version: 59,
+      id: "cancelled-signups",
+      statements: ["CREATE TABLE cancelled_signups(exchange TEXT PRIMARY KEY NOT NULL) STRICT"],
+    },
   ],
 };
 

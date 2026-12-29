@@ -17,14 +17,14 @@ const pageSize = 8;
 
 const retryMs = 60_000;
 
-export const reconcileErasedHandoffs = Effect.fn(function* (
+export const reconcileUnsettledHandoffs = Effect.fn(function* (
   users: Pick<DurableObjectNamespace, "getByName">
 ) {
   const sql = yield* SqliteClient;
   const now = yield* Clock.currentTimeMillis;
 
   const due = yield* withStoreCapacity("required")(
-    sql`UPDATE provider_attempts SET erasure_check_ms=${now + retryMs} WHERE id IN (SELECT id FROM fenced_provider_handoffs WHERE erasure_check_ms<=${now} ORDER BY erasure_check_ms,id LIMIT ${pageSize}) RETURNING id`
+    sql`UPDATE provider_attempts SET erasure_check_ms=${now + retryMs} WHERE id IN (SELECT id FROM unsettled_provider_handoffs WHERE due_ms<=${now} ORDER BY due_ms,id LIMIT ${pageSize}) RETURNING id`
   );
 
   yield* Effect.forEach(

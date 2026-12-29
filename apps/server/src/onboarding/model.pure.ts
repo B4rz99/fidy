@@ -93,6 +93,7 @@ export type CallerStep = Data.TaggedEnum<{
   AwaitConfirmation: {};
   Accept: { readonly exchange: PendingConsentExchangeId; readonly purpose: ExchangePurpose };
   Resume: { readonly user: UserId; readonly purpose: ExchangePurpose };
+  Cancel: { readonly user: UserId };
 }>;
 
 export const CallerStep = Data.taggedEnum<CallerStep>();

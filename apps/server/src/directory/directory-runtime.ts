@@ -5,7 +5,7 @@ import {
   cleanDirectoryCase,
   inspectDirectoryScope,
   outstandingDirectoryHandoffs,
-  reconcileErasedHandoffs,
+  reconcileUnsettledHandoffs,
 } from "~/directory/internal/erasure";
 import {
   fenceErasureParticipant,
@@ -245,7 +245,7 @@ export class Directory extends DurableObject<DirectoryEnvironment> {
 
   private cleanUp(): Promise<void> {
     return this.runtime.runPromise(
-      reconcileErasedHandoffs(this.env.USER_STORE).pipe(
+      reconcileUnsettledHandoffs(this.env.USER_STORE).pipe(
         Effect.andThen(reconcileIdentityReplacements(this.env.USER_STORE)),
         Effect.andThen(retryPinnedSignups(this.env.USER_STORE)),
         Effect.andThen(inspectPressure(this.ctx.storage, true)),

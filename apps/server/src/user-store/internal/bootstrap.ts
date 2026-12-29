@@ -231,7 +231,7 @@ const cancelHandoff = Effect.fn(function* (handoff: Handoff) {
 
   return yield* Effect.gen(function* () {
     yield* importHandoff(handoff);
-    yield* sql`UPDATE browser_handoffs SET outcome='cancelled',state='invalidated' WHERE id=${handoff.id} AND outcome<>'committed' RETURNING id`;
+    yield* sql`UPDATE browser_handoffs SET outcome='cancelled',state='invalidated',evidence_json=NULL WHERE id=${handoff.id} AND outcome<>'committed' RETURNING id`;
 
     const [record] =
       yield* sql`SELECT outcome FROM browser_handoffs WHERE id=${handoff.id} AND user_id=${handoff.user_id}`;

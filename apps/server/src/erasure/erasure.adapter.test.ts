@@ -1,5 +1,5 @@
 import { it } from "@effect/vitest";
-import { Effect, Predicate, Result, Schema } from "effect";
+import { Data, Effect, Predicate, Result, Schema } from "effect";
 import { Hex } from "effect/encoding";
 import { SignJWT, exportJWK, generateKeyPair } from "jose";
 import { afterAll, beforeEach, expect, vi } from "vitest";
@@ -38,6 +38,7 @@ import {
   isDurableObjectNamespace,
 } from "~/test-support/in-process-objects.test-fixture";
 import { native } from "~/test-support/user-store.test-fixture";
+import { type WhatsAppLifecycleWork, statusDeliveryUrl } from "~/whatsapp/whatsapp-contract";
 import core, { Directory, Erasure, Maintenance, Pricing, UserStore } from "~/workers/core-worker";
 import publicWorker from "~/workers/public-worker";
 import type { ErasureOperatorAction } from "./erasure-contract";
@@ -1312,6 +1313,60 @@ it.effect("purges the private originals of the User once every external writer h
       [foreign]
     );
     expect(observed(fleet)).toStrictEqual(["Cloudflare", "Kapso", "Meta"]);
+  })
+);
+
+const LifecycleWire = Data.taggedEnum<typeof WhatsAppLifecycleWork.Encoded>();
+
+it.effect("stops waiting for a WhatsApp reply whose receipt arrived after its deadline", () =>
+  Effect.gen(function* () {
+    const fleet = yield* seededFleet();
+    const user = fleet.user(alice);
+    const portfolio = "123456789012345";
+    const endpoint = "987654321012345";
+    const operationId = evidenceId(70);
+    const correlationToken = evidenceId(71);
+    exec(
+      user,
+      "UPDATE users SET whatsapp_portfolio_id=?,whatsapp_bsuid='CO.Alice',whatsapp_verified_at_ms=?",
+      portfolio,
+      start
+    );
+    exec(
+      user,
+      "INSERT INTO whatsapp_deliveries(user_id,family,operation_id,endpoint,correlation,portfolio,bsuid,content_digest,state,started_ms,original_deadline_ms) VALUES(?,'hosted',?,?,?,?,'CO.Alice','digest','ambiguous',?,?)",
+      alice.user,
+      operationId,
+      endpoint,
+      correlationToken,
+      portfolio,
+      start,
+      start + minute
+    );
+    yield* opened(fleet);
+    yield* drains(fleet);
+
+    const received = yield* post(user, statusDeliveryUrl, {
+      userId: alice.user,
+      operationId,
+      family: "hosted",
+      evidence: LifecycleWire.WhatsAppLifecycleEvent({
+        portfolio,
+        correlationToken,
+        businessPhoneNumberId: endpoint,
+        providerMessageId: "wamid.late",
+        recipientUserId: "CO.Alice",
+        outcome: "delivered",
+        occurredAtMs: start + 1,
+        receivedAtMs: now(),
+      }),
+    });
+
+    expect(received.status).toBe(204);
+    expect(exec(user, "SELECT state FROM whatsapp_deliveries")).toStrictEqual([
+      { state: "ambiguous" },
+    ]);
+    yield* reach(fleet, "ExternalPending");
   })
 );
 

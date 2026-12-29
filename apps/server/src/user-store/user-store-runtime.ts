@@ -45,6 +45,7 @@ import {
 import {
   localConnectionOfferUrl,
   localConnectionSetbackUrl,
+  localSignupCancelUrl,
   localSignupUrl,
 } from "~/onboarding/onboarding-contract";
 import { whatsappConnectionPaths } from "~/onboarding/declarations";
@@ -265,7 +266,7 @@ import {
 import { browserSessionRequest } from "~/user-store/internal/browser-session";
 import { localChannelRequest, redeemLocalPairing } from "~/browser-login/browser-login";
 import { completeLocalBootstrap } from "~/user-store/internal/bootstrap";
-import { createWhatsAppUser } from "~/user-store/internal/whatsapp-signup";
+import { cancelSignup, createWhatsAppUser } from "~/user-store/internal/whatsapp-signup";
 
 import {
   cancelLocalSubscription,
@@ -318,6 +319,7 @@ const bootstrapUrls = [
   bootstrapCancelUrl,
   "https://user.invalid/bootstrap/status",
   localSignupUrl,
+  localSignupCancelUrl,
 ];
 
 type UserStoreEnvironment = {
@@ -905,6 +907,10 @@ export class UserStore extends DurableObject<UserStoreEnvironment> {
   }
 
   private bootstrap(request: Request): Promise<Response> {
+    if (request.url === localSignupCancelUrl) {
+      return this.runtime.runPromise(unavailableOnFailure(cancelSignup(request, this.owns)));
+    }
+
     return this.runtime.runPromise(
       request.url === localSignupUrl
         ? unavailableOnFailure(

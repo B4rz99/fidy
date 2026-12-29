@@ -202,7 +202,11 @@ export const withReplacement = ({
   transactions: ReadonlyArray<Transaction>;
   replacement: Replacement;
 }>): ReadonlyArray<Transaction> =>
-  transactions.flatMap((each) => (each.id === id ? Option.toArray(by) : [each]));
+  transactions.flatMap((each) => {
+    if (each.id === id) return Option.toArray(by);
+
+    return Option.exists(by, (saved) => saved.id === each.id) ? [] : [each];
+  });
 
 const newestFirst = Order.combineAll<Transaction>([
   Order.mapInput(Order.flip(DateTime.Order), ({ occurredAt }) => occurredAt),

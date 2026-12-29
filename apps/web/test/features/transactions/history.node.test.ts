@@ -444,7 +444,7 @@ it.live("a strict reread waits for its own read, also after pages were refreshed
   })
 );
 
-it.live("a history restarted by the server replaces every row loaded before", () =>
+it.live("a restarted history stays in view until as many pages were read again", () =>
   Effect.gen(function* () {
     const history = openHistory(makeServer(november23.slice(0, 6), 2));
     yield* wait(0);
@@ -453,10 +453,11 @@ it.live("a history restarted by the server replaces every row loaded before", ()
     expect(history.shown()).toEqual([1, 2, 3, 4]);
     history.rows.splice(0, 6, rowIn(7), rowIn(1), rowIn(8));
     history.next("2026-11 page 3")("restarted");
+    const answer = history.next("2026-11 page 2");
     history.act(history.state().more);
     yield* wait(0);
-    expect(history.shown()).toEqual([7, 1]);
-    history.act(history.state().more);
+    expect(history.shown()).toEqual([1, 2, 3, 4]);
+    answer();
     yield* wait(0);
     expect(history.shown()).toEqual([7, 1, 8]);
     expect(history.state().continuation).toBe("complete");

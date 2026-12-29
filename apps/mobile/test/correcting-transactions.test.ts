@@ -372,6 +372,23 @@ describe("correcting over several pages", () => {
     })
   );
 
+  it.effect("keeps every page read before a correction when the next one is loaded", () =>
+    Effect.gen(function* () {
+      const { run, until, correct } = yield* openMovimientos({ transactions: manyMovements(120) });
+      const paged = yield* run(MoreTransactions.make({}));
+
+      expect(idsOf(paged.historyRows)).toStrictEqual(idsBetween(1, 100));
+
+      yield* correct(80, { counterparty: "Panadería" });
+      yield* until(allSaved);
+
+      const { historyRows } = yield* run(MoreTransactions.make({}));
+
+      expect(idsOf(historyRows)).toStrictEqual(idsBetween(1, 120));
+      expect(namesOf(historyRows)[79]).toBe("Panadería");
+    })
+  );
+
   it.effect("keeps the other pages when a correction ends after its Transaction was deleted", () =>
     Effect.gen(function* () {
       const { run, network, correct, observed, saved } = yield* openTwoPages;

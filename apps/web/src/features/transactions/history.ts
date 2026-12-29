@@ -118,8 +118,8 @@ type Browse = Readonly<{
   ) => Readonly<{ atom: PageAtom; query: CanonicalQueryState<TransactionPage, unknown> }>;
 }>;
 
-const stopBrowsing = (index: number, navigation: HistoryNavigation, first: ReadyPage): boolean =>
-  index >= navigation.pages || first.waiting || Option.isSome(first.refreshFailure);
+const stopBrowsing = (loaded: number, navigation: HistoryNavigation, first: ReadyPage): boolean =>
+  loaded >= navigation.pages || first.waiting || Option.isSome(first.refreshFailure);
 
 const rememberCursor = (cursors: Set<string>, cursor: string): void => {
   if (cursors.has(cursor)) throw new Error("Repeated Transaction continuation");
@@ -145,6 +145,9 @@ const appendPage = (
   }
 };
 
+const pagesAfter = (loaded: number, page: TransactionPage): number =>
+  page.restarted === true ? 1 : loaded + 1;
+
 const browse = ({ first, navigation, period, locate, read }: Browse): BrowsedHistory => {
   const base = { generation: navigation.generation, retryPage: Option.none<PageAtom>() };
   let page = first.value;
@@ -161,7 +164,7 @@ const browse = ({ first, navigation, period, locate, read }: Browse): BrowsedHis
   });
 
   try {
-    for (let index = 1; ; index += 1) {
+    for (;;) {
       const cursor = nextCursor(page, period);
 
       if (Option.isNone(cursor)) return result("complete");
@@ -170,7 +173,7 @@ const browse = ({ first, navigation, period, locate, read }: Browse): BrowsedHis
         ? Math.max(navigation.pages, maximumLocatePages)
         : navigation.pages;
 
-      if (stopBrowsing(index, { ...navigation, pages }, first)) return result("available");
+      if (stopBrowsing(loadedPages, { ...navigation, pages }, first)) return result("available");
       rememberCursor(cursors, cursor.value);
       const current = read(cursor.value);
       const continuation = pendingContinuation(current.query);
@@ -181,9 +184,9 @@ const browse = ({ first, navigation, period, locate, read }: Browse): BrowsedHis
 
       if (!Predicate.isTagged(current.query, "Ready")) throw new Error("Missing Transaction page");
 
-      appendPage(data, ids, current.query.value);
-      loadedPages = index + 1;
       page = current.query.value;
+      appendPage(data, ids, page);
+      loadedPages = pagesAfter(loadedPages, page);
     }
   } catch {
     return {

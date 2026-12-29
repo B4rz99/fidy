@@ -354,6 +354,7 @@ const createSource = Effect.fn(function* (
   const now = yield* Clock.currentTimeMillis;
   yield* withStoreCapacity("required")(
     Effect.gen(function* () {
+      yield* sql`UPDATE payment_enrollments SET source_creation='settled' WHERE id=${form.enrollmentId} AND source_creation='issued'`;
       yield* sql`UPDATE payment_enrollments SET state='verifying',candidate=${candidate},next_lookup_ms=${candidate === null ? null : now} WHERE id=${form.enrollmentId} AND state='creating'`;
 
       if (candidate !== null) yield* preserveStoreAlarm(work.storage, now);

@@ -405,6 +405,13 @@
       "id": "recoverable-object-markers",
       "checksum": "ccad243d4a0e0ca4181df61a608a5de15dc0e4fe8708ae571231a4f621fe386c",
       "layout": "18f020fbd015429bfc505bea0d515f0654917644d16b3ead106925c1077d9493"
+    },
+    {
+      "owner": "user",
+      "version": 59,
+      "id": "cancelled-signups",
+      "checksum": "a1f06bdd19c4b0e02e975fa551960f563769389eccab1fd075d4a4f2c55a1eaa",
+      "layout": "6df16eb95f4ee76faaa865467b14c0dc119c14436099347519e8ee8f06bd8179"
     }
   ],
   "statements": [
@@ -533,6 +540,7 @@
     "CREATE TABLE source_attestations (\n id TEXT PRIMARY KEY NOT NULL, user_id TEXT NOT NULL, transaction_id TEXT NOT NULL,\n kind TEXT NOT NULL CHECK(kind IN ('manual','statement-line','notification-email','connection-movement','receipt-photo')),\n service_market TEXT NOT NULL, locale TEXT NOT NULL, time_zone TEXT NOT NULL,\n interpretation_revision TEXT NOT NULL, created_at_ms INTEGER NOT NULL, review_item_id TEXT, statement_submission_id TEXT, statement_record_number INTEGER, content_sha256 TEXT, source_format TEXT, received_email_id TEXT, interpretation_json TEXT, user_provided_fields TEXT, media_submission_id TEXT,\n FOREIGN KEY(user_id,transaction_id) REFERENCES transactions(user_id,id)\n) STRICT",
     "CREATE TABLE whatsapp_notices(id TEXT PRIMARY KEY NOT NULL,user_id TEXT NOT NULL REFERENCES users(id),\n  kind TEXT NOT NULL CHECK(kind IN('Welcome','WhatsAppConnected','ForwardingAddress','ManualForwardOutcome','PhotoOutcome','UnsupportedSender','GmailForwardingVerified','ProviderLinkReminder')),\n  natural_key TEXT NOT NULL,notice_json TEXT,correlation TEXT NOT NULL UNIQUE,staged_ms INTEGER NOT NULL,not_before_ms INTEGER NOT NULL,\n  expires_ms INTEGER NOT NULL,retain_until_ms INTEGER NOT NULL,due_ms INTEGER,attempts INTEGER NOT NULL DEFAULT 0,started_ms INTEGER,\n  outcome TEXT CHECK(outcome IN('accepted','rejected','ambiguous','window_closed','withdrawn','unreachable','expired')),\n  UNIQUE(user_id,kind,natural_key),CHECK((outcome IS NULL)=(due_ms IS NOT NULL)),CHECK(outcome IS NULL OR notice_json IS NULL)) STRICT",
     "CREATE TABLE card_void_rechecks(request_id TEXT PRIMARY KEY,refund_id TEXT NOT NULL REFERENCES refund_attempts(id),operator_id TEXT NOT NULL,claimed_at_ms INTEGER NOT NULL) STRICT",
+    "CREATE TABLE cancelled_signups(exchange TEXT PRIMARY KEY NOT NULL) STRICT",
     "CREATE UNIQUE INDEX single_user ON users((1))",
     "CREATE VIEW reconciled_transactions AS SELECT COALESCE(reconciliation_row_ref,'member:'||id) AS rowid,user_id,id AS transaction_id,reconciliation_first_id AS first_transaction_id,reconciliation_second_id AS second_transaction_id FROM transactions WHERE reconciliation_first_id IS NOT NULL",
     "CREATE INDEX transaction_projection_leaf_recent ON transaction_projection_leaf\n  (user_id, occurred_at_ms DESC, created_at_ms DESC, id DESC)",

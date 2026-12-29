@@ -146,7 +146,10 @@ export const decideCaller = ({ state, message, ...context }: CallerFacts): Calle
       expiresAt > context.now
         ? CallerStep.AwaitConfirmation()
         : expiredConnection(Option.some(exchange), message),
-    Reserved: ({ user, purpose }) => CallerStep.Resume({ user, purpose }),
+    Reserved: ({ user, purpose }) =>
+      ExchangePurpose.$is("Signup")(purpose) && CallerContent.$is("Decline")(message.content)
+        ? CallerStep.Cancel({ user })
+        : CallerStep.Resume({ user, purpose }),
     Member: ({ user }) => member(user, message),
   });
 

@@ -59,6 +59,8 @@ export const restoreConnectionUrl = "https://directory.invalid/onboarding/connec
 
 export const localSignupUrl = "https://user.invalid/onboarding/signup";
 
+export const localSignupCancelUrl = "https://user.invalid/onboarding/signup/cancel";
+
 export const localConnectionOfferUrl = "https://user.invalid/onboarding/connection/offer";
 
 export const localConnectionSetbackUrl = "https://user.invalid/onboarding/connection/setback";
@@ -141,6 +143,11 @@ export const SignupReservation = Schema.Struct({
   user: UserId,
   caller: WhatsAppAddress,
   consent: ConsentEvidence,
+});
+
+export const SignupCancellation = Schema.Struct({
+  user: UserId,
+  exchange: PendingConsentExchangeId,
 });
 
 export const WhatsAppConnectionOffer = Schema.Struct({

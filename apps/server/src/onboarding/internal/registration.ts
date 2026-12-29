@@ -12,7 +12,11 @@ import {
 import { registerUser } from "~/identity/identity";
 import { withStoreCapacity } from "~/runtime/sqlite/sqlite";
 import { stageNotice } from "~/whatsapp/whatsapp";
-import { RegistrationRefused, type SignupReservation } from "~/onboarding/onboarding-contract";
+import {
+  RegistrationRefused,
+  type SignupCancellation,
+  type SignupReservation,
+} from "~/onboarding/onboarding-contract";
 
 const requireWrite = (written: boolean): Effect.Effect<void, RegistrationRefused> =>
   written ? Effect.void : Effect.fail(new RegistrationRefused());
@@ -53,7 +57,8 @@ const createUser = Effect.fn(function* (
 
   if (yield* isSignupRecorded(reservation)) return "created" as const;
 
-  const [occupied] = yield* sql`SELECT 1 FROM users UNION ALL SELECT 1 FROM erasure_requests`;
+  const [occupied] =
+    yield* sql`SELECT 1 FROM users UNION ALL SELECT 1 FROM erasure_requests UNION ALL SELECT 1 FROM cancelled_signups`;
 
   if (occupied !== undefined) return "refused" as const;
   const now = yield* Clock.currentTimeMillis;
@@ -90,4 +95,16 @@ export const registerWhatsAppUser = Effect.fn(function* (
   return yield* sql
     .withTransaction(createUser(reservation, storage))
     .pipe(withStoreCapacity("growth"));
+});
+
+export const cancelWhatsAppSignup = Effect.fn(function* ({
+  exchange,
+}: typeof SignupCancellation.Type) {
+  const sql = yield* SqliteClient;
+
+  const cancelled = yield* withStoreCapacity("required")(
+    sql`INSERT INTO cancelled_signups(exchange) SELECT ${exchange} WHERE NOT EXISTS(SELECT 1 FROM users) ON CONFLICT(exchange) DO UPDATE SET exchange=excluded.exchange RETURNING 1`
+  );
+
+  return cancelled.length === 1;
 });

@@ -910,7 +910,7 @@ it.live("applies a hidden member's correction to the effective Transaction", () 
     const effective = { ...changes, notes: "visible" };
     const correct = alone(transactions.correct(2, 0, changes));
 
-    yield* shows(user, correct, record(2, { ...changes, revision: 1 }));
+    yield* shows(user, correct, record(1, { ...effective, revision: 1 }));
     expect(yield* listed(user)).toStrictEqual([record(1, effective)]);
 
     const inspection = {
@@ -926,6 +926,9 @@ it.live("applies a hidden member's correction to the effective Transaction", () 
     yield* shows(user, read(1), record(1, { ...inspection, ...visibleMember }));
     yield* shows(user, read(2), record(1, { ...inspection, ...suppressed(2), revision: 1 }));
     yield* misreads(user, correct, ["transactions.updateTransaction", invalid(stale)]);
+
+    const noted = alone(transactions.correct(1, 0, { notes: "Desayuno" }));
+    yield* shows(user, noted, record(1, { ...changes, notes: "Desayuno", revision: 1 }));
   })
 );
 

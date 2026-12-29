@@ -328,5 +328,14 @@ export const directoryHistory: StoreHistory = {
         }),
       ],
     },
+    {
+      version: 23,
+      id: "unsettled-provider-handoffs",
+      statements: [
+        "DROP VIEW fenced_provider_handoffs",
+        "CREATE INDEX unsettled_provider_attempt ON provider_attempts(pairing_id) WHERE state='bound' AND acknowledged=0",
+        "CREATE VIEW unsettled_provider_handoffs AS SELECT a.id,CASE WHEN EXISTS(SELECT 1 FROM erasure_barriers e WHERE e.user_id=p.user_id) THEN a.erasure_check_ms ELSE max(a.erasure_check_ms,p.expires_at_ms) END AS due_ms FROM provider_attempts a JOIN browser_pairings p ON p.id=a.pairing_id WHERE a.state='bound' AND a.acknowledged=0",
+      ],
+    },
   ],
 };

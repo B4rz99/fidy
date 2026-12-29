@@ -57,11 +57,13 @@ import {
   type CallerReplyKind,
   CallerReplySent,
   CallerUnavailable,
+  SignupCancellation,
   SignupReservation,
   WhatsAppConnectionOffer,
   WhatsAppConnectionSetbackReport,
   localConnectionOfferUrl,
   localConnectionSetbackUrl,
+  localSignupCancelUrl,
   localSignupUrl,
 } from "~/onboarding/onboarding-contract";
 import {
@@ -733,6 +735,14 @@ const deleteExchange = Effect.fn(function* (close: PendingConsentExchangeId) {
   ]);
 });
 
+const acknowledgeRefusal = Effect.fn(function* (inbound: CallerInbound) {
+  const limited = yield* chargeReply(inbound);
+
+  if (Option.isSome(limited)) return yield* answered("settled");
+
+  return yield* answer(CallerAnswer.cases.Reply.make({ kind: "declined" }));
+});
+
 const declineSignup = Effect.fn(function* (
   inbound: CallerInbound,
   close: PendingConsentExchangeId
@@ -749,11 +759,28 @@ const declineSignup = Effect.fn(function* (
 
   if (removed.length === 0) return yield* answered("conflict");
 
-  const limited = yield* chargeReply(inbound);
+  return yield* acknowledgeRefusal(inbound);
+});
 
-  if (Option.isSome(limited)) return yield* answered("settled");
+const cancelReserved = Effect.fn(function* (inbound: CallerInbound, user: UserId, users: Users) {
+  const attempt = yield* findReservedAttempt(inbound, user);
 
-  return yield* answer(CallerAnswer.cases.Reply.make({ kind: "declined" }));
+  if (Option.isNone(attempt)) return yield* new CallerUnavailable({ cause: "route_missing" });
+  const exchange = attempt.value;
+
+  const body = yield* Schema.encodeEffect(Schema.fromJsonString(SignupCancellation))({
+    user,
+    exchange,
+  });
+
+  const cancelled = yield* post(users.getByName(user), localSignupCancelUrl, body);
+
+  if (cancelled.status === refusedStatus) return false;
+
+  if (!cancelled.ok) return yield* new CallerUnavailable({ cause: cancelled.status });
+  yield* release(user, exchange);
+
+  return true;
 });
 
 const routeMember = Effect.fn(function* (inbound: CallerInbound, user: UserId, users: Users) {
@@ -862,6 +889,7 @@ const applyStep = (
         reply(inbound, { kind: "confirm_on_web", exchange: Option.none(), before: Effect.void })
       ),
     Accept: (accepted) => applyAccept(inbound, accepted, context),
+    Cancel: ({ user }) => cancelSignup(inbound, user, context),
     Resume: ({ user, purpose }) =>
       ExchangePurpose.$match(purpose, {
         Signup: () => resumeSignup(inbound, user, context),
@@ -874,6 +902,18 @@ const applyStep = (
           ),
       }),
   });
+
+const cancelSignup = (
+  inbound: CallerInbound,
+  user: UserId,
+  context: Readonly<{ users: Users; now: number }>
+): Effect.Effect<Response, CallerUnavailable, Admission> =>
+  cancelReserved(inbound, user, context.users).pipe(
+    contain,
+    Effect.flatMap((cancelled) =>
+      cancelled ? contain(acknowledgeRefusal(inbound)) : resumeSignup(inbound, user, context)
+    )
+  );
 
 const resumeSignup = (
   inbound: CallerInbound,

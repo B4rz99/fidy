@@ -209,6 +209,28 @@ const refresh = (deps: Deps): Effect.Effect<void> =>
     yield* inTurn(deps, load(deps, registry), { onlyIfMissing: false });
   });
 
+type ReadPage = (cursor: Option.Option<string>) => ReturnType<typeof readHistoryPage>;
+
+const readPast = Effect.fn("TransactionsModel.readPast")(function* ({
+  page: first,
+  count,
+  read,
+}: Readonly<{
+  page: Effect.Success<ReturnType<ReadPage>>;
+  count: number;
+  read: ReadPage;
+}>) {
+  let page = first;
+  let rows = withPage({ transactions: [], page });
+
+  while (rows.length <= count && Option.isSome(nextCursor(page))) {
+    page = yield* read(nextCursor(page));
+    rows = withPage({ transactions: rows, page });
+  }
+
+  return { page, rows };
+});
+
 const appendPage = (deps: Deps, registry: Registry): Effect.Effect<void> =>
   Effect.gen(function* () {
     const user = signedIn(registry);
@@ -216,24 +238,38 @@ const appendPage = (deps: Deps, registry: Registry): Effect.Effect<void> =>
 
     if (Option.isNone(user) || Option.isNone(loaded) || Option.isNone(loaded.value.cursor)) return;
 
-    const { filters, cursor } = loaded.value;
+    const { filters, cursor, transactions } = loaded.value;
     const now = yield* DateTime.now;
+    const selection = selectionOf(filters, { timeZone: user.value.timeZone, now });
 
-    const page = yield* readHistoryPage({
-      client: deps.client,
-      session: { owner: deps.owner, registry },
-      cursor,
-      selection: selectionOf(filters, { timeZone: user.value.timeZone, now }),
-    });
+    const read: ReadPage = (from) =>
+      readHistoryPage({
+        client: deps.client,
+        session: { owner: deps.owner, registry },
+        cursor: from,
+        selection,
+      });
+
+    const first = yield* read(cursor);
+    const restarted = first.restarted === true;
+
+    const { page, rows } = yield* restarted
+      ? readPast({ page: first, count: transactions.length, read })
+      : Effect.succeed({ page: first, rows: withPage({ transactions, page: first }) });
 
     const latest = Option.getOrElse(ready(registry.get(historyAtom)), () => loaded.value);
+    const changedMeanwhile = latest.transactions !== transactions;
+
+    if (restarted && changedMeanwhile) return yield* appendPage(deps, registry);
 
     yield* deps.owner.writeIfCurrent(
       registry,
       historyAtom,
       HistoryReady.make({
         ...latest,
-        transactions: withPage({ transactions: latest.transactions, page }),
+        transactions: changedMeanwhile
+          ? withPage({ transactions: latest.transactions, page })
+          : rows,
         cursor: nextCursor(page),
       })
     );

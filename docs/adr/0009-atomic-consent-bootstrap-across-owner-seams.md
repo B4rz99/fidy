@@ -51,6 +51,10 @@ Initial signup refusal creates no User, processing grant or refusal receipt. Wha
 the pending signup and its delivery records even if the acknowledgement cannot be sent.
 That acknowledgement is best effort and has no stored replay key. A repeated refusal without
 a pending offer does nothing. Starting again requires a fresh disclosure and acceptance.
+A refusal can also follow an «Acepto» whose User was never created. The reserved User object then
+records the cancelled exchange id and nothing about the caller, so a late creation refuses, and the
+Directory releases the route and the offer. When that User already exists, the refusal reaches it
+as an ordinary message.
 Web signup requires an affirmative choice before starting provider authorization. Leaving the
 checkbox unchecked produces no refusal event. General anti-abuse limits still apply to sends
 and carry no decision or disclosure. This rule does not change connection refusals or withdrawal

@@ -47,7 +47,7 @@ export const directoryDeadline = Effect.gen(function* () {
     `SELECT min(column1) AS deadline FROM (VALUES
       ((SELECT min(due_ms) FROM identity_replacement_checks)),
       ((SELECT min(expires_at_ms) FROM identity_replacements WHERE state<>'reserved')),
-      ((SELECT min(erasure_check_ms) FROM fenced_provider_handoffs)),
+      ((SELECT min(due_ms) FROM unsettled_provider_handoffs)),
       ((SELECT min(expires_at_ms) FROM email_capacity_slots WHERE receipt IS NOT NULL)),
       ((SELECT min(expires_at_ms) FROM media_capacity_slots WHERE receipt IS NOT NULL)),
       ((SELECT min(hard_expires_at_ms) FROM session_routes)),

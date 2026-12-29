@@ -103,6 +103,8 @@ const createSource = Effect.fn(function* (request: Request, db: SqlStorage) {
     Schema.Struct({ type: Schema.Literals(["NEQUI", "CARD"]), token: Schema.String })
   )(yield* Effect.tryPromise(() => request.json()));
 
+  if (charge.token === "tok_test_lost_source") return new Response(null, { status: 503 });
+
   if (charge.token === "tok_test_held_source") {
     yield* Effect.sync(() => db.exec("UPDATE held_source SET issued=issued+1"));
     yield* Effect.tryPromise(() => untilRows(db, "SELECT 1 FROM held_source WHERE released=1"));

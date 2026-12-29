@@ -13,6 +13,7 @@ export {
 
 export {
   registerWebUser,
+  cancelWhatsAppSignup,
   registerWhatsAppUser,
   isCurrentSignup,
   isSignupRecorded,

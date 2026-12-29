@@ -3,6 +3,8 @@ import { type Cause, Clock, DateTime, Effect, Option, Schema } from "effect";
 import { expect } from "vitest";
 import { whatsappSignupDisclosure } from "~/consent/operations";
 import { eraseFromDirectory } from "~/directory/erasure.test-fixture";
+import { native, userStoreOf } from "~/test-support/user-store.test-fixture";
+import { localSignupUrl } from "./onboarding-contract";
 import type { FidyObject } from "./in-process-fidy.test-fixture";
 import {
   acceptance,
@@ -467,18 +469,44 @@ it.live("keeps the User that a redelivered tap created while the first tap was w
   })
 );
 
-it.live("connects the caller's next message to the User whose creation reply was lost", () =>
+it.live.each(["almuerzo 25 mil", "No acepto"])(
+  "connects «%s» to the User whose creation reply was lost",
+  (next) =>
+    Effect.gen(function* () {
+      const signup = yield* openSignup();
+      const { tap } = yield* signup.invited;
+      expect(yield* during(signup, confirmation, signup.deliver(tap))).toBe(503);
+      const user = yield* signup.reservedUser;
+      expect(userRows(signup, user)).toEqual(oneUser);
+
+      expect(yield* signup.send(textOf(next))).toBe(202);
+      expect(routesOf(signup)).toEqual([established(user)]);
+      expect(userRows(signup, user)).toEqual(oneUser);
+      expect(yield* signup.sent).toHaveLength(1);
+    })
+);
+
+it.live("creates no User for a caller who refuses after a failed «Acepto», not even later", () =>
   Effect.gen(function* () {
     const signup = yield* openSignup();
-    const { tap } = yield* signup.invited;
-    expect(yield* during(signup, confirmation, signup.deliver(tap))).toBe(503);
-    const user = yield* signup.reservedUser;
-    expect(userRows(signup, user)).toEqual(oneUser);
+    const { user } = yield* failedCommit(signup);
 
-    expect(yield* signup.send(textOf("almuerzo 25 mil"))).toBe(202);
-    expect(routesOf(signup)).toEqual([established(user)]);
-    expect(userRows(signup, user)).toEqual(oneUser);
-    expect(yield* signup.sent).toHaveLength(1);
+    const [reserved] = signup.directory.rows(
+      "SELECT json_object('user',user_id,'caller',json_object('portfolio',portfolio,'bsuid',bsuid,'endpoint',endpoint),'consent',json_object('exchange',id,'disclosure',disclosure_json,'disclosureMessage',disclosure_message,'decisionMessage',decision_message,'decidedAt',decided_at_ms,'receivedAt',decision_received_at_ms)) AS body FROM whatsapp_consent_exchanges"
+    );
+
+    const body = yield* Schema.decodeUnknownEffect(Schema.String)(reserved?.["body"]);
+    const refusal = yield* signup.compose(textOf("No acepto"));
+
+    expect(yield* signup.deliver(refusal)).toBe(200);
+    expect(yield* signup.deliver(refusal)).toBe(200);
+    expect(yield* signup.sent).toMatchObject([invitationTo("CO.Alice"), refusalReply]);
+    expect(consentRows(signup)).toEqual([{ exchanges: 0, sends: 0, routes: 0 }]);
+
+    const store = yield* userStoreOf(signup.runtime)(user);
+    const late = yield* native(() => store.fetch(localSignupUrl, { method: "POST", body }));
+    expect(late.status).toBe(409);
+    expect(userRows(signup, user)).toEqual(noUser);
   })
 );
 

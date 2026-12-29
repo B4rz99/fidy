@@ -86,7 +86,10 @@ const captureWorkflow =
 
 const paginationWorkflow =
   `Los cursores de paginación son opacos: cópialos solo de un resultado anterior. ` +
-  `En la primera página omite cursor; nunca inventes uno ni envíes el texto "null" o "undefined". `;
+  `En la primera página omite cursor; nunca inventes uno ni envíes el texto "null" o "undefined". ` +
+  `Si vas a corregir varias Transactions, lee primero todas las páginas y corrige después: cada ` +
+  `cambio, también los tuyos, devuelve la lista a la primera página. Si un resultado trae ` +
+  `restarted=true, reemplaza lo que ya habías reunido. `;
 
 const confirmationWorkflow =
   `No pidas confirmación conversacional por tu cuenta: sigue la política indicada en cada ` +

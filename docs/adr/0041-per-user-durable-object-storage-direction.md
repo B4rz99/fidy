@@ -75,7 +75,9 @@ commit together locally. No directory RPC joins that transaction.
 Before a User is known, the shared object owns the bounded login or pairing attempt. Handoff
 freezes its exact evidence, permanently binds it to one User and transfers completion to that
 User object. The User consumes the imported proof with its owner effects. Repeated handoff cannot
-approve another User, create another session or restart expiry. Directory-assigned creation order
+approve another User, create another session or restart expiry. When its pairing expires without a
+recorded outcome, the Directory alarm asks that User object to settle it: a committed handoff keeps
+its route, and any other is cancelled and its identity evidence deleted. Directory-assigned creation order
 preserves existing same-User ready-pairing supersession; import order cannot replace it. Browser
 Login remains the sole session issuer. This replaces the shared-D1 bootstrap mechanics of
 [ADR 0009](0009-atomic-consent-bootstrap-across-owner-seams.md),
@@ -263,7 +265,10 @@ fence and owner drain facts until purging. These are not two independent complet
 
 1. A freshly authorized ErasureRequest commits the User-local admission fence and durable handoff
    intent together. New User work, credential activation and bootstrap completion refuse under
-   that fence; already-issued external work follows existing settlement rules. Register the exact
+   that fence; already-issued external work follows existing settlement rules. A Wompi
+   payment-source request that ended without a usable answer does not hold the drain, because
+   nothing local can change after it; the Wompi custodian stays pending until the source is
+   resolved. Register the exact
    UserId and ErasureReference with the independent owner before local data can be purged. A lost
    acknowledgement repeats that same handoff; failure leaves the User fenced and discoverable.
 2. Directory/bootstrap, pricing and maintenance owners fence the old User and their bound
