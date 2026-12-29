@@ -266,9 +266,10 @@ fence and owner drain facts until purging. These are not two independent complet
 1. A freshly authorized ErasureRequest commits the User-local admission fence and durable handoff
    intent together. New User work, credential activation and bootstrap completion refuse under
    that fence; already-issued external work follows existing settlement rules. A Wompi
-   payment-source request that ended without a usable answer does not hold the drain, because
-   nothing local can change after it; the Wompi custodian stays pending until the source is
-   resolved. Register the exact
+   payment-source request holds the drain only while it can still be running: until it ends, or
+   until one minute after its enrollment deadline when an interruption lost its end. Nothing local
+   can change after that; the Wompi custodian stays pending until the source is resolved.
+   Register the exact
    UserId and ErasureReference with the independent owner before local data can be purged. A lost
    acknowledgement repeats that same handoff; failure leaves the User fenced and discoverable.
 2. Directory/bootstrap, pricing and maintenance owners fence the old User and their bound

@@ -166,7 +166,7 @@ const cancelRegistration = Effect.fn(function* (journey: Journey) {
     })
   );
 
-  return response.status;
+  expect(response.status).toBe(200);
 });
 
 const Posted = Schema.Struct({
@@ -421,7 +421,7 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
         yield* settledRows(journey.providerRows, "SELECT 1 FROM held_source WHERE issued=1");
         const driver = yield* caseDriver(journey.runtime);
 
-        expect(yield* cancelRegistration(journey)).toBe(200);
+        yield* cancelRegistration(journey);
         expect((yield* admitPurge(journey.runtime)).status).toBe(202);
         expect(yield* driver.step()).toBe("Draining");
         expect(yield* driver.step()).toBe("Draining");
@@ -440,20 +440,30 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       cardToken: "tok_test_lost_source",
       billingEmail: "payer@example.com",
       status: "source-verifying",
+      cancelled: true,
+    },
+    {
+      ending: "is still unknown while the checkout is open",
+      cardToken: "tok_test_lost_source",
+      billingEmail: "payer@example.com",
+      status: "source-verifying",
+      cancelled: false,
     },
     {
       ending: "belongs to another email",
       cardToken: "tok_test_card",
       billingEmail: "other@example.com",
       status: "refused",
+      cancelled: true,
     },
-  ])("erases a User whose Wompi source $ending", ({ cardToken, billingEmail, status }) =>
+  ])("erases a User whose Wompi source $ending", ({ cardToken, billingEmail, status, cancelled }) =>
     Effect.gen(function* () {
       const journey = yield* openJourney;
       yield* journey.grant;
       const submitted = yield* submit(journey, cardToken, billingEmail);
       expect(yield* native(() => submitted.json())).toMatchObject({ status });
-      expect(yield* cancelRegistration(journey)).toBe(200);
+
+      if (cancelled) yield* cancelRegistration(journey);
       const driver = yield* caseDriver(journey.runtime);
       expect((yield* admitPurge(journey.runtime)).status).toBe(202);
       yield* reachExternalPending(driver);
