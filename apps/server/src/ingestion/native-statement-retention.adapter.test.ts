@@ -46,7 +46,7 @@ const setup = Effect.fn(function* () {
     yield* native(() => bucket.put(key, "original"));
     yield* native(() =>
       local.exec(
-        "INSERT INTO statement_documents VALUES(?,?,?,?,?,?,?,?,?,?,?,?,0,0,'statement')",
+        "INSERT INTO statement_documents VALUES(?,?,?,?,?,?,?,?,?,?,?,?,0,0,'statement',0)",
         user,
         user,
         "portfolio",
@@ -426,6 +426,89 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       expect(photos).toEqual([{ outcome: null, work_last_attempt_at_ms: null }]);
     })
   );
+  test.effect("a blocked first page does not starve the next expired document", () =>
+    Effect.gen(function* () {
+      const { db, alice, now, alarm } = yield* setup();
+
+      yield* native(() =>
+        db.exec(
+          `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<33)
+         INSERT INTO statement_documents(id,user_id,occurred_at_ms,received_at_ms,expires_at_ms,object_key,last_stage_attempt_at_ms,kind)
+         SELECT 'doc-'||i,?1,1,1,100+i,'users/'||?1||'/staging/statement/v1/'||i,1,'statement' FROM n`,
+          alice.user
+        )
+      );
+      yield* native(() =>
+        db.exec(
+          "INSERT INTO original_writers(nonce,bucket,object_key) SELECT id,'statement',object_key FROM statement_documents WHERE id<>'doc-33'"
+        )
+      );
+      expect((yield* alarm(now)).status).toBe(204);
+      expect(yield* native(() => db.exec("SELECT count(*) n FROM statement_documents"))).toEqual([
+        { n: 33 },
+      ]);
+      expect((yield* alarm(now + 1)).status).toBe(204);
+      expect(
+        yield* native(() => db.exec("SELECT count(*) n FROM statement_documents WHERE id='doc-33'"))
+      ).toEqual([{ n: 0 }]);
+      expect(yield* native(() => db.exec("SELECT count(*) n FROM original_writers"))).toEqual([
+        { n: 32 },
+      ]);
+    })
+  );
+  test.effect(
+    "a successful abort cannot retire a different marker and retries wait for backoff",
+    () =>
+      Effect.gen(function* () {
+        const { db, alice, now, alarm, retain, bucket } = yield* setup();
+        const key = yield* retain(alice, "queued", now + 10000);
+        const upload = yield* native(() => bucket.createMultipartUpload(key));
+
+        yield* native(() =>
+          db.exec(
+            "INSERT INTO original_writers(nonce,bucket,object_key,upload_id) VALUES('active','statement',?,?)",
+            key,
+            upload.uploadId
+          )
+        );
+        expect((yield* alarm(now + 10001)).status).toBe(204);
+        expect(yield* native(() => db.exec("SELECT nonce FROM original_writers"))).toEqual([
+          { nonce: "active" },
+        ]);
+        expect(yield* native(() => bucket.head(key))).not.toBeNull();
+        yield* native(() => bucket.delete(key));
+        yield* alarm(now + 10002);
+        expect(yield* native(() => db.exec("SELECT nonce FROM original_writers"))).toEqual([
+          { nonce: "active" },
+        ]);
+        yield* alarm(now + 80000);
+        expect(yield* native(() => db.exec("SELECT nonce FROM original_writers"))).toEqual([]);
+        expect(yield* native(() => db.exec("SELECT id FROM statement_documents"))).toEqual([]);
+      })
+  );
+  test.effect("cancels an unbound marker before a late upload ID can be persisted", () =>
+    Effect.gen(function* () {
+      const { db, alice, now, alarm, retain, bucket } = yield* setup();
+      const key = yield* retain(alice, "queued", now + 10000);
+
+      yield* native(() => bucket.delete(key));
+      yield* native(() =>
+        db.exec(
+          "INSERT INTO original_writers(nonce,bucket,object_key,upload_id) VALUES('starting','statement',?,'')",
+          key
+        )
+      );
+      expect((yield* alarm(now + 10001)).status).toBe(204);
+      expect(
+        yield* native(() =>
+          db.exec(
+            "UPDATE original_writers SET upload_id='late' WHERE nonce='starting' AND upload_id='' RETURNING nonce"
+          )
+        )
+      ).toEqual([]);
+      expect(yield* native(() => db.exec("SELECT id FROM statement_documents"))).toEqual([]);
+    })
+  );
   test.effect("waits for an unconfirmed statement write before marking disposal", () =>
     Effect.gen(function* () {
       const { db, alice, now, alarm, retain, bucket } = yield* setup();
@@ -452,7 +535,7 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
         })
       );
 
-      yield* alarm(now + 20000);
+      yield* alarm(now + 80000);
       const found = yield* native(() => bucket.head(key));
       expect(response.status).toBe(204);
       expect(rows).toEqual([{ writers: 1, docs: 1, marked: 0 }]);

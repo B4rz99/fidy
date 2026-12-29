@@ -45,8 +45,8 @@ export const repairIngestionAlarm = Effect.fn(function* (
       ((SELECT min(forget_at_ms) FROM statement_document_origins)),
       ((SELECT min(due_ms) FROM ingest_sample_decisions)),
       ((SELECT min(expires_at_ms) FROM ingest_sample_candidates)),
-      ((SELECT min(expires_at_ms) FROM statement_documents WHERE object_key IS NOT NULL)),
-      ((SELECT min(received_at_ms) FROM statement_documents WHERE disposition=1)),
+      ((SELECT min(max(expires_at_ms,cleanup_after_ms)) FROM statement_documents WHERE object_key IS NOT NULL)),
+      ((SELECT min(max(received_at_ms,cleanup_after_ms)) FROM statement_documents WHERE disposition=1)),
       ((SELECT min(evidence_expires_at_ms) FROM ingestion_review_items WHERE evidence_state='retained' OR draft_json IS NOT NULL OR suggestions_json IS NOT NULL)))`;
 
   const ingestion = Option.fromNullOr(
@@ -177,14 +177,16 @@ const expireDocuments = Effect.fn(function* (current: number, env: LocalIngestio
   const sql = yield* SqliteClient;
 
   const expired =
-    yield* sql`SELECT id,user_id,object_key FROM statement_documents WHERE disposition=1 OR expires_at_ms<=${current} ORDER BY expires_at_ms LIMIT ${pageSize}`;
+    yield* sql`SELECT id,user_id,object_key FROM statement_documents WHERE (disposition=1 OR expires_at_ms<=${current}) AND cleanup_after_ms<=${current} ORDER BY cleanup_after_ms,expires_at_ms,id LIMIT ${pageSize}`;
 
-  yield* Effect.forEach(
+  const outcomes = yield* Effect.forEach(
     expired,
     Effect.fnUntraced(function* (raw) {
       const item = yield* Schema.decodeUnknownEffect(
         Schema.Struct({ ...row.fields, object_key: Schema.String })
       )(raw);
+
+      yield* sql`UPDATE statement_documents SET cleanup_after_ms=${current + retryMs} WHERE id=${item.id} AND user_id=${item.user_id}`;
 
       if (!(yield* settleBeforeDisposal("statement", env.STATEMENT_STAGING_BUCKET, item))) return;
       yield* erasePrivateObject({
@@ -199,7 +201,8 @@ const expireDocuments = Effect.fn(function* (current: number, env: LocalIngestio
           yield* sql`UPDATE statement_staging_objects SET object_deleted_at_ms=${current} WHERE id=${item.id} AND user_id=${item.user_id}`;
         })
       );
-    }),
-    { discard: true }
+    }, Effect.result)
   );
+
+  yield* Effect.forEach(outcomes, Effect.fromResult, { discard: true });
 });

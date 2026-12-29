@@ -37,22 +37,29 @@ const release = (storage: DurableObjectStorage, key: HoldKey): void => {
   releaseOf(storage, key).resolve();
 };
 
-const heldPut =
-  (bucket: R2Bucket, storage: DurableObjectStorage): R2Bucket["put"] =>
-  (...args) => {
-    const key: HoldKey = args[0].startsWith("samples/") ? "hold-sample" : "fixture-hold";
+const heldUpload =
+  (bucket: R2Bucket, storage: DurableObjectStorage): R2Bucket["createMultipartUpload"] =>
+  (object, options) => {
+    const key: HoldKey = object.startsWith("samples/") ? "hold-sample" : "fixture-hold";
 
-    return storage
-      .get<boolean>(key)
-      .then((held) => (held === true ? releaseOf(storage, key).promise : undefined))
-      .then(() => bucket.put(...args));
+    return bucket.createMultipartUpload(object, options).then((upload) => ({
+      key: upload.key,
+      uploadId: upload.uploadId,
+      uploadPart: upload.uploadPart.bind(upload),
+      abort: upload.abort.bind(upload),
+      complete: (parts: R2UploadedPart[]): Promise<R2Object> =>
+        storage
+          .get<boolean>(key)
+          .then((held) => (held === true ? releaseOf(storage, key).promise : undefined))
+          .then(() => upload.complete(parts)),
+    }));
   };
 
 const heldBucket = (bucket: R2Bucket, storage: DurableObjectStorage): R2Bucket => ({
   head: bucket.head.bind(bucket),
   get: bucket.get.bind(bucket),
-  put: heldPut(bucket, storage),
-  createMultipartUpload: bucket.createMultipartUpload.bind(bucket),
+  put: bucket.put.bind(bucket),
+  createMultipartUpload: heldUpload(bucket, storage),
   resumeMultipartUpload: bucket.resumeMultipartUpload.bind(bucket),
   delete: bucket.delete.bind(bucket),
   list: bucket.list.bind(bucket),

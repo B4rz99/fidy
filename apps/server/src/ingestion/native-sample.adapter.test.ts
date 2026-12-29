@@ -290,64 +290,54 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
         expect(yield* owner.exec("SELECT id FROM ingest_sample_candidates")).toEqual([]);
       })
   );
-  test.effect(
-    "keeps the erasure drain pending on a missing object until the delayed reservation actually lands",
-    () =>
-      Effect.gen(function* () {
-        const { runtime, owner, post, id } = yield* scenario();
-        const view = yield* previewCandidate(post);
-        yield* owner.exec(
-          "CREATE TRIGGER stop_sample_reservation BEFORE DELETE ON ingest_sample_reservations BEGIN SELECT RAISE(ABORT,'fixture_lost_reply'); END"
-        );
+  test.effect("retires a lost completion only after closing its recorded multipart upload", () =>
+    Effect.gen(function* () {
+      const { runtime, owner, post, id } = yield* scenario();
+      const view = yield* previewCandidate(post);
+      yield* owner.exec(
+        "CREATE TRIGGER stop_sample_reservation BEFORE DELETE ON ingest_sample_reservations BEGIN SELECT RAISE(ABORT,'fixture_lost_reply'); END"
+      );
 
-        const decision = {
-          action: "approve",
-          userId: alice.user,
-          candidateId: id,
-          revision: view.revision,
-          digest: view.digest,
-        };
+      const decision = {
+        action: "approve",
+        userId: alice.user,
+        candidateId: id,
+        revision: view.revision,
+        digest: view.digest,
+      };
 
-        expect((yield* post(decision)).status).toBe(503);
-        const [claim] = yield* owner.exec("SELECT sample_id,nonce FROM ingest_sample_reservations");
+      expect((yield* post(decision)).status).toBe(503);
 
-        const writer = yield* Schema.decodeUnknownEffect(
-          Schema.Struct({ sample_id: Schema.String, nonce: Schema.String })
-        )(claim);
+      const [claim] = yield* owner.exec(
+        "SELECT sample_id,nonce,upload_id FROM ingest_sample_reservations"
+      );
 
-        const key = "samples/" + writer.sample_id;
-        const bucket = yield* native(() => runtime.getR2Bucket("SAMPLE_BUCKET", "core"));
-        yield* native(() => bucket.delete(key));
-        yield* owner.exec(
-          "INSERT INTO erasure_requests(id,user_id,state) VALUES('synthetic-erasure',?,'Draining')",
-          alice.user
-        );
-        yield* owner.exec("DROP TRIGGER stop_sample_reservation");
-        expect((yield* post(decision)).status).toBe(403);
-        const users = yield* native(() => runtime.getDurableObjectNamespace("USER_STORE", "core"));
-        yield* resumeSample(owner, users);
-        yield* waitPhase(owner, "removing");
-        expect(yield* owner.exec("SELECT nonce FROM ingest_sample_reservations")).toEqual([
-          { nonce: writer.nonce },
-        ]);
+      const writer = yield* Schema.decodeUnknownEffect(
+        Schema.Struct({
+          sample_id: Schema.String,
+          nonce: Schema.String,
+          upload_id: Schema.NonEmptyString,
+        })
+      )(claim);
 
-        const late = yield* native(() =>
-          bucket.put(key, writer.nonce, {
-            onlyIf: { etagDoesNotMatch: "*" },
-            customMetadata: { purpose: "sample-placeholder", nonce: writer.nonce },
-          })
-        );
-
-        expect(late).toBeDefined();
-        yield* resumeSample(owner, users);
-        yield* waitPhase(owner, "withdrawn");
-        expect(yield* native(() => bucket.head(key))).toBeNull();
-        expect(
-          yield* native(() =>
-            bucket.put(key, "delayed payload", { onlyIf: { etagMatches: late.etag } })
-          )
-        ).toBeNull();
-        expect(yield* owner.exec("SELECT nonce FROM ingest_sample_reservations")).toEqual([]);
-      })
+      const key = "samples/" + writer.sample_id;
+      const bucket = yield* native(() => runtime.getR2Bucket("SAMPLE_BUCKET", "core"));
+      yield* native(() => bucket.delete(key));
+      yield* owner.exec(
+        "INSERT INTO erasure_requests(id,user_id,state) VALUES('synthetic-erasure',?,'Draining')",
+        alice.user
+      );
+      yield* owner.exec("DROP TRIGGER stop_sample_reservation");
+      expect((yield* post(decision)).status).toBe(403);
+      const users = yield* native(() => runtime.getDurableObjectNamespace("USER_STORE", "core"));
+      yield* resumeSample(owner, users);
+      yield* waitPhase(owner, "withdrawn");
+      expect(yield* native(() => bucket.head(key))).toBeNull();
+      const closed = bucket.resumeMultipartUpload(key, writer.upload_id);
+      expect(yield* Effect.isFailure(Effect.tryPromise(() => closed.uploadPart(1, "late")))).toBe(
+        true
+      );
+      expect(yield* owner.exec("SELECT nonce FROM ingest_sample_reservations")).toEqual([]);
+    })
   );
 });

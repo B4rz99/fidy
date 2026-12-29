@@ -306,7 +306,7 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
         expect(yield* receivedStatus(history(runtime, bob))).toBe(200);
       })
   );
-  test.effect("the independent case waits for an issued anonymous reservation at R2", () =>
+  test.effect("the independent case closes an issued anonymous reservation at R2", () =>
     Effect.gen(function* () {
       const runtime = yield* (yield* nativePurgePlatform)();
       const owner = yield* seed(runtime, alice);
@@ -341,24 +341,15 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
 
       const issued = yield* settledCount(1)(
         owner.user,
-        "SELECT nonce FROM ingest_sample_reservations"
+        "SELECT nonce FROM ingest_sample_reservations WHERE length(upload_id)>0"
       );
 
       expect(issued.length).toBe(1);
       expect(yield* native(() => shared.head("samples/" + sample))).toBeNull();
       expect((yield* admitPurge(runtime)).status).toBe(202);
       yield* driver.step();
-      expect(yield* driver.step()).toBe("Draining");
-      expect(yield* owner.exec("SELECT nonce FROM ingest_sample_reservations")).toEqual(issued);
+      expect(yield* driver.step()).toBe("Erasing");
       yield* native(() => user.fetch("https://fixture.invalid/release-sample", { method: "POST" }));
-
-      const ended = yield* settledCount(0)(
-        owner.user,
-        "SELECT nonce FROM ingest_sample_reservations"
-      );
-
-      expect(ended).toEqual([]);
-      yield* owner.exec("UPDATE ingest_sample_decisions SET due_ms=1 WHERE phase='removing'");
       expect(
         yield* driver
           .step()
@@ -509,7 +500,11 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
         first.now,
         sample
       );
-      yield* first.exec("INSERT INTO ingest_sample_reservations VALUES(?,?)", sampleWriter, sample);
+      yield* first.exec(
+        "INSERT INTO ingest_sample_reservations(nonce,sample_id) VALUES(?,?)",
+        sampleWriter,
+        sample
+      );
       yield* first.exec(
         "INSERT INTO whatsapp_deliveries(user_id,family,operation_id,endpoint,correlation,portfolio,bsuid,content_digest,started_ms,state) VALUES(?,'proactivity','synthetic-send','endpoint','correlation','portfolio','recipient','sha',?,'ambiguous')",
         alice.user,

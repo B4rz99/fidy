@@ -527,3 +527,32 @@ verify 12 'Invariant Exact is violated'
 cp original "$model.tla"
 echo 'INVARIANT Witness' >> "$model.cfg"
 verify 12 'Invariant Witness is violated'
+
+model=ObjectRecovery
+cp "$model.tla" original
+verify 0 '(^| )153 distinct states found, 0 states left on queue'
+sed '/^Reserve(/,/^Bind(/ { / held = {}$/d; }' original > "$model.tla"
+verify 12 'Invariant Authorized is violated'
+sed '/^Bind(/,/^Complete(/ { / phase = "live"$/d; }' original > "$model.tla"
+verify 12 'Invariant Authorized is violated'
+sed '/^Bind(/,/^Complete(/ { / i .*in held$/d; }' original > "$model.tla"
+verify 12 'Invariant Authorized is violated'
+sed '/^Close ==/,/^Fence ==/ { / capable = {}$/d; }' original > "$model.tla"
+verify 12 'Invariant Tracked is violated'
+sed '/^Delete ==/,/^Next ==/ { / held = {}$/d; }' original > "$model.tla"
+verify 12 'Invariant Erased is violated'
+sed '/^Publish(/,/^Close ==/ { / marker = i$/d; }' original > "$model.tla"
+verify 12 'Invariant Erased is violated'
+sed 's/ \/\\ WF_vars(Abort)//' original > "$model.tla"
+verify 13 'Temporal propert.*violated'
+sed 's/ \/\\ WF_vars(Close)//' original > "$model.tla"
+verify 13 'Temporal propert.*violated'
+cp original "$model.tla"
+echo 'INVARIANT Witness' >> "$model.cfg"
+verify 12 'Invariant Witness is violated'
+
+model=DisposalQueue
+cp "$model.tla" original
+verify 0 '(^| )5 distinct states found, 0 states left on queue'
+sed 's/(~failed .*)/TRUE/' original > "$model.tla"
+verify 13 'Temporal propert.*violated'
