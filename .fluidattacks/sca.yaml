@@ -22,3 +22,9 @@ sca:
         - tools/depcruise/bun.lock
         - tools/mcp-inspector/bun.lock
         - tools/mutation/bun.lock
+    - CVE: CVE-2026-159084
+      paths:
+        - bun.lock
+    - CVE: CVE-2026-159115
+      paths:
+        - bun.lock
