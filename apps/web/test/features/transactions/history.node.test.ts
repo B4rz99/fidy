@@ -432,7 +432,10 @@ it.live("a strict reread waits for its own read, also after pages were refreshed
     expect(history.reads).toEqual(["2026-11 page 2"]);
     expect(yield* strictReread("ok")).toBe(true);
     history.reads.length = 0;
+    const answerRefresh = history.next("2026-11 page 1");
     history.act("refresh");
+    yield* wait(1);
+    answerRefresh();
     yield* wait(0);
     expect(history.reads).toEqual(["2026-11 page 1", "2026-11 page 2"]);
     history.reads.length = 0;
