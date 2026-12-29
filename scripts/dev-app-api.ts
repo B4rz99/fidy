@@ -19,6 +19,10 @@ import {
   fixtureReviews,
   seedFixtureReviews,
 } from "../apps/server/src/ingestion/review-queue.test-fixture";
+import {
+  fixtureReceiptUrl,
+  fixtureReceipts,
+} from "../apps/server/src/ingestion/receipt-model.test-fixture";
 import { appleIdentityTokenUrl } from "../apps/server/src/directory/oidc-issuers.test-fixture";
 import { resetRuntime } from "../apps/server/src/test-support/runtime-pool";
 import { native } from "../apps/server/src/test-support/user-store.test-fixture";
@@ -45,6 +49,7 @@ const SeedRequest = Schema.Union([
     as: Schema.Literals(appFixtureNames),
     reviews: Schema.Literals(fixtureReviews),
   }),
+  Schema.Struct({ receipt: Schema.Literals(fixtureReceipts) }),
 ]);
 
 const port = (name: string, fallback: number): number =>
@@ -89,10 +94,35 @@ const approve = Effect.fn(function* (runtime: Miniflare, body: unknown) {
   return new Response(null, { status: response.ok ? noContent : response.status });
 });
 
+type FixtureProvider = Readonly<{
+  fetch: (url: string, init: Readonly<{ method: string; body: string }>) => Promise<Response>;
+}>;
+
+const callFixtureProvider = Effect.fnUntraced(function* (
+  runtime: Miniflare,
+  { url, body }: Readonly<{ url: string; body: string }>
+) {
+  const { FIXTURE_PROVIDER } = yield* native(() =>
+    runtime.getBindings<{ FIXTURE_PROVIDER: FixtureProvider }>("core")
+  );
+
+  return yield* native(() => FIXTURE_PROVIDER.fetch(url, { method: "POST", body }));
+});
+
 const seed = Effect.fn(function* (runtime: Miniflare, body: unknown) {
   const request = Schema.decodeUnknownOption(SeedRequest)(body);
 
   if (Option.isNone(request)) return new Response(null, { status: 400 });
+
+  if ("receipt" in request.value) {
+    yield* callFixtureProvider(runtime, {
+      url: fixtureReceiptUrl,
+      body: request.value.receipt,
+    });
+
+    return new Response(null, { status: noContent });
+  }
+
   const user = appFixtureUsers[request.value.as];
 
   yield* "ledger" in request.value
@@ -215,30 +245,22 @@ const providerApproval = (url: URL, provider: string, apiOrigin: string): Respon
   });
 };
 
-type FixtureProvider = Readonly<{
-  fetch: (url: string, init: Readonly<{ method: string; body: string }>) => Promise<Response>;
-}>;
+const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
 const appleApproval = Effect.fn(function* (runtime: Miniflare, url: URL) {
   const nonce = url.searchParams.get("nonce") ?? "";
   const { subject, scenario } = subjectOf(url.searchParams.get("as") ?? "", nonce);
   const returned = new URL(appProviderReturn);
 
-  const { FIXTURE_PROVIDER } = yield* native(() =>
-    runtime.getBindings<{ FIXTURE_PROVIDER: FixtureProvider }>("core")
-  );
-
-  const minted = yield* native(() =>
-    FIXTURE_PROVIDER.fetch(appleIdentityTokenUrl, {
-      method: "POST",
-      body: JSON.stringify({
-        nonce,
-        subject,
-        audience: appleAppAudience,
-        scenario: scenario === "deny" ? "audience" : "valid",
-      }),
-    })
-  );
+  const minted = yield* callFixtureProvider(runtime, {
+    url: appleIdentityTokenUrl,
+    body: yield* encodeJson({
+      nonce,
+      subject,
+      audience: appleAppAudience,
+      scenario: scenario === "deny" ? "audience" : "valid",
+    }),
+  });
 
   returned.searchParams.set("identity_token", yield* native(() => minted.text()));
 

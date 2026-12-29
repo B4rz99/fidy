@@ -110,8 +110,9 @@ const Message = ({
   title,
   body,
   color,
+  bodyColor,
   ...actions
-}: Readonly<{ title: string; body: Option.Option<string>; color: string }> &
+}: Readonly<{ title: string; body: Option.Option<string>; color: string; bodyColor: string }> &
   Pick<ViewProps, "accessibilityActions" | "onAccessibilityAction">): JSX.Element => (
   <AnnouncedOnIos
     {...actions}
@@ -138,7 +139,7 @@ const Message = ({
           tone="primary"
           numberOfLines={1}
           maxFontSizeMultiplier={largestToastScale}
-          style={{ fontFamily: fontFamily.regular }}
+          style={{ color: bodyColor, fontFamily: fontFamily.regular }}
         >
           {text}
         </Text>
@@ -151,15 +152,16 @@ const tickSize = 24;
 
 const Confirmed = ({
   title,
+  body,
   ...actions
-}: Readonly<{ title: string }> &
+}: Readonly<{ title: string; body: Option.Option<string> }> &
   Pick<ViewProps, "accessibilityActions" | "onAccessibilityAction">): JSX.Element => {
   const color = usePalette().successForeground;
 
   return (
     <>
       <TickIcon size={tickSize} color={color} />
-      <Message {...actions} title={title} body={Option.none()} color={color} />
+      <Message {...actions} title={title} body={body} color={color} bodyColor={color} />
     </>
   );
 };
@@ -172,25 +174,30 @@ export type ToastFailure = Readonly<{
   onHide: () => void;
 }>;
 
-const Failed = ({ title, body, retry, onHide }: ToastFailure): JSX.Element => (
-  <>
-    <Message
-      title={title}
-      body={body}
-      color={usePalette().errorForeground}
-      accessibilityActions={[{ name: "hide", label: "Ocultar" }]}
-      onAccessibilityAction={onHide}
-    />
-    {Option.match(retry, {
-      onNone: () => null,
-      onSome: (action) => (
-        <Link {...action} accessibilityRole="button" maxFontSizeMultiplier={largestToastScale}>
-          Reintentar
-        </Link>
-      ),
-    })}
-  </>
-);
+const Failed = ({ title, body, retry, onHide }: ToastFailure): JSX.Element => {
+  const palette = usePalette();
+
+  return (
+    <>
+      <Message
+        title={title}
+        body={body}
+        color={palette.errorForeground}
+        bodyColor={palette.text}
+        accessibilityActions={[{ name: "hide", label: "Ocultar" }]}
+        onAccessibilityAction={onHide}
+      />
+      {Option.match(retry, {
+        onNone: () => null,
+        onSome: (action) => (
+          <Link {...action} accessibilityRole="button" maxFontSizeMultiplier={largestToastScale}>
+            Reintentar
+          </Link>
+        ),
+      })}
+    </>
+  );
+};
 
 export type ToastUndo = Readonly<{
   id: string;
@@ -203,6 +210,7 @@ const Undoable = ({ title, testID, onPress }: ToastUndo): JSX.Element => (
   <>
     <Confirmed
       title={title}
+      body={Option.none()}
       accessibilityActions={[{ name: "undo", label: "Deshacer" }]}
       onAccessibilityAction={onPress}
     />
@@ -219,13 +227,18 @@ const Undoable = ({ title, testID, onPress }: ToastUndo): JSX.Element => (
 
 type ToastProps = Readonly<{
   undo: Option.Option<ToastUndo>;
-  confirmation: Readonly<{ kind: string; count: number; title: string }>;
+  confirmation: Readonly<{
+    kind: string;
+    count: number;
+    title: string;
+    body: Option.Option<string>;
+  }>;
   failure: Option.Option<ToastFailure>;
   hiddenFailures: number;
 }>;
 
 export const Toast = ({ confirmation, undo, failure, hiddenFailures }: ToastProps): JSX.Element => {
-  const { kind, count, title } = confirmation;
+  const { kind, count, title, body } = confirmation;
   const palette = usePalette();
   const elapsed = AsyncResult.isSuccess(useAtomValue(confirmationElapsedAtom(`${kind} ${count}`)));
   const confirming = count > 0 && !elapsed;
@@ -246,7 +259,7 @@ export const Toast = ({ confirmation, undo, failure, hiddenFailures }: ToastProp
     <Slide key={hiddenFailures}>
       {confirming || Option.isNone(failure) ? (
         <Card fill={palette.successSubtle}>
-          <Confirmed title={title} />
+          <Confirmed title={title} body={body} />
         </Card>
       ) : (
         <SwipedUp key={failure.value.id} onHide={failure.value.onHide}>

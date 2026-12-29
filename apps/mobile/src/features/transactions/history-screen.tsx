@@ -1,6 +1,8 @@
+import { useAtomSubscribe } from "@effect/atom-react";
 import { type Category, type TransactionId, maximumSearchLength } from "@fidy/server/client";
 import { Equal, Match, Option, Predicate } from "effect";
-import { type JSX, type ReactNode, memo } from "react";
+import type { Atom } from "effect/reactivity";
+import { type JSX, type ReactNode, memo, useRef } from "react";
 import { ActivityIndicator, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { periodChoices } from "@/features/dashboard/contract";
@@ -29,11 +31,12 @@ import {
   type HistoryState,
   noFilters,
 } from "./contract";
-import { DayList, TransactionFacts } from "./day-list";
+import { DayList, type DayListInstance, TransactionFacts } from "./day-list";
 import { type ActiveFilter, activeFilters, directionChoices, signedAmount } from "./presentation";
 
 export type HistoryScreenProps = Readonly<{
   notice: ReactNode;
+  noticesAddedAtom: Atom.Atom<number>;
   history: HistoryState;
   rows: ReadonlyArray<FeedRow>;
   filters: HistoryFilters;
@@ -304,13 +307,9 @@ const Head = ({
   filters,
   active,
   panel,
-  notice,
   onFilter,
   onOpenPanel,
-}: Pick<
-  HistoryScreenProps,
-  "history" | "filters" | "panel" | "notice" | "onFilter" | "onOpenPanel"
-> &
+}: Pick<HistoryScreenProps, "history" | "filters" | "panel" | "onFilter" | "onOpenPanel"> &
   Readonly<{ active: ReadonlyArray<ActiveFilter> }>): JSX.Element => (
   <View
     style={{
@@ -329,7 +328,6 @@ const Head = ({
         onOpenFilters={() => onOpenPanel(Option.some("filters"))}
       />
     )}
-    {notice}
     {active.length === 0 ? null : (
       <PillRow>
         {active.map(({ label, removal }) => (
@@ -423,6 +421,7 @@ const RefreshNotice = ({
 
 export const HistoryScreen = ({
   notice,
+  noticesAddedAtom,
   history,
   rows,
   filters,
@@ -437,22 +436,35 @@ export const HistoryScreen = ({
   ...list
 }: HistoryScreenProps): JSX.Element => {
   const active = activeFilters({ filters, categories });
+  const movements = useRef<DayListInstance>(null);
+
+  useAtomSubscribe(noticesAddedAtom, () =>
+    movements.current?.getScrollResponder()?.scrollTo({ y: 0, animated: false })
+  );
 
   return (
     <View style={{ flex: 1, backgroundColor: usePalette().canvas }}>
       <View style={{ paddingTop: useSafeAreaInsets().top }}>
         <ScreenHeader screen="movimientos" above={0}>
-          <Head {...{ history, filters, active, panel, notice, onFilter, onOpenPanel }} />
+          <Head {...{ history, filters, active, panel, onFilter, onOpenPanel }} />
         </ScreenHeader>
       </View>
       <DayList
         {...list}
+        ref={movements}
         testID="movimientos"
         rows={rows}
         paddingTop={0}
-        header={<RefreshNotice history={history} onRefresh={list.onRefresh} />}
+        header={
+          <View style={{ gap: spacing.sm }}>
+            {notice}
+            <RefreshNotice history={history} onRefresh={list.onRefresh} />
+          </View>
+        }
         empty={
-          <Empty history={history} onRefresh={list.onRefresh} onClearFilters={onClearFilters} />
+          <View style={{ paddingTop: spacing.sm }}>
+            <Empty history={history} onRefresh={list.onRefresh} onClearFilters={onClearFilters} />
+          </View>
         }
         separator={Option.none()}
         renderRow={(row, isLast) => <HistoryRow {...{ row, isLast, onOpen }} />}

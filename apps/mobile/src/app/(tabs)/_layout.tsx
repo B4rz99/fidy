@@ -6,6 +6,7 @@ import { Platform } from "react-native";
 import { ReviewToastFeature, WaitingCount } from "@/features/needs-review/feature";
 import { RecordingToastFeature } from "@/features/quick-record/feature";
 import { CorrectionToastFeature } from "@/features/transactions/feature";
+import { UploadToastFeature, UploadWindowFeature } from "@/features/upload/feature";
 import { observeRoute } from "@/native/app-runtime";
 import { routeAt, tabs } from "@/navigation/routes";
 import { usePalette } from "@/ui/theme";
@@ -20,6 +21,7 @@ const Toasts = (): JSX.Element => (
   <>
     <RecordingToastFeature />
     <CorrectionToastFeature />
+    <UploadToastFeature />
     {useIsFocused() ? <ReviewToastFeature /> : null}
   </>
 );
@@ -66,6 +68,7 @@ export default function TabsLayout(): JSX.Element {
           </NativeTabs>
         )}
       </WaitingCount>
+      <UploadWindowFeature />
     </ToastHost>
   );
 }

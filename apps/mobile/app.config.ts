@@ -91,6 +91,14 @@ const config: ExpoConfig = {
       "expo-local-authentication",
       { faceIDPermission: "Fidy usa Face ID para desbloquear la app." },
     ],
+    [
+      "expo-image-picker",
+      {
+        cameraPermission: "Para tomar fotos de tus recibos.",
+        photosPermission: "Para elegir fotos de tus recibos.",
+        microphonePermission: false,
+      },
+    ],
   ],
   extra: { apiOrigin: "https://api.fidyapp.com" },
 };

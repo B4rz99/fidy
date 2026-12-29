@@ -288,7 +288,16 @@ export {
   RecurringMonth,
 } from "~/recurring-plans/model.pure";
 
-export { NeedsReviewItemId, ReviewCommand, ReviewDraft } from "~/ingestion/model.pure";
+export {
+  NeedsReviewItemId,
+  ReviewCommand,
+  ReviewDraft,
+  StatementSubmission,
+  StatementSubmissionId,
+  maximumStatementBytes,
+} from "~/ingestion/model.pure";
+
+export { submittedFilePathPrefix } from "~/ingestion/declarations";
 
 export { telemetryTraceHeader } from "~/browser-transport/declarations";
 

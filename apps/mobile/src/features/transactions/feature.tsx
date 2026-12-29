@@ -80,8 +80,13 @@ const hideFailure = (key: string): void => run(withCorrection((model) => model.h
 
 export const HistoryFeature = ({
   notice,
+  noticesAddedAtom,
   onRefresh,
-}: Readonly<{ notice: ReactNode; onRefresh: () => void }>): JSX.Element => {
+}: Readonly<{
+  notice: ReactNode;
+  noticesAddedAtom: Atom.Atom<number>;
+  onRefresh: () => void;
+}>): JSX.Element => {
   const [refreshing, setRefreshing] = useState(false);
 
   useAtomMount(historyLoadAtom);
@@ -99,6 +104,7 @@ export const HistoryFeature = ({
   return (
     <HistoryScreen
       notice={notice}
+      noticesAddedAtom={noticesAddedAtom}
       history={useAtomValue(historyAtom)}
       rows={useAtomValue(historyRowsAtom)}
       filters={useAtomValue(historyFiltersAtom)}
@@ -188,6 +194,7 @@ export const CorrectionToastFeature = (): JSX.Element => {
         kind: "corrected",
         count,
         title: outcome === "Deleted" ? "Movimiento eliminado" : "Cambios guardados",
+        body: Option.none(),
       }}
       undo={Option.none()}
       failure={Option.map(nextUnsavedCorrection(corrections), ({ key, original, status }) => ({

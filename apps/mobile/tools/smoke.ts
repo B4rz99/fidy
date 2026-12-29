@@ -158,6 +158,13 @@ const smoke = Effect.fn("smoke")(function* (platform: Platform, parts: ReadonlyA
 
   const ledger = Effect.gen(function* () {
     yield* step("ledger", "maestro", maestro("maestro/ledger.yaml"));
+    yield* step("upload sources", "maestro", maestro("maestro/upload-sources.yaml"));
+    yield* step(
+      "upload a statement",
+      process.execPath,
+      app(["--remote", "upload", "statement", "--file", "maestro/extracto.csv"])
+    );
+    yield* step("upload recorded", "maestro", maestro("maestro/upload-recorded.yaml"));
     yield* logout;
   });
 

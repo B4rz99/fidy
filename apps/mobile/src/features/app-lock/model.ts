@@ -22,6 +22,7 @@ import { DashboardModel, dashboardAtom, feedAtom } from "@/features/dashboard/mo
 import { NeedsReviewModel } from "@/features/needs-review/model";
 import { QuickRecordModel } from "@/features/quick-record/model";
 import { CorrectionModel } from "@/features/transactions/model";
+import { UploadModel, cameraOpenAtom } from "@/features/upload/model";
 import { Navigator } from "@/navigation/navigator";
 import { type AppRoute, Inicio } from "@/navigation/routes";
 import type { SessionFailure, SessionState } from "@/session/contract";
@@ -38,7 +39,9 @@ import {
   type Unconfirmed,
 } from "./contract";
 
-type SystemSheet = "None" | "Login" | "Prompt" | "PromptClosing";
+type SystemSheet = "None" | "Login" | "Camera" | "Prompt" | "PromptClosing";
+
+const keepsScreen: ReadonlySet<SystemSheet> = new Set(["Camera", "Prompt", "PromptClosing"]);
 
 type Facts = Readonly<{
   presence: Presence;
@@ -91,10 +94,16 @@ const screenAtom = Atom.make((get): AppLockState["screen"] => {
   return loggedInThisRun && canOffer(facts) ? "Offer" : "App";
 });
 
+const openSheetAtom = Atom.make((get): SystemSheet => {
+  if (get(cameraOpenAtom)) return "Camera";
+
+  return get(providerSheetOpenAtom) ? "Login" : "None";
+});
+
 const coveredAtom = Atom.make((get): boolean => {
   const { presence, sheet } = get(factsAtom);
 
-  if (presence !== "inactive" || sheet === "Prompt" || sheet === "PromptClosing") {
+  if (presence !== "inactive" || keepsScreen.has(sheet)) {
     return presence === "background";
   }
 
@@ -136,6 +145,7 @@ type Deps = Readonly<{
   quickRecord: QuickRecordModel["Service"];
   corrections: CorrectionModel["Service"];
   reviews: NeedsReviewModel["Service"];
+  uploads: UploadModel["Service"];
   navigator: Navigator["Service"];
   prompt: FiberHandle.FiberHandle<void, Unconfirmed>;
   presence: Ref.Ref<Presence>;
@@ -279,8 +289,10 @@ const passWith = (deps: Deps, registry: Registry): Effect.Effect<boolean> =>
     yield* deps.quickRecord.openDetail(Option.none());
     yield* deps.corrections.followRoute(Inicio.make({}));
     yield* deps.reviews.followRoute(Inicio.make({}));
+    yield* deps.uploads.openWindow(Option.none());
     yield* publishTo(deps, registry, {});
     yield* deps.quickRecord.resume;
+    yield* deps.uploads.resume;
     yield* deps.navigator.observe(Inicio.make({}));
 
     if (!hasSession) yield* deps.owner.endIfCurrent(registry);
@@ -371,6 +383,7 @@ const comeBackWith = (deps: Deps): Effect.Effect<void> =>
     yield* publish(deps, { sheet: "None" });
     yield* refreshWith(deps);
     yield* deps.quickRecord.resume;
+    yield* deps.uploads.resume;
 
     if ((yield* Ref.get(deps.presence)) !== "active") return;
 
@@ -397,14 +410,14 @@ const isNoticeInView = (deps: Deps): Effect.Effect<boolean> =>
 const leaveWith = (deps: Deps): Effect.Effect<void> =>
   Effect.gen(function* () {
     const behindPrompt = Option.isSome(yield* FiberHandle.get(deps.prompt));
-    const behindLogin = (yield* read(deps, providerSheetOpenAtom)) ? "Login" : "None";
+    const behindSheet = yield* read(deps, openSheetAtom);
 
     if (!behindPrompt && (yield* isNoticeInView(deps))) {
       yield* publish(deps, { notice: Option.none() });
     }
 
     yield* deps.custody.leave;
-    yield* publish(deps, { sheet: behindPrompt ? "Prompt" : behindLogin });
+    yield* publish(deps, { sheet: behindPrompt ? "Prompt" : behindSheet });
   });
 
 const changePresenceWith = (deps: Deps): ((presence: Presence) => Effect.Effect<void>) =>
@@ -447,6 +460,7 @@ export class AppLockModel extends Context.Service<
       quickRecord: yield* QuickRecordModel,
       corrections: yield* CorrectionModel,
       reviews: yield* NeedsReviewModel,
+      uploads: yield* UploadModel,
       navigator: yield* Navigator,
       prompt: yield* FiberHandle.make<void, Unconfirmed>(),
       presence: yield* Ref.make<Presence>("active"),

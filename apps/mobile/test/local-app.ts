@@ -10,6 +10,7 @@ import { quickRecordAtom } from "@/features/quick-record/state";
 import { correctionsAtom } from "@/features/transactions/correction";
 import { historyAtom } from "@/features/transactions/model";
 import { historyRowsAtom } from "@/features/transactions/presentation";
+import { uploadAtom } from "@/features/upload/model";
 import { WebSessionOwner, sessionAtom } from "@/session/owner";
 import type { LocalServer } from "./local-server";
 
@@ -26,6 +27,7 @@ export type Observed = Pick<
   | "historyRows"
   | "corrections"
   | "needsReview"
+  | "upload"
 >;
 
 const observedAtom = Atom.make((get): Observed => ({
@@ -40,6 +42,7 @@ const observedAtom = Atom.make((get): Observed => ({
   historyRows: get(historyRowsAtom),
   corrections: get(correctionsAtom),
   needsReview: get(needsReviewAtom),
+  upload: get(uploadAtom),
 }));
 
 export const observedOnce = (

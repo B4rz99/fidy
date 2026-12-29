@@ -1,8 +1,25 @@
 #!/usr/bin/env bun
 import { BunRuntime, BunServices } from "@effect/platform-bun";
-import { Array as Arr, Config, Console, Effect, Layer, Option, Predicate, Schema } from "effect";
+import {
+  Array as Arr,
+  Config,
+  Console,
+  Effect,
+  FileSystem,
+  Layer,
+  Option,
+  Path,
+  Predicate,
+  Schema,
+} from "effect";
 import { FetchHttpClient, HttpClient } from "effect/http";
-import { CategoryId, DashboardPeriod, NeedsReviewItemId, TransactionId } from "@fidy/server/client";
+import {
+  CategoryId,
+  DashboardPeriod,
+  NeedsReviewItemId,
+  StatementSubmissionId,
+  TransactionId,
+} from "@fidy/server/client";
 import {
   type AppCommand,
   Continue,
@@ -10,6 +27,7 @@ import {
   Login,
   Logout,
   Open,
+  PickAndUpload,
   RecoveryCodeSaved,
   SensorAnswers,
   State,
@@ -17,6 +35,13 @@ import {
 import { bridgePort } from "@/bridge/protocol";
 import { SensorAnswer } from "@/commands/biometrics.fixture";
 import { FixtureName, postToFixture } from "@/commands/login-approval.fixture";
+import {
+  CancelPicking,
+  DenyCamera,
+  FailPicking,
+  type PickAnswer,
+  PickFile,
+} from "@/commands/phone-files.fixture";
 import {
   AnswerOffer,
   ChangePresence,
@@ -79,6 +104,16 @@ import {
   RetryCorrection,
   SaveCorrection,
 } from "@/features/transactions/contract";
+import {
+  CameraDeniedWindow,
+  DismissUpload,
+  FileSource,
+  HideUploadFailure,
+  OpenUploadWindow,
+  RecordedWindow,
+  RetryUpload,
+  SourcesWindow,
+} from "@/features/upload/contract";
 import { RouteName, routeNamed } from "@/navigation/routes";
 import { nativeHttpClient } from "@/runtime";
 import { failureDiagnostic } from "@/transport/diagnostics";
@@ -135,6 +170,11 @@ const usage = `Usage:
   fidy-app [--remote] undo-skip
   fidy-app [--remote] retry-review
   fidy-app [--remote] hide-review-failure <NeedsReviewItemId>
+  fidy-app [--remote] upload <statement|camera|photo> --file <path|cancel|deny|fail>
+  fidy-app [--remote] upload-window <sources|camera-denied|StatementSubmissionId|close>
+  fidy-app [--remote] retry-upload <StatementSubmissionId>
+  fidy-app [--remote] dismiss-upload <StatementSubmissionId>
+  fidy-app [--remote] hide-upload-failure <StatementSubmissionId>
   fidy-app [--remote] unlock
   fidy-app [--remote] offer <accept|decline>
   fidy-app [--remote] protection <on|off>
@@ -142,6 +182,7 @@ const usage = `Usage:
   fidy-app sensor <match|mismatch|cancel|wait|unenrolled>
   fidy-app seed --as <alice|bob> --ledger <full|worst-case|history>
   fidy-app seed --as <alice|bob> --reviews <full|worst-case|many>
+  fidy-app seed --receipt <read|incomplete|several|unreadable>
 
 --remote drives the development build running in a simulator instead of the headless host.`;
 
@@ -265,6 +306,41 @@ const commandParsers = new Map<string, CommandParser>([
     "search-currency",
     ([, value]): Option.Option<AppCommand> =>
       Option.map(Option.fromUndefinedOr(value), (text) => SearchCurrency.make({ text })),
+  ],
+  [
+    "retry-upload",
+    ([, value]): Option.Option<AppCommand> =>
+      Option.map(argument(StatementSubmissionId, value), (id) => RetryUpload.make({ id })),
+  ],
+  [
+    "dismiss-upload",
+    ([, value]): Option.Option<AppCommand> =>
+      Option.map(argument(StatementSubmissionId, value), (id) => DismissUpload.make({ id })),
+  ],
+  [
+    "hide-upload-failure",
+    ([, value]): Option.Option<AppCommand> =>
+      Option.map(argument(StatementSubmissionId, value), (id) => HideUploadFailure.make({ id })),
+  ],
+  [
+    "upload-window",
+    ([, value]): Option.Option<AppCommand> => {
+      if (value === "close") return Option.some(OpenUploadWindow.make({ window: Option.none() }));
+
+      if (value === "sources") {
+        return Option.some(OpenUploadWindow.make({ window: Option.some(SourcesWindow.make({})) }));
+      }
+
+      if (value === "camera-denied") {
+        return Option.some(
+          OpenUploadWindow.make({ window: Option.some(CameraDeniedWindow.make({})) })
+        );
+      }
+
+      return Option.map(argument(StatementSubmissionId, value), (id) =>
+        OpenUploadWindow.make({ window: Option.some(RecordedWindow.make({ id })) })
+      );
+    },
   ],
   ["record", always(RecordDraft.make({}))],
   ["retry-recording", always(RetryRecording.make({}))],
@@ -453,7 +529,39 @@ const parseCommand = (input: ReadonlyArray<string>): Option.Option<AppCommand> =
     Option.flatMap((parse) => parse(input))
   );
 
+const pickAnswer = Effect.fnUntraced(function* (file: string) {
+  if (file === "cancel") return CancelPicking.make({});
+
+  if (file === "deny") return DenyCamera.make({});
+
+  if (file === "fail") return FailPicking.make({});
+
+  const files = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+
+  return PickFile.make({
+    file: { name: path.basename(file), bytes: yield* files.readFile(file) },
+  });
+});
+
+const parseUpload = Effect.fnUntraced(function* (input: ReadonlyArray<string>) {
+  const source = argument(FileSource, input[1]);
+  const file = flagValue(input, "--file");
+
+  if (Option.isNone(source) || Option.isNone(file)) return Option.none<AppCommand>();
+
+  const answer = yield* pickAnswer(file.value).pipe(
+    Effect.tapError(() => Console.error(`The file could not be read: ${file.value}`)),
+    Effect.option
+  );
+
+  return Option.map(answer, (picked: PickAnswer): AppCommand =>
+    PickAndUpload.make({ source: source.value, answer: picked })
+  );
+});
+
 const Seeding = Schema.Union([
+  Schema.Struct({ receipt: Schema.NonEmptyString }),
   Schema.Struct({ as: FixtureName, ledger: Schema.NonEmptyString }),
   Schema.Struct({ as: FixtureName, reviews: Schema.NonEmptyString }),
 ]);
@@ -468,6 +576,7 @@ const SeedOutput = Schema.fromJsonString(
 const seed = Effect.gen(function* () {
   const request = argument(Seeding, {
     as: Option.getOrUndefined(flagValue(args, "--as")),
+    receipt: Option.getOrUndefined(flagValue(args, "--receipt")),
     ...Option.match(flagValue(args, "--reviews"), {
       onNone: () => ({ ledger: Option.getOrUndefined(flagValue(args, "--ledger")) }),
       onSome: (reviews) => ({ reviews }),
@@ -508,7 +617,7 @@ const seed = Effect.gen(function* () {
 const headlessOnly = (command: AppCommand): boolean => Predicate.isTagged(command, "sensor");
 
 const client = Effect.gen(function* () {
-  const command = parseCommand(args);
+  const command = verb === "upload" ? yield* parseUpload(args) : parseCommand(args);
 
   if (Option.isNone(command) || (remote && headlessOnly(command.value))) {
     yield* Console.error(usage);

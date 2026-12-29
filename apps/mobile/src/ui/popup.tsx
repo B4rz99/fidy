@@ -1,6 +1,8 @@
 import { Option } from "effect";
 import { type JSX, type ReactNode, useRef } from "react";
 import {
+  FlatList,
+  type FlatListProps,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -19,7 +21,7 @@ import { Cover } from "./cover";
 import { type NoticeCopy, NoticeView } from "./notice";
 import { Text } from "./text";
 import { usePalette } from "./theme";
-import { rounded, spacing } from "./tokens";
+import { fontFamily, rounded, spacing } from "./tokens";
 
 const fadeDuration = 150;
 
@@ -53,12 +55,56 @@ type PopupProps = Readonly<{
   children: ReactNode;
 }>;
 
-type DialogProps = Omit<PopupProps, "covered"> & Readonly<{ action: ReactNode }>;
+type DialogProps = Omit<PopupProps, "covered"> &
+  Readonly<{ warning: Option.Option<string>; action: ReactNode; footer: ReactNode }>;
 
-const Dialog = ({ title, action, onClose, children }: DialogProps): JSX.Element => {
+const bodyStyle = { flexGrow: 0, margin: -spacing.xs };
+
+const bodyContentStyle = { padding: spacing.xs };
+
+export const PopupBody = ({ children }: Readonly<{ children: ReactNode }>): JSX.Element => {
+  const scroll = useRef<ScrollViewInstance>(null);
+
+  return (
+    <ScrollView
+      ref={scroll}
+      onContentSizeChange={() => scroll.current?.flashScrollIndicators()}
+      style={bodyStyle}
+      contentContainerStyle={bodyContentStyle}
+      keyboardShouldPersistTaps="handled"
+      alwaysBounceVertical={false}
+    >
+      {children}
+    </ScrollView>
+  );
+};
+
+export const PopupList = <Item,>(
+  props: Readonly<
+    Pick<
+      FlatListProps<Item>,
+      "data" | "keyExtractor" | "renderItem" | "onEndReached" | "ListFooterComponent"
+    >
+  >
+): JSX.Element => (
+  <FlatList
+    {...props}
+    style={bodyStyle}
+    contentContainerStyle={bodyContentStyle}
+    alwaysBounceVertical={false}
+  />
+);
+
+const Dialog = ({
+  title,
+  warning,
+  action,
+  footer,
+  onClose,
+  children,
+}: DialogProps): JSX.Element => {
   const palette = usePalette();
   const insets = useSafeAreaInsets();
-  const scroll = useRef<ScrollViewInstance>(null);
 
   return (
     <Animated.View
@@ -76,30 +122,46 @@ const Dialog = ({ title, action, onClose, children }: DialogProps): JSX.Element 
       }}
     >
       <View style={{ flexDirection: "row", alignItems: "center", gap: spacing.md }}>
-        <Text variant="sectionTitle" tone="primary" accessibilityRole="header" style={{ flex: 1 }}>
-          {title}
-        </Text>
+        <View style={{ flex: 1 }}>
+          <Text variant="sectionTitle" tone="primary" accessibilityRole="header">
+            {title}
+          </Text>
+          {Option.match(warning, {
+            onNone: () => null,
+            onSome: (text) => (
+              <Text
+                variant="label"
+                tone="primary"
+                style={{ color: palette.errorForeground, fontFamily: fontFamily.regular }}
+              >
+                {text}
+              </Text>
+            ),
+          })}
+        </View>
         {action}
       </View>
-      <ScrollView
-        ref={scroll}
-        onContentSizeChange={() => scroll.current?.flashScrollIndicators()}
-        style={{ flexGrow: 0, margin: -spacing.xs }}
-        contentContainerStyle={{ padding: spacing.xs }}
-        keyboardShouldPersistTaps="handled"
-        alwaysBounceVertical={false}
-      >
-        {children}
-      </ScrollView>
+      {children}
+      {footer}
     </Animated.View>
   );
 };
 
+type Leaving = Readonly<{ onGone: Option.Option<() => void> }>;
+
 const DialogWindow = ({
   covered,
+  onGone,
   ...dialog
-}: PopupProps & Pick<DialogProps, "action">): JSX.Element => (
-  <Modal transparent statusBarTranslucent navigationBarTranslucent onRequestClose={dialog.onClose}>
+}: PopupProps & Pick<DialogProps, "warning" | "action" | "footer"> & Leaving): JSX.Element => (
+  <Modal
+    transparent
+    statusBarTranslucent
+    navigationBarTranslucent
+    visible={Option.isNone(onGone)}
+    onDismiss={Option.getOrUndefined(onGone)}
+    onRequestClose={dialog.onClose}
+  >
     <Animated.View
       entering={useEntering(fadeIn)}
       style={[StyleSheet.absoluteFill, { backgroundColor: scrim }]}
@@ -115,18 +177,30 @@ const DialogWindow = ({
   </Modal>
 );
 
-export const Popup = ({
+type DoneProps = PopupProps & Readonly<{ onDone: () => void }>;
+
+export const ActionPopup = ({
+  done,
   onDone,
   ...props
-}: PopupProps & Readonly<{ onDone: () => void }>): JSX.Element => (
+}: DoneProps &
+  Pick<DialogProps, "warning" | "footer"> &
+  Leaving &
+  Readonly<{ done: "Listo" | "Cancelar" }>): JSX.Element => (
   <DialogWindow
     {...props}
     action={
       <Link accessibilityRole="button" onPress={onDone}>
-        Listo
+        {done}
       </Link>
     }
   />
+);
+
+export const Popup = ({ children, ...props }: DoneProps): JSX.Element => (
+  <ActionPopup {...props} warning={Option.none()} done="Listo" footer={null} onGone={Option.none()}>
+    <PopupBody>{children}</PopupBody>
+  </ActionPopup>
 );
 
 export type ConfirmationFailure = Pick<NoticeCopy, "title" | "body">;
@@ -154,34 +228,49 @@ export const Confirmation = ({
   covered,
   onAnswer,
 }: ConfirmationProps): JSX.Element => (
-  <DialogWindow title={title} covered={covered} action={null} onClose={() => onAnswer(false)}>
-    <View style={{ gap: spacing.md }}>
-      {Option.match(body, {
-        onNone: () => null,
-        onSome: (text) => (
-          <Text variant="body" tone="primary">
-            {text}
-          </Text>
-        ),
-      })}
-      {Option.match(failure, {
-        onNone: () => null,
-        onSome: (failed) => <NoticeView tone="error" {...failed} />,
-      })}
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: spacing.sm }}>
-        <Answer>
-          <Button kind="outline" label="Cancelar" disabled={busy} onPress={() => onAnswer(false)} />
-        </Answer>
-        <Answer>
-          <Button
-            testID="confirm"
-            kind="destructive"
-            label={accept}
-            disabled={busy}
-            onPress={() => onAnswer(true)}
-          />
-        </Answer>
+  <DialogWindow
+    title={title}
+    warning={Option.none()}
+    covered={covered}
+    action={null}
+    footer={null}
+    onGone={Option.none()}
+    onClose={() => onAnswer(false)}
+  >
+    <PopupBody>
+      <View style={{ gap: spacing.md }}>
+        {Option.match(body, {
+          onNone: () => null,
+          onSome: (text) => (
+            <Text variant="body" tone="primary">
+              {text}
+            </Text>
+          ),
+        })}
+        {Option.match(failure, {
+          onNone: () => null,
+          onSome: (failed) => <NoticeView tone="error" {...failed} />,
+        })}
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: spacing.sm }}>
+          <Answer>
+            <Button
+              kind="outline"
+              label="Cancelar"
+              disabled={busy}
+              onPress={() => onAnswer(false)}
+            />
+          </Answer>
+          <Answer>
+            <Button
+              testID="confirm"
+              kind="destructive"
+              label={accept}
+              disabled={busy}
+              onPress={() => onAnswer(true)}
+            />
+          </Answer>
+        </View>
       </View>
-    </View>
+    </PopupBody>
   </DialogWindow>
 );
