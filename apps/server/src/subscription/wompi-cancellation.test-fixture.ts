@@ -184,14 +184,14 @@ const refundFixture = Effect.fnUntraced(function* (request: Request, db: SqlStor
     Schema.Struct({
       transaction_id: Schema.String,
       amount_in_cents: Schema.Int,
-      reference: Schema.String,
+      references: Schema.Tuple([Schema.String]),
     })
   )(yield* Effect.tryPromise(() => request.json()));
 
   yield* Effect.sync(() =>
     db.exec(
       "INSERT INTO refund_requests(reference,amount) VALUES(?,?)",
-      material.reference,
+      material.references[0],
       material.amount_in_cents
     )
   );
@@ -210,10 +210,7 @@ const refundFixture = Effect.fnUntraced(function* (request: Request, db: SqlStor
     yield* Effect.tryPromise(() => untilRows(db, "SELECT 1 FROM held_refund WHERE released=1"));
   }
 
-  return Response.json(
-    { data: { ...material, id: 91, v2_refund_id: "verified-sandbox-refund", status: "APPROVED" } },
-    { status: 201 }
-  );
+  return Response.json({ data: { ...material, id: 91, status: "APPROVED" } }, { status: 201 });
 });
 
 const cancellationResponse = Effect.fnUntraced(function* (

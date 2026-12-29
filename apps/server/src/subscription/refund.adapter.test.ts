@@ -382,12 +382,12 @@ const refundEvidence = {
   amount_in_cents: 1_000_050,
 };
 
-type RefundEvidence = Partial<typeof refundEvidence & { v2_refund_id: string; reference: string }>;
+type RefundEvidence = Partial<typeof refundEvidence & { references: ReadonlyArray<string> }>;
 
 const refundAnswer = (id: string, changes: RefundEvidence = {}): Answer => ({
   status: 201,
   body: encoded({
-    data: { ...refundEvidence, reference: `fidy-refund-${id}`, ...changes },
+    data: { ...refundEvidence, references: [id], ...changes },
   }),
 });
 
@@ -520,7 +520,7 @@ it.effect("posts a refund once across deliveries and stops renewals when it succ
     const store = yield* chargedStore();
     const id = yield* accept(store, partial("10000.50"));
     const work = workOf(id);
-    const provider = wompi(() => refundAnswer(id, { v2_refund_id: "refund-v2" }));
+    const provider = wompi(() => refundAnswer(id));
 
     expect(yield* offer(store, now)).toStrictEqual({ attempted: 1, failed: 0, sent: [work] });
     expect(yield* offer(store, now + minute - 1)).toStrictEqual({
@@ -549,7 +549,7 @@ it.effect("posts a refund once across deliveries and stops renewals when it succ
       ...pendingRow,
       status: "succeeded",
       progress: "verifying",
-      provider: "refund-v2",
+      provider: "91",
       access: now + 2 * minute,
       stopped: now + 2 * minute,
     };
@@ -563,9 +563,12 @@ it.effect("posts a refund once across deliveries and stops renewals when it succ
       OutboundHttpRequest.WompiSandboxRefund({
         body: encoded({
           transaction_id: transaction,
+          region: "CO",
+          currency: "COP",
           amount_in_cents: 1_000_050,
-          reference: `fidy-refund-${id}`,
-          reason: "Support billing correction",
+          total_freeze_amount: 1_000_050,
+          idempotency_key: id,
+          references: [id],
         }),
       }),
     ]);
@@ -625,12 +628,37 @@ it.effect("releases the amount and keeps renewals when Wompi declines or cancels
   })
 );
 
+it.effect("holds the full charge across restart when approval names two refunds", () =>
+  Effect.gen(function* () {
+    const store = yield* chargedStore();
+    const id = yield* accept(store, partial("28900"));
+
+    const provider = wompi(() =>
+      refundAnswer(id, { amount_in_cents: 2_890_000, references: [id, "other"] })
+    );
+
+    yield* deliver(store, provider, { work: workOf(id) });
+    const restarted = yield* store.restart;
+    yield* TestClock.setTime(now + 10 * minute);
+    yield* deliver(restarted, provider, { work: workOf(id) });
+    expect(refund(restarted, id)).toStrictEqual([{ ...pendingRow, progress: "outcome-unknown" }]);
+    expect(
+      yield* start(restarted, partial("1"), {
+        request: requestId(2),
+        expiresAtMs: now + 10 * minute + 1,
+      })
+    ).toStrictEqual(failure(409, "amount-exceeds-remaining"));
+    expect(provider.requests).toHaveLength(1);
+  })
+);
+
 it.effect.each<Readonly<{ title: string; status: number; changes: RefundEvidence }>>([
   { title: "is a server error", status: 503, changes: {} },
+  { title: "omits all references", status: 201, changes: { references: [] } },
   { title: "is still pending", status: 201, changes: { status: "PENDING" } },
   { title: "reports an error", status: 201, changes: { status: "ERROR" } },
   { title: "names another amount", status: 201, changes: { amount_in_cents: 1_000_051 } },
-  { title: "names another refund", status: 201, changes: { reference: "fidy-refund-another" } },
+  { title: "names another refund", status: 201, changes: { references: ["another"] } },
   {
     title: "names another charge",
     status: 201,

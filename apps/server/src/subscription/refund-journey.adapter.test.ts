@@ -204,7 +204,7 @@ const refundsPosted = (
   query: Effect.Success<ReturnType<typeof providerStorage>>,
   id: RefundAttemptId
 ): Effect.Effect<ReadonlyArray<unknown>> =>
-  native(() => query(`SELECT amount FROM refund_requests WHERE reference='fidy-refund-${id}'`));
+  native(() => query(`SELECT amount FROM refund_requests WHERE reference='${id}'`));
 
 const refundState = ({ exec }: ChargedUser, id: RefundAttemptId): ReturnType<typeof exec> =>
   exec(
@@ -328,7 +328,7 @@ it.layer(billing, { excludeTestServices: true })((test) => {
         yield* settledRows(
           yield* providerStateOf(runtime),
           "SELECT 1 FROM refund_requests WHERE reference=?",
-          `fidy-refund-${held}`
+          held
         );
         expect(yield* startErasure(runtime, alice)).toBe(202);
         const erasure = yield* erasureOf(runtime, alice);

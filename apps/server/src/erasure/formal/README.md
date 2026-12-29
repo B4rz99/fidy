@@ -147,3 +147,25 @@ deadline before I/O and processes the rest of the page on failure.
 The drain reconciles up to eight original attempts per pass. No timer
 alone confirms a remote operation. The liveness claims exclude permanent
 provider failure for the affected key and unbounded incoming work.
+
+## RF-01 through RF-03 · RefundBudget
+
+One charge has two units and two distinct request identities. Each reserves
+one or two units. Submit represents a durable one-shot authorization and
+possible POST. Provider decisions may precede or follow local actions.
+Stuttering covers lost replies, failed writes and arbitrary waiting.
+
+- RF-01 (Once) allows at most one submission per identity.
+- RF-02 (WithinCharge) bounds actual approvals across identities, even if
+  the provider does not cap the sum.
+- RF-03 (Evidence) permits release only after a correlated final negative
+  and confirmation only after a correlated approval.
+
+The witness recovers the full balance after a verified decline. A control
+allows an operator to release an unanswered claim. Check Evidence first,
+then WithinCharge alone to expose the later over-refund. No such action is
+enabled in the application. The model assumes serialized local admission,
+immutable terminal outcomes, at most one provider effect per POST and no
+out-of-band refunds. It does not establish eventual receipt of evidence.
+RefundDrain separately covers erasure. Adapter tests check the actual
+minor units, request replay, restart, response fields and SQLite writes.
