@@ -85,12 +85,31 @@ Unknown Refund V2 outcomes remain reserved and require provider investigation. D
 claim, mark an attempt failed from a timeout, infer no money returned from ERROR/PENDING, or mutate
 original collection evidence to force standing.
 
-Card voids can be verified through the documented `GET /v1/transactions/{id}`. Cron publishes bounded,
+Card voids can be verified through the documented `GET /v1/transactions/{id}`. Fidy schedules bounded,
 versioned read-only verification work, up to eight lookup attempts with a cooldown. A verification
 message requires an existing submission claim and cannot initiate a mutation. Exhausting lookups
 leaves the attempt pending; it does not establish failure. Pending corrections are included in the
 private operational billing-work observation. Inspect Workflow/platform failures as well as support
 views when a submission remains verifying.
+
+### Recheck a sandbox card void after eight automatic attempts
+
+With the same support permission, wait one minute after the last lookup claim.
+Send `POST /internal/support/billing-refunds/{userId}/{refundAttemptId}` with JSON
+`{"action":"verify-card-void","requestId":"<fresh UUID>"}`. Reuse the same UUID
+after a client timeout. The owner records the operator, request, attempt and
+claim time before a single read-only Wompi lookup. This works during Draining.
+It never submits another void and cannot resolve a Refund V2 request.
+
+- HTTP 204 confirms stored VOIDED evidence.
+- HTTP 202 leaves the result unresolved, including a replay while work is pending.
+  A new lookup needs a new UUID after the cooldown.
+- HTTP 403 or 404 means the operation is forbidden or ineligible. HTTP 409 means
+  another operator or attempt owns that request ID within the same User Store.
+- HTTP 429 means no lookup was claimed. Wait at least a minute before retrying.
+- HTTP 503 does not confirm settlement. Retry with the same UUID first.
+
+### Refund V2 limitations
 
 Refund V2 lookup/listing, `Idempotency-Key`, refund event signatures, lost-response reconciliation,
 merchant eligibility and method restrictions are **not established** by the contradictory support

@@ -1,5 +1,15 @@
 import { type CategoryId, type Currency, type DashboardPeriod } from "@fidy/server/client";
-import { Array as Arr, Context, Effect, Layer, Match, Option, Predicate, Semaphore } from "effect";
+import {
+  Array as Arr,
+  Context,
+  Effect,
+  HashSet,
+  Layer,
+  Match,
+  Option,
+  Predicate,
+  Semaphore,
+} from "effect";
 import { Atom, type AtomRegistry } from "effect/reactivity";
 import {
   type FeedRow,
@@ -58,15 +68,19 @@ export const dashboardAtom = Atom.make<DashboardState>(DashboardSignedOut.make({
 
 export const feedAtom = Atom.make<FeedState>(FeedSignedOut.make({})).pipe(Atom.keepAlive);
 
+const deletedIdsAtom = Atom.make(HashSet.empty<Replacement["id"]>()).pipe(Atom.keepAlive);
+
 export const feedRowsAtom = Atom.make((get): ReadonlyArray<FeedRow> => {
   const feed = get(feedAtom);
   const session = get(sessionAtom);
 
   if (!Predicate.isTagged(feed, "Ready") || !Predicate.isTagged(session, "SignedIn")) return [];
 
+  const deleted = get(deletedIdsAtom);
+
   return presentFeedRows({
     transactions: withCorrections({
-      transactions: feed.transactions,
+      transactions: feed.transactions.filter(({ id }) => !HashSet.has(deleted, id)),
       sent: get(sentCorrectionsAtom),
     }),
     categories: feed.categories,
@@ -81,6 +95,14 @@ const replaceInFeed = (
 ): Effect.Effect<void> =>
   Effect.gen(function* () {
     if ((yield* owner.registry) !== registry) return;
+
+    if (Option.isNone(replacement.by)) {
+      yield* owner.writeIfCurrent(
+        registry,
+        deletedIdsAtom,
+        HashSet.add(registry.get(deletedIdsAtom), replacement.id)
+      );
+    }
 
     const feed = registry.get(feedAtom);
 

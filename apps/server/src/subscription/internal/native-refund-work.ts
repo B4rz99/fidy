@@ -5,7 +5,7 @@ import { RefundAttemptId } from "~/subscription/model.pure";
 import { LocalRefundWork, RefundWorkFailure } from "~/subscription/subscription-contract";
 import { preserveStoreAlarm, withStoreCapacity } from "~/runtime/sqlite/sqlite";
 import { RefundSubmissionSnapshot, submission } from "./refund-workflow";
-import { submitCorrection, verifyCardVoid } from "./wompi-refund-client";
+import { type RefundEvidence, submitCorrection, verifyCardVoid } from "./wompi-refund-client";
 import type { WompiTransportFactory } from "./wompi-runtime";
 import type { WompiBindings } from "~/subscription/subscription-contract";
 
@@ -113,6 +113,25 @@ const claim = Effect.fnUntraced(function* (
   return Option.some(data);
 });
 
+export const storeRefundEvidence = Effect.fnUntraced(function* (
+  work: Pick<typeof LocalRefundWork.Type, "userId" | "refundAttemptId">,
+  evidence: Option.Option<RefundEvidence>
+) {
+  const sql = yield* SqliteClient,
+    now = yield* Clock.currentTimeMillis;
+
+  if (Option.isNone(evidence)) {
+    yield* sql`UPDATE refund_attempts SET progress='outcome-unknown' WHERE id=${work.refundAttemptId} AND user_id=${work.userId} AND status='pending' AND submission_claimed_at_ms IS NOT NULL AND NOT EXISTS(SELECT 1 FROM erasure_requests WHERE state<>'Draining')`;
+  } else {
+    yield* sql`UPDATE refund_attempts SET provider_refund_id=${evidence.value.providerId},verified_status=${evidence.value.status},observed_at_ms=${now} WHERE id=${work.refundAttemptId} AND user_id=${work.userId} AND status='pending' AND submission_claimed_at_ms IS NOT NULL AND verified_status IS NULL AND NOT EXISTS(SELECT 1 FROM erasure_requests WHERE state<>'Draining')`;
+
+    const [settled] =
+      yield* sql`SELECT 1 FROM refund_attempts WHERE id=${work.refundAttemptId} AND user_id=${work.userId} AND status IN ('succeeded','failed') AND provider_refund_id=${evidence.value.providerId} AND verified_status=${evidence.value.status}`;
+
+    if (settled === undefined) return yield* new RefundWorkFailure({ reason: "unavailable" });
+  }
+});
+
 export const runOwnerRefund = Effect.fnUntraced(function* (
   work: typeof LocalRefundWork.Type,
   context: {
@@ -139,18 +158,12 @@ export const runOwnerRefund = Effect.fnUntraced(function* (
   const evidence =
     work.verification === 0 ? yield* submitCorrection(args) : yield* verifyCardVoid(args);
 
-  yield* Effect.gen(function* () {
-    const sql = yield* SqliteClient,
-      now = yield* Clock.currentTimeMillis;
-
-    if (Option.isNone(evidence)) {
-      yield* sql`UPDATE refund_attempts SET progress='outcome-unknown' WHERE id=${work.refundAttemptId} AND user_id=${work.userId} AND status='pending' AND submission_claimed_at_ms IS NOT NULL AND NOT EXISTS(SELECT 1 FROM erasure_requests WHERE state<>'Draining')`;
-    } else {
-      yield* sql`UPDATE refund_attempts SET provider_refund_id=${evidence.value.providerId},verified_status=${evidence.value.status},observed_at_ms=${now} WHERE id=${work.refundAttemptId} AND user_id=${work.userId} AND status='pending' AND submission_claimed_at_ms IS NOT NULL AND verified_status IS NULL AND NOT EXISTS(SELECT 1 FROM erasure_requests WHERE state<>'Draining')`;
-    }
-
-    yield* refundWake(context.storage);
-  }).pipe(withStoreCapacity("required"));
+  yield* withStoreCapacity("required")(
+    Effect.gen(function* () {
+      yield* storeRefundEvidence(work, evidence);
+      yield* refundWake(context.storage);
+    })
+  );
 });
 
 export const runRefundStep = Effect.fnUntraced(function* (

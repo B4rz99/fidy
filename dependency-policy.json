@@ -22,6 +22,12 @@
   ],
   "deferredUpdates": [
     {
+      "name": "react-native-worklets",
+      "manifest": "apps/mobile/package.json",
+      "reason": "Worklets 0.15.0 requires WORKLETS_STABLE_API_TARGET. Reanimated 4.8.1 still uses WORKLETS_STABLE_API_VERSION and lists only 0.14.x in compatibility.json. Android assembleDebug failed in job 162066238777. Upgrade together when Reanimated supports 0.15.x.",
+      "until": "2027-01-15T00:00:00Z"
+    },
+    {
       "name": "eslint-plugin-ai-guard",
       "manifest": "package.json",
       "reason": "1.4.10 no longer counts assertions inside test helpers declared with Effect.fn or Effect.fnUntraced, so no-assertionless-test reports 83 false positives across 28 unchanged server and infra test files (for example `() => expiredConfirmationJourney()` in apps/server/src/agent/user-store.adapter.test.ts). Reproduced on 2026-12-13 with oxlint 1.94.0. Revisit when ai-guard recognises Effect generator helpers again, then rerun lint before updating.",
@@ -93,6 +99,48 @@
       "path": "tools/mutation/bun.lock",
       "reason": "Temporary acceptance renewed on 2026-12-15 because Picomatch 4.0.7 (2026-08-24) is still the latest published release and https://github.com/micromatch/picomatch/issues/247 is still open with no patched release; its latest comment (2026-12-10) points at a further advisory, GHSA-xf29-59h2-f9gj, tracked in https://github.com/micromatch/picomatch/issues/281. Upgrade the affected resolutions and remove the matching scanner exclusion as soon as a patched release clears the seven-day install delay.",
       "until": "2027-01-15T05:00:00Z"
+    },
+    {
+      "cve": "CVE-2026-159084",
+      "path": "bun.lock",
+      "reason": "Temporary acceptance for Expo’s transitive node-forge 1.4.4 in #2760. Upgrade to 1.5.0 or later once the seven-day install delay ends on 2027-01-03 at 18:29:26 UTC, then remove this entry and the matching scanner exclusion.",
+      "until": "2027-01-04T00:00:00Z"
+    },
+    {
+      "cve": "CVE-2026-159115",
+      "path": "bun.lock",
+      "reason": "Temporary acceptance for Expo’s transitive node-forge 1.4.4 in #2760. Upgrade to 1.5.0 or later once the seven-day install delay ends on 2027-01-03 at 18:29:26 UTC, then remove this entry and the matching scanner exclusion.",
+      "until": "2027-01-04T00:00:00Z"
+    },
+    {
+      "cve": "CVE-2026-159116",
+      "path": "bun.lock",
+      "reason": "Temporary acceptance for Expo’s transitive node-forge 1.4.4 in #2760. Upgrade to 1.5.0 or later once the seven-day install delay ends on 2027-01-03 at 18:29:26 UTC, then remove this entry and the matching scanner exclusion.",
+      "until": "2027-01-04T00:00:00Z"
+    },
+    {
+      "cve": "CVE-2026-159117",
+      "path": "bun.lock",
+      "reason": "Temporary acceptance for Expo’s transitive node-forge 1.4.4 in #2760. Upgrade to 1.5.0 or later once the seven-day install delay ends on 2027-01-03 at 18:29:26 UTC, then remove this entry and the matching scanner exclusion.",
+      "until": "2027-01-04T00:00:00Z"
+    },
+    {
+      "cve": "CVE-2026-159118",
+      "path": "bun.lock",
+      "reason": "Temporary acceptance for Expo’s transitive node-forge 1.4.4 in #2760. Upgrade to 1.5.0 or later once the seven-day install delay ends on 2027-01-03 at 18:29:26 UTC, then remove this entry and the matching scanner exclusion.",
+      "until": "2027-01-04T00:00:00Z"
+    },
+    {
+      "cve": "CVE-2026-159119",
+      "path": "bun.lock",
+      "reason": "Temporary acceptance for Expo’s transitive node-forge 1.4.4 in #2760. Upgrade to 1.5.0 or later once the seven-day install delay ends on 2027-01-03 at 18:29:26 UTC, then remove this entry and the matching scanner exclusion.",
+      "until": "2027-01-04T00:00:00Z"
+    },
+    {
+      "cve": "CVE-2026-161164",
+      "path": "bun.lock",
+      "reason": "Temporary acceptance for Expo’s transitive node-forge 1.4.4 in #2760. Upgrade to 1.5.0 or later once the seven-day install delay ends on 2027-01-03 at 18:29:26 UTC, then remove this entry and the matching scanner exclusion.",
+      "until": "2027-01-04T00:00:00Z"
     }
   ]
 }

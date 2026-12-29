@@ -262,7 +262,7 @@ const erasureSupportPath = "/internal/titular-erasure";
 const supportRecoveryPath = "/internal/support-recovery";
 
 const refundMethods = (path: string): ReadonlyArray<string> =>
-  path === refundSupportBasePath ? ["POST"] : ["GET"];
+  path === refundSupportBasePath ? ["POST"] : ["GET", "POST"];
 
 const refundSupportPath = (path: string): boolean =>
   path === refundSupportBasePath || refundSupportReadPath.test(path);

@@ -1473,6 +1473,14 @@ export const userStoreHistory: BaselinedStoreHistory = {
         "ALTER TABLE statement_submissions ADD COLUMN used_free_statement INTEGER NOT NULL DEFAULT 0 CHECK(used_free_statement IN(0,1))",
       ],
     },
+    {
+      version: 57,
+      id: "card-void-rechecks",
+      statements: [
+        "CREATE TABLE card_void_rechecks(request_id TEXT PRIMARY KEY,refund_id TEXT NOT NULL REFERENCES refund_attempts(id),operator_id TEXT NOT NULL,claimed_at_ms INTEGER NOT NULL) STRICT",
+        "CREATE INDEX card_void_rechecks_latest ON card_void_rechecks(refund_id,claimed_at_ms)",
+      ],
+    },
   ],
 };
 

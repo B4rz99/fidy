@@ -94,3 +94,17 @@ does not explore each worker or prove transport cancellation.
 ER-23 shares the Capacity model in the quotas slice. Directory tests replay
 commands in each pool. The media purge test suppresses a release write and
 requires the local obligation to survive until a confirmed retry.
+
+## ER-16 and ER-17 · VoidRecovery
+
+VoidRecovery starts after a submission claim. It samples seven and eight
+automatic checks, two manual request IDs and a live or draining owner.
+Only an authorized, durably recorded request for a pending card void at
+eight checks may read after cooldown. Tick abstracts the minute. Reads
+can overlap and replies can arrive out of order. No action submits money.
+An inexact reply or failed write cannot release the erasure fence.
+The witness reaches sealing after two manual reads. Controls remove each
+guard in temporary copies. The adapter tests cover the real counter,
+request replay, owner checks, POST count and SQLite settlement triggers.
+The model proves bounded safety. It cannot guarantee provider evidence
+or that an operator requests another lookup.

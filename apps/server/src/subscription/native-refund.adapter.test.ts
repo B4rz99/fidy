@@ -16,10 +16,14 @@ import {
   type LocalRefundWork,
   type RefundRead,
   type RefundSupportAdmission,
+  type VoidRecheck,
 } from "./subscription-contract";
 
 const RefundWire = Data.taggedEnum<
-  typeof RefundSupportAdmission.Encoded | typeof RefundRead.Encoded | typeof LocalRefundWork.Encoded
+  | typeof RefundSupportAdmission.Encoded
+  | typeof RefundRead.Encoded
+  | typeof VoidRecheck.Encoded
+  | typeof LocalRefundWork.Encoded
 >();
 
 const attempt = "40000000-0000-4000-8000-000000000001";
@@ -81,6 +85,29 @@ const runVoidStep = (
     );
 
     expect(response.status).toBe(204);
+  });
+
+const recheck = (
+  users: Parameters<typeof runVoidStep>[0],
+  refundAttemptId: string,
+  expiresAtMs: number
+): ((requestId: string, target?: string) => Effect.Effect<number>) =>
+  Effect.fnUntraced(function* (requestId: string, target: string = alice.user) {
+    const command = RefundWire.RecheckCardVoid({
+      userId: alice.user,
+      refundAttemptId,
+      requestId,
+      authority: { operatorId: "reviewer", permission: "billing.refund", expiresAtMs },
+    });
+
+    const response = yield* native(() =>
+      users.getByName(target).fetch("https://user.invalid/billing/refund-support", {
+        method: "POST",
+        body: JSON.stringify(command),
+      })
+    );
+
+    return response.status;
   });
 
 const paidOwner = Effect.fn(function* (runtime: Miniflare) {
@@ -181,6 +208,72 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       ]);
     })
   );
+  test.effect("a lost evidence write consumes the request without reporting success", () =>
+    Effect.gen(function* () {
+      const { users, owner, provider, id } = yield* lostVoid();
+      const check = recheck(users, id, owner.now + 600000);
+      const run = runVoidStep(users, id);
+
+      yield* Effect.forEach([1, 2, 3, 4, 5, 6, 7, 8], (step) => run(step));
+      yield* owner.exec("UPDATE refund_attempts SET last_verification_at_ms=1");
+      yield* owner.exec(
+        "CREATE TRIGGER skip_evidence BEFORE UPDATE OF verified_status ON refund_attempts BEGIN SELECT RAISE(IGNORE); END"
+      );
+      yield* native(() =>
+        provider.exec("UPDATE card_void_control SET amount=1000000,reference=?", "fidy-" + attempt)
+      );
+      expect(yield* check(requestId)).toBe(503);
+      expect(yield* check(requestId)).toBe(202);
+      expect(yield* owner.exec("SELECT status,verified_status FROM refund_attempts")).toEqual([
+        { status: "pending", verified_status: null },
+      ]);
+      expect(
+        yield* native(() => provider.exec("SELECT posts,checks FROM card_void_control"))
+      ).toEqual([{ posts: 1, checks: 9 }]);
+    })
+  );
+  test.effect("an exhausted void permits one audited GET per support request during drain", () =>
+    Effect.gen(function* () {
+      const { users, owner, runtime, provider, id } = yield* lostVoid();
+      const check = recheck(users, id, owner.now + 600000);
+      const driver = yield* caseDriver(runtime);
+      const run = runVoidStep(users, id);
+
+      expect(yield* check(requestId)).toBe(404);
+
+      yield* Effect.forEach([1, 2, 3, 4, 5, 6, 7, 8], (step) => run(step));
+      expect((yield* admitPurge(runtime)).status).toBe(202);
+      expect(yield* driver.step().pipe(Effect.repeat({ times: 2 }))).toBe("Draining");
+      expect(yield* check(requestId)).toBe(429);
+      yield* owner.exec("UPDATE refund_attempts SET last_verification_at_ms=1");
+      expect(yield* check(requestId, bob.user)).toBe(403);
+      expect(yield* recheck(users, id, 1)(requestId)).toBe(403);
+      expect(yield* Effect.all([check(requestId), check(requestId)], { concurrency: 2 })).toEqual([
+        202, 202,
+      ]);
+      expect(yield* check(alice.session)).toBe(429);
+      expect(yield* driver.step()).toBe("Draining");
+      yield* owner.exec("UPDATE card_void_rechecks SET claimed_at_ms=1");
+      yield* native(() =>
+        provider.exec("UPDATE card_void_control SET amount=1000000,reference=?", "fidy-" + attempt)
+      );
+      expect(yield* check(requestId)).toBe(202);
+      expect(yield* check(alice.session)).toBe(204);
+      expect(yield* check(alice.session)).toBe(204);
+      yield* run(0);
+      expect(
+        yield* native(() => provider.exec("SELECT posts,checks FROM card_void_control"))
+      ).toEqual([{ posts: 1, checks: 10 }]);
+      expect(
+        yield* owner.exec("SELECT count(*) n FROM card_void_rechecks WHERE operator_id='reviewer'")
+      ).toEqual([{ n: 2 }]);
+      expect(yield* owner.exec("SELECT status,verification_attempts FROM refund_attempts")).toEqual(
+        [{ status: "succeeded", verification_attempts: 8 }]
+      );
+      expect(yield* driver.step()).toBe("Sealing");
+      expect(yield* check(alice.session)).toBe(404);
+    })
+  );
   test.effect("draining reconciles a claimed void once and never repeats its POST", () =>
     Effect.gen(function* () {
       const { users, id, owner, provider, runtime } = yield* lostVoid();
@@ -254,6 +347,7 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
 
         expect((yield* admitPurge(runtime)).status).toBe(202);
         const run = runVoidStep(users, receipt.data.id);
+        expect(yield* recheck(users, receipt.data.id, owner.now + 600000)(requestId)).toBe(404);
 
         yield* run(0);
         yield* run(1);

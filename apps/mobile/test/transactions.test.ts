@@ -674,11 +674,14 @@ it.layer(
 
       expect(names(gone)).toHaveLength(names(opened).length - 1);
       expect(inicioNames(gone)).not.toContain("Claro");
+      expect(inicioNames(yield* run(RefreshDashboard.make({})))).not.toContain("Claro");
       expect((yield* run(RetryCorrection.make({}))).corrections.sent).toHaveLength(1);
 
       const [{ key } = { key: "" }] = gone.corrections.sent;
 
-      expect(allSaved(yield* run(HideCorrectionFailure.make({ key })))).toBe(true);
+      const dismissed = yield* run(HideCorrectionFailure.make({ key }));
+      expect(allSaved(dismissed)).toBe(true);
+      expect(inicioNames(dismissed)).not.toContain("Claro");
     })
   );
 

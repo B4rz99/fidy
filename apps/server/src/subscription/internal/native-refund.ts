@@ -1,7 +1,13 @@
 import { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
 import { Clock, Effect, Schema } from "effect";
 import { type RefundStartFailure, StartRefundInput } from "~/subscription/model.pure";
-import { RefundRead, RefundSupportAdmission } from "~/subscription/subscription-contract";
+import { recheckVoid } from "./native-void-recheck";
+import { type runOwnerRefund } from "./native-refund-work";
+import {
+  RefundRead,
+  RefundSupportAdmission,
+  VoidRecheck,
+} from "~/subscription/subscription-contract";
 import { preserveStoreAlarm, withStoreCapacity } from "~/runtime/sqlite/sqlite";
 import {
   Charge,
@@ -14,7 +20,7 @@ import {
 } from "./refund-acceptance";
 import { refundFailureResponse, refundResultResponse } from "./refund-http-response";
 
-const command = Schema.Union([RefundSupportAdmission, RefundRead]);
+const command = Schema.Union([RefundSupportAdmission, RefundRead, VoidRecheck]);
 
 const fail = (reason: RefundStartFailure): Effect.Effect<never, RefundStartFailure> =>
   Effect.fail(reason);
@@ -106,21 +112,14 @@ const reserve = Effect.fn(function* (
 });
 
 export const handleLocalRefund = Effect.fn(
-  function* (
-    request: Request,
-    {
-      owns,
-      storage,
-      environment,
-    }: {
-      owns: (user: string) => boolean;
-      storage: DurableObjectStorage;
-      environment: string;
-    }
-  ) {
+  function* (request: Request, context: Parameters<typeof runOwnerRefund>[1]) {
+    const { owns, storage, env } = context;
+
     const data = yield* Effect.tryPromise(() => request.json()).pipe(
       Effect.flatMap(Schema.decodeUnknownEffect(command))
     );
+
+    if (Schema.is(VoidRecheck)(data)) return yield* recheckVoid(data, context);
 
     const read = Schema.is(RefundRead)(data);
     const user = read ? data.userId : data.input.userId;
@@ -128,7 +127,7 @@ export const handleLocalRefund = Effect.fn(
     const result = Effect.gen(function* () {
       if (
         !owns(user) ||
-        environment !== "sandbox" ||
+        env.WOMPI_ENVIRONMENT !== "sandbox" ||
         !liveRefundAuthority({ authority: data.authority, current: yield* Clock.currentTimeMillis })
       ) {
         return yield* fail("unsupported");
