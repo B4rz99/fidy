@@ -88,6 +88,27 @@ const observability = {
 };
 
 layer(ProductionPlan.layer)("planned Production application", (it) => {
+  it.effect("aborts incomplete markers after one day without expiring completed objects", () =>
+    Effect.gen(function* () {
+      const buckets = (yield* ProductionPlan).props("Cloudflare.R2.Bucket");
+
+      for (const id of [
+        "StatementStagingBucket",
+        "ApprovedIngestSamples",
+        "ForwardedEmailBucket",
+      ]) {
+        expect(buckets[id]).toHaveProperty("lifecycleRules", [
+          {
+            id: "abort-incomplete-markers",
+            enabled: true,
+            prefix: "",
+            abortMultipartUploadsTransition: { condition: { type: "Age", maxAge: 86_400 } },
+          },
+        ]);
+      }
+    })
+  );
+
   it.effect("puts each operator path behind its own one-time PIN Access application", () =>
     Effect.gen(function* () {
       const plan = yield* ProductionPlan;
