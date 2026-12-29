@@ -2,7 +2,7 @@ import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import type { NeedsReviewItemId } from "@fidy/server/client";
 import { Effect, Option, Predicate } from "effect";
 import { Atom } from "effect/reactivity";
-import type { JSX } from "react";
+import type { JSX, ReactNode } from "react";
 import { appLockAtom } from "@/features/app-lock/model";
 import { HistoryFeature } from "@/features/transactions/feature";
 import { historyAtom } from "@/features/transactions/model";
@@ -76,8 +76,20 @@ const WaitingNoticeFeature = (): JSX.Element => {
   return pendingCount === 0 ? <></> : <WaitingNotice count={pendingCount} onPress={openQueue} />;
 };
 
-export const HistoryWithReviewsFeature = (): JSX.Element => (
-  <HistoryFeature notice={<WaitingNoticeFeature />} onRefresh={refresh} />
+export const HistoryWithReviewsFeature = ({
+  notice,
+  noticesAddedAtom,
+}: Readonly<{ notice: ReactNode; noticesAddedAtom: Atom.Atom<number> }>): JSX.Element => (
+  <HistoryFeature
+    notice={
+      <>
+        {notice}
+        <WaitingNoticeFeature />
+      </>
+    }
+    noticesAddedAtom={noticesAddedAtom}
+    onRefresh={refresh}
+  />
 );
 
 const categoriesFailedAtom = Atom.make(
@@ -112,6 +124,7 @@ export const ReviewToastFeature = (): JSX.Element => {
         kind: "reviewed",
         count: Option.contains(latestAction, "Confirm") ? confirmations : 0,
         title: "Movimiento registrado",
+        body: Option.none(),
       }}
       undo={Option.map(latestSent(state, "Undoable"), ({ review }) => ({
         id: review.id,

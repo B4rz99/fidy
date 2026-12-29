@@ -369,6 +369,20 @@ const loginEmailTrigger = {
   ],
 };
 
+const uploadTrigger = {
+  triggers: [
+    ...loginEmailTrigger.triggers,
+    {
+      type: "queue" as const,
+      name: billingBindings.STATEMENT_EXTRACTION_QUEUE.name,
+      maxBatchSize: 10,
+      maxBatchTimeout: 0,
+      maxRetries: 3,
+      retryDelay: 0,
+    },
+  ],
+};
+
 const browserBindings = {
   BROWSER_PAIRING_EMAIL_QUEUE: { type: "queue", name: "login-email" },
   BROWSER_PAIRING_EMAIL_WORKFLOW: {
@@ -525,6 +539,7 @@ type NativeFixture =
   | "health"
   | "fleet"
   | "hosted"
+  | "app"
   | "user"
   | "billing"
   | "browser"
@@ -638,11 +653,24 @@ const oidcFeature = {
   bindings: browserBindings,
 };
 
+const uploadFeature = {
+  ...oidcFeature,
+  trigger: uploadTrigger,
+  bindings: {
+    ...browserBindings,
+    STATEMENT_STAGING_BUCKET: billingBindings.STATEMENT_STAGING_BUCKET,
+    STATEMENT_EXTRACTION_QUEUE: billingBindings.STATEMENT_EXTRACTION_QUEUE,
+    STATEMENT_EXTRACTION_WORKFLOW: billingBindings.STATEMENT_EXTRACTION_WORKFLOW,
+    OPENAI_API_KEY: { type: "text" as const, value: "fixture-openai" },
+    HOSTED_AI_MODEL: { type: "text" as const, value: "gpt-6-luna" },
+  },
+};
+
 const disabledFeature = { outbound: {}, trigger: {}, bindings: {} };
 
 type FixtureWorkers = Readonly<{
   billing: typeof billingFeature | typeof disabledFeature;
-  oidc: typeof oidcFeature | typeof disabledFeature;
+  oidc: typeof oidcFeature | typeof uploadFeature | typeof disabledFeature;
   withBilling: boolean;
   withOidc: boolean;
   coreModule: string;
@@ -651,13 +679,14 @@ type FixtureWorkers = Readonly<{
 
 const fixtureWorkers = (mode: NativeFixture): FixtureWorkers => {
   const withBilling = ["billing", "erasure"].includes(mode);
-  const withOidc = ["browser", "login"].includes(mode);
+  const withOidc = ["app", "browser", "login"].includes(mode);
+  const enabledOidc = mode === "app" ? uploadFeature : oidcFeature;
 
   return {
     withBilling,
     withOidc,
     billing: withBilling ? billingFeature : disabledFeature,
-    oidc: withOidc ? oidcFeature : disabledFeature,
+    oidc: withOidc ? enabledOidc : disabledFeature,
     coreModule: fixtureModules[mode] ?? "./test-support/settled-worker.test-fixture.ts",
     ingressOptions: ["oauth", "connection"].includes(mode)
       ? { upstream: "https://api.fidyapp.com" }
@@ -917,6 +946,8 @@ export const nativePurgePlatform = createUserPlatform("erasure");
 export const nativeLoginPlatform = createUserPlatform("login");
 
 export const nativeBrowserPlatform = createUserPlatform("browser");
+
+export const nativeAppPlatform = createUserPlatform("app");
 
 export const nativeConnectionPlatform = createUserPlatform("connection");
 

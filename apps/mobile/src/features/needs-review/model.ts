@@ -5,6 +5,7 @@ import {
   DateTime,
   Effect,
   Equal,
+  Exit,
   Fiber,
   FiberHandle,
   FiberMap,
@@ -48,7 +49,7 @@ import {
   waiting,
 } from "./state";
 
-export { needsReviewAtom } from "./state";
+export { needsReviewAtom, reviewCategoriesAtom } from "./state";
 
 type Registry = AtomRegistry.AtomRegistry;
 
@@ -71,14 +72,16 @@ const write = (
 ): Effect.Effect<void> => owner.writeIfCurrent(registry, reviewQueueAtom, update);
 
 const canContinue = (queue: ReviewQueue): boolean =>
-  pendingCountOf(queue) === 0 || Option.isSome(queue.open) || waiting(queue).length > 0;
+  Option.isSome(queue.open) || waiting(queue).length > 0;
 
-const load = (deps: Deps, registry: Registry): Effect.Effect<void> =>
+const load = (deps: Deps, registry: Registry): Effect.Effect<boolean> =>
   Effect.gen(function* () {
     if (Option.isNone(signedIn(registry))) {
-      return yield* write(deps, registry, () => ({
+      yield* write(deps, registry, () => ({
         loading: isUserUnavailable(registry) ? "Failed" : "Idle",
       }));
+
+      return false;
     }
 
     yield* write(deps, registry, ({ loading }) => ({
@@ -98,15 +101,20 @@ const load = (deps: Deps, registry: Registry): Effect.Effect<void> =>
       total: data.pendingCount,
       items: data.items.map(({ id, source, expiresAt }) => ({ id, source, expiresAt })),
     }));
+
+    return true;
   }).pipe(
-    Effect.catchIf(isUnauthenticatedError, () => Effect.asVoid(deps.owner.endIfCurrent(registry))),
+    Effect.catchIf(isUnauthenticatedError, () =>
+      Effect.as(deps.owner.endIfCurrent(registry), false)
+    ),
     Effect.catch((failure) =>
       Effect.logWarning("The Needs Review items were not read", failureDiagnostic(failure)).pipe(
         Effect.andThen(
           write(deps, registry, (queue) => ({
             loading: queue.loading === "Ready" && canContinue(queue) ? "Ready" : "Failed",
           }))
-        )
+        ),
+        Effect.as(false)
       )
     ),
     Effect.withSpan("NeedsReviewModel.load")
@@ -263,14 +271,17 @@ const ensureLoadedWith = (deps: Deps): Effect.Effect<void> =>
     yield* awaited(deps.opening, openNext(deps, registry));
   }).pipe(Effect.withSpan("NeedsReviewModel.ensureLoaded"));
 
-const refreshWith = (deps: Deps): Effect.Effect<void> =>
+const refreshWith = (deps: Deps): Effect.Effect<boolean> =>
   Effect.gen(function* () {
     const registry = yield* deps.owner.registry;
 
     if (isUserUnavailable(registry)) yield* deps.owner.state;
 
-    yield* Fiber.await(yield* FiberHandle.run(deps.loading, load(deps, registry)));
+    const read = yield* Fiber.await(yield* FiberHandle.run(deps.loading, load(deps, registry)));
+
     yield* awaited(deps.opening, openNext(deps, registry));
+
+    return Exit.isSuccess(read) && read.value;
   }).pipe(Effect.withSpan("NeedsReviewModel.refresh"));
 
 const readOn = (deps: Deps, registry: Registry): Effect.Effect<void> =>
@@ -571,7 +582,7 @@ export class NeedsReviewModel extends Context.Service<
   {
     readonly state: Effect.Effect<NeedsReviewState>;
     readonly ensureLoaded: Effect.Effect<void>;
-    readonly refresh: Effect.Effect<void>;
+    readonly refresh: Effect.Effect<boolean>;
     readonly reread: Effect.Effect<void>;
     readonly edit: (changes: FactChanges) => Effect.Effect<void>;
     readonly openFact: (fact: Option.Option<ReviewFact>) => Effect.Effect<void>;

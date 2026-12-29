@@ -3,12 +3,13 @@ import type { JSX, ReactNode } from "react";
 import { View, useWindowDimensions } from "react-native";
 import { Heading, screenPadding } from "@/ui/brand-screen";
 import { ScreenHeader } from "@/ui/toast-host";
-import { spacing } from "@/ui/tokens";
+import { control, spacing } from "@/ui/tokens";
 import type { Day, Detail, Draft, DraftChanges, QuickRecordState } from "./contract";
 import { DirectionToggle, DraftForm } from "./draft-form";
 
 export type QuickRecordScreenProps = Readonly<{
   state: QuickRecordState;
+  action: ReactNode;
   today: Day;
   covered: boolean;
   onEdit: (changes: DraftChanges) => void;
@@ -16,7 +17,7 @@ export type QuickRecordScreenProps = Readonly<{
   onOpenDetail: (detail: Option.Option<Detail>) => void;
 }>;
 
-const headerFixedWidth = 2 * screenPadding + 2 * spacing.md;
+const headerFixedWidth = 2 * screenPadding + 2 * spacing.md + control.minimumHeight;
 
 const headerTextWidth = 240;
 
@@ -28,8 +29,10 @@ const useStackedHeader = (): boolean => {
 
 const Header = ({
   direction,
+  action,
   onChoose,
 }: Readonly<{
+  action: ReactNode;
   direction: Draft["direction"];
   onChoose: (direction: Draft["direction"]) => void;
 }>): JSX.Element => {
@@ -43,10 +46,14 @@ const Header = ({
         gap: spacing.md,
       }}
     >
-      <Heading title="Registrar" />
+      <View style={stacked ? { flexDirection: "row", justifyContent: "space-between" } : null}>
+        <Heading title="Registrar" />
+        {stacked ? action : null}
+      </View>
       <View style={stacked ? null : { flex: 1 }}>
         <DirectionToggle chosen={direction} onChoose={onChoose} />
       </View>
+      {stacked ? null : action}
     </View>
   );
 };
@@ -78,6 +85,7 @@ const ToastRoom = ({ children }: Readonly<{ children: ReactNode }>): JSX.Element
 
 export const QuickRecordScreen = ({
   state: { draft, opened, progress, categories, categoriesFailed },
+  action,
   onRecord,
   ...form
 }: QuickRecordScreenProps): JSX.Element => (
@@ -87,7 +95,11 @@ export const QuickRecordScreen = ({
     testID="quick-record"
     header={
       <ToastRoom>
-        <Header direction={draft.direction} onChoose={(direction) => form.onEdit({ direction })} />
+        <Header
+          direction={draft.direction}
+          action={action}
+          onChoose={(direction) => form.onEdit({ direction })}
+        />
       </ToastRoom>
     }
     currency="COP"

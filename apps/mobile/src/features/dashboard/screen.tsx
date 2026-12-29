@@ -687,6 +687,7 @@ export const DashboardScreen = ({
   return (
     <View style={{ flex: 1, backgroundColor: palette.canvas }}>
       <DayList
+        ref={null}
         testID="inicio"
         rows={rows}
         paddingTop={Platform.OS === "android" ? insets.top + spacing.md : spacing.md}

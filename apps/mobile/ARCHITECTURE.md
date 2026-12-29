@@ -14,7 +14,7 @@ to the server through the same public client declarations as the web and CLI. Re
 | `src/features/*` | One vertical slice each: model, Atom state, screen, native adapters and `FEATURE.md`                                                                                                      |
 | `src/session`    | The app's WebSession owner, the bearer's custody and unlock gate, their secure-storage seam and its native adapter, and the API client signed-in features share                           |
 | `src/transport`  | Bearer HTTP policy beneath the `@fidy/server` clients: deadline, response bound, bearer                                                                                                   |
-| `src/commands`   | The command catalog plus the login, provider, Apple, WhatsApp, opened page and sensor fixtures, shared by tests, CLI and remote mode                                                      |
+| `src/commands`   | The command catalog plus the login, provider, Apple, WhatsApp, opened page, sensor and phone file fixtures, shared by tests, CLI and remote mode                                          |
 | `src/navigation` | The route table shared by Expo Router, the CLI and remote mode, and the `Navigator` service                                                                                               |
 | `src/bridge`     | The development-only remote bridge that runs catalog commands sent by `fidy-app --remote`                                                                                                 |
 | `src/native`     | Native composition only: runtime, entry, provider, bridge loader, host and polyfills; `intl-polyfills.ts` also rejoins the `GMT-05:00` that iOS splits, or Effect reads every zone as UTC |
@@ -93,6 +93,16 @@ bun run fidy-app skip
 bun run fidy-app undo-skip
 bun run fidy-app retry-review
 bun run fidy-app hide-review-failure <NeedsReviewItemId>
+bun run fidy-app upload-window sources
+bun run fidy-app upload statement --file apps/mobile/maestro/extracto.csv
+bun run fidy-app upload-window <StatementSubmissionId>
+bun run fidy-app upload-window close
+bun run fidy-app dismiss-upload <StatementSubmissionId>
+bun run fidy-app seed --receipt several
+bun run fidy-app upload photo --file <path>
+bun run fidy-app retry-upload <StatementSubmissionId>
+bun run fidy-app hide-upload-failure <StatementSubmissionId>
+bun run fidy-app upload camera --file deny
 bun run fidy-app logout
 bun run fidy-app recover
 bun run fidy-app intent signup
@@ -113,7 +123,10 @@ bun run fidy-app continue whatsapp --as alice
 script. The same seam seeds a fixture User's ledger for screens that need data:
 `bun run fidy-app seed --as alice --ledger full` (`full`, `worst-case` or `history`, once per
 server run; `history` has more transactions than one page). `--reviews` seeds the movements waiting
-for review instead (`full`, `worst-case` or `many`, which has more than one page).
+for review instead (`full`, `worst-case` or `many`, which has more than one page). `--receipt` sets how
+the local server's fixture model reads the receipts sent from then on (`read`, `incomplete`, `several` or
+`unreadable`). `upload --file` plays the phone's picker or camera with that file, or with `cancel` or `deny`;
+see the [upload](src/features/upload/FEATURE.md).
 `continue <provider> --as` runs the real provider login: the local server's fixture provider
 plays Apple, Google or Microsoft and approves as the named User (`new` signs up, `deny` refuses,
 `dismiss` closes the sheet). `continue whatsapp --as` sends the WhatsApp message and taps the matching
@@ -140,7 +153,7 @@ bun run fidy-app --remote state
 ```
 
 `bun run smoke ios` (or `android`) drives login, a refused login, Inicio, leaving Ajustes, recording
-a Transaction, finding, correcting and deleting one in Movimientos, reviewing a waiting movement, WhatsApp login, a WhatsApp login refused with another number, signup, and turning on
+a Transaction, finding, correcting and deleting one in Movimientos, reviewing a waiting movement, uploading a statement, WhatsApp login, a WhatsApp login refused with another number, signup, and turning on
 unlock, staying locked and unlocking through the real screens with Maestro; on a simulator the
 system sheet opens the local fixture provider. On iOS it resets the simulator's keychain and enrolls
 Face ID. On Android it sets the PIN `1111` and enrolls a fingerprint through the system settings,

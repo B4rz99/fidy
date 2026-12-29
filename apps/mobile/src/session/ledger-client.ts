@@ -35,7 +35,7 @@ export const makeLedgerClient: Effect.Effect<
   }).pipe(Effect.provideContext(authorization));
 });
 
-type SessionOf = Readonly<{
+export type SessionOf = Readonly<{
   owner: WebSessionOwner["Service"];
   registry: AtomRegistry.AtomRegistry;
 }>;
@@ -74,7 +74,10 @@ export const nextCursor = (page: HistoryPage): Option.Option<string> =>
 export type HistorySelection = Readonly<{
   text: Option.Option<string>;
   filter: Partial<
-    Pick<typeof TransactionQueryValues.Type, "from" | "to" | "categoryId" | "direction">
+    Pick<
+      typeof TransactionQueryValues.Type,
+      "from" | "to" | "categoryId" | "direction" | "submissionId"
+    >
   >;
 }>;
 
@@ -129,13 +132,16 @@ const finalFailures: ReadonlyArray<string> = [
   "ValidationFailed",
 ] satisfies ReadonlyArray<WriteFailure["_tag"]>;
 
+export const isUnanswered = ({ _tag }: Pick<WriteFailure | SessionFailure, "_tag">): boolean =>
+  !finalFailures.includes(_tag);
+
 const unansweredRetries = 3;
 
 export const retryUnanswered = <A, E extends Pick<WriteFailure | SessionFailure, "_tag">, R>(
   request: Effect.Effect<A, E, R>
 ): Effect.Effect<A, E, R> =>
   Effect.retry(request, {
-    while: ({ _tag }) => !finalFailures.includes(_tag),
+    while: isUnanswered,
     schedule: Schedule.exponential("1 second"),
     times: unansweredRetries,
   });

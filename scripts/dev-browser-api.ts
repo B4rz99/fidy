@@ -7,10 +7,7 @@ import { Context, Effect, Layer, Schema } from "effect";
 import type { Miniflare } from "miniflare";
 import { browserOrigins } from "../apps/server/src/runtime/runtime-contract";
 import { BrowserLoginPublicCode } from "../apps/server/src/browser-login/model.pure";
-import {
-  native,
-  nativeBrowserPlatform,
-} from "../apps/server/src/test-support/user-store.test-fixture";
+import { native, nativeAppPlatform } from "../apps/server/src/test-support/user-store.test-fixture";
 
 const noContent = 204;
 
@@ -78,7 +75,7 @@ export class BrowserRuntime extends Context.Service<BrowserRuntime, Miniflare>()
   "fidy/scripts/dev-browser-api/BrowserRuntime"
 ) {
   static readonly make = Effect.gen(function* () {
-    const create = yield* nativeBrowserPlatform;
+    const create = yield* nativeAppPlatform;
     const revision = Bun.spawnSync(["git", "rev-parse", "HEAD"]);
 
     const digest = Bun.spawnSync([

@@ -8,6 +8,7 @@ import { DashboardModel } from "@/features/dashboard/model";
 import { NeedsReviewModel } from "@/features/needs-review/model";
 import { QuickRecordModel } from "@/features/quick-record/model";
 import { CorrectionModel, TransactionsModel } from "@/features/transactions/model";
+import { UploadModel } from "@/features/upload/model";
 import type { Navigator } from "@/navigation/navigator";
 import { BearerCustody } from "@/session/custody";
 import { type ApiOrigin, WebSessionOwner } from "@/session/owner";
@@ -21,6 +22,7 @@ export type AppCore =
   | TransactionsModel
   | CorrectionModel
   | NeedsReviewModel
+  | UploadModel
   | AppLockModel
   | WebSessionOwner
   | BearerTransport;
@@ -37,6 +39,7 @@ export const appCore: Layer.Layer<
   | Biometrics
   | OfferAnswer
 > = Layer.merge(AuthenticationModel.layer, AppLockModel.layer).pipe(
+  Layer.provideMerge(UploadModel.layer),
   Layer.provideMerge(NeedsReviewModel.layer),
   Layer.provideMerge(CorrectionModel.layer),
   Layer.provideMerge(QuickRecordModel.layer),

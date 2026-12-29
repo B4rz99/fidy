@@ -40,6 +40,7 @@ const makePhoneClock = Effect.fn(function* (start: DateTime.Utc, longestWait: Du
   const clock = yield* TestClock.make();
   const waits = yield* Queue.unbounded<Duration.Duration>();
   const longerWaits = yield* Queue.unbounded<Duration.Duration>();
+  const skippedWaits = yield* Queue.unbounded<Duration.Duration>();
   const isLonger = Duration.isGreaterThan(Duration.fromInputUnsafe(longestWait));
   const wall = { shift: 0 };
   const read = (): number => clock.currentTimeMillisUnsafe() + wall.shift;
@@ -62,13 +63,15 @@ const makePhoneClock = Effect.fn(function* (start: DateTime.Utc, longestWait: Du
   return {
     phone,
     nextWait,
+    skippedWaits,
     startsWaiting: (duration: Duration.Input): Effect.Effect<void> =>
       Queue.take(longerWaits).pipe(
         Effect.repeat({ until: Duration.equals(Duration.fromInputUnsafe(duration)) }),
         Effect.asVoid
       ),
     skipWaits: nextWait.pipe(
-      Effect.flatMap((wait) => clock.adjust(wait)),
+      Effect.tap((wait) => clock.adjust(wait)),
+      Effect.flatMap((wait) => Queue.offer(skippedWaits, wait)),
       Effect.forever,
       Effect.forkScoped
     ),

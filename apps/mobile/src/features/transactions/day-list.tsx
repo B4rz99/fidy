@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { Option } from "effect";
-import type { ComponentType, JSX, ReactElement } from "react";
+import type { ComponentType, JSX, ReactElement, Ref } from "react";
 import { type NativeScrollEvent, RefreshControl, SectionList, View } from "react-native";
 import { todayAtom } from "@/features/quick-record/model";
 import { categoryEmoji } from "@/ui/category-tone";
@@ -81,7 +81,13 @@ const DayHeader = ({ label }: Readonly<{ label: string }>): JSX.Element => (
   </View>
 );
 
+export type DayListInstance = SectionList<
+  FeedRow,
+  Readonly<{ label: string; data: ReadonlyArray<FeedRow> }>
+>;
+
 export const DayList = ({
+  ref,
   testID,
   rows,
   paddingTop,
@@ -93,6 +99,7 @@ export const DayList = ({
   renderRow,
   separator,
 }: Readonly<{
+  ref: Ref<DayListInstance>;
   testID: string;
   rows: ReadonlyArray<FeedRow>;
   paddingTop: number;
@@ -105,6 +112,7 @@ export const DayList = ({
   separator: Option.Option<ComponentType>;
 }>): JSX.Element => (
   <SectionList
+    ref={ref}
     testID={testID}
     sections={feedDays({ rows, today: useAtomValue(todayAtom) }).map(({ label, rows: data }) => ({
       label,

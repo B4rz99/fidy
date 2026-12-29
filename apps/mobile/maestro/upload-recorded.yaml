@@ -1,0 +1,16 @@
+appId: ${APP_ID}
+name: Seeing what a statement recorded
+---
+- extendedWaitUntil:
+    visible: "2 movimientos registrados.*"
+    timeout: 30000
+- takeScreenshot: 28-upload-recorded
+- tapOn:
+    id: "open-upload"
+- assertVisible: "Listo"
+- waitForAnimationToEnd
+- takeScreenshot: 29-upload-list
+- tapOn: "Listo"
+- tapOn:
+    id: "dismiss-upload"
+- assertNotVisible: "2 movimientos registrados.*"

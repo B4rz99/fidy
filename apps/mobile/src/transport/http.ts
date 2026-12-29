@@ -1,4 +1,13 @@
-import { Context, Effect, Layer, Option, type Redacted, Schema, Stream } from "effect";
+import {
+  Context,
+  type Duration,
+  Effect,
+  Layer,
+  Option,
+  type Redacted,
+  Schema,
+  Stream,
+} from "effect";
 import {
   FetchHttpClient,
   Headers,
@@ -137,14 +146,21 @@ const boundedBody = Effect.fnUntraced(function* (
   );
 });
 
+export const RequestDeadline = Context.Reference<Duration.Input>(
+  "@fidy/mobile/transport/http/RequestDeadline",
+  { defaultValue: () => requestDeadline }
+);
+
 const bounded = (client: HttpClient.HttpClient): HttpClient.HttpClient =>
   HttpClient.transform(client, (response, request) =>
-    response.pipe(
-      Effect.flatMap((received) => boundedBody(request, received)),
-      Effect.timeoutOrElse({
-        duration: requestDeadline,
-        orElse: () => Effect.fail(refused(request, "request deadline exceeded")),
-      })
+    Effect.flatMap(RequestDeadline, (duration) =>
+      response.pipe(
+        Effect.flatMap((received) => boundedBody(request, received)),
+        Effect.timeoutOrElse({
+          duration,
+          orElse: () => Effect.fail(refused(request, "request deadline exceeded")),
+        })
+      )
     )
   );
 

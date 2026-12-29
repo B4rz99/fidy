@@ -44,6 +44,16 @@ import {
 } from "@/features/transactions/contract";
 import { CorrectionModel, TransactionsModel } from "@/features/transactions/model";
 import { historyRowsAtom } from "@/features/transactions/presentation";
+import {
+  type DismissUpload,
+  FileSource,
+  type HideUploadFailure,
+  type OpenUploadWindow,
+  type RetryUpload,
+  UploadCommand,
+  UploadState,
+} from "@/features/upload/contract";
+import { UploadModel } from "@/features/upload/model";
 import { Navigator } from "@/navigation/navigator";
 import { AppRoute } from "@/navigation/routes";
 import { type SessionFailure, SessionState } from "@/session/contract";
@@ -53,6 +63,7 @@ import { FixtureName, LoginApproval } from "./login-approval.fixture";
 import { AppleSignIns } from "./apple-sign-in.fixture";
 import { Sensor, SensorAnswer } from "./biometrics.fixture";
 import { OpenedPage } from "./opened-page.fixture";
+import { PickAnswer, phoneAnswering } from "./phone-files.fixture";
 import { ProviderSheets } from "./provider-sheet.fixture";
 import { continueWithWhatsAppAs } from "./whatsapp.fixture";
 
@@ -69,6 +80,11 @@ export const Continue = Schema.TaggedStruct("continue", { provider: Provider, as
 export const ContinueWithWhatsApp = Schema.TaggedStruct("whatsapp", { as: FixtureName });
 
 export const SensorAnswers = Schema.TaggedStruct("sensor", { answer: SensorAnswer });
+
+export const PickAndUpload = Schema.TaggedStruct("upload", {
+  source: FileSource,
+  answer: PickAnswer,
+});
 
 export const RecoveryCodeSaved = Schema.TaggedStruct("saved", {});
 
@@ -87,6 +103,8 @@ export const AppCommand = Schema.Union([
   ...QuickRecordCommand.members,
   ...TransactionsCommand.members,
   ...NeedsReviewCommand.members,
+  PickAndUpload,
+  ...UploadCommand.members,
 ]);
 
 export type AppCommand = typeof AppCommand.Type;
@@ -108,6 +126,7 @@ export const AppState = Schema.Struct({
   dayHeadings: Schema.Array(Schema.String),
   corrections: Corrections,
   needsReview: NeedsReviewState,
+  upload: UploadState,
   openedPage: Schema.OptionFromNullOr(Schema.String),
 });
 
@@ -128,6 +147,7 @@ export type AppServices =
   | TransactionsModel
   | CorrectionModel
   | NeedsReviewModel
+  | UploadModel
   | AuthenticationModel;
 
 const settle = Effect.gen(function* () {
@@ -172,6 +192,7 @@ const settle = Effect.gen(function* () {
     }).map(({ label }) => label),
     corrections: yield* (yield* CorrectionModel).state,
     needsReview: yield* reviews.state,
+    upload: yield* (yield* UploadModel).state,
   };
 });
 
@@ -245,12 +266,24 @@ const reviewActions = Effect.map(NeedsReviewModel, (reviews) => ({
     reviews.hideFailure(id),
 }));
 
+const uploadActions = Effect.map(UploadModel, (uploads) => ({
+  upload: ({ source, answer }: typeof PickAndUpload.Type): Effect.Effect<void> =>
+    uploads.choose(source, phoneAnswering(answer)),
+  "upload-window": ({ window }: typeof OpenUploadWindow.Type): Effect.Effect<void> =>
+    uploads.openWindow(window),
+  "retry-upload": ({ id }: typeof RetryUpload.Type): Effect.Effect<void> => uploads.retry(id),
+  "dismiss-upload": ({ id }: typeof DismissUpload.Type): Effect.Effect<void> => uploads.dismiss(id),
+  "hide-upload-failure": ({ id }: typeof HideUploadFailure.Type): Effect.Effect<void> =>
+    uploads.hideFailure(id),
+}));
+
 const openRoute = Effect.fnUntraced(function* (route: AppRoute) {
   yield* (yield* QuickRecordModel).openDetail(Option.none());
   yield* (yield* Navigator).open(route);
   yield* (yield* AppLockModel).followRoute(route);
   yield* (yield* CorrectionModel).followRoute(route);
   yield* (yield* NeedsReviewModel).followRoute(route);
+  yield* (yield* UploadModel).followRoute(route);
 });
 
 const refreshRoute = Effect.fnUntraced(function* (route: AppRoute) {
@@ -263,6 +296,17 @@ const refreshRoute = Effect.fnUntraced(function* (route: AppRoute) {
     Match.tag("por-revisar", () => reviews.refresh),
     Match.orElse(() => dashboard.reload)
   );
+});
+
+const loadMoreAt = Effect.fnUntraced(function* (route: AppRoute) {
+  const uploads = yield* UploadModel;
+  const { window } = yield* uploads.state;
+
+  if (Option.exists(window, Predicate.isTagged("Recorded"))) return yield* uploads.loadMore;
+
+  yield* Predicate.isTagged(route, "movimientos")
+    ? (yield* TransactionsModel).loadMore
+    : (yield* DashboardModel).loadMore;
 });
 
 export const runCommand = Effect.fn("AppCommand.run")(function* (
@@ -280,7 +324,6 @@ export const runCommand = Effect.fn("AppCommand.run")(function* (
   const corrections = yield* CorrectionModel;
   const corrects = Option.isSome((yield* corrections.state).open);
   const route = yield* navigator.current;
-  const showsHistory = Predicate.isTagged(route, "movimientos");
 
   yield* Match.value(command).pipe(
     Match.tagsExhaustive({
@@ -301,12 +344,13 @@ export const runCommand = Effect.fn("AppCommand.run")(function* (
       period: ({ period }) => dashboard.selectPeriod(period),
       focus: ({ bar }) => dashboard.focusBar(bar),
       category: ({ category }) => dashboard.openCategory(category),
-      more: () => (showsHistory ? transactions.loadMore : dashboard.loadMore),
+      more: () => loadMoreAt(route),
       refresh: () => refreshRoute(route),
       draft: ({ changes }) => (corrects ? corrections : quickRecord).edit(changes),
       detail: ({ detail }) => (corrects ? corrections : quickRecord).openDetail(detail),
       ...(yield* transactionActions),
       ...(yield* reviewActions),
+      ...(yield* uploadActions),
       record: () => quickRecord.record,
       "retry-recording": () => quickRecord.retry,
       "hide-failure": ({ retryKey }) => quickRecord.hideFailure(retryKey),

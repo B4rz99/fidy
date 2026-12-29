@@ -23,6 +23,7 @@ import {
   emptyDraft,
 } from "@/features/quick-record/contract";
 import { HistorySignedOut, noCorrections, noFilters } from "@/features/transactions/contract";
+import { MovementsLoading } from "@/features/upload/contract";
 import { routeNamed } from "@/navigation/routes";
 import { nativeHttpClient } from "@/runtime";
 import { signedOut } from "@/session/contract";
@@ -126,6 +127,14 @@ const signedOutState: AppState = {
     sent: [],
     confirmations: 0,
     latestAction: Option.none(),
+  },
+  upload: {
+    window: Option.none(),
+    movements: MovementsLoading.make({}),
+    uploads: [],
+    arrivals: 0,
+    latestArrival: Option.none(),
+    unseenFailures: [],
   },
   openedPage: Option.none(),
 };

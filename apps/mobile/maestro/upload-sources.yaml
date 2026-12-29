@@ -1,0 +1,19 @@
+appId: ${APP_ID}
+name: Choosing what to upload from Registrar
+---
+- tapOn: "Inicio"
+- tapOn: "Registrar"
+- extendedWaitUntil:
+    visible:
+      id: "upload"
+    timeout: 30000
+- takeScreenshot: 26-upload-button
+- tapOn:
+    id: "upload"
+- assertVisible: "Extracto en Excel o CSV"
+- assertVisible: "Tomar foto de un recibo"
+- assertVisible: "Elegir foto de un recibo"
+- waitForAnimationToEnd
+- takeScreenshot: 27-upload-sources
+- tapOn: "Cancelar"
+- assertNotVisible: "Extracto en Excel o CSV"

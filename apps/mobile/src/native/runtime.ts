@@ -20,6 +20,8 @@ import {
 import { nativeAppleSignIn } from "@/features/authentication/apple-sign-in.adapter";
 import { nativeProviderSheet } from "@/features/authentication/provider-sheet.adapter";
 import type { WhatsApp } from "@/features/authentication/whatsapp";
+import type { PhoneFiles } from "@/features/upload/contract";
+import { nativePhoneFiles } from "@/features/upload/phone-files.adapter";
 import { Navigator } from "@/navigation/navigator";
 import { isAboveTabs, routeHref } from "@/navigation/routes";
 import { ApiOrigin } from "@/session/owner";
@@ -42,6 +44,7 @@ export type NativeApp =
   | RecoveryClipboard
   | Biometrics
   | OfferAnswer
+  | PhoneFiles
   | HttpClient.HttpClient;
 
 const apiOrigin = __DEV__
@@ -69,6 +72,7 @@ export const nativeApp: Layer.Layer<NativeApp> = developmentBridge.pipe(
   Layer.provideMerge(nativeRecoveryClipboard),
   Layer.provideMerge(nativeBiometrics),
   Layer.provideMerge(nativeOfferAnswer),
+  Layer.provideMerge(nativePhoneFiles),
   Layer.provideMerge(routerNavigator),
   Layer.provide(nativeSecureStorage),
   Layer.provideMerge(httpClient),

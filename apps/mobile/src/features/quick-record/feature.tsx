@@ -1,7 +1,7 @@
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { Effect, type Option } from "effect";
 import { Atom } from "effect/reactivity";
-import type { JSX } from "react";
+import type { JSX, ReactNode } from "react";
 import { appLockAtom } from "@/features/app-lock/model";
 import { run } from "@/native/app-runtime";
 import { sessionAtom } from "@/session/owner";
@@ -42,11 +42,12 @@ const sessionLoadAtom = Atom.make((get): void => {
   loadCategories();
 });
 
-export const QuickRecordFeature = (): JSX.Element => {
+export const QuickRecordFeature = ({ action }: Readonly<{ action: ReactNode }>): JSX.Element => {
   useAtomMount(sessionLoadAtom);
 
   return (
     <QuickRecordScreen
+      action={action}
       state={useAtomValue(quickRecordAtom)}
       today={useAtomValue(todayAtom)}
       covered={useAtomValue(appLockAtom).covered}

@@ -13,6 +13,11 @@ import { Base64Url } from "effect/encoding";
 import { digestBytes } from "~/secret-material/secret-material";
 import { answerEntries, recordEntry } from "~/test-support/fixture-ledger.test-fixture";
 import {
+  FixtureReceiptEntries,
+  fixtureReceiptUrl,
+  receiptModelReply,
+} from "~/ingestion/receipt-model.test-fixture";
+import {
   AppleFixtureCode,
   AppleIdentityRequest,
   appleIdentityTokenUrl,
@@ -329,6 +334,34 @@ const kapsoRequest = Effect.fn(function* (request: Request, ledger: DurableObjec
   return Option.some(kapsoReply());
 });
 
+const receiptLedger = "receipt-model";
+
+const receiptModel = Effect.fn(function* (request: Request, ledger: DurableObjectNamespace) {
+  if (request.url === fixtureReceiptUrl) {
+    const value = yield* Effect.tryPromise(() => request.text());
+
+    yield* Effect.tryPromise(() => recordEntry(ledger)({ name: receiptLedger, value }));
+
+    return Option.some(new Response(null, { status: 204 }));
+  }
+
+  if (new URL(request.url).hostname !== "api.openai.com") return Option.none<Response>();
+
+  const body = yield* Effect.tryPromise(() => request.text());
+
+  if (!body.includes('"receipt_reading"')) return Option.some(new Response(null, { status: 400 }));
+
+  const chosen = yield* Effect.tryPromise(() =>
+    answerEntries(ledger)({ name: receiptLedger, url: new URL(fixtureReceiptUrl) }).then((reply) =>
+      reply.text()
+    )
+  );
+
+  return Option.some(
+    yield* receiptModelReply(yield* Schema.decodeEffect(FixtureReceiptEntries)(chosen))
+  );
+});
+
 const redirectStatus = 302;
 
 const redirectedIssuerResponse = (url: string): Option.Option<Response> => {
@@ -379,6 +412,10 @@ export class BrowserOidcFixture extends WorkerEntrypoint<OidcEnvironment> {
         const kapso = yield* kapsoRequest(request, ledger);
 
         if (Option.isSome(kapso)) return kapso.value;
+
+        const receipt = yield* receiptModel(request, ledger);
+
+        if (Option.isSome(receipt)) return receipt.value;
 
         const issued = yield* mintedToken(request, applePublicKey);
 

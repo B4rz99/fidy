@@ -159,7 +159,9 @@ export type Network = Readonly<{
   holdAnswer: (request: string) => Effect.Effect<Held>;
 }>;
 
-const pathOf = (url: string): string => new URL(url).pathname;
+const submissionPath = /^(\/ingestion\/(?:files|statements)\/)[^/]+$/u;
+
+const pathOf = (url: string): string => new URL(url).pathname.replace(submissionPath, "$1:id");
 
 const holding = Effect.fnUntraced(function* (
   answerWhen: (turn: Effect.Effect<void>) => Answer,

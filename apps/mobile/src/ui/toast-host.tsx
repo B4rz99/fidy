@@ -5,6 +5,12 @@ import { spacing } from "./tokens";
 
 type Heights = Readonly<Record<string, number>>;
 
+const ToastsHeight = createContext(0);
+
+export const RoomForToast = (): JSX.Element => (
+  <View style={{ height: useContext(ToastsHeight) }} />
+);
+
 const MeasuredHeader = createContext<(screen: string, height: number) => void>(() => {});
 
 export const ScreenHeader = ({
@@ -28,6 +34,7 @@ export const ToastHost = ({
 }: Readonly<{ screen: string; toasts: ReactNode; children: ReactNode }>): JSX.Element => {
   const insets = useSafeAreaInsets();
   const [heights, setHeights] = useState<Heights>({});
+  const [toastsHeight, setToastsHeight] = useState(0);
 
   const measured = useCallback(
     (name: string, height: number) => setHeights((known) => ({ ...known, [name]: height })),
@@ -36,8 +43,11 @@ export const ToastHost = ({
 
   return (
     <View style={{ flex: 1 }}>
-      <MeasuredHeader value={measured}>{children}</MeasuredHeader>
+      <ToastsHeight value={toastsHeight}>
+        <MeasuredHeader value={measured}>{children}</MeasuredHeader>
+      </ToastsHeight>
       <View
+        onLayout={({ nativeEvent }) => setToastsHeight(nativeEvent.layout.height)}
         style={{
           position: "absolute",
           top: insets.top + (heights[screen] ?? 0) + spacing.xs,
