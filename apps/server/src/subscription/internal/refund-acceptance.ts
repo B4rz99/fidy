@@ -1,3 +1,4 @@
+import { maximumVerificationAttempts } from "./refund-workflow";
 import { Clock, DateTime, Effect, Option, Schema } from "effect";
 import { Money } from "~/kernel/money.pure";
 import {
@@ -25,6 +26,8 @@ export const RefundRow = Schema.Struct({
   treatment_json: Schema.String,
   status: Schema.Literals(["pending", "succeeded", "failed"]),
   progress: Schema.Literals(["queued", "verifying", "outcome-unknown"]),
+  submission_claimed_at_ms: Schema.NullOr(Schema.Int),
+  verification_attempts: Schema.Int,
   finalized_at_ms: Schema.NullOr(Schema.DateTimeUtcFromMillis),
   failure: Schema.NullOr(
     Schema.Literals(["provider-declined", "provider-cancelled", "provider-refused"])
@@ -47,7 +50,7 @@ const treatmentCodec = Schema.fromJsonString(CorrectionTreatment);
 type EncodedRefund = typeof RefundAttempt.Encoded;
 
 type RefundLifecycle =
-  | Pick<Extract<EncodedRefund, { status: "pending" }>, "status" | "progress">
+  | Pick<Extract<EncodedRefund, { status: "pending" }>, "status" | "progress" | "recovery">
   | Pick<Extract<EncodedRefund, { status: "succeeded" }>, "status" | "verifiedAt">
   | Pick<Extract<EncodedRefund, { status: "failed" }>, "status" | "failedAt" | "failure">;
 
@@ -66,11 +69,23 @@ export const liveRefundAuthority = ({
 }): boolean =>
   Schema.is(RefundSupportAdmission.fields.authority)(authority) && authority.expiresAtMs > current;
 
+const recovery = (
+  row: typeof RefundRow.Type
+): Extract<EncodedRefund, { status: "pending" }>["recovery"] => {
+  if (row.submission_claimed_at_ms === null) return "unclaimed";
+
+  if (row.kind === "refund") return "provider-evidence-required";
+
+  return row.verification_attempts === maximumVerificationAttempts
+    ? "operator-void-check"
+    : "automatic-void-checks";
+};
+
 const lifecycle = (
   row: typeof RefundRow.Type
 ): Effect.Effect<RefundLifecycle, RefundStartFailure> => {
   if (row.status === "pending") {
-    return Effect.succeed({ status: row.status, progress: row.progress });
+    return Effect.succeed({ status: row.status, progress: row.progress, recovery: recovery(row) });
   }
 
   if (row.finalized_at_ms === null) return reject("unavailable");

@@ -120,7 +120,7 @@ const refund = {
   createdAt: at,
 };
 
-const pendingRefund = { ...refund, status: "pending", progress: "queued" };
+const pendingRefund = { ...refund, status: "pending", progress: "queued", recovery: "unclaimed" };
 
 const otpUrl = "https://sandbox.wompi.co/v1/daviplata/otp";
 
@@ -296,6 +296,7 @@ it.each([
     ],
     rejected: [
       { ...pendingRefund, progress: "sent" },
+      { ...pendingRefund, recovery: "retry-post" },
       { ...pendingRefund, treatment: { ...refund.treatment, renewalEffect: "keep-renewals" } },
       { ...refund, status: "failed", failedAt: later, failure: "timeout" },
     ],

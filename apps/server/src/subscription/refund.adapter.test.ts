@@ -456,7 +456,9 @@ it.effect("reserves each request once and never more than the charge still holds
 
     expect(first).toStrictEqual({
       status: 202,
-      body: { data: { ...refundTerms, id, status: "pending", progress: "queued" } },
+      body: {
+        data: { ...refundTerms, id, status: "pending", progress: "queued", recovery: "unclaimed" },
+      },
     });
     expect(store.storage.alarm).toMatchObject({ value: now });
     expect(yield* start(store, partial("10000.50"))).toStrictEqual(first);
@@ -644,6 +646,9 @@ it.effect.each<Readonly<{ title: string; status: number; changes: RefundEvidence
       const unknown = { ...pendingRow, progress: "outcome-unknown" };
       yield* deliver(store, provider, { work: workOf(id) });
       expect(refund(store, id)).toStrictEqual([unknown]);
+      expect(yield* read(store, id)).toMatchObject({
+        body: { data: { recovery: "provider-evidence-required" } },
+      });
 
       yield* deliver(store, provider, { work: workOf(id) });
       expect((yield* offer(store, now + minute)).sent).toStrictEqual([]);
@@ -801,6 +806,9 @@ it.effect("rechecks a card void only after eight checks, once per request and mi
     const refused = failure(403, "unsupported");
 
     yield* deliverChecks(store, automatic, { id, through: 7 });
+    expect(yield* read(store, id)).toMatchObject({
+      body: { data: { recovery: "automatic-void-checks" } },
+    });
     expect(yield* recheck(store, provider, first)).toStrictEqual(
       failure(404, "charge-unavailable")
     );
@@ -808,6 +816,9 @@ it.effect("rechecks a card void only after eight checks, once per request and mi
     yield* deliver(store, automatic, { work: workOf(id, 8) });
     expect((yield* offer(store, now + 10 * minute)).sent).toStrictEqual([]);
     expect(automatic.requests).toHaveLength(9);
+    expect(yield* read(store, id)).toMatchObject({
+      body: { data: { recovery: "operator-void-check" } },
+    });
 
     const at = now + minute;
     yield* TestClock.setTime(at - 1);
@@ -1078,4 +1089,28 @@ it.effect(
       expect(rechecks(store)).toStrictEqual([recorded(5, id, at)]);
       expect(provider.requests).toStrictEqual([lookup]);
     })
+);
+
+it.effect("reports a lost unknown-outcome write without authorizing another refund", () =>
+  Effect.gen(function* () {
+    const store = yield* chargedStore();
+    const id = yield* accept(store, partial("10000.50"));
+    const provider = wompi(() => lost);
+    const work = workOf(id);
+    store.storage.sql.exec(
+      "CREATE TRIGGER skip_unknown BEFORE UPDATE OF progress ON refund_attempts WHEN NEW.progress='outcome-unknown' BEGIN SELECT RAISE(IGNORE); END"
+    );
+
+    expect(yield* Effect.exit(deliver(store, provider, { work }))).toStrictEqual(
+      Exit.die(new RefundWorkFailure({ reason: "unavailable" }))
+    );
+    store.storage.sql.exec("DROP TRIGGER skip_unknown");
+    yield* deliver(yield* store.restart, provider, { work });
+    expect(provider.requests).toHaveLength(1);
+    expect(yield* read(store, id)).toMatchObject({
+      body: {
+        data: { status: "pending", progress: "verifying", recovery: "provider-evidence-required" },
+      },
+    });
+  })
 );

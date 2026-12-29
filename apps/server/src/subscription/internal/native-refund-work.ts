@@ -4,12 +4,14 @@ import { UserId } from "~/identity/model.pure";
 import { RefundAttemptId } from "~/subscription/model.pure";
 import { LocalRefundWork, RefundWorkFailure } from "~/subscription/subscription-contract";
 import { preserveStoreAlarm, withStoreCapacity } from "~/runtime/sqlite/sqlite";
-import { RefundSubmissionSnapshot, submission } from "./refund-workflow";
+import {
+  RefundSubmissionSnapshot,
+  maximumVerificationAttempts,
+  submission,
+} from "./refund-workflow";
 import { type RefundEvidence, submitCorrection, verifyCardVoid } from "./wompi-refund-client";
 import type { WompiTransportFactory } from "./wompi-runtime";
 import type { WompiBindings } from "~/subscription/subscription-contract";
-
-const maximumChecks = 8;
 
 const pageSize = 32;
 
@@ -105,7 +107,7 @@ const claim = Effect.fnUntraced(function* (
   const claimed =
     work.verification === 0
       ? yield* sql`UPDATE refund_attempts SET submission_claimed_at_ms=${now},progress='verifying' WHERE id=${data.id} AND status='pending' AND submission_claimed_at_ms IS NULL RETURNING id`
-      : yield* sql`UPDATE refund_attempts SET verification_attempts=${work.verification},last_verification_at_ms=${now} WHERE id=${data.id} AND status='pending' AND kind='card-void' AND submission_claimed_at_ms IS NOT NULL AND verification_attempts=${work.verification - 1} AND ${work.verification}<=${maximumChecks} RETURNING id`;
+      : yield* sql`UPDATE refund_attempts SET verification_attempts=${work.verification},last_verification_at_ms=${now} WHERE id=${data.id} AND status='pending' AND kind='card-void' AND submission_claimed_at_ms IS NOT NULL AND verification_attempts=${work.verification - 1} AND ${work.verification}<=${maximumVerificationAttempts} RETURNING id`;
 
   if (claimed.length !== 1) return Option.none();
   yield* refundWake(storage);
@@ -122,6 +124,13 @@ export const storeRefundEvidence = Effect.fnUntraced(function* (
 
   if (Option.isNone(evidence)) {
     yield* sql`UPDATE refund_attempts SET progress='outcome-unknown' WHERE id=${work.refundAttemptId} AND user_id=${work.userId} AND status='pending' AND submission_claimed_at_ms IS NOT NULL AND NOT EXISTS(SELECT 1 FROM erasure_requests WHERE state<>'Draining')`;
+
+    const [observed] = yield* sql`SELECT 1 FROM refund_attempts
+      WHERE id=${work.refundAttemptId} AND user_id=${work.userId}
+      AND submission_claimed_at_ms IS NOT NULL
+      AND (status IN ('succeeded','failed') OR progress='outcome-unknown')`;
+
+    if (observed === undefined) return yield* new RefundWorkFailure({ reason: "unavailable" });
   } else {
     yield* sql`UPDATE refund_attempts SET provider_refund_id=${evidence.value.providerId},verified_status=${evidence.value.status},observed_at_ms=${now} WHERE id=${work.refundAttemptId} AND user_id=${work.userId} AND status='pending' AND submission_claimed_at_ms IS NOT NULL AND verified_status IS NULL AND NOT EXISTS(SELECT 1 FROM erasure_requests WHERE state<>'Draining')`;
 

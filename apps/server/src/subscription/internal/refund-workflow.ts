@@ -5,7 +5,7 @@ import { type RefundReceiveInput } from "~/subscription/subscription-contract";
 import { WompiTransactionId } from "./wompi-model";
 import { type RefundSubmission } from "./wompi-refund-client";
 
-const maximumVerificationAttempts = 8;
+export const maximumVerificationAttempts = 8;
 
 const RefundWork = Schema.Union([
   Schema.Struct({
