@@ -261,11 +261,14 @@ const updateGroup = Effect.fn(function* (user: UserId, input: UpdateBudgetInput,
     input.groupCategoryIds ?? []
   );
 
+  yield* sql`INSERT INTO budget_month_plan_records(kind,user_id,group_name,month,currency)
+    SELECT 'currency',g.user_id,${input.groupName},g.month,g.currency FROM budget_month_plan_records g WHERE g.kind='currency' AND g.user_id=${user}
+    AND g.group_name IN (SELECT group_name FROM budgets WHERE user_id=${user} AND category_id IN (SELECT value FROM json_each(${ids}))) AND g.group_name<>${input.groupName}
+    AND (${input.month ?? null} IS NOT NULL OR (SELECT count(DISTINCT COALESCE(group_name,'')) FROM budgets
+      WHERE user_id=${user} AND (group_name=${input.groupName} OR category_id IN (SELECT value FROM json_each(${ids}))))=1)
+    ORDER BY g.group_name,g.month ON CONFLICT DO NOTHING`;
+
   if (input.month !== undefined) {
-    yield* sql`INSERT INTO budget_month_plan_records(kind,user_id,group_name,month,currency)
-      SELECT 'currency',g.user_id,${input.groupName},g.month,g.currency FROM budget_month_plan_records g WHERE g.kind='currency' AND g.user_id=${user}
-      AND g.group_name IN (SELECT group_name FROM budgets WHERE user_id=${user} AND category_id IN (SELECT value FROM json_each(${ids}))) AND g.group_name<>${input.groupName}
-      ORDER BY g.group_name,g.month ON CONFLICT DO NOTHING`;
     yield* sql`INSERT INTO budget_month_plan_records(kind,user_id,group_name,month,currency) VALUES('currency',${user},${input.groupName},${input.month},${input.groupCurrency ?? input.cap.currency})
       ON CONFLICT(user_id,group_name,month) WHERE kind='currency' DO UPDATE SET currency=excluded.currency WHERE ${input.groupCurrency ?? null} IS NOT NULL`;
   }
@@ -347,6 +350,22 @@ const checkMonthlyDenominations = Effect.fn(function* (user: UserId) {
   ) SELECT 1 FROM monthly GROUP BY month,category_id,denomination HAVING COUNT(*)>1 LIMIT 1`;
 
   if (conflicts.length > 0) return yield* new BudgetWriteConflict();
+});
+
+const savedBudget = Effect.fn(function* (input: UpdateBudgetInput, user: UserId, id: BudgetId) {
+  const [saved] = (yield* plannedBudgets(
+    user,
+    Option.fromUndefinedOr(input.month),
+    Option.some(id)
+  )).budgets;
+
+  if (saved === undefined) return yield* budgetUnavailable();
+
+  if (saved.cap.currency !== (input.groupCurrency ?? input.cap.currency)) {
+    return yield* new BudgetWriteConflict();
+  }
+
+  return saved;
 });
 
 const budgetTargets = ({ id, input }: SaveInput): ReadonlyArray<string> => [
@@ -477,13 +496,7 @@ export const prepareLocalBudget = Effect.fn(function* (
 
           yield* checkMonthlyDenominations(user);
 
-          const [saved] = (yield* plannedBudgets(
-            user,
-            Option.fromUndefinedOr(input.month),
-            Option.some(budgetId)
-          )).budgets;
-
-          if (saved === undefined) return yield* budgetUnavailable();
+          const saved = yield* savedBudget(input, user, budgetId);
           yield* (yield* BudgetThresholdEvaluation)(user, current);
 
           return {

@@ -655,6 +655,56 @@ it.effect(
 );
 
 it.effect(
+  "keeps a Group Currency through a rename without a month and off any other group",
+  onStore(() =>
+    Effect.gen(function* () {
+      const members = [dining, groceries];
+      const { budget } = yield* create({ groupName: "Casa", month: "2026-07" });
+
+      yield* create({ groupName: "Casa", month: "2026-07", categoryId: groceries, cap: cop("40") });
+      yield* create({ groupName: "Ocio", month: "2026-07", categoryId: transport, cap: cop("8") });
+      yield* revise(budget, {
+        groupName: "Casa",
+        month: "2026-09",
+        groupCurrency: "USD",
+        groupCategoryIds: members,
+      });
+
+      const rename = { groupName: "Hogar", groupCategoryIds: members };
+
+      expect(
+        yield* refusals([
+          revise(budget, rename),
+          revise(budget, {
+            cap: usd("100"),
+            groupName: "Viaje",
+            groupCategoryIds: [...members, transport],
+          }),
+        ])
+      ).toStrictEqual([refusedInput, refusedInput]);
+
+      const renamed = yield* revise(budget, { ...rename, cap: usd("100") });
+
+      expect(renamed.budget.cap).toStrictEqual(usd("100"));
+      expect(yield* caps("2026-08")).toStrictEqual([
+        "dining 100 COP Hogar",
+        "groceries 40 COP Hogar",
+        "transport 8 COP Ocio",
+      ]);
+      expect(yield* caps("2026-09")).toStrictEqual([
+        "transport 8 COP Ocio",
+        "dining 100 USD Hogar",
+        "groceries 40 USD Hogar",
+      ]);
+
+      yield* revise(budget, { groupName: "Ocio", groupCategoryIds: [dining] });
+      expect(yield* caps("2026-09")).toContain("transport 8 COP Ocio");
+      expect(yield* caps("2026-09")).toContain("groceries 40 USD Hogar");
+    })
+  )
+);
+
+it.effect(
   "refuses a Budget that repeats a group member's Category and Currency in any month",
   onStore((store) =>
     Effect.gen(function* () {
