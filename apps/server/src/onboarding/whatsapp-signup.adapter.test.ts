@@ -47,6 +47,12 @@ const refusalReply = {
   buttons: [],
 };
 
+const withdrawalReply = {
+  recipient: "CO.Alice",
+  text: "Retiraste tu autorización. No trataré datos nuevos ni responderé por este chat. Tu cuenta y tus datos siguen guardados. Para autorizarme de nuevo o eliminar tu cuenta, entra a https://app.fidyapp.com/settings/privacy",
+  buttons: [],
+};
+
 const lifetime = maintenanceFault("INSERT ON lifetime_registry");
 
 const consentRows = ({ directory }: Signup): Rows =>
@@ -469,21 +475,28 @@ it.live("keeps the User that a redelivered tap created while the first tap was w
   })
 );
 
-it.live.each(["almuerzo 25 mil", "No acepto"])(
-  "connects «%s» to the User whose creation reply was lost",
-  (next) =>
-    Effect.gen(function* () {
-      const signup = yield* openSignup();
-      const { tap } = yield* signup.invited;
-      expect(yield* during(signup, confirmation, signup.deliver(tap))).toBe(503);
-      const user = yield* signup.reservedUser;
-      expect(userRows(signup, user)).toEqual(oneUser);
+it.live.each([
+  { next: "almuerzo 25 mil", consents: 1, replies: [] },
+  {
+    next: "No acepto",
+    consents: 2,
+    replies: [withdrawalReply],
+  },
+])("connects «$next» to the User whose creation reply was lost", ({ next, consents, replies }) =>
+  Effect.gen(function* () {
+    const signup = yield* openSignup();
+    const { tap } = yield* signup.invited;
+    expect(yield* during(signup, confirmation, signup.deliver(tap))).toBe(503);
+    const user = yield* signup.reservedUser;
+    expect(userRows(signup, user)).toEqual(oneUser);
 
-      expect(yield* signup.send(textOf(next))).toBe(202);
-      expect(routesOf(signup)).toEqual([established(user)]);
-      expect(userRows(signup, user)).toEqual(oneUser);
-      expect(yield* signup.sent).toHaveLength(1);
-    })
+    const message = yield* signup.compose(textOf(next));
+    expect(yield* signup.deliver(message)).toBe(202);
+    expect(yield* signup.deliver(message)).toBe(202);
+    expect(routesOf(signup)).toEqual([established(user)]);
+    expect(userRows(signup, user)).toMatchObject([{ users: 1, consents }]);
+    expect(yield* signup.sent).toMatchObject([invitationTo("CO.Alice"), ...replies]);
+  })
 );
 
 it.live("creates no User for a caller who refuses after a failed «Acepto», not even later", () =>

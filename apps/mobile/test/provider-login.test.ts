@@ -163,6 +163,23 @@ describe("signing up", () => {
     })
   );
 
+  it.effect.each(googleAndApple)(
+    "asks for the Consent again, with the current disclosure, when %s refuses to start",
+    (provider) =>
+      Effect.gen(function* () {
+        const { run, network } = yield* openSignup();
+
+        network.answerNext(requestOf(provider, "start"), refusedCompletion);
+
+        const { authentication } = yield* run(continueWith(provider));
+
+        expect(authentication).toStrictEqual(
+          ChoosingSignup.make({ ...signupReady(false), notice: Refused.make({}) })
+        );
+        expect(network.sent(disclosure)).toBe(2);
+      })
+  );
+
   it.effect("keeps the BackupRecoveryCode out of the state and forgets it once saved", () =>
     Effect.gen(function* () {
       const { run, code } = yield* openSignup();

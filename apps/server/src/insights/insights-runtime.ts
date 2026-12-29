@@ -352,6 +352,15 @@ const offerSenders = (
   ),
 });
 
+export const proactivityOfferOpen = Effect.gen(function* () {
+  const sql = yield* SqliteClient;
+
+  const open =
+    yield* sql`SELECT 1 FROM reminder_disclosures o WHERE o.state<>'expired' AND o.expires_ms>${yield* Clock.currentTimeMillis} AND NOT EXISTS(SELECT 1 FROM reminder_choices c WHERE c.offer_id=o.id) LIMIT 1`;
+
+  return open.length > 0;
+});
+
 export const observedReminderChoice = Effect.fn(function* (
   event: WhatsAppTurnAdmission,
   environment: NativeReminderEnvironment,

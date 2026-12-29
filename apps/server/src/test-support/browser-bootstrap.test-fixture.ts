@@ -4,7 +4,7 @@ import {
   type AuthenticationProvider,
   ProviderBrowserProof,
 } from "~/provider-authentication/declarations";
-import { webSignupDisclosure } from "~/consent/operations";
+import { webSignupOffer } from "~/consent/operations";
 import { native } from "./user-store.test-fixture";
 import { browserOrigins, productionTopology } from "~/runtime/runtime-contract";
 import { expect } from "vitest";
@@ -79,7 +79,7 @@ const browserWithIntent = (runtime: Miniflare, intent: "signup" | "login" | "lin
     const started = yield* post(
       `/web/providers/${provider}/start`,
       intent === "signup"
-        ? { ...proof, intent, consentRevision: webSignupDisclosure().revision }
+        ? { ...proof, intent, consentRevision: webSignupOffer() }
         : { ...proof, intent }
     );
 

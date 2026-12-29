@@ -5,6 +5,7 @@ import {
   type CategoryFailure,
   CategoryKeyword,
   CategoryNotFound,
+  type CategoryReference,
   type CreateKeywordRuleInput,
   KeywordRule,
   KeywordRuleId,
@@ -160,8 +161,10 @@ const savedKeyword = Effect.fn(function* (row: unknown, create: boolean) {
   } satisfies LocalMutationResult;
 });
 
+type KeywordRuleRemovalCommand = Extract<Command, { operation: "categories.deleteKeywordRule" }>;
+
 type NormalizedCommand =
-  | Extract<Command, { operation: "categories.deleteKeywordRule" }>
+  | KeywordRuleRemovalCommand
   | (Extract<
       Command,
       { operation: "categories.createKeywordRule" | "categories.updateKeywordRule" }
@@ -174,6 +177,20 @@ const normalizedCommand = (command: Command): NormalizedCommand =>
         ...command,
         keyword: CategoryKeyword.make(normalizeSearchText(command.payload.keyword)),
       };
+
+const changeReview = (
+  { operation, ruleId, keyword }: Exclude<NormalizedCommand, KeywordRuleRemovalCommand>,
+  user: UserId,
+  category: CategoryReference
+): {} | { review: ReturnType<typeof localRuleReview> } =>
+  operation === "categories.updateKeywordRule"
+    ? {
+        review: localRuleReview(
+          user,
+          KeywordRuleChange.make({ operation, ruleId, keyword, category })
+        ),
+      }
+    : {};
 
 export const prepareLocalKeywordRule = Effect.fn(function* (
   command: Command,
@@ -212,15 +229,7 @@ export const prepareLocalKeywordRule = Effect.fn(function* (
 
   return prepareLocalWrite({
     targets: [target, "keyword:" + keyword],
-    review: localRuleReview(
-      user,
-      KeywordRuleChange.make({
-        operation: change.operation,
-        ruleId,
-        keyword,
-        categoryId: payload.categoryId,
-      })
-    ),
+    ...changeReview(change, user, reference.value),
     commit: Effect.gen(function* () {
       yield* retainLocalCategory(reference.value);
       const create = operation === "categories.createKeywordRule";

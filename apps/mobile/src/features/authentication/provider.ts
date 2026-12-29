@@ -117,6 +117,13 @@ const refusedOrUncertain = (cause: unknown): Effect.Effect<never, SessionFailure
     ? Effect.fail(failure("ApprovalRefused"))
     : logged("Provider authentication did not complete", "ApprovalUncertain")(cause);
 
+const refusedOrUnavailable =
+  (message: string) =>
+  (cause: unknown): Effect.Effect<never, SessionFailure> =>
+    isRefusal(cause) && cause.status === "invalid"
+      ? Effect.fail(failure("ApprovalRefused"))
+      : logged(message, "Unavailable")(cause);
+
 const decodeIdentityToken = Schema.decodeUnknownOption(AppleIdentityToken);
 
 const approveWithApple = Effect.fn("approveWithApple")(function* (
@@ -128,7 +135,7 @@ const approveWithApple = Effect.fn("approveWithApple")(function* (
 
   const { nonce } = yield* client.appProviderAuthentication
     .startApple({ payload: startPayload(attempt, proof) })
-    .pipe(Effect.catch(logged("Sign in with Apple did not start", "Unavailable")));
+    .pipe(Effect.catch(refusedOrUnavailable("Sign in with Apple did not start")));
 
   const outcome = yield* surfaces.apple
     .signIn(nonce)
@@ -185,7 +192,7 @@ const approveWithSheet = Effect.fn("approveWithSheet")(function* (
 
   const { ticket } = yield* client.appProviderAuthentication
     .start({ params, payload: startPayload(attempt, proof) })
-    .pipe(Effect.catch(logged("Provider authentication did not start", "Unavailable")));
+    .pipe(Effect.catch(refusedOrUnavailable("Provider authentication did not start")));
 
   const outcome = yield* surfaces.sheet
     .open(authorizeUrl(attempt, ticket))

@@ -222,6 +222,12 @@ export const matchesDisclosure = Schema.toEquivalence(DisclosureSnapshot);
 export const webSignupDisclosure = (): DisclosureSnapshot =>
   Schema.decodeSync(DisclosureSnapshot)(webDisclosureFacts);
 
+export const webSignupOffer = (): string => {
+  const { contentSha256, policy } = webSignupDisclosure();
+
+  return contentSha256 + policy.contentSha256;
+};
+
 export const whatsappSignupDisclosure = (): DisclosureSnapshot =>
   Schema.decodeSync(DisclosureSnapshot)(whatsappDisclosureFacts);
 

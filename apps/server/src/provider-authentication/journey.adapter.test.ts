@@ -2,7 +2,7 @@ import { describe, expect, it } from "@effect/vitest";
 import { Clock, Effect, Schema } from "effect";
 import { Base64Url } from "effect/encoding";
 import type { Miniflare } from "miniflare";
-import { webSignupDisclosure } from "~/consent/operations";
+import { webSignupDisclosure, webSignupOffer } from "~/consent/operations";
 import { bootstrapCompleteUrl } from "~/directory/directory-contract";
 import { fixtureProviderIssuers } from "~/directory/oidc-issuers.test-fixture";
 import { browser } from "~/test-support/browser-bootstrap.test-fixture";
@@ -39,7 +39,7 @@ const unavailable = { status: 503, body: { status: "unavailable" }, cookie: "" }
 
 const recoveryCode: unknown = expect.stringMatching(/^[A-Z2-9]{5}(?:-[A-Z2-9]{5}){4}$/u);
 
-const signup = { intent: "signup", consentRevision: webSignupDisclosure().revision };
+const signup = { intent: "signup", consentRevision: webSignupOffer() };
 
 const Started = Schema.Struct({ authorizationUrl: Schema.String });
 

@@ -578,10 +578,8 @@ sed 's/posts\[i\] = 0/posts[i] < 2/' original > "$model.tla"
 verify 12 'Invariant Once is violated'
 sed 's/i \\in approved /posts[i] > 0 /' original > "$model.tla"
 verify 12 'Invariant Evidence is violated'
-# A manual negative after the POST can be wrong even after an arbitrary wait.
 sed 's/i \\in declined/posts[i] > 0 \/\\ i \\notin approved/' original > "$model.tla"
 verify 12 'Invariant Evidence is violated'
-# Isolate the downstream monetary consequence of that same mistake.
 sed '/INVARIANT Evidence/d' budget.cfg > "$model.cfg"
 verify 12 'Invariant WithinCharge is violated'
 cp original "$model.tla"

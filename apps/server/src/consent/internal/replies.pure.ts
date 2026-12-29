@@ -1,5 +1,7 @@
 export const declinedReplies = new Set(["no", "no acepto", "no autorizo", "rechazo"]);
 
+export const withdrawalReplies = new Set(["no acepto", "no autorizo"]);
+
 export const normalizeReply = (text: string): string =>
   text
     .normalize("NFD")
