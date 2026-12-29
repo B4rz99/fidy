@@ -252,7 +252,7 @@ const reserve = Effect.fn(function* (
     expires = doc.occurredAt + statementStagingLifetimeMilliseconds,
     key = newStatementKey(UserId.make(doc.userId));
 
-  yield* sql`INSERT INTO statement_documents VALUES(${id},${doc.userId},${doc.portfolio},${doc.bsuid},${doc.message},${doc.endpoint},${doc.mediaId},${doc.occurredAt},${doc.receivedAt},${expires},${key},${current},0,0,'statement')`;
+  yield* sql`INSERT INTO statement_documents VALUES(${id},${doc.userId},${doc.portfolio},${doc.bsuid},${doc.message},${doc.endpoint},${doc.mediaId},${doc.occurredAt},${doc.receivedAt},${expires},${key},${current},0,0,'statement',0)`;
 
   yield* holdFreeStatement({ id, user: UserId.make(doc.userId), current });
   yield* preserveStoreAlarm(storage, Math.min(expires, current + stageRetryMs));

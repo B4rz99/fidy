@@ -108,3 +108,42 @@ guard in temporary copies. The adapter tests cover the real counter,
 request replay, owner checks, POST count and SQLite settlement triggers.
 The model proves bounded safety. It cannot guarantee provider evidence
 or that an operator requests another lookup.
+
+## ER-24 through ER-28 · ObjectRecovery and DisposalQueue
+
+ObjectRecovery explores two competing attempts on a single owner key. A
+reservation is exclusive until cancellation or completion is reconciled.
+
+| Invariant | Model               | Runtime boundary                                                                                                                                                                                               |
+| --------- | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ER-24     | Authorized          | Record the attempt, then bind the upload ID conditionally before sending the only part. A late bind cannot revive a canceled attempt.                                                                          |
+| ER-25     | Authorized, Tracked | Only one marker creation may be active per key. The payload requires the exact marker ETag.                                                                                                                    |
+| ER-26     | Tracked             | Abort or completion invalidates the upload ID before the local reservation can close. Lost replies can delay Close.                                                                                            |
+| ER-27     | Erased              | Once fenced, a delayed payload can land only while its marker exists. After deletion neither completion nor payload replay can restore the object.                                                             |
+| ER-28     | Progress            | For new attempts, eventual disposal requires fair recovery, definitive provider outcomes and successful storage writes. DisposalQueue checks progress of another page even when the first page never recovers. |
+
+The Workers binding has no conditional argument on multipart completion.
+The owner serializes creates in SQLite and checks absence while holding
+the reservation. This assumes exclusive ownership of the key namespace.
+Only the random marker is multipart. The payload uses a conditional PUT
+with its original checksum. The model treats distinct marker ETags as
+unique and abstracts nonce validation, SQL persistence and R2 responses.
+The adapter tests cover these boundaries. The sample withdrawal fence
+also prevents publication after the separate operator withdrawal path.
+
+An empty upload ID means no part was authorized. Cleanup removes that
+reservation only if its ID is still empty. A lost initialization response
+can leave an empty multipart session with its key and metadata until R2
+lifecycle cleanup. It cannot publish a file. A bound upload requires a
+successful abort and a subsequent HEAD showing absence or the exact
+marker, or direct evidence of completion. Unknown outcomes retain the
+obligation. A replacement cannot recreate a missing marker. NULL upload
+IDs from older creates still require positive evidence.
+
+The queue model uses one slot per page and represents a later retry
+deadline by moving the blocked page behind an untried one. Runtime
+retention selects up to 32 rows per family, records a one-minute retry
+deadline before I/O and processes the rest of the page on failure.
+The drain reconciles up to eight original attempts per pass. No timer
+alone confirms a remote operation. The liveness claims exclude permanent
+provider failure for the affected key and unbounded incoming work.

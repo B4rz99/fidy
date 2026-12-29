@@ -1481,6 +1481,20 @@ export const userStoreHistory: BaselinedStoreHistory = {
         "CREATE INDEX card_void_rechecks_latest ON card_void_rechecks(refund_id,claimed_at_ms)",
       ],
     },
+    {
+      version: 58,
+      id: "recoverable-object-markers",
+      statements: [
+        "ALTER TABLE original_writers ADD COLUMN started_ms INTEGER",
+        "ALTER TABLE ingest_sample_reservations ADD COLUMN started_ms INTEGER",
+        "ALTER TABLE original_writers ADD COLUMN upload_id TEXT",
+        "ALTER TABLE original_writers ADD COLUMN replacement INTEGER NOT NULL DEFAULT 0 CHECK(replacement IN(0,1))",
+        "ALTER TABLE ingest_sample_reservations ADD COLUMN upload_id TEXT",
+        "ALTER TABLE statement_documents ADD COLUMN cleanup_after_ms INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE forwarded_email_receipts ADD COLUMN cleanup_after_ms INTEGER NOT NULL DEFAULT 0",
+        "CREATE INDEX original_writer_target ON original_writers(bucket,object_key,checked_ms)",
+      ],
+    },
   ],
 };
 

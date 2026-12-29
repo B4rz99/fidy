@@ -3,7 +3,7 @@ import { admitPurge, caseDriver } from "~/test-support/erasure-purge.test-fixtur
 import type { Miniflare } from "miniflare";
 import { it } from "@effect/vitest";
 import { NodeFileSystem } from "@effect/platform-node";
-import { Array as Arr, Data, DateTime, Effect, Exit, Fiber, Predicate, Schema } from "effect";
+import { Data, DateTime, Effect, Exit, Fiber, Predicate, Schema } from "effect";
 import { expect } from "vitest";
 import { allowancePeriod } from "~/quotas/decisions.pure";
 import { freeForwardedEmailCap } from "./model.pure";
@@ -312,6 +312,21 @@ const protectSlot = Effect.fn(function* (pool: "email" | "media") {
 });
 
 it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
+  test.effect("does not publish an email marker when recording the upload ID silently fails", () =>
+    Effect.gen(function* () {
+      const { runtime, owner, send } = yield* emailJourney();
+
+      yield* owner.exec(
+        "CREATE TRIGGER omit_upload BEFORE UPDATE OF upload_id ON original_writers BEGIN SELECT RAISE(IGNORE); END"
+      );
+      expect((yield* Effect.exit(send()))._tag).toBe("Failure");
+      const bucket = yield* native(() => runtime.getR2Bucket("EMAIL_BUCKET", "core"));
+      expect((yield* native(() => bucket.list())).objects).toEqual([]);
+      expect(yield* owner.exec("SELECT nonce FROM original_writers")).toEqual([]);
+      yield* owner.exec("DROP TRIGGER omit_upload");
+      expect((yield* send()).status).toBe(204);
+    })
+  );
   test.effect("never dispatches when allowance consumption silently fails", () =>
     Effect.gen(function* () {
       const { owner, send } = yield* emailJourney();
@@ -337,7 +352,7 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
     "protects the next %s slot holder against reordered claims and releases",
     protectSlot
   );
-  test.effect("retains responsibility for a delayed upload after expiry", () =>
+  test.effect("aborts a delayed multipart marker at expiry before releasing its writer", () =>
     Effect.gen(function* () {
       const runtime = yield* (yield* nativePurgePlatform)();
       const journey = yield* emailRecipient(runtime, alice);
@@ -351,7 +366,7 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
 
       const [writer] = yield* settledCount(1)(
         journey.owner.user,
-        "SELECT nonce,object_key FROM original_writers"
+        "SELECT nonce,object_key FROM original_writers WHERE length(upload_id)>0"
       );
 
       const key = storedText(writer?.object_key);
@@ -371,7 +386,7 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       const found = yield* native(() => bucket.head(key));
       const writers = yield* journey.owner.exec("SELECT count(*) n FROM original_writers");
       expect(alarm.status).toBe(204);
-      expect(during).toEqual([{ state: "storing", forgotten: 0 }]);
+      expect(during).toEqual([{ state: "expired", forgotten: 1 }]);
       expect(found).toBeNull();
       expect(writers).toEqual([{ n: 0 }]);
     })
@@ -384,7 +399,7 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       })
   );
   test.effect(
-    "erasure waits for an issued R2 create, releases the claimed Directory slot and clears native KV and alarm",
+    "erasure aborts an issued R2 create, releases the claimed Directory slot and clears native KV and alarm",
     () =>
       Effect.gen(function* () {
         const runtime = yield* (yield* nativePurgePlatform)();
@@ -400,7 +415,7 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
 
         const [writer] = yield* settledCount(1)(
           journey.owner.user,
-          "SELECT nonce,object_key FROM original_writers"
+          "SELECT nonce,object_key FROM original_writers WHERE length(upload_id)>0"
         );
 
         const key = yield* Schema.decodeUnknownEffect(Schema.String)(writer?.object_key);
@@ -408,13 +423,9 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
         expect(yield* native(() => bucket.head(key))).toBeNull();
         expect((yield* admitPurge(runtime)).status).toBe(202);
 
-        yield* Effect.forEach(
-          Arr.range(1, 4),
-          Effect.fnUntraced(function* () {
-            expect(yield* cases.step()).toBe("Draining");
-          }),
-          { discard: true }
-        );
+        yield* cases.step();
+        yield* cases.step();
+        expect(yield* journey.owner.exec("SELECT nonce FROM original_writers")).toEqual([]);
         yield* fixtureControl(user, "release-original");
         const sent = yield* Fiber.await(sending);
         expect(Exit.isFailure(sent) || sent.value.status !== 204).toBe(true);

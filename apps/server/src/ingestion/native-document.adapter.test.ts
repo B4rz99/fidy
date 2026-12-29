@@ -96,7 +96,7 @@ const documentJourney = Effect.fn(function* (mediaId: string = "media_statement_
       at = Math.floor(owner.now / 1000) * 1000;
 
     yield* owner.exec(
-      "INSERT INTO statement_documents VALUES(?,?,?,?,?,?,?,?,?,?,?, ?,0,0,'statement')",
+      "INSERT INTO statement_documents VALUES(?,?,?,?,?,?,?,?,?,?,?, ?,0,0,'statement',0)",
       id,
       alice.user,
       portfolio,

@@ -5,6 +5,7 @@ import { SampleArtifact } from "~/ingestion/model.pure";
 import { withStoreCapacity } from "~/runtime/sqlite/sqlite";
 import { newId } from "~/secret-material/secret-material";
 import type { LocalIngestionEnvironment } from "~/ingestion/ingestion-contract";
+import { closeMarker, createMarker } from "./object-marker";
 import { sampleAuthority } from "./sample-authority";
 
 type Buckets = Pick<LocalIngestionEnvironment, "EMAIL_BUCKET" | "SAMPLE_BUCKET">;
@@ -14,8 +15,6 @@ const sampleKey = (id: string): string => "samples/" + id;
 const fenceKey = (id: string): string => "sample-withdrawals/" + id;
 
 export const sampleRetryMs = 60_000;
-
-const maxReservations = 4;
 
 const placeholder = "sample-placeholder";
 
@@ -55,20 +54,30 @@ const settleReservation = Effect.fn(function* (id: string, nonce: string) {
 
 const createReservation = Effect.fn(function* (id: string, buckets: Buckets) {
   const sql = yield* SqliteClient;
+  const now = yield* Clock.currentTimeMillis;
+  yield* cancelReservation(id, buckets);
+
+  if (yield* isWithdrawnSample(id, buckets)) {
+    yield* remove(id, buckets);
+
+    return null;
+  }
+
   const nonce = newId();
 
   const claim = yield* withStoreCapacity("required")(
-    sql`INSERT INTO ingest_sample_reservations SELECT ${nonce},sample_id FROM ingest_sample_decisions WHERE sample_id=${id} AND phase='approved' AND NOT EXISTS(SELECT 1 FROM erasure_requests WHERE user_id=ingest_sample_decisions.user_id) AND (SELECT count(*) FROM ingest_sample_reservations WHERE sample_id=${id})<${maxReservations} RETURNING nonce`
+    sql`INSERT INTO ingest_sample_reservations(nonce,sample_id,upload_id,started_ms) SELECT ${nonce},sample_id,'',${now} FROM ingest_sample_decisions WHERE sample_id=${id} AND phase='approved' AND NOT EXISTS(SELECT 1 FROM erasure_requests WHERE user_id=ingest_sample_decisions.user_id) AND NOT EXISTS(SELECT 1 FROM ingest_sample_reservations WHERE sample_id=${id}) RETURNING nonce`
   );
 
   if (claim.length === 0) return null;
 
-  const object = yield* Effect.tryPromise(() =>
-    buckets.SAMPLE_BUCKET.put(sampleKey(id), nonce, {
-      onlyIf: { etagDoesNotMatch: "*" },
-      customMetadata: { purpose: placeholder, nonce },
-    })
-  );
+  const object = yield* createMarker({
+    bucket: buckets.SAMPLE_BUCKET,
+    key: sampleKey(id),
+    nonce,
+    customMetadata: { purpose: placeholder, nonce },
+    kind: "sample",
+  });
 
   yield* settleReservation(id, nonce);
 
@@ -87,6 +96,24 @@ const settleObservedReservation = Effect.fn(function* (
   }
 });
 
+const cancelReservation = Effect.fnUntraced(function* (id: string, buckets: Buckets) {
+  const sql = yield* SqliteClient;
+
+  const now = yield* Clock.currentTimeMillis;
+
+  const [row] =
+    yield* sql`SELECT nonce,upload_id FROM ingest_sample_reservations WHERE sample_id=${id} AND upload_id IS NOT NULL AND (started_ms<=${now - sampleRetryMs} OR EXISTS(SELECT 1 FROM ingest_sample_decisions WHERE sample_id=${id} AND phase='removing')) LIMIT 1`;
+
+  if (row === undefined) return;
+
+  const { nonce, upload_id: uploadId } = yield* Schema.decodeUnknownEffect(
+    Schema.Struct({ nonce: Schema.String, upload_id: Schema.String })
+  )(row);
+
+  if (!(yield* closeMarker(buckets.SAMPLE_BUCKET, sampleKey(id), { uploadId, nonce }))) return;
+  yield* sql`DELETE FROM ingest_sample_reservations WHERE nonce=${nonce} AND sample_id=${id} AND upload_id=${uploadId}`;
+});
+
 const drainRemoved = Effect.fn(function* (id: string, buckets: Buckets) {
   const sql = yield* SqliteClient;
   const observed = yield* Effect.tryPromise(() => buckets.SAMPLE_BUCKET.head(sampleKey(id)));
@@ -94,6 +121,8 @@ const drainRemoved = Effect.fn(function* (id: string, buckets: Buckets) {
   yield* Effect.tryPromise(() =>
     buckets.EMAIL_BUCKET.put(fenceKey(id), '{"erased":true}', { onlyIf: { etagDoesNotMatch: "*" } })
   );
+
+  yield* cancelReservation(id, buckets);
 
   const [writers] =
     yield* sql`SELECT count(*) AS n FROM ingest_sample_reservations WHERE sample_id=${id}`;
@@ -201,6 +230,7 @@ const publishApproved = Effect.fn(function* (
   if (!(yield* sampleAuthority(row.user_id))) return yield* remove(id, buckets);
   const key = sampleKey(id);
   const previous = yield* Effect.tryPromise(() => buckets.SAMPLE_BUCKET.head(key));
+
   const current = previous ?? (yield* createReservation(id, buckets));
 
   if (current === null) return false;
