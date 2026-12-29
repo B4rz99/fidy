@@ -175,6 +175,8 @@ const enrollmentProvider = Effect.fn(function* (request: Request, path: string, 
   return new Response(null, { status: 404 });
 });
 
+const unsupportedRefundStatus = 422;
+
 const refundFixture = Effect.fnUntraced(function* (request: Request, db: SqlStorage) {
   const material = yield* Schema.decodeUnknownEffect(
     Schema.Struct({
@@ -193,6 +195,12 @@ const refundFixture = Effect.fnUntraced(function* (request: Request, db: SqlStor
   );
 
   if (db.exec("SELECT 1 FROM sqlite_schema WHERE name='refund_unavailable'").toArray().length > 0) {
+    const { status } = db.exec("SELECT status FROM refund_unavailable").one();
+
+    if (status === unsupportedRefundStatus) {
+      return Response.json({ error: { reason: "V1 refunds unsupported. Use V2." } }, { status });
+    }
+
     return new Response(null, { status: 503 });
   }
 

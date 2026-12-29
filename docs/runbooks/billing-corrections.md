@@ -1,7 +1,7 @@
 # Billing corrections (Sandbox)
 
 Implements the development slice of [#225](https://github.com/B4rz99/fidy/issues/225)
-under ADR 0026. This is **not production refund approval**. No production correction can be
+under ADR 0034. This is **not production refund approval**. No production correction can be
 accepted or executed by this implementation, even if the operator has refund permission.
 
 ## Enable protected Sandbox support
@@ -9,7 +9,7 @@ accepted or executed by this implementation, even if the operator has refund per
 - Verify the installed User schema and release identity through the [release procedure](../operations/production-releases.md).
 - Use `WOMPI_ENVIRONMENT=sandbox` and the merchant's `prv_test_…` private key.
 - Configure a **separate Cloudflare Access application** for
-  `/internal/support/billing-refunds` and its read subpaths. Its allow policy grants refund permission
+  `/internal/support/billing-refunds` and its per-attempt subpaths. Its allow policy grants refund permission
   only to authorized human support operators. Configure its audience as `BILLING_SUPPORT_AUDIENCE`.
 - The team issuer is `CLOUDFLARE_ACCESS_ISSUER`. The refund audience must differ from the existing
   `CLOUDFLARE_ACCESS_AUDIENCE` used for support recovery. Missing or shared audiences fail closed.
@@ -118,12 +118,18 @@ refund webhook. A known refund provider reference is retained only after correla
 If a response or settlement write is lost, do not fabricate that evidence from an unsigned callback
 or a screenshot. Extend the adapter with the confirmed lookup contract before resolving such refunds.
 
-The verified Sandbox request/response contract is from
-[Wompi Refund V2 Sandbox](https://docs.wompi.co/docs/colombia/reembolsos-sandbox/): private-key
-`POST /v1/refunds`, exact minor-unit amount, transaction id and echoed custom reference. APPROVED,
-DECLINED and CANCELLED can settle a matching deterministic Sandbox response; ERROR cannot prove
-no funds moved. Card void and transaction lookup are documented in
-[Wompi transactions](https://docs.wompi.co/docs/colombia/transacciones/).
+The current adapter sends a private-key `POST /v1/refunds`. Sandbox rejected the
+tested request with HTTP 422 and indicated that V2 was required. A request to
+`/v2/refunds` returned HTTP 403. Neither result establishes a working V2 endpoint.
+Treat the [Sandbox guide](https://docs.wompi.co/docs/colombia/reembolsos-sandbox/)
+as a reference pending confirmation. Track provider evidence in
+[#2758](https://github.com/B4rz99/fidy/issues/2758).
+
+The local fixture models a matching transaction ID, exact minor-unit amount and
+echoed reference. APPROVED, DECLINED and CANCELLED can settle a matching response.
+Keep HTTP errors and unverified results pending. Do not send another POST to
+discover whether the first request succeeded. Card void verification uses the
+separate [transaction lookup](https://docs.wompi.co/docs/colombia/transacciones/).
 
 ## Before production
 
