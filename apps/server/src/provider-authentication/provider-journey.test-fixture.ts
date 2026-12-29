@@ -1,7 +1,7 @@
 import { Effect, Option, Schema } from "effect";
 import { Base64Url } from "effect/encoding";
 import type { Miniflare } from "miniflare";
-import { webSignupDisclosure } from "~/consent/operations";
+import { webSignupOffer } from "~/consent/operations";
 import { appleIdentityTokenUrl } from "~/directory/oidc-issuers.test-fixture";
 import { BackupRecoveryCode } from "~/recovery/model.pure";
 import { browserOrigins, productionTopology } from "~/runtime/runtime-contract";
@@ -152,7 +152,7 @@ export const pairing = Effect.fn(function* (at: Client, carrier: Carrier) {
   return yield* Schema.decodeUnknownEffect(Pairing)(yield* json(started));
 });
 
-export const signup = { intent: "signup", consentRevision: webSignupDisclosure().revision };
+export const signup = { intent: "signup", consentRevision: webSignupOffer() };
 
 export const login = { intent: "login" };
 

@@ -3,7 +3,7 @@ import { it } from "@effect/vitest";
 import { Deferred, Effect, Schema } from "effect";
 import type { Miniflare } from "miniflare";
 import { afterEach, expect, vi } from "vitest";
-import { webSignupDisclosure } from "~/consent/operations";
+import { webSignupDisclosure, webSignupOffer } from "~/consent/operations";
 import { ownerCheckUrl } from "~/maintenance/maintenance-contract";
 import { ProviderBrowserProof } from "~/provider-authentication/declarations";
 import { browser } from "~/test-support/browser-bootstrap.test-fixture";
@@ -78,6 +78,7 @@ type Fleet = Readonly<{
   directory: InProcessUser;
   user: (id: string) => InProcessUser;
   send: (path: string, init: RequestInit) => Answer;
+  post: (path: string, data: unknown) => Answer;
   pair: Effect.Effect<Proof, Schema.SchemaError>;
   verify: (proof: Proof, subject: string) => Effect.Effect<Verified, Schema.SchemaError>;
   verified: (subject: string) => Effect.Effect<Verified, Schema.SchemaError>;
@@ -166,7 +167,7 @@ const openFleet = Effect.sync((): Fleet => {
     const started = yield* post("/web/providers/google/start", {
       ...proof,
       intent: "signup",
-      consentRevision: webSignupDisclosure().revision,
+      consentRevision: webSignupOffer(),
     });
 
     expect(started.status).toBe(200);
@@ -185,6 +186,7 @@ const openFleet = Effect.sync((): Fleet => {
     directory,
     user,
     send,
+    post,
     pair,
     afterReply,
     verified: (subject: string) => Effect.flatMap(pair, (proof) => verify(proof, subject)),
@@ -283,6 +285,34 @@ it.effect("creates the User on verified signup and signs in only on redemption",
       status: 200,
       body: { binding: null },
     });
+  })
+);
+
+it.effect("refuses a signup that was shown the policy published before the current one", () =>
+  Effect.gen(function* () {
+    const fleet = yield* openFleet;
+    const offered = Schema.decodeUnknownEffect(Schema.Struct({ revision: Schema.String }));
+
+    const offer = fleet
+      .send("/web/providers/disclosure", { headers: { "x-provider-source": "a".repeat(64) } })
+      .pipe(Effect.flatMap(({ body }) => offered(body)));
+
+    const start = Effect.fnUntraced(function* (consentRevision: string) {
+      const proof = yield* fleet.pair;
+
+      return yield* fleet.post("/web/providers/google/start", {
+        ...proof,
+        intent: "signup",
+        consentRevision,
+      });
+    });
+
+    const { revision } = yield* offer;
+    const earlier = revision.replace(webSignupDisclosure().policy.contentSha256, "b".repeat(64));
+
+    expect((yield* start(earlier)).status).toBe(400);
+    expect(rowsOf(fleet.directory, "SELECT id FROM provider_attempts")).toEqual([]);
+    expect((yield* start(revision)).status).toBe(200);
   })
 );
 

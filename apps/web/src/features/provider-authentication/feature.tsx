@@ -49,13 +49,16 @@ const ConsentNotice = ({
             </Button>
           </>
         ),
-        onSuccess: ({ value }) => (
-          <AccessConsent
-            accepted={accepted}
-            onAcceptedChange={setAccepted}
-            policyUrl={value.policy.publicUrl}
-          />
-        ),
+        onSuccess: ({ value, waiting }) =>
+          waiting ? (
+            <PendingRead label="Cargando información de Consentimiento" />
+          ) : (
+            <AccessConsent
+              accepted={accepted}
+              onAcceptedChange={setAccepted}
+              policyUrl={value.policy.publicUrl}
+            />
+          ),
       })}
     </div>
   );
@@ -81,7 +84,9 @@ const EditingForm = ({ intent, setIntent, start, children }: EditingFormProps): 
     <>
       {intent === "signup" && <ConsentNotice accepted={accepted} setAccepted={setAccepted} />}
       <AccessProviders
-        disabled={!canContinue(intent, accepted, AsyncResult.isSuccess(disclosure))}
+        disabled={
+          !canContinue(intent, accepted, AsyncResult.isSuccess(disclosure) && !disclosure.waiting)
+        }
         choose={(provider) =>
           start(
             provider,
@@ -246,12 +251,30 @@ const ProviderIntroduction = ({
 
 const ProviderAuthenticationView = ({
   children,
-  authentication,
+  authentication: controlled,
 }: Readonly<{
   children: ReactNode;
   authentication: Authentication;
 }>): JSX.Element => {
   const [intent, setIntent] = useState<"signup" | "login">("login");
+  const router = useRouter();
+
+  const refreshDisclosure = useAtomRefresh(
+    router.options.context.webAuthClient.query("providerAuthentication", "disclosure", {})
+  );
+
+  const restart = (): void => {
+    refreshDisclosure();
+    controlled.restart();
+  };
+
+  const signupRefused = intent === "signup" && controlled.state.status === "refused";
+
+  const authentication: Authentication = {
+    ...controlled,
+    restart,
+    retry: signupRefused ? restart : controlled.retry,
+  };
 
   return (
     <div data-access-principal="" data-access-signup={intent === "signup" ? "" : undefined}>

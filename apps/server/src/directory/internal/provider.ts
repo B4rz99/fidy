@@ -20,7 +20,7 @@ import {
   webProviderPaths,
 } from "~/provider-authentication/declarations";
 import { DisclosureSnapshot } from "~/consent/model.pure";
-import { matchesDisclosure, webSignupDisclosure } from "~/consent/operations";
+import { matchesDisclosure, webSignupDisclosure, webSignupOffer } from "~/consent/operations";
 import { boundedJsonBody, readBoundedRequestBody } from "~/http/http";
 import { RequestBodyPolicy } from "~/http/http-contract";
 import { WebSessionCarrier } from "~/canonical-policy/declarations";
@@ -107,7 +107,7 @@ const startAttempt = Effect.fn(function* (
   const { pairingId, privateVerifier, intent } = input.value;
   const disclosure = webSignupDisclosure();
 
-  if (input.value.intent === "signup" && input.value.consentRevision !== disclosure.revision) {
+  if (input.value.intent === "signup" && input.value.consentRevision !== webSignupOffer()) {
     return invalidProvider();
   }
 
@@ -526,9 +526,9 @@ const getProvider = Effect.fn(function* (
   const path = new URL(request.url).pathname;
 
   if (path === providerPaths.disclosure) {
-    const { text, revision, policy } = webSignupDisclosure();
+    const { text, policy } = webSignupDisclosure();
 
-    return json({ text, revision, policy: { publicUrl: policy.publicUrl } });
+    return json({ text, revision: webSignupOffer(), policy: { publicUrl: policy.publicUrl } });
   }
 
   if (path === webProviderPaths[provider].callback) {

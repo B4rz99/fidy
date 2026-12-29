@@ -3,7 +3,7 @@ import { Data, Effect, Predicate, Result, Schema } from "effect";
 import { Hex } from "effect/encoding";
 import { SignJWT, exportJWK, generateKeyPair } from "jose";
 import { afterAll, beforeEach, expect, vi } from "vitest";
-import { webSignupDisclosure } from "~/consent/operations";
+import { webSignupOffer } from "~/consent/operations";
 import {
   type ExternalEventRoute,
   bootstrapCompleteUrl,
@@ -534,7 +534,7 @@ const pairProvider = Effect.fn(function* (
     yield* native(() => start.json())
   );
 
-  const consent = intent === "signup" ? { consentRevision: webSignupDisclosure().revision } : {};
+  const consent = intent === "signup" ? { consentRevision: webSignupOffer() } : {};
 
   const begun = yield* fleet.send("/web/providers/google/start", {
     method: "POST",

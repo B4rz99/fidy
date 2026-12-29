@@ -119,6 +119,9 @@ const providerNotices = (provider: Provider): Notices => ({
   Unavailable: unavailableNotice,
 });
 
+const isRefused = ({ notice }: Choosing): boolean =>
+  notice !== undefined && Predicate.isTagged(notice, "Refused");
+
 const codeRefusedNotice: Option.Option<AuthenticationNotice> = Option.some(CodeRefused.make({}));
 
 const whatsAppNotices: Notices = {
@@ -366,6 +369,12 @@ const continueWithProvider = (
       approverWith,
       onRefusal: "final",
     });
+
+    const ended = (yield* owner.registry).get(authenticationAtom);
+
+    if (Predicate.isTagged(ended, "Choosing") && ended.intent === "signup" && isRefused(ended)) {
+      yield* loadDisclosureWith({ owner, client, apiOrigin });
+    }
   });
 
 const openWhatsApp = (
