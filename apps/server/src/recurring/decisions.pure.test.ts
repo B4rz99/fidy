@@ -1,731 +1,405 @@
-import { expect, it } from "vitest";
-import { DateTime, Option, Result, Schema } from "effect";
+import { expect, it } from "@effect/vitest";
+import { BigDecimal, DateTime, Option, Result, Schema } from "effect";
 import { IanaTimeZone } from "~/kernel/context.pure";
-import { Money } from "~/kernel/money.pure";
-import { TransactionId } from "~/transactions/model.pure";
+import { type Currency, Money, encodeMoneyAmount } from "~/kernel/money.pure";
+import { Counterparty, TransactionId } from "~/transactions/model.pure";
 import { decideAnnouncement, detectMonthlySeries, normalizeCounterparty } from "./decisions.pure";
 import { type RecurringFact, RecurringProposal, RecurringSeriesPage } from "./model.pure";
 
-const defaults = {
-  amount: "30000",
-  currency: "COP",
-  counterparty: "Netflix",
-  backfill: false,
-  day: "15",
-};
+const transactionId = (id: number): TransactionId =>
+  TransactionId.make(`00000000-0000-4000-8000-${String(id).padStart(12, "0")}`);
 
-const fact = (month: number, overrides: Readonly<Partial<typeof defaults>> = {}): RecurringFact => {
-  const input = { ...defaults, ...overrides };
+type ChargeOptions = Partial<
+  Readonly<{
+    at: string;
+    backfill: boolean;
+    counterparty: Option.Option<string>;
+    currency: Currency;
+  }>
+>;
+
+const netflix = Option.some("Netflix");
+
+const spotify = Option.some("Spotify");
+
+type Charge = readonly [id: number, date: string, amount: string, options?: ChargeOptions];
+
+const charge = ([id, date, amount, options = {}]: Charge): RecurringFact => {
+  const { at = "12:00", backfill = false, counterparty = netflix, currency = "COP" } = options;
 
   return {
-    id: TransactionId.make(`10000000-0000-4000-8000-${String(month).padStart(12, "0")}`),
-    money: Schema.decodeSync(Schema.toCodecJson(Money))(input),
-    counterparty: input.counterparty === "" ? Option.none() : Option.some(input.counterparty),
-    occurredAt: DateTime.makeUnsafe(
-      `2026-${String(month).padStart(2, "0")}-${input.day}T12:00:00.000Z`
-    ),
-    backfill: input.backfill,
+    id: transactionId(id),
+    money: Money.make({ amount: BigDecimal.fromStringUnsafe(amount), currency }),
+    counterparty: Option.map(counterparty, (name) => Counterparty.make(name)),
+    occurredAt: DateTime.makeUnsafe(`${date}T${at}:00Z`),
+    backfill,
   };
 };
 
-const zone = IanaTimeZone.make("America/Bogota");
+const summary = (proposal: RecurringProposal): string => {
+  const evidence = proposal.supportingTransactionIds.map((id) => Number(id.slice(-12))).join(" ");
+  const latest = Number(proposal.latestTransactionId.slice(-12));
+  const reference = encodeMoneyAmount(proposal.referenceMoney.amount);
+  const amount = encodeMoneyAmount(proposal.money.amount);
+  const first = DateTime.formatIsoDateUtc(proposal.firstOccurredAt);
+  const last = DateTime.formatIsoDateUtc(proposal.lastOccurredAt);
+  const backfill = proposal.backfill ? " | backfill" : "";
+
+  return `${evidence} > ${latest} | ${reference} > ${amount} ${proposal.money.currency} | ${first} > ${last} | ${proposal.counterparty}${backfill}`;
+};
+
+const detect = (charges: ReadonlyArray<Charge>): ReadonlyArray<string> =>
+  detectMonthlySeries({
+    facts: charges.map(charge),
+    timeZone: IanaTimeZone.make("America/Bogota"),
+  }).map(summary);
+
+const january: Charge = [1, "2026-01-15", "100"];
+
+const february: Charge = [2, "2026-02-15", "100"];
+
+const march: Charge = [3, "2026-03-15", "100"];
+
+const quarter = [january, february, march];
+
+const unextended = "1 2 3 > 3 | 100 > 100 COP | 2026-01-15 > 2026-03-15 | Netflix";
+
+type Scenario = readonly [
+  label: string,
+  charges: ReadonlyArray<Charge>,
+  patterns: ReadonlyArray<string>,
+];
+
+const confirmation: ReadonlyArray<Scenario> = [
+  [
+    "three charges at the edges of 5% and three days",
+    [january, [2, "2026-02-18", "105"], [3, "2026-03-12", "95"]],
+    ["1 2 3 > 3 | 100 > 95 COP | 2026-01-15 > 2026-03-12 | Netflix"],
+  ],
+  ["two charges", [january, february], []],
+  ["two charges delivered twice", [january, february, january, february], []],
+  ["a confirming charge delivered twice", [...quarter, february], [unextended]],
+  ["another Currency", [january, february, [3, "2026-03-15", "100", { currency: "USD" }]], []],
+  [
+    "a missing Counterparty",
+    [january, february, [3, "2026-03-15", "100", { counterparty: Option.none() }]],
+    [],
+  ],
+  ["one minor unit above 5%", [january, february, [3, "2026-03-15", "105.01"]], []],
+  ["one minor unit below 5%", [january, [2, "2026-02-15", "94.99"], march], []],
+  ["four days late", [january, february, [3, "2026-03-19", "100"]], []],
+  ["four days early", [january, [2, "2026-02-11", "100"], march], []],
+  ["a missing month", [january, february, [3, "2026-04-15", "100"]], []],
+  [
+    "a local month end that is already February in UTC",
+    [
+      [1, "2026-02-01", "100", { at: "03:00" }],
+      [2, "2026-02-25", "100"],
+      [3, "2026-03-28", "100"],
+    ],
+    ["1 2 3 > 3 | 100 > 100 COP | 2026-02-01 > 2026-03-28 | Netflix"],
+  ],
+  [
+    "four days before a clamped month end",
+    [
+      [1, "2026-01-31", "100"],
+      [2, "2026-02-24", "100"],
+      [3, "2026-03-31", "100"],
+    ],
+    [],
+  ],
+  [
+    "a clamped anchor that does not return to day 31",
+    [
+      [1, "2026-01-31", "100"],
+      [2, "2026-02-28", "100"],
+      [3, "2026-03-27", "100"],
+    ],
+    [],
+  ],
+  [
+    "a year crossed with Transaction identities out of time order",
+    [
+      [4, "2025-11-15", "100"],
+      [3, "2025-12-15", "101"],
+      [2, "2026-01-15", "102"],
+      [1, "2026-03-15", "103"],
+    ],
+    ["4 3 2 > 1 | 100 > 103 COP | 2025-11-15 > 2026-03-15 | Netflix"],
+  ],
+];
+
+const ambiguity: ReadonlyArray<Scenario> = [
+  ["two equal charges in the first month", [...quarter, [4, "2026-01-16", "100"]], []],
+  ["two equal charges in the second month", [...quarter, [4, "2026-02-16", "100"]], []],
+  ["two equal charges in the third month", [...quarter, [4, "2026-03-16", "100"]], []],
+  [
+    "anchors comparable by amount in one direction only, between independent triples",
+    [
+      january,
+      [2, "2026-02-15", "95"],
+      [3, "2026-03-15", "97"],
+      [4, "2026-04-15", "96"],
+      [5, "2026-06-15", "98"],
+      [6, "2026-07-15", "98"],
+      [7, "2026-08-15", "98"],
+      [8, "2026-01-20", "100", { counterparty: spotify }],
+      [9, "2026-02-20", "100", { counterparty: spotify }],
+      [10, "2026-03-20", "100", { counterparty: spotify }],
+    ],
+    [
+      "8 9 10 > 10 | 100 > 100 COP | 2026-01-20 > 2026-03-20 | Spotify",
+      "5 6 7 > 7 | 98 > 98 COP | 2026-06-15 > 2026-08-15 | Netflix",
+    ],
+  ],
+  [
+    "a later anchor that accepts the earlier one but not the reverse",
+    [
+      january,
+      [2, "2026-02-15", "99"],
+      [3, "2026-02-15", "105.2"],
+      [4, "2026-03-15", "102"],
+      [5, "2026-04-15", "105"],
+    ],
+    [],
+  ],
+  [
+    "anchors comparable by day in one direction only",
+    [
+      [1, "2026-01-31", "100"],
+      [2, "2026-02-25", "100"],
+      [3, "2026-03-28", "100"],
+      [4, "2026-04-25", "100"],
+    ],
+    [],
+  ],
+  [
+    "a competing first charge that cannot form its own triple",
+    [january, [2, "2026-02-15", "104"], [3, "2026-03-15", "104"], [4, "2026-01-15", "105.2"]],
+    [],
+  ],
+  [
+    "other first-month charges that each fit only one of the later two",
+    [
+      january,
+      [2, "2026-02-15", "104"],
+      [3, "2026-03-15", "96"],
+      [4, "2026-01-15", "108"],
+      [5, "2026-01-15", "92"],
+    ],
+    ["1 2 3 > 3 | 100 > 96 COP | 2026-01-15 > 2026-03-15 | Netflix"],
+  ],
+];
+
+const extension: ReadonlyArray<Scenario> = [
+  [
+    "small rises that compound beyond 5% of the first charge",
+    [january, [2, "2026-02-15", "104"], [3, "2026-03-15", "105"], [4, "2026-04-15", "109"]],
+    ["1 2 3 > 3 | 100 > 105 COP | 2026-01-15 > 2026-03-15 | Netflix"],
+  ],
+  [
+    "later charges four days late or from another Counterparty",
+    [...quarter, [4, "2026-06-19", "100"], [5, "2026-07-15", "100", { counterparty: spotify }]],
+    [unextended],
+  ],
+  [
+    "an overlapping triple that settles which of two later charges continues the pattern",
+    [
+      january,
+      [2, "2026-02-15", "104"],
+      [3, "2026-03-15", "104"],
+      [4, "2026-04-15", "105"],
+      [5, "2026-04-15", "97"],
+    ],
+    ["1 2 3 > 4 | 100 > 105 COP | 2026-01-15 > 2026-04-15 | Netflix"],
+  ],
+  [
+    "a backfilled later charge after a gap",
+    [
+      ...quarter,
+      [4, "2026-06-17", "103", { backfill: true, counterparty: Option.some("NETFLIX") }],
+    ],
+    ["1 2 3 > 4 | 100 > 103 COP | 2026-01-15 > 2026-06-17 | NETFLIX"],
+  ],
+  [
+    "an ambiguous later month",
+    [...quarter, [4, "2026-04-15", "101"], [5, "2026-04-16", "101"]],
+    [unextended],
+  ],
+  [
+    "an ambiguous later month, then a unique charge one year after it",
+    [...quarter, [4, "2026-04-15", "101"], [5, "2026-04-16", "101"], [6, "2027-04-15", "102"]],
+    ["1 2 3 > 6 | 100 > 102 COP | 2026-01-15 > 2027-04-15 | Netflix"],
+  ],
+  [
+    "a later backfilled triple anchored four days off whose last charge fits",
+    [
+      ...quarter,
+      [4, "2026-05-19", "104", { backfill: true }],
+      [5, "2026-06-17", "104"],
+      [6, "2026-07-18", "105"],
+      [7, "2026-07-16", "97"],
+    ],
+    ["1 2 3 > 6 | 100 > 105 COP | 2026-01-15 > 2026-07-18 | Netflix"],
+  ],
+  [
+    "a later triple whose last charge drifts from the first date of the pattern",
+    [...quarter, [4, "2026-05-18", "100"], [5, "2026-06-18", "100"], [6, "2026-07-21", "100"]],
+    [unextended, "4 5 6 > 6 | 100 > 100 COP | 2026-05-18 > 2026-07-21 | Netflix"],
+  ],
+  [
+    "a later triple whose first charge is beyond 5% of the reference, then a charge that fits it alone",
+    [
+      ...quarter,
+      [4, "2026-05-15", "105.2"],
+      [5, "2026-06-15", "103"],
+      [6, "2026-07-15", "104"],
+      [7, "2026-09-15", "110"],
+    ],
+    [unextended, "4 5 6 > 7 | 105.2 > 110 COP | 2026-05-15 > 2026-09-15 | Netflix"],
+  ],
+  [
+    "a later triple whose last charge is beyond 5% of the reference",
+    [...quarter, [4, "2026-05-15", "104"], [5, "2026-06-15", "104"], [6, "2026-07-15", "109"]],
+    [unextended, "4 5 6 > 6 | 104 > 109 COP | 2026-05-15 > 2026-07-15 | Netflix"],
+  ],
+  [
+    "a later triple that fits two patterns",
+    [
+      ...quarter,
+      [4, "2026-01-15", "108"],
+      [5, "2026-02-15", "108"],
+      [6, "2026-03-15", "108"],
+      [7, "2026-05-15", "104"],
+      [8, "2026-06-15", "104"],
+      [9, "2026-07-15", "104"],
+    ],
+    [unextended, "4 5 6 > 6 | 108 > 108 COP | 2026-01-15 > 2026-03-15 | Netflix"],
+  ],
+  [
+    "two Counterparties and two Money bands, one of them continued by a later triple",
+    [
+      ...quarter,
+      [4, "2026-01-15", "100", { counterparty: spotify }],
+      [5, "2026-02-15", "100", { counterparty: spotify }],
+      [6, "2026-03-15", "100", { counterparty: spotify }],
+      [7, "2026-01-15", "200"],
+      [8, "2026-02-15", "200"],
+      [9, "2026-03-15", "200"],
+      [10, "2026-05-15", "204"],
+      [11, "2026-06-15", "205"],
+      [12, "2026-07-15", "206"],
+      [13, "2026-07-16", "191"],
+    ],
+    [
+      unextended,
+      "4 5 6 > 6 | 100 > 100 COP | 2026-01-15 > 2026-03-15 | Spotify",
+      "7 8 9 > 12 | 200 > 206 COP | 2026-01-15 > 2026-07-15 | Netflix",
+    ],
+  ],
+];
 
 it.each([
-  { reason: "fewer than three occurrences", facts: [fact(1), fact(2)] },
-  { reason: "different Currency", facts: [fact(1), fact(2), fact(3, { currency: "USD" })] },
-  {
-    reason: "missing explicit Counterparty",
-    facts: [fact(1), fact(2), fact(3, { counterparty: "" })],
-  },
-  {
-    reason: "one minor unit beyond five percent",
-    facts: [fact(1), fact(2), fact(3, { amount: "31500.01" })],
-  },
-  {
-    reason: "more than three days of calendar drift",
-    facts: [fact(1), fact(2, { day: "19" }), fact(3)],
-  },
-  { reason: "a missing calendar month", facts: [fact(1), fact(2), fact(4)] },
-])("does not confirm $reason", ({ facts }: Readonly<{ facts: ReadonlyArray<RecurringFact> }>) => {
-  expect(detectMonthlySeries({ facts, timeZone: zone })).toEqual([]);
-});
-
-it("clamps a month-end anchor through February without treating monthly cadence as thirty days", () => {
-  const proposals = detectMonthlySeries({
-    facts: [
-      fact(1, { day: "31" }),
-      fact(2, { day: "28" }),
-      fact(3, { day: "31" }),
-      fact(4, { day: "30" }),
-    ],
-    timeZone: zone,
-  });
-
-  expect(proposals).toHaveLength(1);
-  expect(
-    DateTime.formatIso(Option.getOrThrow(Option.fromUndefinedOr(proposals[0])).lastOccurredAt)
-  ).toBe("2026-04-30T12:00:00.000Z");
-});
-
-it("rejects ambiguous assignments rather than greedily choosing one equal-month charge", () => {
-  const duplicate = { ...fact(2), id: TransactionId.make("90000000-0000-4000-8000-000000000001") };
-  expect(
-    detectMonthlySeries({ facts: [fact(1), fact(2), duplicate, fact(3)], timeZone: zone })
-  ).toEqual([]);
-});
-
-it("keeps the first Money reference fixed instead of compounding small price changes", () => {
-  const proposals = detectMonthlySeries({
-    facts: [
-      fact(1),
-      fact(2, { amount: "30600" }),
-      fact(3, { amount: "31200" }),
-      fact(4, { amount: "31800" }),
-      fact(5, { amount: "32400" }),
-    ],
-    timeZone: zone,
-  });
-
-  expect(proposals).toHaveLength(1);
-  expect(
-    Schema.encodeSync(Schema.toCodecJson(Money))(
-      Option.getOrThrow(Option.fromUndefinedOr(proposals[0])).money
-    )
-  ).toEqual({ amount: "31200", currency: "COP" });
-});
-
-it("deduplicates repeated identities without inventing a third occurrence", () => {
-  expect(detectMonthlySeries({ facts: [fact(1), fact(2), fact(2)], timeZone: zone })).toEqual([]);
-});
-
-it("fixes backfill suppression before cold start and opens eligibility exactly after thirty days", () => {
-  const thirtyDays = 2_592_000_000;
-  expect(
-    decideAnnouncement({ backfill: true, firstCapturedAt: 0, confirmedAt: thirtyDays + 1 })
-  ).toEqual({ kind: "suppressed", reason: "backfill" });
-  expect(
-    decideAnnouncement({ backfill: false, firstCapturedAt: 0, confirmedAt: thirtyDays - 1 })
-  ).toEqual({ kind: "suppressed", reason: "cold-start" });
-  expect(
-    decideAnnouncement({ backfill: false, firstCapturedAt: 0, confirmedAt: thirtyDays })
-  ).toEqual({ kind: "eligible" });
-});
-
-it("retains the original confirmation evidence while a resumed charge updates latest Money", () => {
-  const proposals = detectMonthlySeries({
-    facts: [fact(1), fact(2), fact(3), fact(6, { amount: "31000" })],
-    timeZone: zone,
-  });
-
-  expect(proposals).toHaveLength(1);
-  expect(
-    DateTime.formatIso(Option.getOrThrow(Option.fromUndefinedOr(proposals[0])).lastOccurredAt)
-  ).toBe("2026-06-15T12:00:00.000Z");
-});
-
-it("confirms three calendar-month charges and exposes the latest exact Money", () => {
-  const latest = fact(3, {
-    amount: "31500",
-    counterparty: "  NETFLIX  ",
-  });
-
-  const proposals = detectMonthlySeries({ facts: [fact(1), fact(2), latest], timeZone: zone });
-  expect(proposals).toHaveLength(1);
-  expect(
-    Schema.encodeSync(Schema.toCodecJson(Money))(
-      Option.getOrThrow(Option.fromUndefinedOr(proposals[0])).money
-    )
-  ).toEqual({
-    amount: "31500",
-    currency: "COP",
-  });
-  expect(proposals[0]?.supportingTransactionIds).toEqual([fact(1).id, fact(2).id, latest.id]);
-});
-
-it("rejects overlapping amount bands before greedily assigning their shared middle-month charge", () => {
-  const secondJanuary = {
-    ...fact(1, { amount: "110" }),
-    id: TransactionId.make("90000000-0000-4000-8000-000000000011"),
-  };
-
-  const secondMarch = {
-    ...fact(3, { amount: "110" }),
-    id: TransactionId.make("90000000-0000-4000-8000-000000000013"),
-  };
-
-  expect(
-    detectMonthlySeries({
-      facts: [
-        fact(1, { amount: "100" }),
-        secondJanuary,
-        fact(2, { amount: "105" }),
-        fact(3, { amount: "100" }),
-        secondMarch,
-      ],
-      timeZone: zone,
-    })
-  ).toEqual([]);
-});
-
-it("rejects two calendar anchors that share one charge inside both drift allowances", () => {
-  const secondJanuary = {
-    ...fact(1, { day: "18" }),
-    id: TransactionId.make("90000000-0000-4000-8000-000000000021"),
-  };
-
-  const secondMarch = {
-    ...fact(3, { day: "18" }),
-    id: TransactionId.make("90000000-0000-4000-8000-000000000023"),
-  };
-
-  expect(
-    detectMonthlySeries({
-      facts: [fact(1, { day: "12" }), secondJanuary, fact(2), fact(3, { day: "12" }), secondMarch],
-      timeZone: zone,
-    })
-  ).toEqual([]);
-});
-
-it("ignores ambiguous later months while extending to the latest unique charge across years", () => {
-  const duplicate = {
-    ...fact(6),
-    id: TransactionId.make("90000000-0000-4000-8000-000000000031"),
-  };
-
-  const nextYear = {
-    ...fact(1),
-    id: TransactionId.make("90000000-0000-4000-8000-000000000032"),
-    occurredAt: DateTime.makeUnsafe("2027-01-15T12:00:00.000Z"),
-  };
-
-  const facts = [fact(1), fact(2), fact(3), fact(6), duplicate];
-  const ambiguous = detectMonthlySeries({ facts, timeZone: zone });
-  expect(ambiguous).toHaveLength(1);
-  expect(ambiguous[0]?.latestTransactionId).toBe(fact(3).id);
-  const extended = detectMonthlySeries({ facts: [...facts, nextYear], timeZone: zone });
-  expect(extended).toHaveLength(1);
-  expect(extended[0]?.latestTransactionId).toBe(nextYear.id);
-  expect(extended[0]?.supportingTransactionIds).toEqual([fact(1).id, fact(2).id, fact(3).id]);
-});
-
-it("normalizes explicit Counterparty formatting without removing accents or joining separate words", () => {
-  expect(normalizeCounterparty("  CAFÉ\u00a0  CENTRAL  ")).toBe("café central");
-  expect(normalizeCounterparty("ＣＡＦＥ")).toBe("cafe");
-  expect(normalizeCounterparty("A B")).not.toBe(normalizeCounterparty("AB"));
-});
-
-it("includes the three-day drift boundary and preserves backfill from any confirming month", () => {
-  for (const month of [1, 2, 3]) {
-    const facts = [
-      fact(1, { backfill: month === 1 }),
-      fact(2, { day: "18", backfill: month === 2 }),
-      fact(3, { backfill: month === 3 }),
-    ];
-
-    const proposals = detectMonthlySeries({ facts, timeZone: zone });
-    expect(proposals).toHaveLength(1);
-    expect(proposals[0]?.backfill).toBe(true);
+  ["confirms a monthly pattern only from three matching consecutive months", confirmation],
+  ["finds no pattern in ambiguous charges", ambiguity],
+  ["extends a pattern only with later charges that fit it alone", extension],
+] as const)("%s, in any input order", (_, scenarios) => {
+  for (const [label, charges, patterns] of scenarios) {
+    expect(detect(charges), label).toStrictEqual(patterns);
+    expect(detect(charges.toReversed()), `${label}, reversed`).toStrictEqual(patterns);
   }
-
-  expect(
-    detectMonthlySeries({ facts: [fact(1), fact(2), fact(3)], timeZone: zone })[0]?.backfill
-  ).toBe(false);
 });
 
-it("confirms across a year boundary regardless of input order and preserves the original Money reference", () => {
-  const january = { ...fact(1), occurredAt: DateTime.makeUnsafe("2027-01-15T12:00:00Z") };
-  const february = { ...fact(2), occurredAt: DateTime.makeUnsafe("2027-02-15T12:00:00Z") };
-  const december = fact(12);
-  const proposals = detectMonthlySeries({ facts: [february, december, january], timeZone: zone });
-  expect(proposals).toHaveLength(1);
-  expect(proposals[0]?.supportingTransactionIds).toEqual([december.id, january.id, february.id]);
-  expect(proposals[0]?.latestTransactionId).toBe(february.id);
-  expect(proposals[0]?.referenceMoney).toEqual(december.money);
+it("marks a pattern as backfill when any confirming charge was backfilled", () => {
+  for (const backfilled of [1, 2, 3]) {
+    const charges = quarter.map(([id, date, amount]): Charge => [
+      id,
+      date,
+      amount,
+      { backfill: id === backfilled },
+    ]);
+
+    expect(detect(charges), `charge ${backfilled}`).toStrictEqual([`${unextended} | backfill`]);
+  }
 });
 
-it("keeps equal-Money recurring charges for distinct explicit Counterparties independent", () => {
-  const netflix = [fact(1), fact(2), fact(3)];
+it("matches Counterparties by compatible characters, whitespace and case, but not accents", () => {
+  const named = (names: ReadonlyArray<string>): number =>
+    detect(
+      names.map((counterparty, index) => [
+        index + 1,
+        `2026-0${index + 1}-15`,
+        "100",
+        { counterparty: Option.some(counterparty) },
+      ])
+    ).length;
 
-  const spotify = [1, 2, 3, 6].map((month) => ({
-    ...fact(month, { counterparty: "Spotify" }),
-    id: TransactionId.make(`90000000-0000-4000-8000-${String(month).padStart(12, "0")}`),
-  }));
-
-  const proposals = detectMonthlySeries({
-    facts: [...netflix, ...spotify].toReversed(),
-    timeZone: zone,
-  });
-
-  expect(proposals).toHaveLength(2);
-  expect(
-    proposals.find((proposal) => proposal.counterparty === "Netflix")?.latestTransactionId
-  ).toBe(fact(3).id);
-  expect(
-    proposals.find((proposal) => proposal.counterparty === "Spotify")?.latestTransactionId
-  ).toBe(spotify[3]?.id);
+  expect(named(["Café Luna", "CAFÉ  LUNA", "Ｃａｆｅ́ Luna"])).toBe(1);
+  expect(named(["Café Luna", "Café Luna", "Cafe Luna"])).toBe(0);
+  expect(named(["Café Luna", "Café Luna", "CaféLuna"])).toBe(0);
+  expect(normalizeCounterparty("  Café\t\n Luna ")).toBe("café luna");
 });
 
-it("keeps distinct non-overlapping Money bands for the same Counterparty as separate historical patterns", () => {
-  const lower = [
-    fact(1, { amount: "100" }),
-    fact(2, { amount: "100" }),
-    fact(3, { amount: "100" }),
-  ];
+it("suppresses an announcement as backfill first, then as cold start before thirty days", () => {
+  const firstCapturedAt = Date.parse("2026-03-01T08:00:00Z");
+  const thirtyDays = Date.parse("2026-03-31T08:00:00Z");
 
-  const higher = [
-    fact(4, { amount: "200" }),
-    fact(5, { amount: "200" }),
-    fact(6, { amount: "200" }),
-  ];
-
-  const proposals = detectMonthlySeries({ facts: [...lower, ...higher], timeZone: zone });
-  expect(proposals).toHaveLength(2);
-  expect(proposals.map((proposal) => proposal.supportingTransactionIds)).toEqual([
-    [fact(1).id, fact(2).id, fact(3).id],
-    [fact(4).id, fact(5).id, fact(6).id],
-  ]);
+  for (const [backfill, confirmedAt, expected] of [
+    [true, thirtyDays - 1, { kind: "suppressed", reason: "backfill" }],
+    [true, thirtyDays, { kind: "suppressed", reason: "backfill" }],
+    [false, thirtyDays - 1, { kind: "suppressed", reason: "cold-start" }],
+    [false, thirtyDays, { kind: "eligible" }],
+  ] as const) {
+    expect(
+      decideAnnouncement({ backfill, firstCapturedAt, confirmedAt }),
+      `${backfill} ${confirmedAt}`
+    ).toStrictEqual(expected);
+  }
 });
 
-it("freezes the first confirming triple, reference Money and backfill status when later triples extend it", () => {
-  const facts = [
-    fact(1, { backfill: true }),
-    fact(2, { amount: "30600" }),
-    fact(3, { amount: "31000" }),
-    fact(4, { amount: "31200" }),
-  ];
-
-  const proposals = detectMonthlySeries({ facts, timeZone: zone });
-  expect(proposals).toHaveLength(1);
-  expect(proposals[0]?.supportingTransactionIds).toEqual([fact(1).id, fact(2).id, fact(3).id]);
-  expect(proposals[0]?.referenceMoney).toEqual(fact(1).money);
-  expect(proposals[0]?.firstOccurredAt).toEqual(fact(1).occurredAt);
-  expect(proposals[0]?.backfill).toBe(true);
-  expect(proposals[0]?.latestTransactionId).toBe(fact(4).id);
-});
-
-it("validates unique supporting Transaction identities before retaining a recurring proposal", () => {
+it("retains a proposal only with three distinct Transactions and positive Money", () => {
   const proposal = {
     counterparty: "Netflix",
-    money: { amount: "30000", currency: "COP" },
-    referenceMoney: { amount: "30000", currency: "COP" },
+    money: { amount: "0.01", currency: "COP" },
+    referenceMoney: { amount: "0.01", currency: "COP" },
     firstOccurredAt: "2026-01-15T12:00:00.000Z",
     lastOccurredAt: "2026-03-15T12:00:00.000Z",
-    supportingTransactionIds: [fact(1).id, fact(2).id, fact(3).id],
-    latestTransactionId: fact(3).id,
+    supportingTransactionIds: [transactionId(1), transactionId(2), transactionId(3)],
+    latestTransactionId: transactionId(3),
     backfill: false,
   };
 
-  expect(Result.isSuccess(Schema.decodeUnknownResult(RecurringProposal)(proposal))).toBe(true);
-  expect(
-    Result.isFailure(
-      Schema.decodeUnknownResult(RecurringProposal)({
-        ...proposal,
-        supportingTransactionIds: [fact(1).id, fact(1).id, fact(3).id],
-      })
-    )
-  ).toBe(true);
-  expect(
-    Result.isFailure(
-      Schema.decodeUnknownResult(RecurringProposal)({
-        ...proposal,
-        money: { amount: "0", currency: "COP" },
-      })
-    )
-  ).toBe(true);
+  for (const [change, accepted] of [
+    [{}, true],
+    [{ supportingTransactionIds: [1, 2, 1].map(transactionId) }, false],
+    [{ supportingTransactionIds: [1, 2].map(transactionId) }, false],
+    [{ money: { amount: "0", currency: "COP" } }, false],
+    [{ referenceMoney: { amount: "0", currency: "COP" } }, false],
+  ] as const) {
+    const result = Schema.decodeUnknownResult(RecurringProposal)({ ...proposal, ...change });
+    expect(Result.isSuccess(result), JSON.stringify(change)).toBe(accepted);
+  }
+});
 
+it("keeps a RecurringSeries page through a round trip", () => {
   const page = {
     series: [
       {
-        id: fact(1).id,
+        id: "3eb15d67-8f40-4192-9dce-4f5a6b7c8d9e",
         counterparty: "Netflix",
-        money: proposal.money,
+        money: { amount: "44900.5", currency: "COP" },
         cadence: { kind: "monthly" },
-        firstOccurredAt: proposal.firstOccurredAt,
-        lastOccurredAt: proposal.lastOccurredAt,
-        confirmedAt: proposal.lastOccurredAt,
-        announcement: { kind: "suppressed", reason: "backfill" },
+        firstOccurredAt: "2026-01-15T12:00:00.000Z",
+        lastOccurredAt: "2026-04-16T12:00:00.000Z",
+        confirmedAt: "2026-03-15T12:00:05.000Z",
+        announcement: { kind: "suppressed", reason: "cold-start" },
       },
     ],
     evaluation: { kind: "updating" },
   };
 
-  expect(
-    Schema.encodeSync(RecurringSeriesPage)(Schema.decodeUnknownSync(RecurringSeriesPage)(page))
-  ).toEqual(page);
-});
+  const decoded = Schema.decodeUnknownSync(RecurringSeriesPage)(page);
 
-it("rejects a competing first-month anchor even when its asymmetric Money band cannot form a triple", () => {
-  const competing = {
-    ...fact(1, { amount: "105.01" }),
-    id: TransactionId.make("90000000-0000-4000-8000-000000000041"),
-  };
-
-  expect(
-    detectMonthlySeries({
-      facts: [
-        fact(1, { amount: "100" }),
-        competing,
-        fact(2, { amount: "103" }),
-        fact(3, { amount: "103" }),
-      ],
-      timeZone: zone,
-    })
-  ).toEqual([]);
-});
-
-it("rejects competing first-month anchors at asymmetric Money boundaries", () => {
-  const charges = [
-    { month: 2, id: 1, amount: "100", day: 15, name: "Netflix" },
-    { month: 2, id: 2, amount: "105.01", day: 18, name: " NETFLIX " },
-    { month: 3, id: 3, amount: "100", day: 15, name: "Netflix" },
-    { month: 4, id: 5, amount: "105", day: 18, name: "Netflix" },
-  ];
-
-  const facts = charges.map((charge: Readonly<(typeof charges)[number]>) => ({
-    ...fact(charge.month, {
-      amount: charge.amount,
-      day: String(charge.day).padStart(2, "0"),
-      counterparty: charge.name,
-    }),
-    id: TransactionId.make(`10000000-0000-4000-8000-${String(charge.id).padStart(12, "0")}`),
-  }));
-
-  const proposals = detectMonthlySeries({ facts, timeZone: zone });
-  expect(
-    proposals.map((proposal) => ({
-      supportingIds: proposal.supportingTransactionIds.map((id) => Number(id.slice(-12))),
-      latestId: Number(proposal.latestTransactionId.slice(-12)),
-      referenceAmount: Schema.encodeSync(Money)(proposal.referenceMoney).amount,
-      amount: Schema.encodeSync(Money)(proposal.money).amount,
-      counterparty: proposal.counterparty,
-    }))
-  ).toEqual([]);
-});
-
-it("retains a later independent triple after earlier shared evidence is rejected", () => {
-  const charges = [
-    { month: 1, id: 1, amount: "105.01", day: 18, name: " NETFLIX " },
-    { month: 2, id: 2, amount: "105", day: 18, name: "Netflix" },
-    { month: 3, id: 3, amount: "100", day: 15, name: "Netflix" },
-    { month: 4, id: 4, amount: "100", day: 15, name: " NETFLIX " },
-    { month: 5, id: 5, amount: "100", day: 15, name: "Netflix" },
-    { month: 6, id: 6, amount: "100", day: 12, name: "Netflix" },
-  ];
-
-  const facts = charges.map((charge: Readonly<(typeof charges)[number]>) => ({
-    ...fact(charge.month, {
-      amount: charge.amount,
-      day: String(charge.day).padStart(2, "0"),
-      counterparty: charge.name,
-    }),
-    id: TransactionId.make(`10000000-0000-4000-8000-${String(charge.id).padStart(12, "0")}`),
-  }));
-
-  const proposals = detectMonthlySeries({ facts, timeZone: zone });
-  expect(
-    proposals.map((proposal) => ({
-      supportingIds: proposal.supportingTransactionIds.map((id) => Number(id.slice(-12))),
-      latestId: Number(proposal.latestTransactionId.slice(-12)),
-      referenceAmount: Schema.encodeSync(Money)(proposal.referenceMoney).amount,
-      amount: Schema.encodeSync(Money)(proposal.money).amount,
-      counterparty: proposal.counterparty,
-    }))
-  ).toEqual([
-    {
-      supportingIds: [4, 5, 6],
-      latestId: 6,
-      referenceAmount: "100",
-      amount: "100",
-      counterparty: "Netflix",
-    },
-  ]);
-});
-
-it("requires mutual comparability before treating overlapping triples as one pattern", () => {
-  const charges = [
-    { month: 5, id: 5, amount: "100", day: 15, name: " NETFLIX " },
-    { month: 4, id: 4, amount: "100", day: 18, name: " NETFLIX " },
-    { month: 3, id: 3, amount: "105.01", day: 15, name: "Netflix" },
-    { month: 6, id: 7, amount: "103", day: 18, name: "Netflix" },
-  ];
-
-  const facts = charges.map((charge: Readonly<(typeof charges)[number]>) => ({
-    ...fact(charge.month, {
-      amount: charge.amount,
-      day: String(charge.day).padStart(2, "0"),
-      counterparty: charge.name,
-    }),
-    id: TransactionId.make(`10000000-0000-4000-8000-${String(charge.id).padStart(12, "0")}`),
-  }));
-
-  const proposals = detectMonthlySeries({ facts, timeZone: zone });
-  expect(
-    proposals.map((proposal) => ({
-      supportingIds: proposal.supportingTransactionIds.map((id) => Number(id.slice(-12))),
-      latestId: Number(proposal.latestTransactionId.slice(-12)),
-      referenceAmount: Schema.encodeSync(Money)(proposal.referenceMoney).amount,
-      amount: Schema.encodeSync(Money)(proposal.money).amount,
-      counterparty: proposal.counterparty,
-    }))
-  ).toEqual([]);
-});
-
-it("keeps the original calendar anchor when a later triple resumes", () => {
-  const charges = [
-    { month: 1, id: 2, amount: "105", day: 12, name: "Netflix" },
-    { month: 2, id: 3, amount: "100", day: 15, name: "Netflix" },
-    { month: 3, id: 5, amount: "105", day: 15, name: " NETFLIX " },
-    { month: 5, id: 7, amount: "100", day: 18, name: "Netflix" },
-    { month: 6, id: 8, amount: "100", day: 15, name: "Netflix" },
-    { month: 7, id: 9, amount: "100", day: 15, name: "Netflix" },
-  ];
-
-  const facts = charges.map((charge: Readonly<(typeof charges)[number]>) => ({
-    ...fact(charge.month, {
-      amount: charge.amount,
-      day: String(charge.day).padStart(2, "0"),
-      counterparty: charge.name,
-    }),
-    id: TransactionId.make(`10000000-0000-4000-8000-${String(charge.id).padStart(12, "0")}`),
-  }));
-
-  const proposals = detectMonthlySeries({ facts, timeZone: zone });
-  expect(
-    proposals.map((proposal) => ({
-      supportingIds: proposal.supportingTransactionIds.map((id) => Number(id.slice(-12))),
-      latestId: Number(proposal.latestTransactionId.slice(-12)),
-      referenceAmount: Schema.encodeSync(Money)(proposal.referenceMoney).amount,
-      amount: Schema.encodeSync(Money)(proposal.money).amount,
-      counterparty: proposal.counterparty,
-    }))
-  ).toEqual([
-    {
-      supportingIds: [2, 3, 5],
-      latestId: 9,
-      referenceAmount: "105",
-      amount: "100",
-      counterparty: "Netflix",
-    },
-  ]);
-});
-
-it("does not reset retained evidence when exactly one historical proposal matches", () => {
-  const charges = [
-    { month: 1, id: 2, amount: "105", day: 12, name: "Netflix" },
-    { month: 2, id: 3, amount: "100", day: 15, name: "Netflix" },
-    { month: 3, id: 5, amount: "105", day: 15, name: " NETFLIX " },
-    { month: 5, id: 7, amount: "100", day: 18, name: "Netflix" },
-    { month: 6, id: 8, amount: "100", day: 15, name: "Netflix" },
-    { month: 7, id: 9, amount: "100", day: 15, name: "Netflix" },
-    { month: 8, id: 10, amount: "100", day: 18, name: "Netflix" },
-  ];
-
-  const facts = charges.map((charge: Readonly<(typeof charges)[number]>) => ({
-    ...fact(charge.month, {
-      amount: charge.amount,
-      day: String(charge.day).padStart(2, "0"),
-      counterparty: charge.name,
-    }),
-    id: TransactionId.make(`10000000-0000-4000-8000-${String(charge.id).padStart(12, "0")}`),
-  }));
-
-  const proposals = detectMonthlySeries({ facts, timeZone: zone });
-  expect(
-    proposals.map((proposal) => ({
-      supportingIds: proposal.supportingTransactionIds.map((id) => Number(id.slice(-12))),
-      latestId: Number(proposal.latestTransactionId.slice(-12)),
-      referenceAmount: Schema.encodeSync(Money)(proposal.referenceMoney).amount,
-      amount: Schema.encodeSync(Money)(proposal.money).amount,
-      counterparty: proposal.counterparty,
-    }))
-  ).toEqual([
-    {
-      supportingIds: [2, 3, 5],
-      latestId: 9,
-      referenceAmount: "105",
-      amount: "100",
-      counterparty: "Netflix",
-    },
-  ]);
-});
-
-it("permits already-assigned evidence only within the same historical proposal", () => {
-  const charges = [
-    { month: 8, id: 8, amount: "105.01", day: 15, name: "Netflix" },
-    { month: 9, id: 10, amount: "103", day: 15, name: "Netflix" },
-    { month: 10, id: 12, amount: "100", day: 15, name: "Netflix" },
-    { month: 11, id: 13, amount: "103", day: 15, name: "Netflix" },
-    { month: 11, id: 14, amount: "110", day: 15, name: "Netflix" },
-  ];
-
-  const facts = charges.map((charge: Readonly<(typeof charges)[number]>) => ({
-    ...fact(charge.month, {
-      amount: charge.amount,
-      day: String(charge.day).padStart(2, "0"),
-      counterparty: charge.name,
-    }),
-    id: TransactionId.make(`10000000-0000-4000-8000-${String(charge.id).padStart(12, "0")}`),
-  }));
-
-  const proposals = detectMonthlySeries({ facts, timeZone: zone });
-  expect(
-    proposals.map((proposal) => ({
-      supportingIds: proposal.supportingTransactionIds.map((id) => Number(id.slice(-12))),
-      latestId: Number(proposal.latestTransactionId.slice(-12)),
-      referenceAmount: Schema.encodeSync(Money)(proposal.referenceMoney).amount,
-      amount: Schema.encodeSync(Money)(proposal.money).amount,
-      counterparty: proposal.counterparty,
-    }))
-  ).toEqual([
-    {
-      supportingIds: [8, 10, 12],
-      latestId: 13,
-      referenceAmount: "105.01",
-      amount: "103",
-      counterparty: "Netflix",
-    },
-  ]);
-});
-
-it("does not extend a proposal with a charge eligible for two Money bands", () => {
-  const charges = [
-    { month: 1, id: 1, amount: "100", day: 15, name: "Netflix" },
-    { month: 2, id: 2, amount: "100", day: 15, name: "Netflix" },
-    { month: 3, id: 3, amount: "103", day: 15, name: "Netflix" },
-    { month: 6, id: 5, amount: "105.01", day: 12, name: " NETFLIX " },
-    { month: 7, id: 6, amount: "103", day: 15, name: "Netflix" },
-    { month: 8, id: 8, amount: "105", day: 12, name: "Netflix" },
-  ];
-
-  const facts = charges.map((charge: Readonly<(typeof charges)[number]>) => ({
-    ...fact(charge.month, {
-      amount: charge.amount,
-      day: String(charge.day).padStart(2, "0"),
-      counterparty: charge.name,
-    }),
-    id: TransactionId.make(`10000000-0000-4000-8000-${String(charge.id).padStart(12, "0")}`),
-  }));
-
-  const proposals = detectMonthlySeries({ facts, timeZone: zone });
-  expect(
-    proposals.map((proposal) => ({
-      supportingIds: proposal.supportingTransactionIds.map((id) => Number(id.slice(-12))),
-      latestId: Number(proposal.latestTransactionId.slice(-12)),
-      referenceAmount: Schema.encodeSync(Money)(proposal.referenceMoney).amount,
-      amount: Schema.encodeSync(Money)(proposal.money).amount,
-      counterparty: proposal.counterparty,
-    }))
-  ).toEqual([
-    {
-      supportingIds: [1, 2, 3],
-      latestId: 3,
-      referenceAmount: "100",
-      amount: "103",
-      counterparty: "Netflix",
-    },
-    {
-      supportingIds: [5, 6, 8],
-      latestId: 8,
-      referenceAmount: "105.01",
-      amount: "105",
-      counterparty: "Netflix",
-    },
-  ]);
-});
-
-it("keeps historical proposals unchanged when all later charges are ambiguous", () => {
-  const charges = [
-    { month: 9, id: 11, amount: "105.01", day: 18, name: " NETFLIX " },
-    { month: 3, id: 4, amount: "105", day: 18, name: "Netflix" },
-    { month: 2, id: 2, amount: "105.01", day: 15, name: " NETFLIX " },
-    { month: 7, id: 9, amount: "110", day: 15, name: " NETFLIX " },
-    { month: 8, id: 10, amount: "110", day: 15, name: "Netflix" },
-    { month: 1, id: 1, amount: "103", day: 15, name: "Netflix" },
-  ];
-
-  const facts = charges.map((charge: Readonly<(typeof charges)[number]>) => ({
-    ...fact(charge.month, {
-      amount: charge.amount,
-      day: String(charge.day).padStart(2, "0"),
-      counterparty: charge.name,
-    }),
-    id: TransactionId.make(`10000000-0000-4000-8000-${String(charge.id).padStart(12, "0")}`),
-  }));
-
-  const proposals = detectMonthlySeries({ facts, timeZone: zone });
-  expect(
-    proposals.map((proposal) => ({
-      supportingIds: proposal.supportingTransactionIds.map((id) => Number(id.slice(-12))),
-      latestId: Number(proposal.latestTransactionId.slice(-12)),
-      referenceAmount: Schema.encodeSync(Money)(proposal.referenceMoney).amount,
-      amount: Schema.encodeSync(Money)(proposal.money).amount,
-      counterparty: proposal.counterparty,
-    }))
-  ).toEqual([
-    {
-      supportingIds: [1, 2, 4],
-      latestId: 4,
-      referenceAmount: "103",
-      amount: "105",
-      counterparty: "Netflix",
-    },
-    {
-      supportingIds: [9, 10, 11],
-      latestId: 11,
-      referenceAmount: "110",
-      amount: "105.01",
-      counterparty: " NETFLIX ",
-    },
-  ]);
-});
-
-it("excludes charges with no explicit Counterparty", () => {
-  const charges = [
-    { month: 6, id: 8, amount: "110", day: 18, name: "" },
-    { month: 5, id: 7, amount: "110", day: 15, name: "" },
-    { month: 4, id: 6, amount: "115", day: 18, name: "" },
-  ];
-
-  const facts = charges.map((charge: Readonly<(typeof charges)[number]>) => ({
-    ...fact(charge.month, {
-      amount: charge.amount,
-      day: String(charge.day).padStart(2, "0"),
-      counterparty: charge.name,
-    }),
-    id: TransactionId.make(`10000000-0000-4000-8000-${String(charge.id).padStart(12, "0")}`),
-  }));
-
-  const proposals = detectMonthlySeries({ facts, timeZone: zone });
-  expect(
-    proposals.map((proposal) => ({
-      supportingIds: proposal.supportingTransactionIds.map((id) => Number(id.slice(-12))),
-      latestId: Number(proposal.latestTransactionId.slice(-12)),
-      referenceAmount: Schema.encodeSync(Money)(proposal.referenceMoney).amount,
-      amount: Schema.encodeSync(Money)(proposal.money).amount,
-      counterparty: proposal.counterparty,
-    }))
-  ).toEqual([]);
-});
-
-it("orders recurring evidence by occurrence time when Transaction identities sort in reverse", () => {
-  const facts = [1, 2, 3, 4].map((month) => ({
-    ...fact(month),
-    id: TransactionId.make(`10000000-0000-4000-8000-${String(10 - month).padStart(12, "0")}`),
-  }));
-
-  expect(
-    detectMonthlySeries({ facts: facts.toReversed(), timeZone: zone })[0]?.supportingTransactionIds
-  ).toEqual(facts.slice(0, 3).map((entry: RecurringFact) => entry.id));
-});
-
-it("does not assign a later triple to either of two compatible historical proposals", () => {
-  const facts = [
-    ...[1, 2, 3].map((month) => fact(month, { amount: "100" })),
-    ...[5, 6, 7].map((month) => fact(month, { amount: "110" })),
-    ...[9, 10, 11].map((month) => fact(month, { amount: "105" })),
-  ];
-
-  expect(
-    detectMonthlySeries({ facts, timeZone: zone }).map((proposal) => proposal.latestTransactionId)
-  ).toEqual([fact(3).id, fact(7).id]);
+  expect(Option.isNone(decoded.cursor)).toBe(true);
+  expect(Schema.encodeSync(RecurringSeriesPage)(decoded)).toStrictEqual(page);
 });

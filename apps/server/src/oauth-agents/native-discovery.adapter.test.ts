@@ -1,183 +1,163 @@
 import { NodeFileSystem } from "@effect/platform-node";
 import { it } from "@effect/vitest";
 import { Effect, Schema } from "effect";
-import { expect } from "vitest";
-import { operationCatalog } from "~/api";
+import { afterAll, expect } from "vitest";
 import {
-  discoveryCases,
-  excludedAccountSecurityDiscovery,
-  readDiscovery,
-  sensitiveDiscovery,
-} from "./discovery.test-fixture";
+  category,
+  closeSharedNativeRuntimes,
+  receivedStatus,
+  transaction,
+} from "~/test-support/financial-user-store.test-fixture";
 import { native } from "~/test-support/user-store.test-fixture";
-import { nativeGrantWithScopes, protocolFor } from "./native-grant.test-fixture";
+import {
+  type JsonFields,
+  connect,
+  connectedJourney,
+  listTools,
+  tool,
+} from "./connection.test-fixture";
+import { oauthResource } from "./declarations";
+import { discoveryCases, readDiscovery, sensitiveDiscovery } from "./discovery.test-fixture";
 
-const ListedTools = Schema.Struct({
-  result: Schema.Struct({
-    cacheScope: Schema.Literal("private"),
-    ttlMs: Schema.Literal(0),
-    tools: Schema.Array(
-      Schema.Struct({
-        name: Schema.String,
-        inputSchema: Schema.Json,
-        outputSchema: Schema.Json,
-        annotations: Schema.Struct({
-          readOnlyHint: Schema.Boolean,
-          destructiveHint: Schema.Boolean,
-        }),
-      })
-    ),
-  }),
+afterAll(closeSharedNativeRuntimes);
+
+const Listing = Schema.Struct({
+  result: Schema.StructWithRest(
+    Schema.Struct({
+      tools: Schema.Array(
+        Schema.Struct({
+          name: Schema.String,
+          annotations: Schema.Struct({
+            readOnlyHint: Schema.Boolean,
+            destructiveHint: Schema.Boolean,
+          }),
+          inputSchema: Schema.Unknown,
+          outputSchema: Schema.optionalKey(Schema.Unknown),
+        })
+      ),
+    }),
+    [Schema.Record(Schema.String, Schema.Unknown)]
+  ),
 });
 
-it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
-  test.effect.each(
-    discoveryCases.map((discovery) => ({ ...discovery, label: discovery.scopes.join(" and ") }))
-  )("projects private MCP discovery for $label", ({ scopes, tools, additionalDeclarations }) =>
-    Effect.gen(function* () {
-      const { runtime, credential } = yield* nativeGrantWithScopes(scopes);
-      const response = yield* protocolFor(runtime)(credential.access_token, "tools/list");
-      expect(response.status).toBe(200);
+const listing = Schema.decodeUnknownEffect(Listing);
 
-      const listed = yield* Schema.decodeUnknownEffect(ListedTools)(
-        yield* native(() => response.json())
-      );
+const hinted = (names: ReadonlyArray<string>): ReadonlyArray<object> =>
+  names.toSorted().map((name) => ({
+    name,
+    annotations: {
+      readOnlyHint: readDiscovery.includes(name),
+      destructiveHint: sensitiveDiscovery.has(name),
+    },
+  }));
 
-      const expected = [...tools].sort();
-      const names = listed.result.tools.map(({ name }) => name);
-      expect(names, scopes.join(" ")).toEqual(expected);
+const operationName = /"([A-Za-z]+\.[A-Za-z]+)"/gu;
 
-      for (const excluded of excludedAccountSecurityDiscovery) {
-        expect(names).not.toContain(excluded);
-      }
+type Journey = Effect.Success<ReturnType<typeof connectedJourney>>;
 
-      for (const tool of listed.result.tools) {
-        expect(tool.annotations).toEqual({
-          readOnlyHint: readDiscovery.includes(tool.name),
-          destructiveHint: sensitiveDiscovery.has(tool.name),
-        });
-      }
+const named = (tools: ReadonlyArray<object>): ReadonlySet<string> =>
+  new Set(Array.from(JSON.stringify(tools).matchAll(operationName), ([, name]) => name ?? ""));
 
-      const schemas = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Json))(
-        listed.result.tools.map(({ inputSchema, outputSchema }) => ({
-          inputSchema,
-          outputSchema,
-        }))
-      );
+const discover = Effect.fn(function* (
+  db: Journey,
+  { scopes, tools, additionalDeclarations }: (typeof discoveryCases)[number]
+) {
+  const { access } = yield* connect(db, db.holder.user, scopes);
+  const reply = yield* db.request(access, listTools);
+  const { result } = yield* listing(yield* native(() => reply.json()));
 
-      const allowedDeclarations = new Set([...tools, ...additionalDeclarations]);
-
-      for (const operation of operationCatalog.operations.filter(
-        ({ id }) => !allowedDeclarations.has(id)
-      )) {
-        expect(schemas).not.toContain(`"${operation.id}"`);
-      }
-    })
+  expect(result).toMatchObject({ ttlMs: 0, cacheScope: "private" });
+  expect(result.tools.map(({ name, annotations }) => ({ name, annotations }))).toEqual(
+    hinted(tools)
   );
+  expect(named(result.tools)).toEqual(new Set([...tools, ...additionalDeclarations]));
 });
 
-const Listed2025Tools = Schema.Struct({
-  result: Schema.Struct({
-    tools: Schema.Array(
-      Schema.Struct({
-        name: Schema.String,
-        inputSchema: Schema.Json,
-        outputSchema: Schema.optionalKey(Schema.Json),
-        annotations: Schema.Struct({
-          readOnlyHint: Schema.Boolean,
-          destructiveHint: Schema.Boolean,
-        }),
-      })
-    ),
-  }),
-});
+const browserHistory = ({ browser }: Journey): Effect.Effect<unknown> =>
+  native(() => browser(0).then((reply) => reply.json()));
 
-it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
-  test.effect(
-    "retains a 2025 MCP session across initialization, notification and scoped discovery",
-    () =>
-      Effect.gen(function* () {
-        const { runtime, credential } = yield* nativeGrantWithScopes(["read"]);
-
-        const headers = {
+const sessionRequest =
+  ({ runtime, access }: Journey) =>
+  (
+    message: JsonFields,
+    session: Readonly<Record<string, string>> = {}
+  ): ReturnType<Journey["request"]> =>
+    native(() =>
+      runtime.dispatchFetch(oauthResource, {
+        method: "POST",
+        headers: {
           "cf-connecting-ip": "192.0.2.75",
-          authorization: `Bearer ${credential.access_token}`,
+          authorization: "Bearer " + access,
           "content-type": "application/json",
           accept: "application/json, text/event-stream",
-        };
-
-        const initialized = yield* native(() =>
-          runtime.dispatchFetch("https://api.fidyapp.com/mcp", {
-            method: "POST",
-            headers,
-            body: JSON.stringify({
-              jsonrpc: "2.0",
-              id: "initialize-resident",
-              method: "initialize",
-              params: {
-                protocolVersion: "2025-11-25",
-                capabilities: {},
-                clientInfo: { name: "resident-protocol-fixture", version: "1" },
-              },
-            }),
-          })
-        );
-
-        expect(initialized.status).toBe(200);
-        const sessionId = initialized.headers.get("mcp-session-id");
-        expect(sessionId).not.toBeNull();
-        yield* native(() => initialized.text());
-
-        const sessionHeaders = {
-          ...headers,
           "mcp-protocol-version": "2025-11-25",
-          "mcp-session-id": sessionId ?? "",
-        };
-
-        const notified = yield* native(() =>
-          runtime.dispatchFetch("https://api.fidyapp.com/mcp", {
-            method: "POST",
-            headers: sessionHeaders,
-            body: JSON.stringify({
-              jsonrpc: "2.0",
-              method: "notifications/initialized",
-            }),
-          })
-        );
-
-        expect(notified.status).toBe(202);
-        yield* native(() => notified.text());
-
-        const discovery = yield* native(() =>
-          runtime.dispatchFetch("https://api.fidyapp.com/mcp", {
-            method: "POST",
-            headers: sessionHeaders,
-            body: JSON.stringify({
-              jsonrpc: "2.0",
-              id: "discover-resident",
-              method: "tools/list",
-              params: {},
-            }),
-          })
-        );
-
-        expect(discovery.status).toBe(200);
-
-        const listed = yield* Schema.decodeUnknownEffect(Listed2025Tools)(
-          yield* native(() => discovery.json())
-        );
-
-        expect(listed.result.tools.map(({ name }) => name)).toEqual(
-          [...readDiscovery, "operations.executeAtomicBatch"].sort()
-        );
-
-        for (const tool of listed.result.tools) {
-          expect(tool.annotations).toEqual(
-            tool.name === "operations.executeAtomicBatch"
-              ? expect.objectContaining({ readOnlyHint: false })
-              : { readOnlyHint: true, destructiveHint: false }
-          );
-        }
+          ...session,
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", ...message }),
       })
+    );
+
+it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
+  test.effect("lists and names exactly the operations that each scope set allows", () =>
+    Effect.gen(function* () {
+      const db = yield* connectedJourney(["read"]);
+
+      yield* Effect.forEach(discoveryCases, (scoped) => discover(db, scoped), { discard: true });
+    })
+  );
+
+  test.effect("keeps a 2025-11-25 session and reads what the browser reads", () =>
+    Effect.gen(function* () {
+      const db = yield* connectedJourney(["read"]);
+      yield* native(() =>
+        db.exec(
+          "INSERT INTO transactions(id,user_id,amount,currency,direction,category_id,occurred_at_ms,created_at_ms) VALUES (?,?,'9007199254740993.15','USD','outflow',?,1,1)",
+          transaction,
+          db.holder.user,
+          category
+        )
+      );
+
+      const history = yield* browserHistory(db);
+
+      expect(history).toMatchObject({ data: [{ id: transaction }] });
+
+      const { isError, structuredContent } = yield* db.call(
+        tool("transactions.listTransactions", { query: {} })
+      );
+
+      expect(isError).toBe(false);
+      expect(structuredContent).toEqual(history);
+
+      const legacy = sessionRequest(db);
+
+      const opened = yield* legacy({
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-11-25",
+          capabilities: {},
+          clientInfo: { name: "legacy", version: "1" },
+        },
+      });
+
+      expect(opened.status).toBe(200);
+      const session = { "mcp-session-id": opened.headers.get("mcp-session-id") ?? "" };
+      expect(session["mcp-session-id"]).not.toBe("");
+
+      yield* native(() => opened.text());
+
+      expect(yield* receivedStatus(legacy({ method: "notifications/initialized" }, session))).toBe(
+        202
+      );
+      const listed = yield* legacy({ id: 2, method: "tools/list" }, session);
+      const { result } = yield* listing(yield* native(() => listed.json()));
+
+      const batch = "operations.executeAtomicBatch";
+      expect(result.tools.map(({ name }) => name)).toEqual([...readDiscovery, batch].toSorted());
+      expect(
+        result.tools.flatMap((tool) => (tool.annotations.readOnlyHint ? [] : [tool.name]))
+      ).toEqual([batch]);
+    })
   );
 });

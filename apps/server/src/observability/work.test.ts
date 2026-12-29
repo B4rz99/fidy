@@ -1,207 +1,115 @@
-import { it } from "@effect/vitest";
+import { expect, it } from "@effect/vitest";
 import { Cause, Effect, Exit, Fiber, Option } from "effect";
 import { TestClock } from "effect/testing";
-import { expect } from "vitest";
-import { DisabledTelemetryResource, makeTelemetryService } from "./operations";
 import {
   TelemetryAttempt,
   TelemetryGitRevision,
-  TelemetryWorkDescriptor,
+  type TelemetryService,
+  type TelemetryWorkOptions,
   type TelemetryWorkRecord,
   type TelemetryWorkSuccess,
 } from "./declarations";
+import { DisabledTelemetryResource, makeTelemetryService } from "./operations";
 
-const release = TelemetryGitRevision.make("0123456789abcdef0123456789abcdef01234567");
-
-const options = {
-  descriptor: TelemetryWorkDescriptor.make({
-    release,
-    operation: "worker.core.fetch",
-    provider: Option.some("cloudflare-workers"),
-    attempt: TelemetryAttempt.make(1),
-  }),
-  projectSuccess: (): TelemetryWorkSuccess => ({
-    outcome: "succeeded",
-    statusClass: Option.some("2xx"),
-  }),
+const options: TelemetryWorkOptions<unknown> = {
+  descriptor: {
+    release: TelemetryGitRevision.make("0123456789abcdef0123456789abcdef01234567"),
+    operation: "provider.request",
+    provider: Option.some("wompi"),
+    attempt: TelemetryAttempt.make(2),
+  },
+  projectSuccess: () => ({ outcome: "rejected", statusClass: Option.some("4xx") }),
 };
 
-it.effect("exports only the closed Work-span projection and preserves success", () =>
+const serviceExporting = (exportWork: (record: TelemetryWorkRecord) => void): TelemetryService =>
+  makeTelemetryService({ ...DisabledTelemetryResource.adapter, exportWork });
+
+it.effect("exports exactly the closed facts of observed work and returns its result", () =>
   Effect.gen(function* () {
     const records: Array<TelemetryWorkRecord> = [];
+    const telemetry = serviceExporting((record) => records.push(record));
 
-    const telemetry = makeTelemetryService({
-      ...DisabledTelemetryResource.adapter,
-      exportWork: (record) => records.push(record),
-    });
+    yield* TestClock.adjust("1 second");
 
-    const fiber = yield* telemetry
-      .observeWork(options, Effect.sleep("25 millis").pipe(Effect.as("application-result")))
-      .pipe(Effect.forkChild);
-
-    yield* TestClock.adjust("25 millis");
-    expect(yield* Fiber.join(fiber)).toBe("application-result");
-    expect(records).toEqual([
-      {
-        release,
-        operation: "worker.core.fetch",
-        provider: "cloudflare-workers",
-        statusClass: "2xx",
-        outcome: "succeeded",
-        attempt: 1,
-        latencyMilliseconds: 25,
-      },
-    ]);
-    expect(Object.keys(records[0] ?? {}).sort()).toEqual([
-      "attempt",
-      "latencyMilliseconds",
-      "operation",
-      "outcome",
-      "provider",
-      "release",
-      "statusClass",
-    ]);
-  })
-);
-
-it.effect("preserves failure and interruption while exporting each exit once", () =>
-  Effect.gen(function* () {
-    const records: Array<TelemetryWorkRecord> = [];
-
-    const telemetry = makeTelemetryService({
-      ...DisabledTelemetryResource.adapter,
-      exportWork: (record) => records.push(record),
-    });
-
-    const failure = yield* telemetry
-      .observeWork(options, Effect.fail("application-failure"))
-      .pipe(Effect.exit);
-
-    const fiber = yield* telemetry.observeWork(options, Effect.never).pipe(Effect.forkChild);
-    yield* Effect.yieldNow;
-    yield* Fiber.interrupt(fiber);
-    const interrupted = yield* Fiber.await(fiber);
-
-    expect(Exit.findErrorOption(failure)).toEqual(Option.some("application-failure"));
-    expect(Exit.isFailure(interrupted) && Cause.hasInterrupts(interrupted.cause)).toBe(true);
-    expect(records.map(({ outcome }) => outcome)).toEqual(["failed", "interrupted"]);
-  })
-);
-
-it.effect("contains synchronous export failure without changing authoritative Work", () =>
-  Effect.gen(function* () {
-    const telemetry = makeTelemetryService({
-      ...DisabledTelemetryResource.adapter,
-      exportWork: () => {
-        throw new Error("export-failure-sentinel");
-      },
-    });
-
-    expect(yield* telemetry.observeWork(options, Effect.succeed("application-result"))).toBe(
-      "application-result"
+    const fiber = yield* Effect.forkChild(
+      telemetry.observeWork(options, Effect.as(Effect.sleep("250 millis"), "private result"))
     );
 
-    const failure = yield* telemetry
-      .observeWork(options, Effect.fail("application-failure"))
-      .pipe(Effect.exit);
+    yield* TestClock.adjust("250 millis");
 
-    expect(Exit.findErrorOption(failure)).toEqual(Option.some("application-failure"));
+    expect(yield* Fiber.join(fiber)).toBe("private result");
+    expect(records).toStrictEqual([
+      {
+        release: "0123456789abcdef0123456789abcdef01234567",
+        operation: "provider.request",
+        provider: "wompi",
+        statusClass: "4xx",
+        outcome: "rejected",
+        attempt: 2,
+        latencyMilliseconds: 250,
+      },
+    ]);
   })
 );
 
-it.effect(
-  "drops a malformed success projection without exporting private metadata or repeating Work",
-  () =>
-    Effect.gen(function* () {
-      const records: Array<TelemetryWorkRecord> = [];
-      let executions = 0;
+it.effect.each<readonly [string, string, Cause.Cause<string | Cause.TimeoutError>]>([
+  ["a failure", "failed", Cause.fail("private")],
+  ["an interruption", "interrupted", Cause.interrupt(1)],
+  ["a timeout error", "failed", Cause.fail(new Cause.TimeoutError())],
+  [
+    "a failure mixed with an interruption",
+    "failed",
+    Cause.combine(Cause.fail("private"), Cause.interrupt(1)),
+  ],
+])("keeps the exit of %s and exports it once as %s", ([, outcome, cause]) =>
+  Effect.gen(function* () {
+    const outcomes: Array<string> = [];
+    const telemetry = serviceExporting((record) => outcomes.push(record.outcome));
+    const exit = yield* Effect.exit(telemetry.observeWork(options, Effect.failCause(cause)));
 
-      const telemetry = makeTelemetryService({
-        ...DisabledTelemetryResource.adapter,
-        exportWork: (record) => records.push(record),
-      });
-
-      const result = yield* telemetry.observeWork(
-        {
-          ...options,
-          projectSuccess: () =>
-            Object.defineProperty({ ...options.projectSuccess() }, "outcome", {
-              value: "private-projector-sentinel",
-              enumerable: true,
-            }),
-        },
-        Effect.sync(() => {
-          executions += 1;
-
-          return "authoritative-result";
-        })
-      );
-
-      expect(result).toBe("authoritative-result");
-      expect(executions).toBe(1);
-      expect(records).toEqual([]);
-    })
+    expect(exit).toStrictEqual(Exit.failCause(cause));
+    expect(outcomes).toEqual([outcome]);
+  })
 );
 
-it.effect(
-  "contains throwing projectors and exporters while preserving the complete Work Cause",
-  () =>
-    Effect.gen(function* () {
-      let exports = 0;
+it.effect.each([
+  Exit.succeed("done"),
+  Cause.fail("refused").pipe(Cause.combine(Cause.die("broken")), Exit.failCause),
+])("calls a throwing exporter once and keeps %s", (exit) =>
+  Effect.gen(function* () {
+    let calls = 0;
 
-      const telemetry = makeTelemetryService({
-        ...DisabledTelemetryResource.adapter,
-        exportWork: () => {
-          exports += 1;
-          throw new Error("private-export-sentinel");
-        },
-      });
+    const telemetry = serviceExporting(() => {
+      calls += 1;
+      throw new Error("exporter");
+    });
 
-      const throwingOptions = {
-        ...options,
-        projectSuccess: (): TelemetryWorkSuccess => {
-          throw new Error("private-projection-sentinel");
-        },
-      };
-
-      expect(yield* telemetry.observeWork(throwingOptions, Effect.succeed("completed"))).toBe(
-        "completed"
-      );
-      expect(exports).toBe(0);
-      const failure = new Error("private-typed-failure");
-      const cause = Cause.combine(Cause.fail(failure), Cause.interrupt());
-      const observed = yield* Effect.exit(telemetry.observeWork(options, Effect.failCause(cause)));
-      expect(Exit.isFailure(observed) && observed.cause).toEqual(cause);
-      expect(exports).toBe(1);
-    })
+    expect(yield* Effect.exit(telemetry.observeWork(options, exit))).toStrictEqual(exit);
+    expect(calls).toBe(1);
+  })
 );
 
-it.effect(
-  "projects mixed interruption as failure and keeps explicit interruption distinct from deadline failure",
-  () =>
-    Effect.gen(function* () {
-      const records: Array<TelemetryWorkRecord> = [];
+it.effect.each<readonly [string, TelemetryWorkOptions<unknown>["projectSuccess"]]>([
+  [
+    "leaves the closed outcomes",
+    (): TelemetryWorkSuccess =>
+      Object.assign(options.projectSuccess("done"), { outcome: "private outcome" }),
+  ],
+  [
+    "throws",
+    (): never => {
+      throw new Error("projection");
+    },
+  ],
+])("runs the work once and exports nothing when its projection %s", ([, projectSuccess]) =>
+  Effect.gen(function* () {
+    const records: Array<TelemetryWorkRecord> = [];
+    let runs = 0;
+    const telemetry = serviceExporting((record) => records.push(record));
+    const work = Effect.sync(() => (runs += 1));
 
-      const telemetry = makeTelemetryService({
-        ...DisabledTelemetryResource.adapter,
-        exportWork: (record) => records.push(record),
-      });
-
-      const deadline = new Cause.TimeoutError();
-      yield* Effect.exit(telemetry.observeWork(options, Effect.fail(deadline)));
-      yield* Effect.exit(
-        telemetry.observeWork(
-          options,
-          Cause.fail("failure").pipe(Cause.combine(Cause.interrupt()), Effect.failCause)
-        )
-      );
-      const runExit = Effect.runPromiseExitWith(yield* Effect.context<never>());
-
-      const interrupted = yield* Effect.tryPromise(() =>
-        runExit(telemetry.observeWork(options, Effect.interrupt))
-      );
-
-      expect(Exit.isFailure(interrupted) && Cause.hasInterrupts(interrupted.cause)).toBe(true);
-      expect(records.map(({ outcome }) => outcome)).toEqual(["failed", "failed", "interrupted"]);
-    })
+    expect(yield* telemetry.observeWork({ ...options, projectSuccess }, work)).toBe(1);
+    expect(runs).toBe(1);
+    expect(records).toEqual([]);
+  })
 );

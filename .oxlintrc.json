@@ -4,6 +4,7 @@
   "jsPlugins": [
     "./scripts/oxlint/effect-guards.js",
     "./scripts/oxlint/test-guards.js",
+    "./scripts/oxlint/test-timeouts.ts",
     "./scripts/oxlint/effect-recovery.js",
     {
       "name": "anti-slop",
@@ -45,6 +46,7 @@
     "test-guards/no-module-mocks": "error",
     "test-guards/no-tsx-tests": "error",
     "test-guards/no-react-test-tools": "error",
+    "test-timeouts/no-custom-timeouts": "error",
     "array-callback-return": "error",
     "react/rules-of-hooks": "error",
     "react/only-export-components": [
@@ -409,7 +411,6 @@
     {
       "files": [
         "apps/web/src/app/application-frame.tsx",
-        "apps/web/test/app/transaction-entry.test.ts",
         "apps/web/src/ui/components/sheet.tsx",
         "apps/web/src/ui/components/recurring.tsx",
         "apps/web/src/ui/components/dashboard-budget-dialog.tsx",
@@ -604,7 +605,7 @@
       }
     },
     {
-      "files": ["scripts/oxlint/*.js"],
+      "files": ["scripts/oxlint/*.{js,ts}"],
       "rules": {
         "import/extensions": [
           "error",
@@ -809,7 +810,7 @@
         "apps/cli/.dependency-cruiser.mjs",
         "apps/mobile/.dependency-cruiser.mjs",
         "apps/server/.dependency-cruiser.mjs",
-        "scripts/oxlint/*.js"
+        "scripts/oxlint/*.{js,ts}"
       ],
       "rules": {
         "import/no-default-export": "off"

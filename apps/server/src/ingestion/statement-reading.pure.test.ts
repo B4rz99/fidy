@@ -1,6 +1,8 @@
 import { expect, it } from "@effect/vitest";
-import { BigDecimal, DateTime, Option } from "effect";
+import { Array as Arr, DateTime, Option, Predicate } from "effect";
+import { encodeMoneyAmount } from "~/kernel/money.pure";
 import type {
+  InterpretedStatementRow,
   ParsedStatementRow,
   StatementLayout,
   StatementSheet,
@@ -13,1433 +15,1235 @@ import {
   statementSample,
 } from "./statement-reading.pure";
 
-const signedLayout: StatementLayout = {
-  isStatement: true,
-  header: 0,
-  date: 0,
-  description: 1,
-  amount: 2,
-  debit: null,
-  credit: null,
-  type: null,
-  currency: null,
-  currencyCode: null,
-  dateOrder: "day-first",
-  movements: [],
-};
+type Line = string | ReadonlyArray<XlsxCellEvidence>;
 
-type Label = StatementLayout["movements"][number]["direction"];
+type Table = Partial<
+  StatementLayout & {
+    titles: ReadonlyArray<string>;
+    heading: Line;
+    body: ReadonlyArray<Line>;
+    labels: string;
+    delimiter: string;
+    sheetName: string;
+  }
+>;
 
-const labelled = (...directions: ReadonlyArray<Label>): StatementLayout["movements"] =>
-  directions.map((direction, index) => ({ row: index + 1, direction }));
+const malformed = "malformed-source-row";
 
-const below = (header: number, ...directions: ReadonlyArray<Label>): Partial<StatementLayout> => ({
-  header,
-  movements: labelled(...directions).map(({ row, direction }) => ({
-    row: row + header,
-    direction,
-  })),
+const missing = "missing-required-fact";
+
+const unclear = "ambiguous-direction";
+
+const noCurrency = "ambiguous-currency";
+
+const unavailable = "mapping-unavailable";
+
+const purchase = "01/12/2026;Cafe;-9.000";
+
+const recorded = "outflow 9000 COP 2026-12-01";
+
+const directions = new Map<string, StatementLayout["movements"][number]["direction"]>([
+  ["i", "inflow"],
+  ["o", "outflow"],
+  ["u", "unclear"],
+]);
+
+const cell = (
+  cellType: XlsxCellEvidence["cellType"],
+  value: string,
+  { shown, formula }: Partial<{ shown: string; formula: string }> = {}
+): XlsxCellEvidence => ({
+  address: "A1",
+  cellType,
+  value,
+  formattedText: Option.fromUndefinedOr(shown),
+  numberFormat: Option.none(),
+  formula: Option.fromUndefinedOr(formula),
 });
 
-const csvSheet = (file: string): StatementSheet => {
-  const delimiter = file.includes(";") ? ";" : ",";
-
-  const [first, ...others] = file
-    .trimEnd()
-    .split("\n")
-    .map((line, index): ParsedStatementRow => {
-      const fields = line.split(delimiter).map((field) => field.replaceAll('"', ""));
-      const recordNumber = index + 1;
-
-      return {
-        recordNumber,
-        fields,
-        evidence: {
-          sourceFormat: "csv",
-          recordNumber,
-          startLine: recordNumber,
-          endLine: recordNumber,
-          rawRecord: `${line}\n`,
-          fields,
-        },
-      };
-    });
-
-  if (first === undefined) throw new Error("Expected a row");
-
-  return { name: Option.none(), rows: [first, ...others] };
-};
-
-type Layouts = ReadonlyArray<Partial<StatementLayout>>;
-
-const readSheets = (
-  sheets: readonly [StatementSheet, ...ReadonlyArray<StatementSheet>],
-  layouts: Layouts,
-  timeZone: string = "America/Bogota"
-): StatementReading => {
-  const withLayout = (sheet: StatementSheet, index: number): SheetReading => ({
-    sheet,
-    layout: Option.map(Option.fromUndefinedOr(layouts[index]), (change) => ({
-      ...signedLayout,
-      ...change,
-    })),
-  });
-
-  const [first, ...others] = sheets;
-
-  return readStatement({
-    sheets: [withLayout(first, 0), ...others.map((sheet, index) => withLayout(sheet, index + 1))],
-    timeZone,
-    readAt: DateTime.makeUnsafe("2026-12-31T23:00:00Z"),
-  });
-};
-
-const readRows = (file: string, layouts: Layouts, timeZone?: string): StatementReading =>
-  readSheets([csvSheet(file)], layouts, timeZone);
-
-const summary = ({ rows }: StatementReading): ReadonlyArray<string> =>
-  rows.map((row) =>
-    row.outcome === "accepted"
-      ? [
-          row.extraction.direction,
-          BigDecimal.format(row.extraction.money.amount),
-          row.extraction.money.currency,
-          DateTime.formatIsoDateUtc(row.extraction.occurredAt),
-        ].join(" ")
-      : row.reason
-  );
-
-const summarized = (...input: Parameters<typeof readRows>): ReadonlyArray<string> =>
-  summary(readRows(...input));
-
-const separate = { amount: null, debit: 2, credit: 3 };
-
-const purchases = (count: number, amount: string): string =>
-  Array.from(
-    { length: count },
-    (_, index) => `${String(index + 1).padStart(2, "0")}/11/2026;Compra;${amount}\n`
-  ).join("");
-
-const recordedPurchases = (count: number): ReadonlyArray<string> =>
-  Array.from(
-    { length: count },
-    (_, index) => `outflow 45000 COP 2026-11-${String(index + 1).padStart(2, "0")}`
-  );
-
-const nineteenOutflows = labelled(...Array.from({ length: 19 }, () => "outflow" as const));
-
-const many = (count: number, direction: Label): ReadonlyArray<Label> =>
-  Array.from({ length: count }, () => direction);
-
-const unsigned = (inflows: number): Case => ({
-  name: `reviews a later deposit when ${inflows} of 19 unsigned amounts were money in`,
-  file: `Fecha;Detalle;Valor\n${purchases(19, "45.000,00")}28/11/2026;Transferencia recibida;2.400.000,00\n`,
-  layouts: [{ movements: labelled(...many(inflows, "inflow"), ...many(19 - inflows, "outflow")) }],
-  rows: Array.from({ length: 20 }, () => "ambiguous-direction"),
-});
-
-type Case = Readonly<{
-  name: string;
-  file: string;
-  layouts: ReadonlyArray<Partial<StatementLayout>>;
-  rows: ReadonlyArray<string>;
-}>;
-
-it.each<Case>([
-  {
-    name: "reviews an amount split by its own unquoted comma",
-    file: "Fecha,Detalle,Valor\n01/12/2026,Compra,-45,000\n",
-    layouts: [{ movements: labelled("outflow") }],
-    rows: ["malformed-source-row"],
-  },
-  {
-    name: "reviews that amount even when the row has as many cells as the header",
-    file: "Fecha,Detalle,Valor,Saldo\n01/12/2026,Compra,-45,000\n",
-    layouts: [{ movements: labelled("outflow") }],
-    rows: ["malformed-source-row"],
-  },
-  {
-    name: "reviews only the row whose description carries an unquoted comma",
-    file: "Fecha,Detalle,Valor,Saldo\n01/12/2026,Compra,-45000,1300000\n02/12/2026,CRA 7, 45,-80000,1220000\n",
-    layouts: [{ movements: labelled("outflow", "outflow") }],
-    rows: ["outflow 45000 COP 2026-12-01", "malformed-source-row"],
-  },
-  {
-    name: "reviews a row wider than its header",
-    file: "Fecha,Detalle,Valor,Saldo\n01/12/2026,Compra,-1250,50,900000\n",
-    layouts: [{ movements: labelled("outflow") }],
-    rows: ["malformed-source-row"],
-  },
-  {
-    name: "reviews a split description that leaves the row as wide as its header",
-    file: "Fecha,Detalle,Valor,Saldo\n01/12/2026,CRA 7, 45,-80000\n",
-    layouts: [{ movements: labelled("outflow") }],
-    rows: ["malformed-source-row"],
-  },
-  {
-    name: "keeps rows that end with a spare delimiter",
-    file: "Fecha;Detalle;Valor\n01/12/2026;Compra;-45.000,00;\n",
-    layouts: [{ movements: labelled("outflow") }],
-    rows: ["outflow 45000 COP 2026-12-01"],
-  },
-  {
-    name: "reads parentheses as money out and a later salary as money in",
-    file: `Fecha;Detalle;Valor\n${purchases(20, "(45.000,00)")}28/11/2026;Nomina;2.400.000,00\n`,
-    layouts: [{ movements: nineteenOutflows }],
-    rows: [...recordedPurchases(20), "inflow 2400000 COP 2026-11-28"],
-  },
-  {
-    name: "learns no sign from amounts it cannot read",
-    file: "Fecha;Detalle;Valor\n01/12/2026;Compra;45.000,00 DB\n02/12/2026;Nomina;2.400.000,00\n",
-    layouts: [{ movements: labelled("outflow", "unclear") }],
-    rows: ["missing-required-fact", "ambiguous-direction"],
-  },
-  {
-    name: "reviews balances the model did not call movements",
-    file: "Fecha;Detalle;Valor\n01/12/2026;Disponible;1.345.678,00\n02/12/2026;Compra;-45.000,00\n",
-    layouts: [{ movements: [{ row: 2, direction: "outflow" }] }],
-    rows: ["ambiguous-direction", "outflow 45000 COP 2026-12-02"],
-  },
-  {
-    name: "reviews a balance written past the sample",
-    file: `Fecha;Detalle;Valor\n${purchases(20, "-45.000,00")}30/11/2026;SALDO FINAL;1.300.678,00\n`,
-    layouts: [{ movements: nineteenOutflows }],
-    rows: [...recordedPurchases(20), "ambiguous-direction"],
-  },
-  {
-    name: "believes a date order the file proves over the one the model gave",
-    file: "Date,Detail,Amount\n12/05/2026,Coffee,-4.50\n12/14/2026,Books,-20.00\n",
-    layouts: [{ currencyCode: "USD", movements: labelled("outflow", "outflow") }],
-    rows: ["outflow 4.5 USD 2026-12-05", "outflow 20 USD 2026-12-14"],
-  },
-  {
-    name: "reviews only the dates a contradictory file leaves open",
-    file: "Fecha;Detalle;Valor\n12/05/2026;A;-4,50\n12/14/2026;B;-20,00\n14/12/2026;C;-20,00\n",
-    layouts: [{ movements: labelled("outflow", "outflow", "outflow") }],
-    rows: ["missing-required-fact", "outflow 20 COP 2026-12-14", "outflow 20 COP 2026-12-14"],
-  },
-  {
-    name: "reviews a sign its marker never had",
-    file: `Fecha;Detalle;Valor;Tipo\n${purchases(20, "45.000;D")}28/11/2026;Reverso;-45.000;D\n`,
-    layouts: [{ type: 3, movements: nineteenOutflows }],
-    rows: [...recordedPurchases(20), "ambiguous-direction"],
-  },
-  {
-    name: "learns what each marker means, however it is written",
-    file: "Fecha;Detalle;Valor;Tipo\n01/12/2026;Compra;45.000;D\n02/12/2026;Abono;9.000; c \n",
-    layouts: [{ type: 3, movements: labelled("outflow", "inflow") }],
-    rows: ["outflow 45000 COP 2026-12-01", "inflow 9000 COP 2026-12-02"],
-  },
-  {
-    name: "reviews a marker that means both directions",
-    file: "Fecha;Detalle;Valor;Tipo\n01/12/2026;Compra;45.000;D\n02/12/2026;Abono;9.000;D\n",
-    layouts: [{ type: 3, movements: labelled("outflow", "inflow") }],
-    rows: ["ambiguous-direction", "ambiguous-direction"],
-  },
-  {
-    name: "reads separate columns without choosing between two amounts",
-    file: "Fecha;Detalle;Retiros;Abonos\n01/12/2026;A;$ 45.000,00;0,00\n02/12/2026;B;;$ 120.000,50\n03/12/2026;C;10,00;20,00\n04/12/2026;D;;-5,00\n05/12/2026;E;;\n",
-    layouts: [
-      {
-        ...separate,
-        movements: labelled("outflow", "inflow", "outflow", "inflow", "inflow"),
-      },
-    ],
-    rows: [
-      "outflow 45000 COP 2026-12-01",
-      "inflow 120000.5 COP 2026-12-02",
-      "missing-required-fact",
-      "ambiguous-direction",
-      "missing-required-fact",
-    ],
-  },
-  {
-    name: "reads a debit column written entirely in negatives",
-    file: "Fecha;Detalle;Retiros;Abonos\n01/12/2026;A;-45.000,00;\n02/12/2026;B;;9.000,00\n",
-    layouts: [{ ...separate, movements: labelled("outflow", "inflow") }],
-    rows: ["outflow 45000 COP 2026-12-01", "inflow 9000 COP 2026-12-02"],
-  },
-  {
-    name: "reads positive amounts of a card as money out",
-    file: "Fecha;Detalle;Valor\n01/12/2026;Compra;87.450,00\n02/12/2026;Pago;-500.000,00\n",
-    layouts: [{ movements: labelled("outflow", "inflow") }],
-    rows: ["outflow 87450 COP 2026-12-01", "inflow 500000 COP 2026-12-02"],
-  },
-  {
-    name: "reviews every row when two labels disagree about the sign",
-    file: "Fecha;Detalle;Valor\n01/12/2026;A;-5,00\n02/12/2026;B;-6,00\n",
-    layouts: [{ movements: labelled("outflow", "inflow") }],
-    rows: ["ambiguous-direction", "ambiguous-direction"],
-  },
-  {
-    name: "reviews only the row whose label contradicts many others",
-    file: `Fecha;Detalle;Valor\n${purchases(8, "-45.000,00")}`,
-    layouts: [
-      {
-        movements: [
-          ...labelled(...Array.from({ length: 7 }, () => "outflow" as const)),
-          { row: 8, direction: "inflow" },
-        ],
-      },
-    ],
-    rows: [...recordedPurchases(7), "ambiguous-direction"],
-  },
-  {
-    name: "counts movements written above the header the model chose",
-    file: "Fecha;Detalle;Valor\n01/12/2026;Compra;-45.000\nFecha;Detalle;Valor\n02/12/2026;Compra;-10.000\n",
-    layouts: [below(2, "outflow")],
-    rows: ["malformed-source-row", "outflow 10000 COP 2026-12-02"],
-  },
-  {
-    name: "counts movements above the header although their dates cannot be read",
-    file: "Fecha;Detalle;Valor\n2026-12-01T10:15:00Z;A;-45.000\n01/12/19;B;-7.000\n20261201 10:15;D;-6.000\n03/12/2026;Nomina;20000000\nDesde 01/12/2026;;\n30/11/2026;Corte;\nFecha;Detalle;Valor\n02/12/2026;C;-10.000\n",
-    layouts: [below(7, "outflow")],
-    rows: [
-      "missing-required-fact",
-      "missing-required-fact",
-      "malformed-source-row",
-      "malformed-source-row",
-      "outflow 10000 COP 2026-12-02",
-    ],
-  },
-  {
-    name: "counts the first row of a file without header",
-    file: "01/12/2026;Compra;-45.000\n02/12/2026;Compra;-10.000\n",
-    layouts: [{ header: null }],
-    rows: ["mapping-unavailable", "mapping-unavailable"],
-  },
-  {
-    name: "reviews a file whose supposed header is a movement",
-    file: "Fecha;Detalle;Valor\n01/12/2026;Compra;-45.000\n02/12/2026;Compra;-10.000\n",
-    layouts: [below(1, "outflow")],
-    rows: ["mapping-unavailable", "mapping-unavailable"],
-  },
-  {
-    name: "reviews a file the model could not describe",
-    file: "Dia;Detalle;Total\n01/12/2026;Compra;-45.000\n",
-    layouts: [],
-    rows: ["mapping-unavailable"],
-  },
-  {
-    name: "reviews a file that names a column it does not have",
-    file: "Fecha;Detalle;Valor\n01/12/2026;Compra;-45.000\n",
-    layouts: [{ amount: 9, movements: labelled("outflow") }],
-    rows: ["mapping-unavailable"],
-  },
-  {
-    name: "uses the Currency named elsewhere when its column is blank",
-    file: "Fecha;Detalle;Valor USD;Moneda\n01/12/2026;Compra;-120,50;\n",
-    layouts: [{ currency: 3, currencyCode: "USD", movements: labelled("outflow") }],
-    rows: ["outflow 120.5 USD 2026-12-01"],
-  },
-  {
-    name: "reviews a Currency that does not exist",
-    file: "Fecha;Detalle;Valor\n01/12/2026;Compra;-120,50\n",
-    layouts: [{ currencyCode: "pesos", movements: labelled("outflow") }],
-    rows: ["ambiguous-currency"],
-  },
-  {
-    name: "does not assume COP where the column says dollars",
-    file: "Fecha;Detalle;Valor USD\n01/12/2026;Compra;-120,50\n",
-    layouts: [{ movements: labelled("outflow") }],
-    rows: ["ambiguous-currency"],
-  },
-  {
-    name: "does not record a movement that has not happened",
-    file: "Fecha;Detalle;Valor\n01/01/2027;Compra;-5,00\n",
-    layouts: [{ movements: labelled("outflow") }],
-    rows: ["canonical-validation-failed"],
-  },
-  {
-    name: "reads the known header without the model",
-    file: " FECHA ,Valor,moneda,contraparte\n2026-12-01,$ -45000,cop,Tienda\n2026-12-02,12000,USD,Pago\n2026-12-03,-1,,Pago\n21/04/26,-1,COP,Pago\n",
-    layouts: [],
-    rows: [
-      "outflow 45000 COP 2026-12-01",
-      "inflow 12000 USD 2026-12-02",
-      "ambiguous-currency",
-      "missing-required-fact",
-    ],
-  },
-  {
-    name: "assumes COP when the known header names no Currency at all",
-    file: "fecha,valor,moneda,contraparte\n2026-12-01,-45000, ,Tienda\n",
-    layouts: [],
-    rows: ["outflow 45000 COP 2026-12-01"],
-  },
-  unsigned(1),
-  unsigned(3),
-  {
-    name: "reviews unsigned amounts when a labelled deposit could not be read",
-    file: `Fecha;Detalle;Valor\n${purchases(18, "45.000")}27/11/2026;Nomina;COP 2.400.000\n28/11/2026;Transferencia recibida;1.400.000\n29/11/2026;Reverso;-9.000\n`,
-    layouts: [{ movements: labelled(...many(18, "outflow"), "inflow") }],
-    rows: [
-      ...many(18, "outflow").map(() => "ambiguous-direction"),
-      "missing-required-fact",
-      "ambiguous-direction",
-      "ambiguous-direction",
-    ],
-  },
-  {
-    name: "reviews unsigned amounts when the sample left an unreadable movement unclear",
-    file: `Fecha;Detalle;Valor\n${purchases(18, "45.000")}27/11/2026;Transferencia recibida;COP 2.400.000\n28/11/2026;Consignacion;1.400.000\n`,
-    layouts: [{ movements: labelled(...many(18, "outflow")) }],
-    rows: [
-      ...many(18, "outflow").map(() => "ambiguous-direction"),
-      "missing-required-fact",
-      "ambiguous-direction",
-    ],
-  },
-  {
-    name: "keeps signed deposits beside unclear movements, readable or not",
-    file: "Fecha;Detalle;Valor\n01/11/2026;Compra;-45.000\n02/11/2026;Nomina;7.000\n03/11/2026;Otro;5.000\n04/11/2026;Otro;COP 9.000\n",
-    layouts: [{ movements: labelled("outflow", "inflow") }],
-    rows: [
-      "outflow 45000 COP 2026-11-01",
-      "inflow 7000 COP 2026-11-02",
-      "ambiguous-direction",
-      "missing-required-fact",
-    ],
-  },
-  {
-    name: "reviews unsigned deposits when another movement was left unclear",
-    file: "Fecha;Detalle;Valor\n01/11/2026;Nomina;7.000\n02/11/2026;Otro;5.000\n",
-    layouts: [{ movements: labelled("inflow", "unclear") }],
-    rows: ["ambiguous-direction", "ambiguous-direction"],
-  },
-  {
-    name: "keeps unsigned purchases beside a dated note without amount",
-    file: "Fecha;Detalle;Valor\n01/11/2026;Compra;45.000\n02/11/2026;Cambio de clave;\n",
-    layouts: [{ movements: labelled("outflow") }],
-    rows: ["outflow 45000 COP 2026-11-01", "missing-required-fact"],
-  },
-  {
-    name: "reviews a marker that an unclear unreadable movement also carries",
-    file: "Fecha;Detalle;Valor;Tipo\n01/11/2026;Compra;45.000;D\n02/11/2026;Otro;COP 9.000;D\n03/11/2026;Abono;7.000;C\n",
-    layouts: [{ type: 3, movements: labelled("outflow", "unclear", "inflow") }],
-    rows: ["ambiguous-direction", "missing-required-fact", "inflow 7000 COP 2026-11-03"],
-  },
-  {
-    name: "keeps unsigned purchases when the row it could not read is another purchase",
-    file: "Fecha;Detalle;Valor\n01/11/2026;Compra;45.000,00\n02/11/2026;Compra;COP 9.000\n",
-    layouts: [{ movements: labelled("outflow", "outflow") }],
-    rows: ["outflow 45000 COP 2026-11-01", "missing-required-fact"],
-  },
-  {
-    name: "keeps signed deposits when a purchase could not be read",
-    file: "Fecha;Detalle;Valor\n01/11/2026;Compra;-45.000,00\n02/11/2026;Compra;COP -9.000\n03/11/2026;Nomina;7.000,00\n",
-    layouts: [{ movements: labelled("outflow", "outflow", "inflow") }],
-    rows: ["outflow 45000 COP 2026-11-01", "missing-required-fact", "inflow 7000 COP 2026-11-03"],
-  },
-  {
-    name: "reviews the purchases of a card when a deposit without sign could not be read",
-    file: "Fecha;Detalle;Valor\n01/11/2026;Compra;45.000,00\n02/11/2026;Reverso;-9.000,00\n03/11/2026;Abono;COP 7.000\n",
-    layouts: [{ movements: labelled("outflow", "inflow", "inflow") }],
-    rows: ["ambiguous-direction", "inflow 9000 COP 2026-11-02", "missing-required-fact"],
-  },
-  {
-    name: "reviews unsigned amounts when an unsigned purchase could not be read beside a negative one",
-    file: "Fecha,Detalle,Valor\n01/12/2026,Nomina,2000000\n02/12/2026,Reverso,-100000\n03/12/2026,ARA, CALLE 0,12000\n",
-    layouts: [{ movements: labelled("inflow", "outflow", "outflow") }],
-    rows: ["ambiguous-direction", "outflow 100000 COP 2026-12-02", "malformed-source-row"],
-  },
-  {
-    name: "reviews unsigned amounts when the sample left one movement unclear",
-    file: `Fecha;Detalle;Valor\n${purchases(19, "45.000")}28/11/2026;Transferencia recibida;1.400.000\n`,
-    layouts: [{ movements: labelled(...many(9, "outflow"), "unclear", ...many(9, "outflow")) }],
-    rows: Array.from({ length: 20 }, () => "ambiguous-direction"),
-  },
-  {
-    name: "keeps unsigned purchases beside a balance and an undated limit",
-    file: "Fecha;Detalle;Valor\n01/11/2026;Compra;45.000,00\n02/11/2026;Saldo;9.000,00\nCupo;;7.000,00\n",
-    layouts: [{ movements: labelled("outflow") }],
-    rows: ["outflow 45000 COP 2026-11-01", "ambiguous-direction", "missing-required-fact"],
-  },
-  {
-    name: "reviews a marker that a misaligned deposit also carries",
-    file: "Fecha,Detalle,Valor,Tipo\n01/11/2026,Compra,45000,TRX\n02/11/2026,Nomina, Acme,9000,trx\n03/11/2026,Abono,7000,C\n",
-    layouts: [{ type: 3, movements: labelled("outflow", "inflow", "inflow") }],
-    rows: ["ambiguous-direction", "malformed-source-row", "inflow 7000 COP 2026-11-03"],
-  },
-  {
-    name: "reviews a marker the sample left unclear once",
-    file: "Fecha;Detalle;Valor;Tipo\n01/11/2026;Compra;45.000;D\n02/11/2026;Otro;9.000;D\n03/11/2026;Abono;7.000;C\n",
-    layouts: [{ type: 3, movements: labelled("outflow", "unclear", "inflow") }],
-    rows: ["ambiguous-direction", "ambiguous-direction", "inflow 7000 COP 2026-11-03"],
-  },
-  {
-    name: "reviews a marker that the sample used for both directions",
-    file: `Fecha;Detalle;Valor;Tipo\n${purchases(19, "45.000;TRX")}28/11/2026;Deposito;9.000.000;TRX\n`,
-    layouts: [{ type: 3, movements: labelled("inflow", ...many(18, "outflow")) }],
-    rows: Array.from({ length: 20 }, () => "ambiguous-direction"),
-  },
-  {
-    name: "tolerates one wrong label in six negative amounts per conflict",
-    file: `Fecha;Detalle;Valor\n${purchases(7, "-45.000")}`,
-    layouts: [{ movements: labelled(...many(6, "outflow"), "inflow") }],
-    rows: [...recordedPurchases(6), "ambiguous-direction"],
-  },
-  {
-    name: "tolerates no wrong label in five negative amounts per conflict",
-    file: `Fecha;Detalle;Valor\n${purchases(6, "-45.000")}`,
-    layouts: [{ movements: labelled(...many(5, "outflow"), "inflow") }],
-    rows: Array.from({ length: 6 }, () => "ambiguous-direction"),
-  },
-  {
-    name: "does not guess what a positive amount means when the negatives disagree",
-    file: `Fecha;Detalle;Valor\n${purchases(19, "-45.000")}28/11/2026;Nomina;9.000\n`,
-    layouts: [{ movements: labelled("inflow", ...many(18, "outflow")) }],
-    rows: ["ambiguous-direction", ...recordedPurchases(19).slice(1), "ambiguous-direction"],
-  },
-  {
-    name: "keeps separate columns although one label is wrong",
-    file: `Fecha;Detalle;Retiros;Abonos\n${purchases(7, "45.000;")}28/11/2026;Nomina;;9.000\n`,
-    layouts: [{ ...separate, movements: labelled("inflow", ...many(6, "outflow"), "inflow") }],
-    rows: ["ambiguous-direction", ...recordedPurchases(7).slice(1), "inflow 9000 COP 2026-11-28"],
-  },
-  {
-    name: "trusts no separate column that the sample never confirmed",
-    file: `Fecha;Detalle;Retiros;Abonos\n${purchases(20, "45.000;")}`,
-    layouts: [{ ...separate, movements: labelled(...many(19, "unclear")) }],
-    rows: Array.from({ length: 20 }, () => "ambiguous-direction"),
-  },
-  {
-    name: "reads a dash in the empty column as no amount",
-    file: "Fecha;Detalle;Retiros;Abonos\n01/12/2026;A;45.000;-\n02/12/2026;B;$ -;9.000\n",
-    layouts: [{ ...separate, movements: labelled("outflow", "inflow") }],
-    rows: ["outflow 45000 COP 2026-12-01", "inflow 9000 COP 2026-12-02"],
-  },
-  {
-    name: "does not assume COP once a section of the table is in dollars",
-    file: "Fecha;Detalle;Valor\n01/12/2026;Exito;-45.000\nCOMPRAS EN DOLARES;;\nFecha;Detalle;Valor\n02/12/2026;Amazon;-120,50\n",
-    layouts: [
-      {
-        movements: [
-          { row: 1, direction: "outflow" },
-          { row: 4, direction: "outflow" },
-        ],
-      },
-    ],
-    rows: ["ambiguous-currency", "missing-required-fact", "ambiguous-currency"],
-  },
-  ...["COMPRAS EN DOLARES;;", "Fecha;Detalle;Valor USD"].map((section): Case => ({
-    name: `does not trust a heading in pesos past the section ${section}`,
-    file: `Fecha;Detalle;Valor COP\n01/12/2026;Exito;-45.000\n${section}\n02/12/2026;Amazon;-120,50\n`,
-    layouts: [
-      {
-        movements: [
-          { row: 1, direction: "outflow" },
-          { row: 3, direction: "outflow" },
-        ],
-      },
-    ],
-    rows: ["ambiguous-currency", "missing-required-fact", "ambiguous-currency"],
-  })),
-  {
-    name: "does not let one title in pesos hide another in dollars",
-    file: "Tarjeta en dolares;;\nCupo en pesos: 5.000.000;;\nFecha;Detalle;Valor\n01/12/2026;Amazon;-120,50\n",
-    layouts: [below(2, "outflow")],
-    rows: ["ambiguous-currency"],
-  },
-  {
-    name: "leaves out of the Currency what a purchase is called and what a long note says",
-    file: "Fecha;Detalle;Valor;Nota\n01/12/2026;Recarga USD 20;-82.000;Compra internacional facturada en USD\n",
-    layouts: [{ movements: labelled("outflow") }],
-    rows: ["outflow 82000 COP 2026-12-01"],
-  },
-  {
-    name: "checks the cells of a row although the model says COP",
-    file: "Fecha;Detalle;Valor;Moneda\n01/12/2026;Amazon;-120,50;USD\n02/12/2026;Exito;-45.000,00;COP\n",
-    layouts: [{ currencyCode: "COP", movements: labelled("outflow", "outflow") }],
-    rows: ["ambiguous-currency", "outflow 45000 COP 2026-12-02"],
-  },
-  {
-    name: "does not take the Currency of the original purchase for that of the amount",
-    file: "Fecha;Detalle;Valor;Moneda origen\n01/12/2026;Amazon;-492.000,00;USD\n02/12/2026;Exito;-45.000,00;COP\n",
-    layouts: [{ currency: 3, movements: labelled("outflow", "outflow") }],
-    rows: ["ambiguous-currency", "outflow 45000 COP 2026-12-02"],
-  },
-  ...["Valor original;Valor", "Valor moneda origen;Valor", "Valor transaccion;Valor cargado"].map(
-    (headings): Case => ({
-      name: `does not record the charged pesos in the Currency of the purchase under ${headings}`,
-      file: `Fecha;Detalle;Moneda;${headings}\n01/12/2026;Amazon;USD;-120,00;-492.000,00\n02/12/2026;Exito;COP;-9.000,00;-9.000,00\n`,
-      layouts: [{ currency: 2, amount: 4, movements: labelled("outflow", "outflow") }],
-      rows: ["ambiguous-currency", "outflow 9000 COP 2026-12-02"],
-    })
-  ),
-  {
-    name: "trusts a Currency column beside the date of the value and the balance",
-    file: "Fecha;Fecha valor;Detalle;Valor;Moneda;Saldo\n01/12/2026;02/12/2026;Amazon;-120,50;USD;900,00\n",
-    layouts: [{ description: 2, amount: 3, currency: 4, movements: labelled("outflow") }],
-    rows: ["outflow 120.5 USD 2026-12-01"],
-  },
-  {
-    name: "checks the cells of a row whose amount heading names two Currencies",
-    file: "Fecha;Detalle;Valor (COP/USD);Moneda\n01/12/2026;Amazon;-120,50;USD\n02/12/2026;Exito;-9.000,00;COP\n",
-    layouts: [{ movements: labelled("outflow", "outflow") }],
-    rows: ["ambiguous-currency", "outflow 9000 COP 2026-12-02"],
-  },
-  ...[
-    "RON MEDELLIN VIEJO",
-    "SMART FIT ALL",
-    "EPS SOS",
-    "OFICINA BS AS",
-    "2 LIBRAS CAFE",
-    "MERCADO S/ REF",
-    "Cuenta corriente empresas",
-    "Extracto en PDF",
-    "CASA DE LA MONEDA",
-    "INVERSIONES SEK SAS",
-    "Si tiene dudas sobre los movimientos en su cuenta llame al 018000",
-    "Las compras en moneda extranjera se liquidan con la TRM del dia",
-    "Tasa EA 25,50%",
-    "Defensor del consumidor KR 7 71-21",
-    "Extracto Q4 2026",
-    "Cuenta Cordoba",
-    "Moneda: COP Oficina: Bogota",
-    "Moneda: 170",
-    "Moneda: COP Fecha de corte: 30/11/2026",
-    "Seguro de depositos hasta 50 millones de pesos",
-    "Moneda: COP - TRM 4.100",
-    "Moneda;Ahorros",
-    "Cupo total de 5.000.000,00",
-    "Moneda: Legal",
-    "Moneda: $",
-  ].map((words): Case => ({
-    name: `does not take ${words} for a Currency`,
-    file: `${words};;\nFecha;Detalle;Valor\n01/12/2026;Compra;-9.000,00\n;${words};\n`,
-    layouts: [below(1, "outflow")],
-    rows: ["outflow 9000 COP 2026-12-01", "missing-required-fact"],
-  })),
-  ...["U$ 120,50", "USD120,50", "120,50USD", "RON", "35 RON", "$120 PAB", "(Bs) 120"].map(
-    (written): Case => ({
-      name: `does not assume COP beside the cell ${written}`,
-      file: `Fecha;Detalle;Valor;Otro\n01/12/2026;Compra;-9.000,00;${written}\n`,
-      layouts: [{ movements: labelled("outflow") }],
-      rows: ["ambiguous-currency"],
-    })
-  ),
-  {
-    name: "reads the original Currency when the amount is the original one",
-    file: "Fecha;Detalle;Valor original;Moneda original\n01/12/2026;Amazon;-120,50;USD\n",
-    layouts: [{ currency: 3, movements: labelled("outflow") }],
-    rows: ["outflow 120.5 USD 2026-12-01"],
-  },
-  ...[
-    "AUD",
-    "BOB",
-    "en soles",
-    "(reales)",
-    "en libras",
-    "R$",
-    "S/",
-    "en bolívares",
-    "Bs",
-    "yenes",
-    "U$S",
-    "U$",
-    "DLLS",
-    "en Dlrs",
-    "(U.S.$)",
-    "$US",
-    "RON",
-    "US $",
-    "en do\u0301lares",
-    "en pesos dominicanos",
-    "(Bs)",
-    "(S/.)",
-    "libras",
-    "bolivianos",
-    "en pesos (Chile)",
-    "en moneda extranjera",
-    "extranjero",
-    "M.E.",
-  ].map((written): Case => ({
-    name: `does not assume COP under the heading Valor ${written} of an amount`,
-    file: `Fecha;Detalle;Valor ${written}\n01/12/2026;Compra;-120,50\n`,
-    layouts: [{ movements: labelled("outflow") }],
-    rows: ["ambiguous-currency"],
-  })),
-  ...[
-    ["USD.", "outflow 120.5 USD 2026-12-01"],
-    ["USD - Dolar", "outflow 120.5 USD 2026-12-01"],
-    ["US Dollar", "outflow 120.5 USD 2026-12-01"],
-    ["Soles", "outflow 120.5 PEN 2026-12-01"],
-    ["Dólar canadiense", "outflow 120.5 CAD 2026-12-01"],
-    ["Bs", "ambiguous-currency"],
-  ].map(([written = "", read = ""]): Case => ({
-    name: `reads the Currency cell ${written}`,
-    file: `Fecha;Detalle;Valor;Moneda\n01/12/2026;Compra;-120,50;${written}\n`,
-    layouts: [{ currency: 3, movements: labelled("outflow") }],
-    rows: [read],
-  })),
-  {
-    name: "believes the heading of the amount over a title that mentions pesos",
-    file: "Tarjeta;Cupo en pesos: 5.000.000\nFecha;Detalle;Valor USD\n01/12/2026;Compra;-120,50\n",
-    layouts: [below(1, "outflow")],
-    rows: ["ambiguous-currency"],
-  },
-  {
-    name: "believes a heading in pesos over a title that mentions dollars",
-    file: "Tarjeta;Cupo en dolares: 500\nFecha;Detalle;Valor COP\n01/12/2026;Compra;-45.000\n",
-    layouts: [below(1, "outflow")],
-    rows: ["outflow 45000 COP 2026-12-01"],
-  },
-  {
-    name: "reviews a row whose Currency column contradicts the heading of its amount",
-    file: "Fecha;Detalle;Valor COP;Moneda\n01/12/2026;Compra;-492.000;USD\n",
-    layouts: [{ currency: 3, movements: labelled("outflow") }],
-    rows: ["ambiguous-currency"],
-  },
-  {
-    name: "does not assume COP on a row that names another Currency in a cell of its own",
-    file: "Fecha;Detalle;Valor;Moneda\n01/12/2026;Amazon;-120,50;USD\n02/12/2026;Exito;-45.000,00;COP\n",
-    layouts: [{ movements: labelled("outflow", "outflow") }],
-    rows: ["ambiguous-currency", "outflow 45000 COP 2026-12-02"],
-  },
-  {
-    name: "understands Currencies written as words",
-    file: "Fecha;Detalle;Valor;Moneda\n01/12/2026;Amazon;-120,50;Dólares\n02/12/2026;Exito;-45.000,00;Pesos colombianos\n",
-    layouts: [{ currency: 3, movements: labelled("outflow", "outflow") }],
-    rows: ["outflow 120.5 USD 2026-12-01", "outflow 45000 COP 2026-12-02"],
-  },
-  ...[
-    "Account currency: US Dollars",
-    "Cuenta en dólares",
-    "Valores en pesos mexicanos",
-    "Moneda: PAB",
-    "Moneda: 840",
-    "Moneda (S/)",
-    "Cuenta en GTQ",
-    "Cuenta ahorros HKD",
-    "Amounts in Swiss francs",
-    "Valor (€)",
-    "Extracto de la cuenta de ahorros en £ No 123",
-    "Cuenta en reais",
-    "Cuenta en moneda extranjera",
-    "Moneda;840",
-    "Moneda cuenta;Dolar",
-    "Moneda de la cuenta;Dólar USA",
-    "Extracto de la cuenta de ahorros en dolares No 123",
-    "Saldo;Q 1.200,00",
-  ].map((title): Case => ({
-    name: `does not assume COP under the title ${title}`,
-    file: `${title}\nFecha;Detalle;Valor\n01/12/2026;Compra;-120,50\n`,
-    layouts: [below(1, "outflow")],
-    rows: ["ambiguous-currency"],
-  })),
-  ...["Saldo USD", "amount_usd", "SaldoUSD", "Saldo RON"].map((heading): Case => ({
-    name: `does not assume COP beside the heading ${heading}`,
-    file: `Fecha;Detalle;Valor;${heading}\n01/12/2026;Compra;-120,50;900,00\n`,
-    layouts: [{ movements: labelled("outflow") }],
-    rows: ["ambiguous-currency"],
-  })),
-  ...[
-    "01 DIC 2026",
-    "01-dic-26",
-    "1 de diciembre de 2026",
-    "1 de diciembre del 2026",
-    "Dec 1, 2026",
-    "01-Dec-2026",
-    "20261201",
-    "01/12/2026 10:15 AM",
-    "01/12/2026 10:15:00.000",
-    "01/12/2026 3:15 p. m.",
-  ].map((date): Case => ({
-    name: `reads the date ${date}`,
-    file: `Fecha;Detalle;Valor\n${date};Compra;-5\n`,
-    layouts: [{ movements: labelled("outflow") }],
-    rows: ["outflow 5 COP 2026-12-01"],
-  })),
-  ...["31 feb 2026", "01 xyz 2026", "01 di 2026", "20261301", "2026-12-01T03:15:00Z"].map(
-    (date): Case => ({
-      name: `reviews the date ${date}`,
-      file: `Fecha;Detalle;Valor\n${date};Compra;-5\n`,
-      layouts: [{ movements: labelled("outflow") }],
-      rows: ["missing-required-fact"],
-    })
-  ),
-  {
-    name: "does not read a two-digit year as a day long ago",
-    file: "Fecha;Detalle;Valor\n26-12-01;A;-5\n26-11-15;B;-5\n",
-    layouts: [{ movements: labelled("outflow", "outflow") }],
-    rows: ["missing-required-fact", "missing-required-fact"],
-  },
-  ...[
-    "Valor",
-    "Monto",
-    "Vlr. movto.",
-    "Vlr Tot",
-    "Valor M.N.",
-    "Valor COL$",
-    "Valor contable",
-    "Plata",
-  ].map((heading): Case => ({
-    name: `reads pesos under the heading ${heading}`,
-    file: `Fecha;Detalle;${heading}\n01/12/2026;Compra;-45.000\n`,
-    layouts: [{ movements: labelled("outflow") }],
-    rows: ["outflow 45000 COP 2026-12-01"],
-  })),
-  ...["840", "ME", "$", ""].map((written): Case => ({
-    name: `does not assume COP where the Currency column says "${written}"`,
-    file: `Fecha;Detalle;Moneda;Valor\n01/12/2026;Amazon;${written};-120,50\n02/12/2026;Exito;COP;-9.000,00\n`,
-    layouts: [{ currency: 2, amount: 3, movements: labelled("outflow", "outflow") }],
-    rows: ["ambiguous-currency", "outflow 9000 COP 2026-12-02"],
-  })),
-  ...["VALOR_TRANSACCION;VALOR_COBRADO", "Compra;Cargo", "Total compra;Total cobrado"].map(
-    (headings): Case => ({
-      name: `does not call pesos dollars under ${headings}`,
-      file: `Fecha;Detalle;Moneda;${headings}\n01/12/2026;Amazon;USD;-120,00;-492.000,00\n02/12/2026;Exito;COP;-9.000,00;-9.000,00\n`,
-      layouts: [{ currency: 2, amount: 4, movements: labelled("outflow", "outflow") }],
-      rows: ["ambiguous-currency", "outflow 9000 COP 2026-12-02"],
-    })
-  ),
-  ...["120,00 DB", "120,0000", "N/A", ""].map((original): Case => ({
-    name: `does not call pesos dollars beside the original amount "${original}"`,
-    file: `Fecha;Detalle;Moneda;Valor original;Valor\n01/12/2026;Amazon;USD;${original};-492.000,00\n`,
-    layouts: [{ currency: 2, amount: 4, movements: labelled("outflow") }],
-    rows: ["ambiguous-currency"],
-  })),
-  ...["TRM;4.100,1234", "Valor cuota;36.000", "Cargo;COP 36.000"].map((column): Case => {
-    const [heading = "", cell = ""] = column.split(";");
+const parsedRow = (line: Line, recordNumber: number, delimiter: string): ParsedStatementRow => {
+  if (Predicate.isString(line)) {
+    const fields = line.split(delimiter);
+    const place = { recordNumber, startLine: recordNumber, endLine: recordNumber };
 
     return {
-      name: `does not call pesos dollars beside ${heading} ${cell}`,
-      file: `Fecha;Detalle;Moneda;Valor;${heading}\n01/12/2026;Amazon;USD;-492.000,00;${cell}\n`,
-      layouts: [{ currency: 2, amount: 3, movements: labelled("outflow") }],
-      rows: ["ambiguous-currency"],
+      recordNumber,
+      fields,
+      evidence: { sourceFormat: "csv", ...place, rawRecord: line, fields },
     };
-  }),
-  ...[
-    "Fecha;Detalle;Valor en miles de pesos",
-    "Fecha;Detalle;Valor (miles)",
-    "Cifras en miles de pesos\nFecha;Detalle;Valor COP",
-    "Valores expresados en miles\nFecha;Detalle;Valor",
-  ].map((top): Case => ({
-    name: `does not record thousands as units under ${top}`,
-    file: `${top}\n01/12/2026;Compra;-45\n`,
-    layouts: [below(top.split("\n").length - 1, "outflow")],
-    rows: ["missing-required-fact"],
-  })),
-  {
-    name: "does not take a heading in pesos beside a Currency label for another Currency",
-    file: "Cuenta;Moneda;Saldo en pesos\nFecha;Detalle;Valor\n01/12/2026;Compra;-9.000,00\n",
-    layouts: [below(1, "outflow")],
-    rows: ["outflow 9000 COP 2026-12-01"],
-  },
-  {
-    name: "believes a Currency column beside a rate",
-    file: "Fecha;Detalle;Valor;Moneda;Tasa EA;Cuotas\n01/12/2026;Amazon;-120,50;USD;25,50%;1/1\n",
-    layouts: [{ currency: 3, movements: labelled("outflow") }],
-    rows: ["outflow 120.5 USD 2026-12-01"],
-  },
-  {
-    name: "keeps a purchase above the header whose description starts like a label",
-    file: "01/12/2026;CORTE DE CABELLO;-45.000\nFecha;Detalle;Valor\n02/12/2026;Compra;-5\n",
-    layouts: [below(1, "outflow")],
-    rows: ["missing-required-fact", "outflow 5 COP 2026-12-02"],
-  },
-  {
-    name: "reads a statement in dollars whose title mentions the account",
-    file: "Movimientos de la cuenta en dolares\nFecha;Detalle;Valor\n01/12/2026;Compra;-120,50\n",
-    layouts: [{ ...below(1, "outflow"), currencyCode: "USD" }],
-    rows: ["outflow 120.5 USD 2026-12-01"],
-  },
-  {
-    name: "believes a heading in pesos over a cell that mentions dollars",
-    file: "Fecha;Detalle;Valor COP;Nota\n01/12/2026;Compra;-45.000;USD\n",
-    layouts: [{ movements: labelled("outflow") }],
-    rows: ["outflow 45000 COP 2026-12-01"],
-  },
-  {
-    name: "does not learn a marker from a row without an amount",
-    file: `Fecha;Detalle;Valor;Tipo\n${purchases(18, "45.000;C")}27/11/2026;PAGO;;D\n28/11/2026;Reversion;-45.000;D\n`,
-    layouts: [{ type: 3, movements: labelled(...many(18, "outflow"), "outflow") }],
-    rows: [...recordedPurchases(18), "missing-required-fact", "ambiguous-direction"],
-  },
-  {
-    name: "does not trust a debit column when unread rows contradict it",
-    file: "Fecha;Detalle;Retiros;Abonos\n01/12/2026;A;45.000;\n02/12/2026;B;7.000 x;\n03/12/2026;C;8.000 x;\n",
-    layouts: [{ ...separate, movements: labelled("outflow", "inflow", "inflow") }],
-    rows: ["ambiguous-direction", "missing-required-fact", "missing-required-fact"],
-  },
-  {
-    name: "does not assume COP beside another amount headed in pesos",
-    file: "Fecha;Detalle;Valor;Valor en pesos\n01/12/2026;Amazon;-120,50;-492.000,00\n",
-    layouts: [{ movements: labelled("outflow") }],
-    rows: ["ambiguous-currency"],
-  },
-  {
-    name: "does not assume COP beside another amount when the Currency column is empty",
-    file: "Fecha;Detalle;Moneda;Consumo;Cargo\n01/12/2026;Amazon;;-120,50;-492.000,00\n",
-    layouts: [{ currency: 2, amount: 3, movements: labelled("outflow") }],
-    rows: ["ambiguous-currency"],
-  },
-  {
-    name: "believes a Currency column beside a balance and a source account",
-    file: "Fecha;Detalle;Valor;Moneda;Saldo;Cuenta origen\n01/12/2026;Amazon;-120,50;USD;900,00;123\n",
-    layouts: [{ currency: 3, movements: labelled("outflow") }],
-    rows: ["outflow 120.5 USD 2026-12-01"],
-  },
-  {
-    name: "does not let a negative balance hide a deposit it could not read",
-    file: `Fecha;Detalle;Valor;Saldo\n${purchases(18, "45.000;-9.000")}27/11/2026;PAGO;COP 2.400.000;-100.000\n28/11/2026;ABONO;1.400.000;-50.000\n`,
-    layouts: [{ movements: labelled(...many(18, "outflow"), "inflow") }],
-    rows: [
-      ...Array.from({ length: 18 }, () => "ambiguous-direction"),
-      "missing-required-fact",
-      "ambiguous-direction",
-    ],
-  },
-  {
-    name: "does not read unsigned amounts beside a deposit without digits",
-    file: `Fecha;Detalle;Valor\n${purchases(18, "45.000")}27/11/2026;PAGO;s/n\n28/11/2026;ABONO;1.400.000\n`,
-    layouts: [{ movements: labelled(...many(18, "outflow"), "inflow") }],
-    rows: [
-      ...Array.from({ length: 18 }, () => "ambiguous-direction"),
-      "missing-required-fact",
-      "ambiguous-direction",
-    ],
-  },
-  {
-    name: "does not read unsigned amounts against what most labels say",
-    file: "Fecha;Detalle;Valor\n01/12/2026;A;-5\n02/12/2026;B;-6\n03/12/2026;C;-7\n04/12/2026;D;8\n",
-    layouts: [{ movements: labelled("inflow", "inflow", "inflow", "inflow") }],
-    rows: [
-      "inflow 5 COP 2026-12-01",
-      "inflow 6 COP 2026-12-02",
-      "inflow 7 COP 2026-12-03",
-      "ambiguous-direction",
-    ],
-  },
-  {
-    name: "learns from the amount of a row its commas split",
-    file: "Fecha,Detalle,Valor,Saldo\n01/12/2026,Nomina,2000000,1\n02/12/2026,CRA 7, 45,-80000,1\n03/12/2026,Nomina,900000,1\n",
-    layouts: [{ movements: labelled("inflow", "outflow", "inflow") }],
-    rows: ["inflow 2000000 COP 2026-12-01", "malformed-source-row", "inflow 900000 COP 2026-12-03"],
-  },
-  ...["0,00", "-45.000,00 COP"].map((amount): Case => ({
-    name: `keeps reading deposits beside the unread amount ${amount}`,
-    file: `Fecha;Detalle;Valor\n01/12/2026;Nomina;2.000.000,00\n02/12/2026;Compra;-45.000,00\n03/12/2026;Cuota;${amount}\n04/12/2026;Nomina;900.000,00\n`,
-    layouts: [{ movements: labelled("inflow", "outflow", "outflow", "inflow") }],
-    rows: [
-      "inflow 2000000 COP 2026-12-01",
-      "outflow 45000 COP 2026-12-02",
-      "missing-required-fact",
-      "inflow 900000 COP 2026-12-04",
-    ],
-  })),
-])("$name", ({ file, layouts, rows }) => {
-  expect(summarized(file, layouts)).toEqual(rows);
-});
+  }
 
-it.each<ReadonlyArray<string>>([
-  ["14/12/2026", "Nomina", "20150000 COP"],
-  ["14/12/2026", "Nomina", "20500000 CR"],
-  ["20500000", "Nomina", "14/12/2026"],
-  ["Nomina", "14 dic", "45.000"],
-  ["14/12/2026 Nomina 45.000", "", ""],
-  ["14 dic Nomina 45.000", "", ""],
-])("keeps a possible movement on a sheet that is no statement: %s, %s, %s", (...fields) => {
-  const statement = csvSheet("Fecha;Detalle;Valor\n01/12/2026;Compra;-5\n");
-  const other = csvSheet(`Concepto;Dato;Otro\n${fields.join(";")}\n`);
-
-  expect(
-    summary(
-      readSheets([statement, other], [{ movements: labelled("outflow") }, { isStatement: false }])
-    )
-  ).toEqual(["outflow 5 COP 2026-12-01", "mapping-unavailable"]);
-});
-
-it.each<readonly [amounts: ReadonlyArray<string>, read: ReadonlyArray<string>]>([
-  [["-45.000"], ["45000"]],
-  [["-45,000"], ["45000"]],
-  [
-    ["-45.000", "-1250,50"],
-    ["45000", "1250.5"],
-  ],
-  [
-    ["-45.000", "-1250.50"],
-    ["review", "1250.5"],
-  ],
-  [
-    ["-45.000", "-45,000"],
-    ["review", "review"],
-  ],
-  [
-    ["-45,000", "-1.250.000"],
-    ["review", "1250000"],
-  ],
-  [["$ -1.250,75"], ["1250.75"]],
-  [["-$1 250 000"], ["1250000"]],
-  [["45.000,00-"], ["45000"]],
-  [["-1250,500"], ["review"]],
-  [["-12.34.567"], ["review"]],
-  [["-1.234.5"], ["review"]],
-  [["US$ -45000"], ["review"]],
-  [["-045"], ["review"]],
-  [["1-2"], ["review"]],
-])("reads the amounts %j as %j", (amounts, read) => {
-  const rows = amounts.map((amount) => `14/12/2026;Compra;"${amount}"\n`).join("");
-
-  const { rows: readings } = readRows(`Fecha;Detalle;Valor\n${rows}`, [
-    { movements: labelled(...amounts.map(() => "outflow" as const)) },
-  ]);
-
-  expect(
-    readings.map((row) =>
-      row.outcome === "accepted" ? BigDecimal.format(row.extraction.money.amount) : "review"
-    )
-  ).toEqual(read);
-});
-
-it("reads short days and two-digit years, and reviews implausible dates", () => {
-  const dates = [
-    "04/12/26",
-    "4-12-26",
-    "04/12/2026 18:42",
-    "04/12/0026",
-    "04/12/026",
-    "31/02/2026",
-  ];
-
-  expect(
-    summarized(`Fecha;Detalle;Valor\n${dates.map((date) => `${date};Compra;-5\n`).join("")}`, [
-      { movements: labelled(...dates.map(() => "outflow" as const)) },
-    ])
-  ).toEqual([
-    ...Array.from({ length: 3 }, () => "outflow 5 COP 2026-12-04"),
-    ...Array.from({ length: 3 }, () => "missing-required-fact"),
-  ]);
-});
-
-it("reviews a local calendar date its time zone skipped", () => {
-  const file = "fecha,valor,moneda,contraparte\n2011-12-30,1,COP,Tienda\n";
-
-  expect(summarized(file, [], "Pacific/Apia")).toEqual(["missing-required-fact"]);
-});
-
-it("suggests every fact it could read of a row it does not record", () => {
-  const { headers, rows } = readRows(
-    "Extracto\nFecha;Detalle;Valor\nsin fecha; Mercado ;-100,00\n02/12/2026;Taxi;-7,00\n",
-    [below(1, "outflow", "outflow")]
-  );
-
-  expect(headers).toEqual(["Fecha", "Detalle", "Valor"]);
-  expect(rows[0]).toMatchObject({ outcome: "needs-review", recordNumber: 3 });
-  expect(rows[0]).toHaveProperty(
-    "suggestions",
-    Option.some({
-      amount: "100",
-      currency: Option.some("COP"),
-      direction: Option.some("outflow"),
-      counterparty: "Mercado",
-      occurredAt: "",
-      categoryId: Option.none(),
-      userProvidedFields: [],
-    })
-  );
-});
-
-it("samples twenty rows of an unknown table and none of a known one", () => {
-  const sampleOf = (file: string): ReturnType<typeof statementSample> =>
-    statementSample(csvSheet(file));
-
-  expect(Option.getOrThrow(sampleOf(`Fecha;Detalle;Valor\n${purchases(25, "-1")}`))).toHaveLength(
-    20
-  );
-  expect(sampleOf("fecha,valor,moneda,contraparte\n2026-12-01,1,COP,A\n")).toEqual(Option.none());
-});
-
-type Cell = Partial<XlsxCellEvidence> & Pick<XlsxCellEvidence, "cellType" | "value">;
-
-const written = (value: string): Cell => ({ cellType: "string", value });
-
-const counted = (value: string, shown: string = value): Cell => ({
-  cellType: "number",
-  value,
-  formattedText: Option.some(shown),
-});
-
-const bookSheet = (name: string, ...rows: ReadonlyArray<ReadonlyArray<Cell>>): StatementSheet => {
-  const headings = ["Fecha", "Detalle", "Valor", "Tipo"].map(written);
-
-  const row = (cells: ReadonlyArray<Cell>, index: number): ParsedStatementRow => ({
-    recordNumber: index + 1,
-    fields: cells.map(({ value }) => value),
-    evidence: {
-      sourceFormat: "xlsx",
-      sheetName: name,
-      sheetIndex: 0,
-      rowNumber: index + 1,
-      hidden: false,
-      cells: cells.map((cell, column) => ({
-        address: `${"ABCD"[column]}${index + 1}`,
-        formattedText: Option.none(),
-        numberFormat: Option.none(),
-        formula: Option.none(),
-        ...cell,
-      })),
-    },
-  });
+  const sheet = { sheetName: "Hoja1", sheetIndex: 0, rowNumber: recordNumber, hidden: false };
 
   return {
-    name: Option.some(name),
-    rows: [row(headings, 0), ...rows.map((cells, index) => row(cells, index + 1))],
+    recordNumber,
+    fields: line.map(({ value }) => value),
+    evidence: { sourceFormat: "xlsx", ...sheet, cells: line },
   };
 };
 
-const day = written("14/12/2026");
-
-const buy = written("Compra");
-
-const formula = { formula: Option.some("A1") };
-
-it.each<readonly [name: string, row: ReadonlyArray<Cell>, read: string]>([
-  ["a plain number", [day, buy, counted("-120.5")], "outflow 120.5 COP 2026-12-14"],
-  ["a number shown in pesos", [day, buy, counted("-9", "-9 COP")], "outflow 9 COP 2026-12-14"],
-  ["a number shown as a debit", [day, buy, counted("-9", "9 DB")], "outflow 9 COP 2026-12-14"],
-  ["a number shown in dollars", [day, buy, counted("-9", "US$ -9")], "ambiguous-currency"],
-  ["a number shown in reales", [day, buy, counted("-9", "R$ -9")], "ambiguous-currency"],
-  ["a day kept as a number", [counted("20261214"), buy, counted("-9")], "outflow 9 COP 2026-12-14"],
-  ["a number that is no day", [counted("46000"), buy, counted("-9")], "missing-required-fact"],
-  [
-    "a date cell",
-    [{ cellType: "date", value: "2026-12-05" }, buy, counted("-9")],
-    "outflow 9 COP 2026-12-05",
-  ],
-  [
-    "a date as an amount",
-    [day, buy, { cellType: "date", value: "2026-12-05" }],
-    "missing-required-fact",
-  ],
-  ["a formula as an amount", [day, buy, { ...counted("-9"), ...formula }], "malformed-source-row"],
-  ["a formula as a date", [{ ...day, ...formula }, buy, counted("-9")], "malformed-source-row"],
-  ["a formula as a name", [day, { ...buy, ...formula }, counted("-9")], "malformed-source-row"],
-  ["a boolean amount", [day, buy, { cellType: "boolean", value: "1" }], "malformed-source-row"],
-  ["an error as an amount", [day, buy, { cellType: "error", value: "1" }], "malformed-source-row"],
-])("reads %s", (_name, row, read) => {
-  expect(
-    summary(readSheets([bookSheet("Hoja", row)], [{ movements: labelled("outflow") }]))
-  ).toEqual([read]);
+const sheetOf = ({
+  titles = [],
+  heading = "Fecha;Detalle;Valor",
+  body = [purchase],
+  delimiter = ";",
+  sheetName,
+}: Table): StatementSheet => ({
+  name: Option.fromUndefinedOr(sheetName),
+  rows: Arr.map(Arr.appendAll(Arr.append(titles, heading), body), (line, index) =>
+    parsedRow(line, index + 1, delimiter)
+  ),
 });
 
-it("reviews a formula in the column that marks the direction", () => {
-  const sheet = bookSheet("Hoja", [day, buy, counted("9"), { ...written("D"), ...formula }]);
+const unmapped = (table: Table): SheetReading => ({ sheet: sheetOf(table), layout: Option.none() });
 
-  expect(summary(readSheets([sheet], [{ type: 3, movements: labelled("outflow") }]))).toEqual([
-    "malformed-source-row",
-  ]);
-});
+const mapped = (table: Table): SheetReading => {
+  const { titles = [], body = [purchase], labels = "o".repeat(body.length) } = table;
 
-it("reviews a date cell of a file that writes other days as text", () => {
-  const swapped = bookSheet(
-    "Hoja",
-    [{ cellType: "date", value: "2026-05-12" }, buy, counted("-9")],
-    [{ cellType: "date", value: "2026-05-13" }, buy, counted("-9")],
-    [day, buy, counted("-9")]
+  const layout = {
+    isStatement: true,
+    header: titles.length,
+    date: 0,
+    description: 1,
+    amount: 2,
+    debit: null,
+    credit: null,
+    type: null,
+    currency: null,
+    currencyCode: null,
+    dateOrder: "day-first" as const,
+    movements: labels.split("").flatMap((label, index) => {
+      const direction = directions.get(label);
+
+      return direction === undefined ? [] : [{ row: titles.length + 1 + index, direction }];
+    }),
+  };
+
+  return { sheet: sheetOf(table), layout: Option.some({ ...layout, ...table }) };
+};
+
+const context = {
+  timeZone: "America/Bogota",
+  readAt: DateTime.makeUnsafe("2026-12-31T23:00:00.000Z"),
+};
+
+const read = (table: Table, at: Partial<typeof context> = {}): StatementReading["rows"] =>
+  readStatement({ sheets: [mapped(table)], ...context, ...at }).rows;
+
+const readUnmapped = (table: Table): StatementReading["rows"] =>
+  readStatement({ sheets: [unmapped(table)], ...context }).rows;
+
+const facts = ["direction", "amount", "currency", "day"] as const;
+
+const summary = (row: InterpretedStatementRow): string => {
+  if (row.outcome === "needs-review") return row.reason;
+
+  const { money, direction, occurredAt } = row.extraction;
+  const amount = encodeMoneyAmount(money.amount);
+
+  return `${direction} ${amount} ${money.currency} ${DateTime.formatIsoDateUtc(occurredAt)}`;
+};
+
+const summaries = (table: Table): ReadonlyArray<string> => read(table).map((row) => summary(row));
+
+const only = (fact: (typeof facts)[number], table: Table): ReadonlyArray<string> =>
+  summaries(table).map((text) => text.split(" ")[facts.indexOf(fact)] ?? text);
+
+const inOwnFile =
+  (fact: (typeof facts)[number], table: (example: string) => Table) =>
+  (examples: ReadonlyArray<string>): ReadonlyArray<string> =>
+    examples.map((example) => only(fact, table(example)).join(", "));
+
+const inOneFile =
+  (fact: (typeof facts)[number], table: Table, line: (example: string) => string) =>
+  (examples: ReadonlyArray<string>): ReadonlyArray<string> =>
+    only(fact, { ...table, body: examples.map((example) => line(example)) });
+
+const expectOutcomes = (
+  expected: Readonly<Record<string, ReadonlyArray<string>>>,
+  found: (examples: ReadonlyArray<string>) => ReadonlyArray<string>
+): void => {
+  const pairs = Object.entries(expected).flatMap(([outcome, names]) =>
+    names.map((name) => [name, outcome] as const)
   );
 
-  expect(
-    summary(readSheets([swapped], [{ movements: labelled("outflow", "outflow", "outflow") }]))
-  ).toEqual(["missing-required-fact", "outflow 9 COP 2026-05-13", "outflow 9 COP 2026-12-14"]);
+  const outcomes = found(pairs.map(([name]) => name));
+
+  expect(Object.fromEntries(pairs.map(([name], at) => [name, outcomes[at]]))).toStrictEqual(
+    Object.fromEntries(pairs)
+  );
+};
+
+const expectEach = <A>(cases: Readonly<Record<string, readonly [found: A, expected: A]>>): void => {
+  const entries = Object.entries(cases);
+
+  expect(Object.fromEntries(entries.map(([name, [found]]) => [name, found]))).toStrictEqual(
+    Object.fromEntries(entries.map(([name, [, expected]]) => [name, expected]))
+  );
+};
+
+const list = (text: string): ReadonlyArray<string> =>
+  text.split(/ ?[|\n] */u).filter((example) => example !== "");
+
+const times = <A>(count: number, value: A): ReadonlyArray<A> =>
+  Array.from({ length: count }, () => value);
+
+const sampledRows = 19;
+
+const pastSample = (sampled: string, ...later: ReadonlyArray<string>): ReadonlyArray<string> => [
+  ...times(sampledRows, sampled),
+  ...later,
+];
+
+const day = cell("date", "2026-12-01");
+
+const cafe = cell("string", "Cafe");
+
+const movements = (written: ReadonlyArray<string>): ReadonlyArray<string> =>
+  written.map((amount) => `01/12/2026;Cafe;${amount}`);
+
+const signed = (labels: string, written: string): ReadonlyArray<string> =>
+  only("direction", { body: movements(list(written)), labels });
+
+const withCommas = (columns: string, ...body: ReadonlyArray<string>): Table => ({
+  delimiter: ",",
+  heading: `Fecha,Detalle,${columns}`,
+  body: body.map((line) => `01/12/2026,${line}`),
 });
 
-it("reads each sheet by its own layout, and keeps the headings only when all agree", () => {
-  const outflow = { movements: labelled("outflow") };
-  const pesos = bookSheet("Pesos", [day, buy, counted("-45000")]);
-  const dollars = bookSheet("Dolares", [day, buy, counted("-120.5")]);
-  const other = csvSheet("Dia;Comercio;Total\n14/12/2026;Taxi;-9.000\n");
-  const both = readSheets([pesos, dollars], [outflow, outflow]);
+it("reviews an amount that its own unquoted comma split", () => {
+  expectOutcomes(
+    {
+      [malformed]: ["-45,000", "-45,000.50", "45,000-", "Q45,000"],
+      "45": ["-45,00", "-45,0000", "-$ 45,00"],
+      "4500": ["-4500,000"],
+    },
+    (examples) =>
+      only("amount", withCommas("Valor,Saldo", ...examples.map((amount) => `Cafe,${amount}`)))
+  );
+  expectEach({
+    wider: [summaries(withCommas("Valor", "Cafe,-45,000", "Cafe,-9000")), [malformed, recorded]],
+    separated: [
+      only("amount", {
+        heading: "Fecha;Detalle;Valor;Saldo",
+        body: movements(["-45;000", " -9;000"]),
+      }),
+      ["45", "9"],
+    ],
+  });
+});
 
-  expect(summary(both)).toEqual(["outflow 45000 COP 2026-12-14", "ambiguous-currency"]);
-  expect(both.headers).toEqual(["Fecha", "Detalle", "Valor", "Tipo"]);
+it("reviews only the row whose description carries an unquoted comma", () => {
+  const beside = (columns: string, line: string): ReadonlyArray<string> =>
+    summaries(withCommas(columns, line, "Cafe,-9000", "Cafe,-9000"));
 
-  const different = readSheets([pesos, other], [outflow, outflow]);
+  expectEach({
+    wider: [beside("Valor", "CRA 7, Bogota,-9000"), [malformed, recorded, recorded]],
+    asWide: [beside("Valor,Saldo", "CRA 7, 45,-9000"), [malformed, recorded, recorded]],
+    spacedHeading: [beside("Valor neto,Saldo", "CRA 7, 45,-9000").slice(0, 1), [malformed]],
+    spacedFile: [summaries(withCommas(" Valor, Saldo", " Cafe, -9000, 100")), [recorded]],
+  });
+});
 
-  expect(summary(different)).toEqual([
-    "outflow 45000 COP 2026-12-14",
-    "outflow 9000 COP 2026-12-14",
+it("reviews a row that is wider than its header or spans lines, but not a spare delimiter", () => {
+  const body = [`${purchase};x`, `${purchase};;x`, "01/12/2026;Ca\nfe;-9.000"];
+  const spare = [`${purchase};`, `${purchase}; ;`, `${purchase}\r`];
+
+  expect(summaries({ body: [...body, ...spare] })).toStrictEqual([
+    ...times(body.length, malformed),
+    ...times(spare.length, recorded),
   ]);
-  expect(different.headers).toEqual([]);
 });
 
-it("leaves out a summary sheet only beside a statement, and never its movements", () => {
-  const totals = csvSheet(
-    "Cliente;Ana;\nCuenta;123;\nCorte;20261231;\nDesde;01/12/2026;31/12/2026\n14/12/2026;Taxi;-9.000\nlun 14/12/2026;Taxi;9.000 CR\n14 dic 2019;Taxi;-9.000\n14/12/2026;Nomina;20500000\n"
+it("learns from the labels which sign is money out and applies it past the sample", () => {
+  const later = (label: string, sampled: string): ReadonlyArray<string> =>
+    only("direction", {
+      body: movements(pastSample(sampled, "-7.000", "(7.000)", "7.000")),
+      labels: label.repeat(sampledRows),
+    }).slice(sampledRows);
+
+  const mixed = [cell("number", "-9000"), cell("string", "-7.000"), cell("number", "7")];
+
+  expectEach({
+    negativeOut: [later("o", "-9.000"), ["outflow", "outflow", "inflow"]],
+    parenthesesOut: [later("o", "(9.000)"), ["outflow", "outflow", "inflow"]],
+    cardPositiveOut: [later("o", "9.000"), ["inflow", "inflow", "outflow"]],
+    negativeIn: [later("i", "-9.000"), ["inflow", "inflow", "outflow"]],
+    contradictoryUnread: [
+      signed("oi".repeat(9), `${"45.000,00 DB | 45.000,00 CR | ".repeat(9)}s/n | 7 | -7`).slice(19),
+      times(2, unclear),
+    ],
+    unlisted: [later("x", "-9.000"), times(3, unclear)],
+    besideUnread: [
+      signed("o".repeat(19), `${"9.000 | ".repeat(18)}s/n | -7.000`).slice(18),
+      [missing, "inflow"],
+    ],
+    numbers: [
+      only("direction", { body: mixed.map((paid) => [day, cafe, paid]), labels: "ooi" }),
+      ["outflow", "outflow", "inflow"],
+    ],
+    unclear: [signed("oux", "-9.000 | -9.000 | -9.000"), ["outflow", unclear, unclear]],
+  });
+});
+
+it("outvotes one contrary label only among six or more amounts with the same sign", () => {
+  const split = (agreeing: number, later: ReadonlyArray<string> = []): ReadonlyArray<string> =>
+    only("direction", {
+      body: movements([...times(agreeing + 1, "-9.000"), ...later]),
+      labels: `i${"o".repeat(agreeing)}`,
+    });
+
+  expectEach({
+    one: [split(1), times(2, unclear)],
+    five: [split(5), times(6, unclear)],
+    six: [split(6), [unclear, ...times(6, "outflow")]],
+    seven: [split(7), [unclear, ...times(7, "outflow")]],
+    fiveInflows: [signed("oiiiii", "-9 | ".repeat(6)), times(6, unclear)],
+    sixInflows: [signed("oiiiiii", "-9 | ".repeat(7)), [unclear, ...times(6, "inflow")]],
+    positives: [split(18, ["-7", "7"]), [unclear, ...times(19, "outflow"), unclear]],
+  });
+});
+
+it("reviews unsigned amounts when even one of the sampled ones went the other way", () => {
+  const split = (inflows: number): ReadonlyArray<string> =>
+    signed("i".repeat(inflows) + "o".repeat(19 - inflows), "9.000 | ".repeat(19));
+
+  expect([split(1), split(3)]).toStrictEqual(times(2, times(sampledRows, unclear)));
+});
+
+it("trusts a sign only while no label or unread movement contradicts it", () => {
+  expectOutcomes(
+    {
+      [`${unclear}, ${unclear}`]: ["ou = 9.000 / 7.000", "ii = -9.000 / 9.000"],
+      [`${unclear}, ${missing}`]: list(`
+        oi = 9.000 / COP 2.400.000 | io = 9.000 / COP 2.400.000 | ou = 9.000 / COP 2.400.000
+        oi = 9.000 / s/n
+        oi = 9.000 / 7.000 (abono)
+      `),
+      [`inflow, ${missing}`]: list(`
+        io = 120.000 / COP -9.000 | io = 120.000 / -45.000,00 COP | io = 120.000 / COP 9.000-
+        io = 120.000 / COP −9.000 | io = 120.000 / 0,00
+        io = 120.000 / 9.000- COP
+      `),
+      [`${unclear}, inflow, ${missing}`]: ["oii = 9.000 / -7.000 / COP 120.000"],
+      [`inflow, outflow, ${unclear}, ${unclear}`]: ["iouu = 120.000 / -9.000 / 7.000 / -7.000"],
+      [`inflow, inflow, inflow, ${unclear}`]: ["iiii = -9 / -9 / -9 / 9"],
+      [`outflow, outflow, outflow, ${unclear}`]: ["oooo = 9 / 9 / 9 / -9"],
+    },
+    (examples) =>
+      examples.map((example) => {
+        const [labels = "", written = ""] = example.split(" = ");
+
+        return signed(labels, written.replaceAll(" / ", " | ")).join(", ");
+      })
+  );
+});
+
+it("keeps unsigned purchases beside rows that say nothing against them", () => {
+  const beside = (line: string, label: string): ReadonlyArray<string> =>
+    only("direction", { body: [...movements(["9.000"]), line], labels: `o${label}` });
+
+  expectEach({
+    note: [beside("05/12/2026;Gracias por su pago;", "u"), ["outflow", missing]],
+    noteWithBalance: [
+      only("direction", {
+        heading: "Fecha;Detalle;Valor;Saldo",
+        body: ["01/12/2026;Cafe;9.000;", "05/12/2026;Intereses;;120.000"],
+        labels: "ou",
+      }),
+      ["outflow", missing],
+    ],
+    balance: [beside("05/12/2026;Saldo;120.000", "u"), ["outflow", unclear]],
+    undatedLimit: [beside(";Cupo;5.000.000", "u"), ["outflow", missing]],
+    unreadPurchase: [beside("05/12/2026;Taxi;COP 7.000", "o"), ["outflow", missing]],
+  });
+});
+
+it("takes the sign of an unread or split movement from its amount alone", () => {
+  const besideSplit = (
+    split: string,
+    labels = "oo",
+    columns = "Valor neto"
+  ): ReadonlyArray<string> =>
+    only("direction", { ...withCommas(columns, "Cafe,9000", split), labels });
+
+  expectEach({
+    negativeBalance: [
+      only("direction", {
+        heading: "Fecha;Detalle;Valor;Saldo",
+        body: ["01/12/2026;Cafe;9.000;-100", "01/12/2026;Nomina;COP 2.400.000;-100"],
+        labels: "oi",
+      }),
+      [unclear, missing],
+    ],
+    contrary: [besideSplit("Nomina,2,400,000", "oi"), [unclear, malformed]],
+    positive: [besideSplit("CRA 7, Bogota,9000"), ["outflow", malformed]],
+    negative: [besideSplit("CRA 7, Bogota,-9000"), [unclear, malformed]],
+    afterNumber: [besideSplit("CRA 7, 45,-9000"), [unclear, malformed]],
+    afterLetters: [besideSplit("CRA 7,45B,-9000"), [unclear, malformed]],
+    withCode: [besideSplit("CRA 7, Bogota,COP -9000"), [unclear, malformed]],
+    beforeNote: [besideSplit("Cafe,- 9000,x,y", "oo", "Valor,Nota"), [unclear, malformed]],
+    spacedFile: [besideSplit("Cafe, -9000, x, y", "oo", " Valor, Nota"), [unclear, malformed]],
+  });
+});
+
+it("gives each marker the meaning of its labels", () => {
+  const marked = (labels: string, written: string): ReadonlyArray<string> =>
+    only("direction", {
+      heading: "Fecha;Detalle;Valor;Tipo",
+      type: 3,
+      body: movements(list(written)),
+      labels,
+    });
+
+  const known = "9;D | 9; c  | ".repeat(9);
+  const withoutAmount = `${";E | ".repeat(19)}9;E`;
+  const bothKept = [unclear, unclear, "outflow", "inflow"];
+
+  expectEach({
+    pastSample: [
+      marked("oi".repeat(9), `${known}9;x | 9;d | 9;C | -9;D | 9;X`).slice(sampledRows),
+      ["outflow", "inflow", unclear, unclear],
+    ],
+    bothWays: [marked("oioi", "9;D | 9;D | 9;E | 9;C"), bothKept],
+    onceUnclear: [marked("ouoi", "9;D | 9;D | 9;E | 9;C"), bothKept],
+    unreadUnclear: [marked("ouoi", "9;D | COP 7; D | 9;E | 9;C"), bothKept.with(1, missing)],
+    misaligned: [marked("oioi", "9;D | x;9;D | 9;E | 9;C"), bothKept.with(1, malformed)],
+    blank: [marked("oo", "9; | 9;D"), [unclear, "outflow"]],
+    withoutAmount: [marked("ou", "9;D | ;D"), ["outflow", missing]],
+    zero: [marked("oi", "9;D | 0,00;D"), ["outflow", missing]],
+    onlyWithoutAmount: [marked("i".repeat(19), withoutAmount).slice(19), [unclear]],
+  });
+});
+
+const separate = (labels: string, written: string): ReadonlyArray<string> =>
+  only("direction", {
+    heading: "Fecha;Detalle;Debito;Credito",
+    amount: null,
+    debit: 2,
+    credit: 3,
+    body: movements(list(written)),
+    labels,
+  });
+
+it("takes the direction from separate debit and credit columns", () => {
+  expectEach({
+    either: [
+      separate("oiiiiii", "9; | ;9 | -;9 | $ -;9 | 0,00;9 | —;9 | $-;9"),
+      ["outflow", ...times(6, "inflow")],
+    ],
+    unusable: [separate("oooi", "9; | 9;7 | ; | ;-9"), ["outflow", missing, missing, unclear]],
+    negativeDebits: [separate("ooi", "-9; | -7; | ;9"), ["outflow", "outflow", "inflow"]],
+    mixedDebits: [separate("ooi", "9; | -7; | ;9"), ["outflow", unclear, "inflow"]],
+  });
+});
+
+it("trusts separate columns only as far as the labels agree with them", () => {
+  const afterDebits = (label: string): ReadonlyArray<string> =>
+    separate(label.repeat(sampledRows), `${"9; | ".repeat(sampledRows)}9; | ;9`).slice(sampledRows);
+
+  expectEach({
+    creditContradicted: [separate("oo", "9; | ;9"), ["outflow", unclear]],
+    debitContradicted: [separate("ii", "9; | ;9"), [unclear, "inflow"]],
+    bothContradicted: [separate("io", "9; | ;9"), times(2, unclear)],
+    noneAgrees: [afterDebits("i"), times(2, unclear)],
+    oneAgrees: [afterDebits("o"), ["outflow", "inflow"]],
+    outvoted: [separate("ioooooo", "9; | ".repeat(7)), [unclear, ...times(6, "outflow")]],
+    unreadAgainst: [separate("oii", "9; | COP 9; | ;9"), [unclear, missing, "inflow"]],
+    unreadCredit: [separate("ooi", "9; | 0,00;COP 7 | ;9"), ["outflow", missing, unclear]],
+    bothFilled: [separate("oii", "9; | 9;7 | ;9"), ["outflow", missing, "inflow"]],
+    unreadAgrees: [
+      separate("o".repeat(19), `${"COP 9; | ".repeat(19)};9`).slice(sampledRows),
+      ["inflow"],
+    ],
+  });
+});
+
+it("reviews a balance or a total although its sign was learned", () => {
+  const balances = list(`
+    Saldo | Saldos | SALDO FINAL | Nuevo  saldo | Su saldo a la fecha | Total | Totales | Subtotal
+    Total : | Total: 3 | Total de abonos | Total debito | Total débitos | Total creditos
+    Total crédito | Total retiros | Total abono | Total cargo | Total compras | Total movimiento
+    Disponible | Disponible: | DISPONIBLE INICIAL | Disponible final | Opening balance
+    Closing  balance | Disponible  final | Disponible : | Total  de abonos | Total retiro
+    Total compra | Total movimientos
+  `);
+
+  const purchases = list(`
+    Cafe | Pago saldo tarjeta | Disponible Cafe | Total Fitness | Gran total de cosas | Balance bikes
+    Tienda Disponible | Gimnasio Closing Balance
+  `);
+
+  expectOutcomes(
+    { [unclear]: [...balances, " Previous balance "], outflow: purchases },
+    (examples) => {
+      const body = pastSample("Cafe", ...examples).map((name) => `01/12/2026;${name};-9.000`);
+
+      return only("direction", { body }).slice(sampledRows);
+    }
+  );
+  expect(
+    only("direction", { body: [purchase, "01/12/2026;Saldo;9.000"], labels: "oi" })
+  ).toStrictEqual(["outflow", unclear]);
+});
+
+it("reads the known header without the model", () => {
+  const known = (...body: ReadonlyArray<string>): ReadonlyArray<string> =>
+    readUnmapped({ heading: " Fecha;VALOR;moneda ;Contraparte", body }).map((row) => summary(row));
+
+  expectEach({
+    named: [
+      known("2026-12-01;-9000;COP;Cafe", "2026-12-04;7000;;Cafe", "21/04/26;-9000;COP;Cafe"),
+      [recorded, noCurrency, missing],
+    ],
+    unnamed: [
+      known("2026-12-01;-9000;;Cafe", "2026-12-04;7000;;Cafe"),
+      [recorded, "inflow 7000 COP 2026-12-04"],
+    ],
+  });
+});
+
+it("samples the first 20 rows of any table but the known one", () => {
+  const body = Array.from({ length: 20 }, (_, index) => `${index}`);
+
+  const sample = (heading: string): ReadonlyArray<ReadonlyArray<string>> =>
+    Option.getOrElse(statementSample(sheetOf({ heading, body })), () => []);
+
+  expect([
+    sample("fecha;valor;moneda;contraparte"),
+    sample("fecha;valor;moneda;contraparte;saldo").length,
+    sample("fecha;valor;moneda").length,
+    sample("fecha;valor;moneda;detalle"),
+  ]).toStrictEqual([
+    [],
+    20,
+    20,
+    [["fecha", "valor", "moneda", "detalle"], ...body.slice(0, 19).map((field) => [field])],
+  ]);
+});
+
+it("reviews every row of a file without a usable description", () => {
+  const body = [purchase, "Gracias"];
+  const separated = { amount: null, debit: 1, credit: 2 };
+  const columns = list("date | description | amount | type | currency");
+
+  const layouts = [
+    { isStatement: false },
+    { header: null },
+    { header: 1 },
+    { header: 3 },
+    { date: null },
+    { description: 9 },
+    { amount: null },
+    { ...separated, credit: null },
+    { ...separated, debit: null },
+    { ...separated, credit: 1 },
+    ...[-1, 3].flatMap((at) => [
+      ...columns.map((column) => ({ [column]: at })),
+      { ...separated, debit: at },
+      { ...separated, credit: at },
+    ]),
+  ];
+
+  expect(readUnmapped({ body }).map((row) => summary(row))).toStrictEqual(times(2, unavailable));
+  expectOutcomes(
+    { [`${unavailable}, ${unavailable}`]: layouts.map((layout) => JSON.stringify(layout)) },
+    () => layouts.map((layout) => summaries({ body, ...layout }).join(", "))
+  );
+});
+
+it("reads a header in the last sampled row and none after it", () => {
+  const under = (titles: number): ReadonlyArray<string> =>
+    summaries({ titles: times(titles, "Banco"), body: pastSample(purchase) }).slice(-1);
+
+  expect([under(19), under(20)]).toStrictEqual([[unclear], [unavailable]]);
+});
+
+it("leaves out the first row of an unmapped file only when it holds no digit", () => {
+  const lines = (heading: string): ReadonlyArray<number> =>
+    readUnmapped({ heading, body: ["Gracias"] }).map(({ recordNumber }) => recordNumber);
+
+  expect([lines("Cuenta;Ana"), lines("Cuenta;123")]).toStrictEqual([[2], [1, 2]]);
+});
+
+const above = (titles: ReadonlyArray<string>, table: Table = {}): ReadonlyArray<string> =>
+  read({ titles, ...table })
+    .slice(0, -1)
+    .map((row) => `${titles[row.recordNumber - 1] ?? ""} = ${summary(row)}`);
+
+it("reviews movements above the header and gives no row for anything else there", () => {
+  const possible = list(`
+    01/12/2026;Cafe;-9.000 = ${malformed} | 20261214 10:15;Taxi;-9.000 = ${malformed}
+    01/12/2026;CORTE DE CABELLO;-45.000 = ${malformed} | 01/12/2026;Cafe;9.000 DB = ${missing}
+    2026-12-01T03:15:00Z;Cafe;-9.000 = ${missing} | 14/12/19;Taxi;-9.000 = ${missing}
+    Corteza;30/11/2026;-9.000 = ${missing}
+  `);
+
+  const repeated = [purchase, "Fecha;Detalle;Valor", purchase];
+  const titles = possible.map((example) => example.split(" = ")[0] ?? "");
+
+  const others = list(`
+    Banco;; | Desde 01/12/2026 | 30/11/2026;Corte;
+    Fecha de corte;30/11/2026;Cupo;5.000.000 | Vencimiento;30/11/2026;5.000.000
+    ; ; Pago mínimo;30/11/2026;5.000.000
+  `);
+
+  expectEach({
+    firstColumn: [above([...others, ...titles]), possible],
+    secondColumn: [
+      above(["PAGO TOTAL TARJETA;14/12/2026;-45.000,00", "Corte;Cupo;-9.000"], {
+        heading: "Detalle;Fecha;Valor",
+        date: 1,
+        description: 0,
+        body: ["Cafe;01/12/2026;-9.000"],
+      }),
+      [`PAGO TOTAL TARJETA;14/12/2026;-45.000,00 = ${malformed}`],
+    ],
+    repeatedHeader: [summaries({ body: repeated }), [recorded, recorded]],
+  });
+});
+
+it("reads each sheet by its own layout and keeps headings only when all agree", () => {
+  const plain = mapped({});
+  const swapped = { amount: 0, date: 1, description: null };
+  const other = mapped({ heading: "Valor;Fecha", body: ["7.000;04/12/2026"], ...swapped });
+  const longer = mapped({ heading: "Fecha;Detalle;Valor;" });
+  const { headers, rows } = readStatement({ sheets: [plain, plain, other], ...context });
+
+  expect(rows.map((row) => summary(row))).toStrictEqual([
+    recorded,
+    recorded,
+    "outflow 7000 COP 2026-12-04",
+  ]);
+  expect([
+    headers,
+    readStatement({ sheets: [plain, longer], ...context }).headers,
+    readStatement({ sheets: [longer, plain], ...context }).headers,
+    readStatement({ sheets: [plain, plain], ...context }).headers,
+    readStatement({ sheets: [mapped({ titles: ["Banco"], body: [] })], ...context }).headers,
+    readStatement({ sheets: [unmapped({ body: [] })], ...context }).headers,
+  ]).toStrictEqual([[], [], [], ...times(3, ["Fecha", "Detalle", "Valor"])]);
+});
+
+it("leaves out a summary sheet beside a mapped statement except its possible movements", () => {
+  const possible = list(`
+    14/12/2026;Nomina;20150000 COP | 14/12/2026;Nomina;20500000 CR
+    20500000;Nomina;14/12/2026 | Nomina;14 dic;45.000 | 14/12/2026 Nomina 45.000
+    14 dic Nomina 45.000 | lun 14/12/2026;Taxi;9.000 CR | 14 dic 2019;Taxi;-9.000
+    14/12/2026;Nomina;20500000 | 14/12/2026 Nomina 45.000;; | Nomina; 14/12/2026;45.000
+    14/12;Nomina;45.000 | 14/12 Nomina 45.000 | dic 14;Nomina;45.000 | diciembre 14;Nomina;45.000
+    14/12/2026;Nomina;45.000 10:30
+  `);
+
+  const others = list(`
+    Cliente;Ana | Cuenta;123 | Corte;20261231 | Desde;01/12/2026;31/12/2026
+    14/12/2026;Generado;10:30 | 14 de diciembre de 2026;Generado;
+    14 dic 2026 Generado | 14 dic.2026;Generado; | Ref20261214;Ana;45.000 | 14/12,500;Ana;45.000
+  `);
+
+  const table = { heading: "Resumen;Banco", body: [...others, ...possible], isStatement: false };
+
+  const kept = (
+    ...sheets: readonly [SheetReading, ...ReadonlyArray<SheetReading>]
+  ): ReadonlyArray<string> =>
+    readStatement({ sheets, ...context }).rows.flatMap((row) =>
+      summary(row) === unavailable && row.evidence.sourceFormat === "csv"
+        ? [row.evidence.rawRecord]
+        : []
+    );
+
+  const statement = mapped({});
+  const unusable = mapped({ ...table, isStatement: true, date: null });
+
+  expectEach({
+    besideStatement: [kept(mapped(table), statement), possible],
+    alone: [kept(mapped(table)), table.body],
+    withoutLayout: [kept(statement, unmapped(table)), table.body],
+    unusableLayout: [kept(statement, unusable), table.body],
+  });
+});
+
+const dated = (...days: ReadonlyArray<string>): Table => ({
+  body: days.map((day) => `${day};Cafe;-9.000`),
+});
+
+it("lets the dates of the file settle their order", () => {
+  const days = (dateOrder: StatementLayout["dateOrder"], written: string): ReadonlyArray<string> =>
+    only("day", { ...dated(...list(written)), dateOrder });
+
+  const contradictory = "14/12/2026 | 12/14/2026 | 01/12/2026 | 05/05/2026";
+
+  expectEach({
+    overLayout: [days("day-first", "12/14/2026 | 12/01/2026"), ["2026-12-14", "2026-12-01"]],
+    open: [days("day-first", contradictory), ["2026-12-14", "2026-12-14", missing, "2026-05-05"]],
+    fromLayout: [days("month-first", "04/12/2026"), ["2026-04-12"]],
+    unsettled: [days(null, "04/12/2026"), [missing]],
+    proven: [days(null, "14/12/2026 | 04/12/2026"), ["2026-12-14", "2026-12-04"]],
+  });
+});
+
+it("reads the ways in which statements write a day", () => {
+  const days = {
+    "2026-12-01": list(`
+      01 DIC 2026 | 01  DIC 2026 | 01-dic-26 | 1 de diciembre de 2026 | 1 de diciembre del 2026
+      Dec 1, 2026 | 01-Dec-2026 | 20261201 | 01/12/2026 10:15 AM | 01/12/2026 10:15:00
+      01/12/2026 10:15:00.000 | 01/12/2026 3:15 p. m.
+    `),
+    "2026-12-04": ["04/12/26", "4-12-26", "04/12/2026 18:42"],
+    "2026-09-14": list(`
+      14 setiembre 2026 | 14/09/2026 9:05 pm | 14/09/2026 9:05p.m. | 2026.09.14T09:05
+    `),
+    "2020-09-14": ["14-09-20"],
+    "2000-09-14": ["14/09/2000"],
+  };
+
+  expectOutcomes(days, inOwnFile("day", dated));
+});
+
+it("reads every month in Spanish and in English", () => {
+  const names = `
+    ene feb mar abr may jun jul ago sep oct nov dic jan feb mar apr may jun jul aug sep oct nov dec
+    enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre
+    january february march april may june july august september october november december`;
+
+  const written = names
+    .trim()
+    .split(/\s+/u)
+    .map((name, at) => (at < 24 ? `14 ${name}. 2026` : `${name} 14 2026`));
+
+  const months = list("01 | 02 | 03 | 04 | 05 | 06 | 07 | 08 | 09 | 10 | 11 | 12");
+
+  expect(only("day", dated(...written))).toStrictEqual(
+    times(4, months).flatMap((year) => year.map((month) => `2026-${month}-14`))
+  );
+});
+
+it("reviews a date that is impossible, implausible or written in another way", () => {
+  const examples = list(`
+    31 feb 2026 | 01 xyz 2026 | 01 di 2026 | 20261301 | 2026-12-01T03:15:00Z | 04/12/0026
+    04/12/026 | 31/02/2026 | x14 sep 2026 | 14 sep 20261 | x14/09/2026 | 120260914
+    202609145 | sep 14, 20261 | 2 sep 14, 2026 | 14/09/1999 | 31/04/2026 | 14/009/2026
+    014/09/2026 | 26-12-01 | 26-11-15 | 012/05/2026 | 01/12/2026 10:15 x
+  `);
+
+  expectOutcomes({ [missing]: examples }, inOwnFile("day", dated));
+});
+
+it("reads a day in the time zone of the User, unless that zone skipped it", () => {
+  const instants = ["America/Bogota", "Pacific/Apia"].map((timeZone) =>
+    read(dated("29/12/2011", "30/12/2011"), { timeZone }).map((row) =>
+      row.outcome === "accepted" ? DateTime.formatIso(row.extraction.occurredAt) : row.reason
+    )
   );
 
-  const pesos = bookSheet("Pesos", [day, buy, counted("-45000")]);
-  const outflow = { movements: labelled("outflow") };
-  const summarySheet = { isStatement: false };
-
-  expect(summary(readSheets([totals, pesos], [summarySheet, outflow]))).toEqual([
-    ...Array.from({ length: 4 }, () => "mapping-unavailable"),
-    "outflow 45000 COP 2026-12-14",
+  expect(instants).toStrictEqual([
+    ["2011-12-29T05:00:00.000Z", "2011-12-30T05:00:00.000Z"],
+    ["2011-12-29T10:00:00.000Z", missing],
   ]);
-  expect(summary(readSheets([totals], [summarySheet]))).toHaveLength(7);
-  expect(summary(readSheets([pesos, totals], [outflow]))).toHaveLength(8);
+});
+
+it("reviews a movement after the moment of reading", () => {
+  const at = (readAt: string): ReadonlyArray<string> =>
+    read({}, { readAt: DateTime.makeUnsafe(readAt) }).map((row) => summary(row));
+
+  expect([at("2026-12-01T05:00:00.000Z"), at("2026-12-01T04:59:59.999Z")]).toStrictEqual([
+    [recorded],
+    ["canonical-validation-failed"],
+  ]);
+  expect([
+    summaries({ body: ["01/12/2026;Cafe;-9,50"], currencyCode: "JPY" }),
+    summaries({ body: [`01/12/2026;${"x".repeat(1000)};-9.000`] }),
+  ]).toStrictEqual(times(2, ["canonical-validation-failed"]));
+});
+
+it("lets the amounts of the file settle what groups thousands", () => {
+  const together = (...written: ReadonlyArray<string>): ReadonlyArray<string> =>
+    only("amount", { body: movements(written) });
+
+  expectEach({
+    pointAlone: [together("-45.000"), ["45000"]],
+    commaAlone: [together("-45,000"), ["45000"]],
+    decimalComma: [together("-45.000", "-1250,50"), ["45000", "1250.5"]],
+    decimalPoint: [together("-45.000", "-1250.50"), [missing, "1250.5"]],
+    either: [together("-45.000", "-45,000"), [missing, missing]],
+    pointTwice: [together("-45.000", "-1.234.56"), ["45000", missing]],
+    decimalsDisagree: [together("-1250.50", "-1250,50"), ["1250.5", "1250.5"]],
+    groupsDisagree: [together("-1.250.000", "-1,250,000"), ["1250000", "1250000"]],
+    points: [together("-45,000", "-1.250.000"), [missing, "1250000"]],
+  });
+});
+
+it("reads only amounts that are written completely", () => {
+  const refused = list(`
+    -1250,500 | -12.34.567 | -1.234.5 | US$ -45000 | -045 | 1-2 | 45.000,00abc | 45.0000 | x45.000
+    (45.000 | --45.000 | 1.234,567,89
+  `);
+
+  expectOutcomes(
+    {
+      "1250.75": ["$ -1.250,75"],
+      "1250000": ["-$1 250 000"],
+      "45000": list(
+        "45.000,00- | $ (45.000) | $(45.000) | ($ 45.000) | ($45.000) | ( 45.000 ) | -  $  45.000"
+      ),
+      "12.34": ["12.34"],
+      ["1".repeat(47)]: [`-${"1".repeat(47)}`],
+      [missing]: [...refused, `-${"1".repeat(48)}`],
+    },
+    inOwnFile("amount", (amount) => ({ body: movements([amount]) }))
+  );
+});
+
+const underHeading = (name: string): Table => ({ heading: `Fecha;Detalle;${name}` });
+
+const underTitle = (title: string): Table => ({ titles: [title] });
+
+it("reviews amounts that the statement gives in thousands", () => {
+  const headings = ["Valor en miles de pesos", "Valor (miles)"];
+
+  const titles = [
+    "Cifras en miles de pesos",
+    "Valores expresados en miles",
+    "Banco;Cifras en miles",
+  ];
+
+  const separated = { amount: null, debit: 2, credit: 3, body: movements(["9;", ";9"]) };
+
+  expectOutcomes({ [missing]: headings }, inOwnFile("amount", underHeading));
+  expectOutcomes({ [missing]: titles }, inOwnFile("amount", underTitle));
+  expect(
+    only("amount", { heading: "Fecha;Detalle;Debito (miles);Credito", ...separated, labels: "oi" })
+  ).toStrictEqual([missing, missing]);
+});
+
+const inCurrency = (table: Table): string => only("currency", table).join(", ");
+
+const withCell = (heading: string, value: string): Table => ({
+  heading: `Fecha;Detalle;Valor;${heading}`,
+  body: [`${purchase};${value}`],
 });
 
 it("says whether the Currency was named or assumed", () => {
-  const basisOf = (file: string, layout: Partial<StatementLayout>): ReadonlyArray<string> =>
-    readRows(file, [{ ...layout, movements: labelled("outflow") }]).rows.map((row) =>
-      row.outcome === "accepted" ? row.currencyBasis : row.reason
+  const basis = (table: Table): ReadonlyArray<string> =>
+    read(table).map((row) =>
+      row.outcome === "accepted"
+        ? `${row.extraction.money.currency} ${row.currencyBasis}`
+        : row.reason
     );
 
-  expect(basisOf("Fecha;Detalle;Valor\n14/12/2026;A;-9\n", {})).toEqual(["default"]);
-  expect(basisOf("Fecha;Detalle;Valor COP\n14/12/2026;A;-9\n", {})).toEqual(["explicit"]);
-  expect(basisOf("Fecha;Detalle;Valor\n14/12/2026;A;-9\n", { currencyCode: "COP" })).toEqual([
-    "default",
-  ]);
-  expect(basisOf("Fecha;Detalle;Valor\n14/12/2026;A;-9\n", { currencyCode: "USD" })).toEqual([
-    "explicit",
-  ]);
-  expect(basisOf("Fecha;Detalle;Valor;Saldo en pesos\n14/12/2026;A;-9;5\n", {})).toEqual([
-    "explicit",
-  ]);
-  expect(basisOf("Fecha;Detalle;Valor;Moneda\n14/12/2026;A;-9;COP\n", { currency: 3 })).toEqual([
-    "explicit",
+  expectEach({
+    nothing: [basis({}), ["COP default"]],
+    layoutSaysPesos: [basis({ currencyCode: "COP" }), ["COP default"]],
+    amountHeading: [basis({ heading: "Fecha;Detalle;Valor en pesos" }), ["COP explicit"]],
+    currencyColumn: [basis({ ...withCell("Moneda", "COP"), currency: 3 }), ["COP explicit"]],
+    blankColumn: [basis({ ...withCell("Moneda", ""), currency: 3 }), ["COP default"]],
+    otherHeading: [basis(withCell("Saldo en pesos", "100")), ["COP explicit"]],
+    title: [basis({ titles: ["Cuenta en pesos"] }), ["COP explicit"]],
+    label: [basis({ titles: ["Moneda: Legal"] }), ["COP explicit"]],
+    section: [basis({ body: [purchase, "MOVIMIENTOS EN PESOS;;"] }), ["COP explicit", missing]],
+    layoutSaysDollars: [basis({ currencyCode: "USD" }), ["USD explicit"]],
+  });
+});
+
+it("uses the Currency of the layout for a blank column, checked against titles and cells", () => {
+  const blank = { ...withCell("Moneda", ""), currency: 3 };
+
+  expectEach({
+    blankColumn: [inCurrency({ ...blank, currencyCode: "USD" }), "USD"],
+    unknownCode: [inCurrency({ ...blank, currencyCode: "pesos" }), noCurrency],
+    againstCell: [inCurrency({ ...withCell("Nota", "USD 20"), currencyCode: "COP" }), noCurrency],
+    dollarsWithTitle: [inCurrency({ titles: ["Cuenta en dólares"], currencyCode: "USD" }), "USD"],
+  });
+});
+
+it("reads the heading of the amount for its Currency", () => {
+  const foreign = list(`
+    USD | AUD | BOB | en soles | (reales) | en libras | R$ | S/ | en bolívares | Bs | yenes
+    U$S | U$ | DLLS | en Dlrs | (U.S.$) | $US | RON | US $ | en dólares
+    en pesos dominicanos | (Bs) | (S/.) | libras | bolivianos | en pesos (Chile)
+    en moneda extranjera | extranjero | M.E. | moneda | divisa | en bitcoin | UVR | CLPS
+    total de las compras del mes R$
+  `).map((name) => `Valor ${name}`);
+
+  const home = list(`
+    Valor | Monto | Vlr. movto. | Vlr Tot | Valor M.N. | Valor COL$ | Valor contable | Plata
+    Valor compra(s) | Valor en línea | Valor orden servicio | Valor interés mora | Valor mto
+    Valor mvt
+  `);
+
+  expectOutcomes({ [noCurrency]: foreign, COP: home }, inOwnFile("currency", underHeading));
+});
+
+const innocent = list(`
+    RON MEDELLIN VIEJO | SMART FIT ALL | EPS SOS | OFICINA BS AS | 2 LIBRAS CAFE
+    MERCADO S/ REF | Cuenta corriente empresas | Extracto en PDF | CASA DE LA MONEDA
+    INVERSIONES SEK SAS | Si tiene dudas sobre los movimientos en su cuenta llame al 018000
+    Las compras en moneda extranjera se liquidan con la TRM del dia | Tasa EA 25,50%
+    Defensor del consumidor KR 7 71-21 | Extracto Q4 2026 | Cuenta Cordoba
+    Moneda: COP Oficina: Bogota | Moneda: 170 | Moneda: COP Fecha de corte: 30/11/2026
+    Seguro de depositos hasta 50 millones de pesos | Moneda: COP - TRM 4.100
+    Cupo total de 5.000.000,00 | Moneda: Legal | Moneda: $ | Moneda: Legal - TRM 4.100
+    Moneda: Legal Oficina: Bogota | GUIA MXN123 | Compras en moneda extranjera segun TRM vigente
+    TOYS R US | ALMACEN RON VIEJO | DOLAR CITY MEDELLIN | Cuenta Marco Perez | Extracto nuevo
+    Cuenta top | Moneda: cop | Moneda: ML | Moneda: Colombiana | Monto: 840
+  `);
+
+it("reads the titles above a table for a Currency other than pesos", () => {
+  const foreign = list(`
+    Account currency: US Dollars | Cuenta en dólares | Valores en pesos mexicanos
+    Moneda: PAB | Moneda: 840 | Moneda (S/) | Cuenta en GTQ | Cuenta ahorros HKD
+    Amounts in Swiss francs | Valor (€) | Extracto de la cuenta de ahorros en £ No 123
+    Cuenta en reais | Cuenta en moneda extranjera | Moneda;840 | Moneda cuenta;Dolar
+    Moneda de la cuenta;Dólar USA | Extracto de la cuenta de ahorros en dolares No 123
+    Saldo;Q 1.200,00 | Compras en moneda extranjera segun TRM
+    Divisa: 840 | Divisa RON | Cuenta RON | Ahorro BOB | Tarjeta BOB | Cuenta en rubles
+    Movimientos dólares | Euro | Dollar | Bolívares | Moneda: Internacional
+    Moneda: Nacional, extranjera | Moneda; 840;Ana | Moneda; ;840 | Tipo de moneda cuenta: 840
+    Codigo de la moneda;840
+  `);
+
+  const home = [
+    ...innocent,
+    ...list("Moneda;Ahorros | Moneda;84012 | Moneda;Pesos corrientes | CASA DE MONEDA BOGOTA;123"),
+  ];
+
+  expectOutcomes({ [noCurrency]: foreign, COP: home }, inOwnFile("currency", underTitle));
+});
+
+it("reads the other headings and cells of a row for a Currency other than pesos", () => {
+  const foreign = list(`
+    U$ 120,50 | USD120,50 | 120,50USD | RON | 35 RON | $120 PAB | (Bs) 120 | USD
+    Compra de ropa en USD 20
+  `);
+
+  const home = [...innocent, "Compra de ropas en USD 20", "Compra internacional facturada en USD"];
+
+  expectOutcomes(
+    { [noCurrency]: foreign, COP: home },
+    inOneFile("currency", { heading: "Fecha;Detalle;Valor;Nota" }, (note) => `${purchase};${note}`)
+  );
+  expectOutcomes(
+    { [noCurrency]: ["Saldo USD", "amount_usd", "SaldoUSD", "Saldo RON"] },
+    inOwnFile("currency", (name) => withCell(name, ""))
+  );
+  expect([
+    inCurrency({ body: ["01/12/2026;Recarga USD 20;-9.000"] }),
+    inCurrency(withCell("Nota", `USD 20${" ".repeat(20)}`)),
+  ]).toStrictEqual(["COP", noCurrency]);
+});
+
+it("reads a Currency column cell by cell", () => {
+  const column = { heading: "Fecha;Detalle;Valor;Moneda", currency: 3 };
+
+  expectOutcomes(
+    {
+      USD: [
+        "USD.",
+        "USD - Dolar",
+        "US Dollar",
+        "Dólares",
+        "Dólares americanos",
+        "Dólar americano",
+        "Dólar de Estados Unidos",
+      ],
+      PEN: ["Soles", "PEN - Sol peruano"],
+      EUR: ["eur"],
+      TTD: ["Dólar de Trinidad"],
+      CAD: ["Dólar canadiense"],
+      CVE: ["Escudo de Cabo Verde"],
+      COP: ["Pesos colombianos"],
+      [noCurrency]: ["Bs", "840", "ME", "$", "", "COP/USD", "COP/BTC"],
+    },
+    inOneFile("currency", column, (name) => `${purchase};${name}`)
+  );
+});
+
+it("reviews every row of a table that has a section in dollars", () => {
+  const around = (section: string, heading = "Fecha;Detalle;Valor"): ReadonlyArray<string> =>
+    only("currency", { heading, body: [purchase, section, purchase] });
+
+  expect([
+    around("COMPRAS EN DOLARES;;"),
+    around("COMPRAS EN DOLARES;;", "Fecha;Detalle;Valor en pesos"),
+    around("Fecha;Detalle;Valor USD"),
+  ]).toStrictEqual(times(3, [noCurrency, missing, noCurrency]));
+});
+
+it("puts the heading of the amount before titles, cells and the Currency column", () => {
+  const under = (heading: string, table: Table): string =>
+    inCurrency({ heading: `Fecha;Detalle;${heading}`, ...table });
+
+  const column = (heading: string, name: string): string =>
+    under(`${heading};Moneda`, { body: [`${purchase};${name}`], currency: 3 });
+
+  const separated = (name: string, table: Table): string =>
+    under("Debito en pesos;Credito;Moneda", {
+      amount: null,
+      debit: 2,
+      credit: 3,
+      body: [`01/12/2026;Cafe;9.000;;${name}`],
+      ...table,
+    });
+
+  expectEach({
+    sheetName: [inCurrency({ sheetName: "Dolares" }), noCurrency],
+    twoTitles: [inCurrency({ titles: ["Cuenta en pesos", "Tarjeta en dolares"] }), noCurrency],
+    dollarsOverTitle: [under("Valor USD", { titles: ["Cuenta en pesos"] }), noCurrency],
+    pesosOverTitle: [under("Valor COP", { titles: ["Cuenta en dolares"] }), "COP"],
+    pesosOverCell: [under("Valor COP;Nota", { body: [`${purchase};USD 20`] }), "COP"],
+    pesosInWords: [under("Valor en peso", { titles: ["Cuenta en dolares"] }), "COP"],
+    pesosTwice: [under("Valor COP;Total en pesos", { body: [`${purchase};100`] }), "COP"],
+    eitherUnderTitle: [under("Valor (COP/USD)", { titles: ["Cuenta en dolares"] }), noCurrency],
+    onlyDebits: [separated("", { titles: ["Cuenta en dolares"] }), noCurrency],
+    contradictedDebits: [separated("USD", { currency: 4 }), noCurrency],
+    dollarsInPesos: [column("Valor COP", "USD"), noCurrency],
+    pesosInDollars: [column("Valor USD", "COP"), noCurrency],
+    eitherPesos: [column("Valor (COP/USD)", "COP"), "COP"],
+    eitherDollars: [column("Valor (COP/USD)", "USD"), "USD"],
+  });
+});
+
+const besideColumn = (example: string): string => {
+  const [headings = "", ...cells] = example.split(" = ");
+
+  return only("currency", {
+    heading: `Fecha;Detalle;${headings}`,
+    currency: headings.split(";").length + 1,
+    body: cells.map((written) => `01/12/2026;Cafe;-9.000;${written}`),
+  }).join(", ");
+};
+
+it("believes a foreign Currency column only when no other amount may own it", () => {
+  const doubted = list(`
+    Valor;Moneda origen = USD | Valor;Valor original;Moneda = 120;USD
+    Valor;Valor moneda origen;Moneda = 120;USD | Valor cargado;Valor transaccion;Moneda = 120;USD
+    VALOR_COBRADO;VALOR_TRANSACCION;Moneda = 120;USD | Total cobrado;Total compra;Moneda = 120;USD
+    Cargo;Compra;Moneda = 120;USD | Cargo;Compra;Moneda = 120,00 DB;USD
+    Cargo;Compra;Moneda = 120,0000;USD | Cargo;Compra;Moneda = Cargo COP 36.000;USD
+    Valor;Valor original;Moneda = 120,00 DB;USD | Valor;Valor original;Moneda = 120,0000;USD
+    Valor;Valor original;Moneda = N/A;USD | Valor;Valor original;Moneda = ;USD
+    Valor;Valor original;Moneda = TRM 4.100,1234;USD
+    Valor;Valor original;Moneda = Valor cuota 36.000;USD | Valor;Moneda destino = USD
+    Valor;Moneda hotel = USD
+  `);
+
+  const believed = list(`
+    Valor;Fecha valor;Moneda = 02/12/2026;USD | Valor;Saldo;Moneda = 120,50;USD
+    Valor;Cuenta origen;Moneda = 123456;USD | Valor;Tasa;Moneda = 25,50%;USD
+    Valor;Cuotas;Moneda = 12;USD | Cargo;Compra;Moneda = ;USD
+    Valor original;Saldo;Moneda original = 120,50;USD | Valor;Fecha valor;Moneda = 20261202;USD
+    Valor original;Comercio original;Moneda original = Cafe;USD
+    Cargo;Comercio;Moneda = Exito 80 Bogota;USD
+  `);
+
+  const mixed = ["Valor;Moneda origen = USD = COP", "Cargo;Compra;Moneda = 120;USD = 120;COP"];
+
+  expectOutcomes(
+    { [noCurrency]: doubted, USD: believed, [`${noCurrency}, COP`]: mixed },
+    (examples) => examples.map((example) => besideColumn(example))
+  );
+  expect([
+    inCurrency({
+      heading: "Fecha;Comercio original;Valor;Moneda",
+      currency: 3,
+      body: [`${purchase};USD`],
+    }),
+    inCurrency({
+      heading: "Fecha;Detalle;Valor;Tipo;Moneda",
+      type: 3,
+      currency: 4,
+      body: [`${purchase};1;USD`],
+    }),
+  ]).toStrictEqual(["USD", "USD"]);
+});
+
+it("tells by its heading whether a number beside a Currency column is another amount", () => {
+  const amounts = list(`
+    Abono | Nomina | Monto cuota | Importe factura | Total factura | Compra tarjeta
+    Consumo tarjeta | Cargo tarjeta | Cuota valor
+  `);
+
+  const others = list(`
+    Fecha | Cuota | Tarjeta | Producto | Referencia | Documento | Factura | Cheque | Numero | Codigo
+    Oficina | Sucursal | Cajero | Detalle | Concepto | Nota | Observacion | Comprador documento
+  `);
+
+  expectOutcomes({ [noCurrency]: amounts, USD: others }, (examples) =>
+    examples.map((name) => besideColumn(`Valor;${name};Moneda = 12;USD`))
+  );
+});
+
+it("does not assume pesos when another amount may be the one in pesos", () => {
+  const balance = withCell("Saldo en pesos", "100");
+
+  expectEach({
+    headedInPesos: [inCurrency(withCell("Valor en pesos", "100")), noCurrency],
+    emptyColumn: [besideColumn("Cargo;Compra;Moneda = 120; = ;"), `${noCurrency}, COP`],
+    besideLabel: [inCurrency({ ...balance, titles: ["Moneda"] }), "COP"],
+    besidePesos: [inCurrency({ ...balance, titles: ["Moneda;Pesos"] }), "COP"],
+  });
+});
+
+const nine = cell("number", "-9000");
+
+it("reads the number and date cells of a spreadsheet", () => {
+  const shown = list("-9 COP | 9 DB | US$ -9 | R$ -9").map((text) =>
+    cell("number", "-9000", { shown: text })
+  );
+
+  const numbers = list("-1250.55 | -1e21").map((value) => cell("number", value));
+  const written = [...numbers, cell("string", "-45.000"), day];
+  const percentage = cell("number", "0.255", { shown: "25,50%" });
+  const rated = { currency: 4, body: [[day, cafe, nine, percentage, cell("string", "USD")]] };
+  const days = [cell("number", "20261214"), cell("number", "46000")];
+
+  const unnamed = { currency: 3, body: [[day, cafe, nine, cell("blank", "")]] };
+
+  const beside = [
+    cell("number", "12"),
+    cell("number", "12", { formula: "A1" }),
+    cell("number", "0"),
+    cell("number", "0.255", { shown: "25,50% " }),
+    day,
+  ].map((other) => [day, cafe, nine, other, cell("string", "USD")]);
+
+  const dollars = [day, cafe, cell("number", "9", { shown: "US$ 9" }), cell("blank", "")];
+  const separated = { amount: null, debit: 2, credit: 3, body: [dollars] };
+
+  const paid = (cells: ReadonlyArray<XlsxCellEvidence>): Table => ({
+    body: cells.map((amount) => [day, cafe, amount]),
+  });
+
+  expectEach({
+    shown: [summaries(paid(shown)), [recorded, recorded, noCurrency, noCurrency]],
+    numbers: [only("amount", paid(written)), ["1250.55", missing, "45000", missing]],
+    blankCurrency: [[inCurrency({ ...withCell("Moneda", ""), ...unnamed })], ["COP"]],
+    besideRate: [[inCurrency({ ...withCell("Tasa;Moneda", ""), ...rated })], ["USD"]],
+    besideAmount: [
+      only("currency", { heading: "Fecha;Detalle;Cargo;Compra;Moneda", currency: 4, body: beside }),
+      [noCurrency, noCurrency, "USD", "USD", "USD"],
+    ],
+    shownDebit: [[inCurrency({ ...withCell("Credito", ""), ...separated })], [noCurrency]],
+    shortRow: [summaries({ body: [[day, cafe]] }), [missing]],
+    days: [only("day", { body: days.map((on) => [on, cafe, nine]) }), ["2026-12-14", missing]],
+  });
+});
+
+it("reviews a formula, boolean or error in a mapped cell", () => {
+  const formula = "A1";
+  const marker = cell("string", "D");
+
+  const cells = [
+    [day, cafe, nine, marker],
+    [day, cafe, cell("number", "-9000", { formula }), marker],
+    [cell("date", "2026-12-01", { formula }), cafe, nine, marker],
+    [day, cell("string", "Cafe", { formula }), nine, marker],
+    [day, cafe, nine, cell("string", "D", { formula })],
+    [day, cafe, cell("boolean", "1"), marker],
+    [day, cafe, cell("error", "#REF!"), marker],
+  ];
+
+  expect(summaries({ heading: "Fecha;Detalle;Valor;Tipo", type: 3, body: cells })).toStrictEqual([
+    recorded,
+    ...times(6, malformed),
   ]);
 });
 
-const readDate = (date: string): string =>
-  summarized(`Fecha;Detalle;Valor\n${date};Compra;-5\n`, [
-    { movements: labelled("outflow") },
-  ]).join();
+it("reviews a date cell that may swap day and month where other days are text", () => {
+  const cells = ["2026-12-12", "2026-12-13"].map((iso) => [cell("date", iso), cafe, nine]);
+  const text = [cell("string", "14/12/2026"), cafe, nine];
 
-it.each(
-  [
-    ["enero", "January"],
-    ["febrero", "February"],
-    ["marzo", "March"],
-    ["abril", "April"],
-    ["mayo", "May"],
-    ["junio", "June"],
-    ["julio", "July"],
-    ["agosto", "August"],
-    ["septiembre", "September"],
-    ["octubre", "October"],
-    ["noviembre", "November"],
-    ["diciembre", "December"],
-  ].map((names, index) => ({ names, month: String(index + 1).padStart(2, "0") }))
-)("reads the month $names", ({ names, month }) => {
-  for (const name of names) {
-    expect(readDate(`14 ${name.slice(0, 3)}. 2026`)).toBe(`outflow 5 COP 2026-${month}-14`);
-    expect(readDate(`${name} 14 2026`)).toBe(`outflow 5 COP 2026-${month}-14`);
-  }
+  expectEach({
+    alone: [only("day", { body: cells }), ["2026-12-12", "2026-12-13"]],
+    besideText: [only("day", { body: [...cells, text] }), [missing, "2026-12-13", "2026-12-14"]],
+  });
 });
 
-it.each([
-  "14 setiembre 2026",
-  "14/09/2026 9:05 pm",
-  "14/09/2026 9:05p.m.",
-  "2026.09.14T09:05",
-  "14-09-20",
-  "14/09/2000",
-])("reads the date %s", (date) => {
-  expect(readDate(date)).toMatch(/^outflow 5 COP 20(?:26|20|00)-09-14$/u);
-});
+it("keeps what a row in review says and every fact that could be read", () => {
+  const line = "01/12/2026; Cafe ;-1.250,50;USD 20";
 
-it.each([
-  "x14 sep 2026",
-  "14 sep 20261",
-  "x14/09/2026",
-  "120260914",
-  "202609145",
-  "sep 14, 20261",
-  "2 sep 14, 2026",
-  "14/09/1999",
-  "31/04/2026",
-  "14/009/2026",
-  "014/09/2026",
-])("reviews the date %s", (date) => {
-  expect(readDate(date)).toBe("missing-required-fact");
-});
+  const [, first, ...others] = read({
+    heading: "Fecha;Detalle;Valor;Nota",
+    body: [purchase, line, "01/12/2026;Taxi;s/n;", ";;-1.250,50;"],
+  });
 
-it.each([
-  "Saldo",
-  "Saldos",
-  "Nuevo  saldo",
-  "Su saldo a la fecha",
-  "Total",
-  "Totales",
-  "Subtotal",
-  "Total :",
-  "Total: 3",
-  "Total de abonos",
-  "Total debito",
-  "Total débitos",
-  "Total creditos",
-  "Total crédito",
-  "Total retiros",
-  "Total abono",
-  "Total cargo",
-  "Total compras",
-  "Total movimiento",
-  "Disponible",
-  "DISPONIBLE INICIAL",
-  "Disponible:",
-  "Disponible final",
-  "Opening balance",
-  "Closing  balance",
-  " Previous balance ",
-])("reviews the balance or total written %s past the sample", (words) => {
+  const place = { recordNumber: 3, startLine: 3, endLine: 3 };
+
+  const draft = {
+    amount: "1250.50",
+    currency: Option.none(),
+    direction: Option.some("outflow"),
+    counterparty: "Cafe",
+    occurredAt: "2026-12-01T05:00:00.000Z",
+    categoryId: Option.none(),
+    userProvidedFields: [],
+  };
+
+  const inPesos = { currency: Option.some("COP") };
+
+  expect(first).toStrictEqual({
+    outcome: "needs-review",
+    recordNumber: 3,
+    evidence: { sourceFormat: "csv", ...place, rawRecord: line, fields: line.split(";") },
+    reason: noCurrency,
+    issues: [{ path: "", message: "The row has no recognized Currency." }],
+    suggestions: Option.some(draft),
+  });
   expect(
-    summarized(`Fecha;Detalle;Valor\n${purchases(20, "-45.000")}28/11/2026;${words};-9\n`, [
-      { movements: nineteenOutflows },
-    ]).at(-1)
-  ).toBe("ambiguous-direction");
-});
-
-it("reviews a balance although the model calls it money in", () => {
-  expect(
-    summarized("Fecha;Detalle;Valor\n28/11/2026;DISPONIBLE INICIAL;9\n28/11/2026;Taxi;-9\n", [
-      { movements: labelled("inflow", "outflow") },
-    ])
-  ).toEqual(["ambiguous-direction", "outflow 9 COP 2026-11-28"]);
-});
-
-it.each([
-  "Pago saldo tarjeta",
-  "Disponible Cafe",
-  "Total Fitness",
-  "Gran total de cosas",
-  "Balance bikes",
-])("records the purchase %s", (words) => {
-  expect(
-    summarized(`Fecha;Detalle;Valor\n28/11/2026;${words};-9\n`, [
-      { movements: labelled("outflow") },
-    ])
-  ).toEqual(["outflow 9 COP 2026-11-28"]);
-});
-
-it("learns from spreadsheet numbers which sign is money out", () => {
-  const sheet = bookSheet("Hoja", [day, buy, counted("-9")], [day, buy, counted("7")]);
-
-  expect(summary(readSheets([sheet], [{ movements: labelled("outflow", "inflow") }]))).toEqual([
-    "outflow 9 COP 2026-12-14",
-    "inflow 7 COP 2026-12-14",
+    others.flatMap((row) => (row.outcome === "accepted" ? [] : Option.toArray(row.suggestions)))
+  ).toStrictEqual([
+    { ...draft, ...inPesos, amount: "", direction: Option.none(), counterparty: "Taxi" },
+    { ...draft, ...inPesos, amount: "1250.5", counterparty: "", occurredAt: "" },
   ]);
 });
 
-it.each<readonly [name: string, change: Partial<StatementLayout>]>([
-  ["no header", { header: null }],
-  ["no date", { date: null }],
-  ["a header past the sample", { header: 20 }],
-  ["a header the file does not reach", { header: 9 }],
-  ["no amount at all", { amount: null }],
-  ["no credit column", { amount: null, debit: 2 }],
-  ["no debit column", { amount: null, credit: 2 }],
-  ["one column for debit and credit", { amount: null, debit: 2, credit: 2 }],
-  ["a column before the first", { description: -1 }],
-  ["a column just past the last", { currency: 3 }],
-  ["something else", { isStatement: false }],
-])("reviews a file described with %s", (_name, change) => {
-  expect(
-    summarized("Fecha;Detalle;Valor\n14/12/2026;Compra;-9\n", [
-      { movements: labelled("outflow"), ...change },
-    ])
-  ).toEqual(["mapping-unavailable"]);
-});
+it("says in one sentence why a row is in review", () => {
+  const messages = (table: Table): ReadonlyArray<string> =>
+    read(table).flatMap((row) =>
+      row.outcome === "accepted" ? [] : row.issues.map(({ path, message }) => path + message)
+    );
 
-it("trusts separate columns only when a label agrees with one of them", () => {
-  const read = (...labels: ReadonlyArray<Label>): ReadonlyArray<string> =>
-    summarized("Fecha;Detalle;Retiros;Abonos\n14/12/2026;A;9;\n15/12/2026;B;;7\n", [
-      { ...separate, movements: labelled(...labels) },
-    ]);
+  const body = list(`
+    ;Cafe;-9.000 | 01/12/2026;Cafe; | 01/12/2026;Cafe;7.000 | 01/12/2026;Saldo;-9.000
+    01/12/2026;Cafe;-9.000;x | 01/01/2027;Cafe;-9.000 | 01/12/2026;Cafe;-9.000
+  `);
 
-  expect(read("inflow", "outflow")).toEqual(["ambiguous-direction", "ambiguous-direction"]);
-  expect(read("inflow", "inflow")).toEqual(["ambiguous-direction", "inflow 7 COP 2026-12-15"]);
-  expect(read("outflow", "outflow")).toEqual(["outflow 9 COP 2026-12-14", "ambiguous-direction"]);
-});
-
-it("reads a debit column that mixes signs as positive debits", () => {
-  expect(
-    summarized("Fecha;Detalle;Retiros;Abonos\n14/12/2026;A;9;\n15/12/2026;B;-7;\n", [
-      { ...separate, movements: labelled("outflow", "outflow") },
-    ])
-  ).toEqual(["outflow 9 COP 2026-12-14", "ambiguous-direction"]);
-});
-
-it.each(["45.000,00abc", "45.0000", "x45.000", "(45.000", "--45.000", "1.234,567,89", "12.34"])(
-  "reads the odd amount %s only when it is certain",
-  (amount) => {
-    expect(
-      summarized(`Fecha;Detalle;Valor\n14/12/2026;Compra;${amount}\n`, [
-        { movements: labelled("outflow") },
-      ])
-    ).toEqual([amount === "12.34" ? "outflow 12.34 COP 2026-12-14" : "missing-required-fact"]);
-  }
-);
-
-it("explains why it reviews a row", () => {
-  const { rows } = readRows("Fecha;Detalle;Valor\n14/12/2026;Compra;abc\n", [
-    { movements: labelled("outflow") },
-  ]);
-
-  expect(rows).toMatchObject([
-    { issues: [{ path: "", message: "The row is missing a valid amount." }] },
+  expect([
+    ...messages({ titles: [purchase], body, labels: "oouooou" }),
+    ...messages({ body: [[day, cafe, cell("error", "#REF!")]] }),
+    ...messages({ body: [purchase], date: null }),
+  ]).toStrictEqual([
+    ...list(`
+      The row is above the statement's header. | The row is missing a valid date.
+      The row is missing a valid amount. | The row does not say whether money came in or went out.
+      The row may be a balance or a total.
+      The row's cells do not line up with the statement's columns.
+      The row's facts failed canonical Transaction validation. | The row may be a balance or a total.
+      A mapped cell is a formula, boolean, or spreadsheet error. | Statement mapping is unavailable.
+    `),
   ]);
 });
 
-it("records a movement without a name", () => {
-  const read = readRows("Fecha;Detalle;Valor\n14/12/2026;;-9\n", [
-    { movements: labelled("outflow") },
+it("reads a long title and a long heading in time that grows with the size of the file", () => {
+  const title = `Moneda: ${"mov ".repeat(4000)}${" ".repeat(104_000)}x:x`;
+  const heading = `Fecha;Detalle;Cargo;${"á".repeat(480_000)};Moneda`;
+
+  expect(inCurrency({ titles: [title] })).toBe(noCurrency);
+  expect(summaries({ heading, currency: 4, body: times(1500, purchase) })).toStrictEqual(
+    times(1500, recorded)
+  );
+});
+
+it("records a movement without Counterparty when the statement does not describe it", () => {
+  const names = (table: Table): ReadonlyArray<string> =>
+    read({ body: ["01/12/2026; Cafe ;-9.000", "01/12/2026; ;-9.000"], ...table }).map((row) =>
+      row.outcome === "accepted"
+        ? Option.getOrElse(row.extraction.counterparty, () => "none")
+        : row.reason
+    );
+
+  expect([names({}), names({ description: null })]).toStrictEqual([
+    ["Cafe", "none"],
+    ["none", "none"],
   ]);
-
-  expect(read.rows).toMatchObject([{ extraction: { counterparty: Option.none() } }]);
-  expect(
-    readRows("Fecha;Detalle;Valor\n14/12/2026;Taxi;-9\n", [
-      { description: null, movements: labelled("outflow") },
-    ]).rows
-  ).toMatchObject([{ extraction: { counterparty: Option.none() } }]);
-});
-
-it("leaves out the dates of a card statement above its header", () => {
-  expect(
-    summarized(
-      "Fecha de corte;30/11/2026;Cupo;5.000.000\nFecha;Detalle;Valor\n01/12/2026;Compra;-5\n",
-      [below(1, "outflow")]
-    )
-  ).toEqual(["outflow 5 COP 2026-12-01"]);
-});
-
-it.each(["10:30", ""])("leaves out a dated line with nothing but %s", (rest) => {
-  const statement = csvSheet("Fecha;Detalle;Valor\n01/12/2026;Compra;-5\n");
-  const other = csvSheet(`Concepto;Dato;Otro\n14 de diciembre de 2026;Generado;${rest}\n`);
-
-  expect(
-    summary(
-      readSheets([statement, other], [{ movements: labelled("outflow") }, { isStatement: false }])
-    )
-  ).toEqual(["outflow 5 COP 2026-12-01"]);
-});
-
-it("keeps a labelled movement above the header when its date column holds a date", () => {
-  const file =
-    "PAGO TOTAL TARJETA;14/12/2026;-45.000,00\nDetalle;Fecha;Valor\nTaxi;15/12/2026;-9,50\n";
-
-  expect(summarized(file, [{ ...below(1, "outflow"), date: 1, description: 0 }])).toEqual([
-    "malformed-source-row",
-    "outflow 9.5 COP 2026-12-15",
-  ]);
-});
-
-it("reads a file with an enormous title quickly", () => {
-  const title = `Moneda: ${"- ".repeat(60_000)}\u2028x`;
-  const started = performance.now();
-
-  summarized(`${title}\nFecha;Detalle;Valor\n01/12/2026;Compra;-5\n`, [below(1, "outflow")]);
-
-  expect(performance.now() - started).toBeLessThan(2000);
-});
-
-it("reads a file with an enormous heading quickly", () => {
-  const heading = "ab ".repeat(20_000);
-  const file = `Fecha;Detalle;Valor;${heading}\n${"01/12/2026;Compra;-5;x\n".repeat(10_000)}`;
-  const started = performance.now();
-
-  expect(summarized(file, [{ movements: labelled("outflow") }])).toHaveLength(10_000);
-  expect(performance.now() - started).toBeLessThan(10_000);
 });

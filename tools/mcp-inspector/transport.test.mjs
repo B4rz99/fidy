@@ -1,76 +1,60 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, before, test } from "node:test";
+import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 
-const directory = fileURLToPath(new URL(".", import.meta.url));
+const execute = promisify(execFile);
 
-let fixture = "";
+const here = fileURLToPath(new URL(".", import.meta.url));
 
-before(async () => {
-  fixture = await mkdtemp(join(tmpdir(), "fidy-inspector-transport-"));
+const directory = mkdtempSync(join(tmpdir(), "fidy-inspector-"));
 
-  const certificate = spawnSync(
-    "openssl",
-    [
-      "req",
-      "-x509",
-      "-newkey",
-      "rsa:2048",
-      "-nodes",
-      "-keyout",
-      join(fixture, "key.pem"),
-      "-out",
-      join(fixture, "cert.pem"),
-      "-days",
-      "1",
-      "-subj",
-      "/CN=localhost",
-      "-addext",
-      "subjectAltName=IP:127.0.0.1",
-    ],
-    { stdio: "ignore" }
-  );
+process.once("exit", () => rmSync(directory, { recursive: true, force: true }));
 
-  assert.equal(certificate.status, 0, "openssl must create the disposable loopback certificate");
+const certificate = join(directory, "cert.pem");
+
+await execute("openssl", [
+  ..."req -x509 -nodes -days 1 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1".split(" "),
+  ..."-subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1".split(" "),
+  "-keyout",
+  join(directory, "key.pem"),
+  "-out",
+  certificate,
+]);
+
+const dispatcher =
+  process.env.FIDY_INSPECTOR_BASELINE === "1" ? [] : ["--import", "./fetch-dispatcher.mjs"];
+
+const confirm = (mode = "") =>
+  execute(process.execPath, [...dispatcher, "transport-fixture.mjs", directory, mode], {
+    cwd: here,
+    env: { ...process.env, NODE_EXTRA_CA_CERTS: certificate },
+    timeout: 10_000,
+  });
+
+const [alone, concurrent] = await Promise.allSettled([confirm("alone"), confirm("concurrent")]);
+
+const delivered = (isConcurrent = false) => ({
+  status: "fulfilled",
+  value: {
+    stdout: `${JSON.stringify({
+      passed: true,
+      http2: true,
+      cancellationReceived: true,
+      concurrent: isConcurrent,
+    })}\n`,
+    stderr: "",
+  },
 });
 
-after(async () => rm(fixture, { recursive: true, force: true }));
+await test("delivers a cancelled confirmation over HTTP/2 and finishes the tool call", () => {
+  assert.deepEqual(alone, delivered());
+});
 
-await Promise.all(
-  ["cancel", "concurrent"].map((mode) =>
-    test(`Inspector HTTP/2 ${mode} settles with the isolated dispatcher`, () => {
-      const baseline = process.env.FIDY_INSPECTOR_BASELINE === "1";
-      const childArguments = ["./transport-fixture.mjs", fixture, mode];
-
-      if (!baseline) childArguments.unshift("--import", "./fetch-dispatcher.mjs");
-
-      const result = spawnSync(process.execPath, childArguments, {
-        cwd: directory,
-        timeout: 10_000,
-        encoding: "utf8",
-        env: {
-          PATH: process.env.PATH,
-          NODE_EXTRA_CA_CERTS: join(fixture, "cert.pem"),
-          NODE_OPTIONS: "",
-        },
-      });
-
-      assert.equal(
-        result.error,
-        undefined,
-        "owned transport child must settle before its deadline"
-      );
-      assert.equal(result.status, 0, result.stdout + result.stderr);
-      assert.deepEqual(JSON.parse(result.stdout.trim()), {
-        passed: true,
-        http2: true,
-        cancellationReceived: true,
-        concurrent: mode === "concurrent",
-      });
-    })
-  )
-);
+await test("delivers the cancellation after another call completes during the confirmation", () => {
+  assert.deepEqual(concurrent, delivered(true));
+});

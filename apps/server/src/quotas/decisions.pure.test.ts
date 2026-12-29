@@ -1,109 +1,70 @@
-import { DateTime, Schema } from "effect";
 import { expect, it } from "@effect/vitest";
+import { DateTime } from "effect";
 import {
   ConsumptionDecision,
   allowancePeriod,
   decideConsumption,
   projectQuotaStatus,
 } from "./decisions.pure";
-import { AllowanceKind, AllowanceMeter, freeAllowanceLimits } from "./model.pure";
+import { AllowanceMeter } from "./model.pure";
 
-const Meter = AllowanceMeter.pipe(Schema.toTaggedUnion("_tag")).cases;
+const now = DateTime.makeUnsafe("2026-08-01T04:59:59Z");
 
-const consumption = (
-  allowance: AllowanceKind,
-  consumed: number
-): Readonly<Record<AllowanceKind, number>> => ({
-  forwarded_email: 0,
-  media_submission: 0,
-  hosted_history_turn: 0,
-  canonical_call: 0,
-  [allowance]: consumed,
+const resetsAt = DateTime.makeUnsafe("2026-08-01T05:00:00Z");
+
+const july = { startsAt: DateTime.makeUnsafe("2026-07-01T05:00:00Z"), resetsAt };
+
+const [Limited, Uncapped] = AllowanceMeter.members;
+
+const consumed = {
+  forwarded_email: 10,
+  media_submission: 3,
+  hosted_history_turn: 1,
+  canonical_call: 50,
+};
+
+it("counts allowances per calendar month in Bogotá", () => {
+  expect(allowancePeriod(now)).toEqual(july);
+  expect(allowancePeriod(resetsAt)).toEqual({
+    startsAt: resetsAt,
+    resetsAt: DateTime.makeUnsafe("2026-09-01T05:00:00Z"),
+  });
 });
 
-it("refuses a full Free meter at the exact next Bogotá month boundary", () => {
-  const now = DateTime.makeUnsafe("2026-08-01T04:59:59Z");
-  const period = allowancePeriod(now);
-  expect(DateTime.formatIso(period.startsAt)).toBe("2026-07-01T05:00:00.000Z");
-  expect(DateTime.formatIso(period.resetsAt)).toBe("2026-08-01T05:00:00.000Z");
-
-  const decision = decideConsumption({
-    allowance: "canonical_call",
+it("shows each Free allowance on its own and never less than zero remaining", () => {
+  expect(projectQuotaStatus({ accessTier: "free", consumed, now })).toEqual({
     accessTier: "free",
-    consumed: 50,
-    now,
+    forwardedEmails: Limited.make({ limit: 30, consumed: 10, remaining: 20, period: july }),
+    mediaSubmissions: Limited.make({ limit: 2, consumed: 3, remaining: 0, period: july }),
+    hostedHistoryTurns: Limited.make({ limit: 2, consumed: 1, remaining: 1, period: july }),
+    canonicalCalls: Limited.make({ limit: 50, consumed: 50, remaining: 0, period: july }),
   });
+});
 
-  expect(decision).toEqual(
-    ConsumptionDecision.Exhausted({ allowance: "canonical_call", resetsAt: period.resetsAt })
-  );
+it("shows every Pro allowance as uncapped", () => {
+  expect(projectQuotaStatus({ accessTier: "pro", consumed, now })).toEqual({
+    accessTier: "pro",
+    forwardedEmails: Uncapped.make({}),
+    mediaSubmissions: Uncapped.make({}),
+    hostedHistoryTurns: Uncapped.make({}),
+    canonicalCalls: Uncapped.make({}),
+  });
 });
 
 it.each([
-  ["forwarded_email", 30, "forwardedEmails"],
-  ["media_submission", 2, "mediaSubmissions"],
-  ["hosted_history_turn", 2, "hostedHistoryTurns"],
-  ["canonical_call", 50, "canonicalCalls"],
-] as const)(
-  "counts one accepted %s against its independent Free allowance",
-  (allowance, limit, key) => {
-    const now = DateTime.makeUnsafe("2026-08-01T05:00:00Z");
+  ["forwarded_email", 30],
+  ["media_submission", 2],
+  ["hosted_history_turn", 2],
+  ["canonical_call", 50],
+] as const)("consumes Free %s up to %i and leaves Pro uncapped", (allowance, limit) => {
+  const decide = (accessTier: "free" | "pro", used: number): ConsumptionDecision =>
+    decideConsumption({ allowance, accessTier, consumed: used, now });
 
-    const period = {
-      startsAt: DateTime.makeUnsafe("2026-08-01T05:00:00Z"),
-      resetsAt: DateTime.makeUnsafe("2026-09-01T05:00:00Z"),
-    };
+  const exhausted = ConsumptionDecision.Exhausted({ allowance, resetsAt });
 
-    for (const consumed of [0, limit - 1]) {
-      const input = { allowance, accessTier: "free" as const, consumed, now };
-      expect(
-        projectQuotaStatus({ ...input, consumed: consumption(allowance, consumed) })[key]
-      ).toEqual(Meter.Limited.make({ limit, consumed, remaining: limit - consumed, period }));
-      expect(decideConsumption(input)).toEqual(
-        ConsumptionDecision.Consume({ remaining: limit - consumed - 1 })
-      );
-    }
-
-    for (const consumed of [limit, limit + 1]) {
-      const input = { allowance, accessTier: "free" as const, consumed, now };
-      expect(
-        projectQuotaStatus({ ...input, consumed: consumption(allowance, consumed) })[key]
-      ).toEqual(Meter.Limited.make({ limit, consumed, remaining: 0, period }));
-      expect(decideConsumption(input)).toEqual(
-        ConsumptionDecision.Exhausted({ allowance, resetsAt: period.resetsAt })
-      );
-    }
-
-    const pro = { allowance, accessTier: "pro" as const, consumed: limit + 1, now };
-    expect(projectQuotaStatus({ ...pro, consumed: consumption(allowance, limit + 1) })).toEqual({
-      accessTier: "pro",
-      forwardedEmails: Meter.Uncapped.make({}),
-      mediaSubmissions: Meter.Uncapped.make({}),
-      hostedHistoryTurns: Meter.Uncapped.make({}),
-      canonicalCalls: Meter.Uncapped.make({}),
-    });
-    expect(decideConsumption(pro)).toEqual(ConsumptionDecision.Uncapped());
-  }
-);
-
-it.prop(
-  "a Pro interval preserves the Free balance for every allowance",
-  {
-    allowance: AllowanceKind,
-    consumed: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 100 })),
-  },
-  ({ allowance, consumed }) => {
-    const now = DateTime.makeUnsafe("2026-07-01T05:00:00Z");
-    const input = { allowance, consumed, now };
-    const limit = freeAllowanceLimits[allowance];
-    expect(decideConsumption({ ...input, accessTier: "pro" })).toEqual(
-      ConsumptionDecision.Uncapped()
-    );
-    const free = decideConsumption({ ...input, accessTier: "free" });
-    expect(free).toEqual(
-      consumed >= limit
-        ? ConsumptionDecision.Exhausted({ allowance, resetsAt: allowancePeriod(now).resetsAt })
-        : ConsumptionDecision.Consume({ remaining: limit - consumed - 1 })
-    );
-  }
-);
+  expect(decide("free", 0)).toEqual(ConsumptionDecision.Consume({ remaining: limit - 1 }));
+  expect(decide("free", limit - 1)).toEqual(ConsumptionDecision.Consume({ remaining: 0 }));
+  expect(decide("free", limit)).toEqual(exhausted);
+  expect(decide("free", limit + 1)).toEqual(exhausted);
+  expect(decide("pro", limit + 1)).toEqual(ConsumptionDecision.Uncapped());
+});

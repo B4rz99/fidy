@@ -2,151 +2,108 @@ import { expect, it } from "@effect/vitest";
 import { DateTime, Option } from "effect";
 import {
   DeferredForwardedEmailActivation,
+  MediaAdmissionDecision,
   decideDeferredForwardedEmailActivation,
   decideForwardedEmailAdmission,
+  decideMediaAdmission,
   describeForwardedEmailProviderFailure,
   emailAllowancePeriod,
   forwardedEmailAllowanceRemaining,
   redactEmailCandidate,
 } from "./decisions.pure";
 
-it("preserves provider failure classification in visible review evidence", () => {
-  expect(describeForwardedEmailProviderFailure("invalid-provider-response")).toEqual({
+const at = DateTime.makeUnsafe;
+
+const { Admit, QuotaExhausted } = MediaAdmissionDecision;
+
+const { Activate, RemainDeferred } = DeferredForwardedEmailActivation;
+
+const october = at("2026-10-15T12:00:00Z");
+
+it.each([
+  ["free", 0, Admit({ consumesFreeAllowance: true, remaining: Option.some(1) })],
+  ["free", 1, Admit({ consumesFreeAllowance: true, remaining: Option.some(0) })],
+  ["pro", 2, Admit({ consumesFreeAllowance: false, remaining: Option.none() })],
+] as const)("admits media for %s after %i in the month", (access, consumed, decision) => {
+  expect(decideMediaAdmission({ access, consumed, now: october })).toStrictEqual(decision);
+});
+
+it.each([
+  ["2026-11-01T04:59:59.999Z", "2026-11-01T05:00:00.000Z"],
+  ["2026-11-01T05:00:00.000Z", "2026-12-01T05:00:00.000Z"],
+  ["2026-12-15T12:00:00.000Z", "2027-01-01T05:00:00.000Z"],
+])("refuses the third Free media at %s until %s", (now, resetsAt) => {
+  expect(decideMediaAdmission({ access: "free", consumed: 2, now: at(now) })).toStrictEqual(
+    QuotaExhausted({ resetsAt: at(resetsAt) })
+  );
+});
+
+it.each([
+  [{ access: "free", consumed: 0, deferred: 0, outstanding: 0 }, "queued", Option.some(29)],
+  [{ access: "free", consumed: 28, deferred: 0, outstanding: 99 }, "queued", Option.some(1)],
+  [{ access: "free", consumed: 29, deferred: 50, outstanding: 0 }, "queued", Option.some(0)],
+  [{ access: "free", consumed: 30, deferred: 49, outstanding: 99 }, "deferred", Option.some(0)],
+  [{ access: "free", consumed: 31, deferred: 50, outstanding: 0 }, "backlog-full", Option.some(0)],
+  [{ access: "free", consumed: 0, deferred: 0, outstanding: 100 }, "backlog-full", Option.some(0)],
+  [{ access: "pro", consumed: 30, deferred: 50, outstanding: 99 }, "queued", Option.none()],
+  [{ access: "pro", consumed: 0, deferred: 0, outstanding: 100 }, "backlog-full", Option.none()],
+] as const)("for %o a forwarded email is %s", (counts, status, remaining) => {
+  expect(decideForwardedEmailAdmission(counts)).toStrictEqual({ status, remaining });
+});
+
+it("reports the forwarded emails that remain without going below zero", () => {
+  expect(
+    [0, 29, 30, 31].map((consumed) =>
+      forwardedEmailAllowanceRemaining({ access: "free", consumed })
+    )
+  ).toStrictEqual([Option.some(30), Option.some(1), Option.some(0), Option.some(0)]);
+  expect(forwardedEmailAllowanceRemaining({ access: "pro", consumed: 0 })).toStrictEqual(
+    Option.none()
+  );
+});
+
+const resume = at("2026-11-01T05:00:00.000Z");
+
+const nextResume = at("2026-12-01T05:00:00.000Z");
+
+const justBefore = at("2026-11-01T04:59:59.999Z");
+
+it.each([
+  [{ access: "free", consumed: 29, now: resume }, Activate({ consumesFreeAllowance: true })],
+  [{ access: "free", consumed: 30, now: resume }, RemainDeferred({ resumeAt: nextResume })],
+  [{ access: "free", consumed: 0, now: justBefore }, RemainDeferred({ resumeAt: resume })],
+  [{ access: "pro", consumed: 30, now: justBefore }, Activate({ consumesFreeAllowance: false })],
+] as const)("decides whether a deferred email activates (case %#)", (state, decision) => {
+  expect(
+    decideDeferredForwardedEmailActivation({ ...state, resumeAt: resume, nextResumeAt: nextResume })
+  ).toStrictEqual(decision);
+});
+
+it("takes the Bogotá calendar month of an instant as its allowance period", () => {
+  expect(emailAllowancePeriod(at("2026-09-01T04:59:59Z"))).toStrictEqual({
+    from: at("2026-08-01T05:00:00Z"),
+    toExclusive: at("2026-09-01T05:00:00Z"),
+  });
+});
+
+it("describes a provider failure by its reason with an empty path", () => {
+  expect(describeForwardedEmailProviderFailure("invalid-provider-response")).toStrictEqual({
     path: "",
     message: "Email retrieval stopped safely: invalid-provider-response.",
   });
 });
 
-it("activates deferred email from a locked allowance snapshot", () => {
-  const now = DateTime.makeUnsafe("2026-09-15T12:00:00Z");
-  const resumeAt = DateTime.makeUnsafe("2026-09-01T05:00:00Z");
-  const nextResumeAt = DateTime.makeUnsafe("2026-10-01T05:00:00Z");
-  expect(
-    decideDeferredForwardedEmailActivation({
-      access: "free",
-      consumed: 29,
-      now,
-      resumeAt,
-      nextResumeAt,
-    })
-  ).toEqual(DeferredForwardedEmailActivation.Activate({ consumesFreeAllowance: true }));
-  expect(
-    decideDeferredForwardedEmailActivation({
-      access: "free",
-      consumed: 30,
-      now,
-      resumeAt,
-      nextResumeAt,
-    })
-  ).toEqual(DeferredForwardedEmailActivation.RemainDeferred({ resumeAt: nextResumeAt }));
-  expect(
-    decideDeferredForwardedEmailActivation({
-      access: "pro",
-      consumed: 30,
-      now,
-      resumeAt: nextResumeAt,
-      nextResumeAt,
-    })
-  ).toEqual(DeferredForwardedEmailActivation.Activate({ consumesFreeAllowance: false }));
-});
-
-it("changes deferred email eligibility at the exact reset instant", () => {
-  const now = DateTime.makeUnsafe("2026-09-01T05:00:00Z");
-  const nextResumeAt = DateTime.makeUnsafe("2026-10-01T05:00:00Z");
-
-  for (const consumed of [0, 30]) {
-    const input = { access: "free" as const, consumed, now, nextResumeAt };
-    const future = DateTime.add(now, { milliseconds: 1 });
-    expect(decideDeferredForwardedEmailActivation({ ...input, resumeAt: future })).toEqual(
-      DeferredForwardedEmailActivation.RemainDeferred({ resumeAt: future })
-    );
-    expect(decideDeferredForwardedEmailActivation({ ...input, resumeAt: now })).toEqual(
-      consumed === 0
-        ? DeferredForwardedEmailActivation.Activate({ consumesFreeAllowance: true })
-        : DeferredForwardedEmailActivation.RemainDeferred({ resumeAt: nextResumeAt })
-    );
-  }
-
-  expect(
-    decideForwardedEmailAdmission({ access: "free", consumed: 0, deferred: 0, outstanding: 0 })
-  ).toEqual({
-    status: "queued",
-    remaining: Option.some(29),
-  });
-});
-
-it("applies the Free forwarded-email allowance to a Bogota calendar month", () => {
-  const period = emailAllowancePeriod(DateTime.makeUnsafe("2026-09-01T04:59:59Z"));
-  expect(DateTime.formatIso(period.from)).toBe("2026-08-01T05:00:00.000Z");
-  expect(DateTime.formatIso(period.toExclusive)).toBe("2026-09-01T05:00:00.000Z");
-  expect(
-    decideForwardedEmailAdmission({ access: "free", consumed: 29, deferred: 0, outstanding: 49 })
-  ).toEqual({
-    status: "queued",
-    remaining: Option.some(0),
-  });
-  expect(
-    decideForwardedEmailAdmission({ access: "free", consumed: 30, deferred: 0, outstanding: 50 })
-  ).toEqual({
-    status: "deferred",
-    remaining: Option.some(0),
-  });
-  expect(
-    decideForwardedEmailAdmission({ access: "free", consumed: 30, deferred: 50, outstanding: 99 })
-  ).toEqual({
-    status: "backlog-full",
-    remaining: Option.some(0),
-  });
-  expect(
-    decideForwardedEmailAdmission({ access: "free", consumed: 30, deferred: 0, outstanding: 100 })
-  ).toEqual({
-    status: "backlog-full",
-    remaining: Option.some(0),
-  });
-  expect(
-    decideForwardedEmailAdmission({ access: "pro", consumed: 500, deferred: 0, outstanding: 99 })
-  ).toEqual({
-    status: "queued",
-    remaining: Option.none(),
-  });
-  expect(
-    decideForwardedEmailAdmission({ access: "pro", consumed: 500, deferred: 0, outstanding: 100 })
-  ).toEqual({ status: "backlog-full", remaining: Option.none() });
-  expect(forwardedEmailAllowanceRemaining({ access: "free", consumed: 0 })).toEqual(
-    Option.some(30)
-  );
-  expect(forwardedEmailAllowanceRemaining({ access: "free", consumed: 31 })).toEqual(
-    Option.some(0)
-  );
-  expect(forwardedEmailAllowanceRemaining({ access: "pro", consumed: 31 })).toEqual(Option.none());
-});
-
-it("reduces an email to value-free structural evidence", () => {
-  const candidate = redactEmailCandidate(
-    "Hola Ana Pérez, compra por $45.900 COP en Restaurante El Sol, tarjeta 1234, ana@example.com"
-  );
-
-  expect(candidate).toContain("[TEXT]");
-  expect(candidate).toContain("[MONEY]");
-  expect(candidate).toContain("[DIGITS]");
-  expect(candidate).toContain("[EMAIL]");
-  expect(candidate).not.toMatch(/Ana|Pérez|Restaurante|Sol|45|1234|example/iu);
-});
-
 it.each([
-  ["a multi-character word", "Hola", "[TEXT]"],
-  ["a multi-character email local part", "ana@example.com", "[EMAIL]"],
-  ["a numeric email local part", "1@example.com", "[EMAIL]"],
-  ["a numeric email domain", "ana@123.co", "[EMAIL]"],
-  ["a multi-label email domain", "ana@example.com.co", "[EMAIL]"],
-  ["a multi-character email suffix", "ana@example.co", "[EMAIL]"],
-  ["an alphanumeric email suffix", "ana@example.c1", "[EMAIL]"],
-  ["an adjacent COP marker", "COP123", "[MONEY]"],
-  ["a spaced COP marker", "COP 123", "[MONEY]"],
-  ["a spaced currency symbol", "$ 123", "[MONEY]"],
-  ["a multi-digit amount", "$123", "[MONEY]"],
-  ["text between a COP marker and digits", "COPxyz 123", "[TEXT] [DIGITS]"],
-  ["punctuation after a currency symbol", "$!123", "$![DIGITS]"],
-])("preserves the redaction boundary for %s", (_case, content, expected) => {
-  expect(redactEmailCandidate(content)).toBe(expected);
+  ["Compra aprobada, señor!", "[TEXT] [TEXT], [TEXT]!"],
+  ["de ana.2+x@correo1.banco-2.com.co hoy", "[TEXT] [EMAIL] [TEXT]"],
+  ["7ana@9banco.co", "[EMAIL]"],
+  ["ana@banco", "[TEXT]@[TEXT]"],
+  ["$45.000,50 $ 7 COP45000 cop 12 COP $ 9", "[MONEY] [MONEY] [MONEY] [MONEY] [MONEY]"],
+  ["COP  12 COP$12 COP  $  12 €5", "[MONEY] [MONEY] [MONEY] [MONEY]"],
+  ["COPxyz 123", "[TEXT] [DIGITS]"],
+  ["$!123", "$![DIGITS]"],
+  ["*1234 9", "*[DIGITS] [DIGITS]"],
+  ["\uE000\uE001 a \uE002\uE003", " [TEXT] "],
+])("keeps only the structure of the email candidate %j", (content, structure) => {
+  expect(redactEmailCandidate(content)).toBe(structure);
 });

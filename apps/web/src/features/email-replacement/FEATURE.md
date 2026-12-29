@@ -31,5 +31,5 @@ Two actual Worker/D1 checks also passed for malformed replacement work, revoked/
 Production replacement remains untested. Do not rotate the User's real mailbox as an audit fixture. Repeat timing checks under representative load before treating the earlier timeout as resolved performance evidence.
 
 ```sh
-bun run --cwd apps/web test src/features/email-replacement/commands.test.ts
+bun run --cwd apps/web test test/features/email-replacement/commands.node.test.ts
 ```

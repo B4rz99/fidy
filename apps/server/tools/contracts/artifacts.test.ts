@@ -1,29 +1,31 @@
 import { expect, it } from "vitest";
 import { contractArtifactsFrom, contractDigest } from "./artifacts";
 
-it("identifies equivalent generated contract artifacts with the same digest", () => {
-  const first = contractArtifactsFrom({
-    openapi: { paths: { "/b": {}, "/a": {} }, info: { title: "Fidy" } },
-    policy: { operations: [{ id: "categories.list", policy: { kind: "query", access: "read" } }] },
-    subject: "first",
-  });
+const policy = { operations: [{ id: "memory.recall", policy: { kind: "query", tier: "free" } }] };
 
-  const reordered = contractArtifactsFrom({
-    openapi: { info: { title: "Fidy" }, paths: { "/a": {}, "/b": {} } },
-    policy: { operations: [{ policy: { access: "read", kind: "query" }, id: "categories.list" }] },
-    subject: "reordered",
-  });
+it("digests contracts by their content and not by key order or subject", () => {
+  const openapi = { info: { title: "fidy", version: "1" }, tags: [{ name: "a", order: 1 }] };
 
-  expect(contractDigest(reordered)).toBe(contractDigest(first));
-  expect(contractDigest(first)).toMatch(/^[0-9a-f]{64}$/u);
+  const reordered = {
+    openapi: { tags: [{ order: 1, name: "a" }], info: { version: "1", title: "fidy" } },
+    policy: { operations: [{ policy: { tier: "free", kind: "query" }, id: "memory.recall" }] },
+  };
+
+  const digest = contractDigest(contractArtifactsFrom({ openapi, policy, subject: "current" }));
+
+  expect(digest).toMatch(/^[0-9a-f]{64}$/u);
+  expect(contractDigest(contractArtifactsFrom({ ...reordered, subject: "preview" }))).toBe(digest);
+  expect(
+    contractDigest(contractArtifactsFrom({ openapi: {}, policy, subject: "current" }))
+  ).not.toBe(digest);
 });
 
-it("rejects malformed generated policy before calculating a release digest", () => {
+it("names the subject whose policy is not an operation-policy manifest", () => {
   expect(() =>
     contractArtifactsFrom({
       openapi: {},
-      policy: { operations: [{ id: 1, policy: {} }] },
+      policy: { operations: [{ policy: {} }] },
       subject: "preview",
     })
-  ).toThrow("preview operation policy is not an operation-policy manifest");
+  ).toThrow(/^preview /u);
 });

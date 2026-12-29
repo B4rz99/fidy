@@ -1,73 +1,77 @@
 import { expect, test } from "bun:test";
-import { Schema } from "effect";
+import lock from "../skills-lock.json";
 
-const Lock = Schema.Struct({
-  version: Schema.Int,
-  skills: Schema.Record(Schema.String, Schema.Struct({ computedHash: Schema.String })),
-});
+const root = new URL("../", import.meta.url).pathname;
 
-const read = (path: string): Uint8Array => Bun.spawnSync(["cat", path], { stdout: "pipe" }).stdout;
-
-const readText = (path: string): string => new TextDecoder().decode(read(path));
-
-const filesIn = (directory: string): string[] =>
-  Array.from(new Bun.Glob(`${directory}/**/*`).scanSync({ onlyFiles: true })).sort();
-
-const treeHash = (directory: string): string => {
-  const hash = new Bun.CryptoHasher("sha256");
-
-  const files = filesIn(directory).sort((left, right) =>
-    left.slice(directory.length + 1).localeCompare(right.slice(directory.length + 1))
+const filesIn = (directory: string, pattern: string): ReadonlyArray<string> =>
+  Array.from(new Bun.Glob(pattern).scanSync({ cwd: root + directory, dot: true })).sort(
+    (left, right) => left.localeCompare(right)
   );
 
-  for (const file of files) {
-    hash.update(file.slice(directory.length + 1));
-    hash.update("\0");
-    hash.update(read(file));
-    hash.update("\0");
-  }
+const filesMatching = (
+  directory: string,
+  files: ReadonlyArray<string>,
+  pattern: RegExp
+): Promise<ReadonlyArray<string>> =>
+  Promise.all(
+    files.map((path) =>
+      Bun.file(`${root}${directory}/${path}`)
+        .text()
+        .then((text) => (pattern.test(text) ? [path] : []))
+    )
+  ).then((matches) => matches.flat());
 
-  return hash.digest("hex");
-};
+test("workflows install Bun only through the repository's own action", () => {
+  const workflows = filesIn(".github/workflows", "*.{yml,yaml}");
+  expect(workflows).not.toBeEmpty();
 
-test("workflows install the checksum-pinned Bun runtime", () => {
-  const directory = ".github/workflows";
-  const forbidden = ["oven-sh/setup-bun", "bun-version:"];
-
-  const failures = filesIn(directory)
-    .filter((path) => path.endsWith(".yml"))
-    .flatMap((path) => {
-      const source = readText(path);
-
-      return forbidden.flatMap((needle) => (source.includes(needle) ? [`${path}: ${needle}`] : []));
-    });
-
-  expect(failures).toEqual([]);
+  return filesMatching(".github/workflows", workflows, /oven-sh\/setup-bun|bun-version:/u).then(
+    (matches) => {
+      expect(matches).toEqual([]);
+    }
+  );
 });
 
-test("locked skill trees match and the shadcn instructions stay pinned", () => {
-  const lock = Schema.decodeSync(Schema.fromJsonString(Lock))(readText("skills-lock.json"));
+const skills = ".agents/skills";
 
-  for (const [name, entry] of Object.entries(lock.skills)) {
-    expect(entry.computedHash).toBe(treeHash(`.agents/skills/${name}`));
+test.each(Object.entries(lock.skills))(
+  "the installed skill %s matches its recorded hash",
+  (name, { computedHash }) => {
+    const directory = `${skills}/${name}`;
+    const files = filesIn(directory, "**/*");
+
+    return Promise.all(files.map((path) => Bun.file(`${root}${directory}/${path}`).bytes())).then(
+      (contents) => {
+        const hasher = new Bun.CryptoHasher("sha256");
+        contents.forEach((content, index) => {
+          hasher.update(`${files[index]}\0`).update(content).update("\0");
+        });
+        expect(hasher.digest("hex")).toBe(computedHash);
+      }
+    );
   }
+);
 
-  const directory = ".agents/skills/shadcn";
+test("the shadcn skill names its upstream commit and never the latest release", () => {
+  const directory = `${skills}/shadcn`;
+  const files = filesIn(directory, "**/*").filter((path) => path !== "SOURCE.md");
 
-  for (const file of filesIn(directory)) {
-    if (file.endsWith("SOURCE.md")) continue;
-
-    expect(readText(file).includes("shadcn@latest")).toBe(false);
-  }
-
-  expect(readText(`${directory}/SOURCE.md`)).toContain("a85299a9");
+  return Promise.all([
+    filesMatching(directory, files, /shadcn@latest/u),
+    filesMatching(directory, ["SOURCE.md"], /a85299a9/u),
+  ]).then((matches) => {
+    expect(matches).toEqual([[], ["SOURCE.md"]]);
+  });
 });
 
-test("trunk pushes deploy each affected stack without manual operations", () => {
-  for (const workflow of ["deploy-app.yml", "deploy-site.yml", "docs-publication.yml"]) {
-    const source = readText(`.github/workflows/${workflow}`);
-
-    expect(source).toMatch(/on:\s*\n\s*push:\s*\n\s*branches: \[trunk\]/u);
-    expect(source).not.toContain("workflow_dispatch");
-  }
-});
+test.each(["deploy-app.yml", "deploy-site.yml", "docs-publication.yml"])(
+  "%s deploys from pushes to trunk and cannot be started by hand",
+  (workflow) =>
+    Bun.file(`${root}.github/workflows/${workflow}`)
+      .text()
+      .then((text) => {
+        const workflowFile = Bun.YAML.parse(text);
+        expect(workflowFile).toHaveProperty("on.push.branches", ["trunk"]);
+        expect(workflowFile).not.toHaveProperty("on.workflow_dispatch");
+      })
+);

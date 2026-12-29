@@ -1,202 +1,147 @@
-import * as XLSX from "xlsx/xlsx.mjs";
-import { statementParserLimits } from "~/ingestion/declarations";
-import { it } from "@effect/vitest";
-import { Data, Effect, Schema } from "effect";
-import { describe, expect, vi } from "vitest";
-import documentParsingWorker from "./document-parsing-worker";
+import { expect, it } from "@effect/vitest";
+import { Effect } from "effect";
+import { vi } from "vitest";
+import { documentParsingWorker } from "./document-parsing-worker";
 
-const isArrayBuffer = Schema.is(Schema.instanceOf(ArrayBuffer));
+const ceiling = 5_242_880;
 
-class FixtureReadFailure extends Data.TaggedError("FixtureReadFailure") {}
+const csv = "fecha,valor\n2026-08-01,100\n2026-08-02,200\n2026-08-03,300\n";
 
-const readFixture = (path: string): Effect.Effect<Uint8Array> =>
-  Effect.tryPromise({
-    try: () => Bun.file(new URL(path, import.meta.url)).arrayBuffer(),
-    catch: () => new FixtureReadFailure(),
-  }).pipe(
-    Effect.map((bytes) => new Uint8Array(bytes)),
-    Effect.orDie
+type Body = ConstructorParameters<typeof Response>[0];
+
+type Answer = Readonly<{ status: number; body: unknown }>;
+
+const parse = Effect.fnUntraced(function* (
+  body: Body,
+  init: RequestInit = {},
+  env: Readonly<Record<string, string>> = {}
+) {
+  const response = yield* Effect.tryPromise(() =>
+    documentParsingWorker.fetch(
+      new Request("https://documents.test/statement", { ...init, method: "POST", body }),
+      env
+    )
   );
 
-const parse = (body: BodyInit, headers?: HeadersInit, signal?: AbortSignal): Promise<Response> =>
-  documentParsingWorker.fetch(
-    new Request("https://document-parser.internal/statement", {
-      body,
-      headers,
-      method: "POST",
-      signal,
-    })
-  );
+  const answer: unknown = yield* Effect.tryPromise(() => response.json());
 
-describe("Document parsing Worker proof", () => {
-  it.effect("requires the isolated hosted proof key before reading a statement", () =>
-    Effect.gen(function* () {
-      const env = { XLSX_PROOF_KEY: "synthetic-proof-key" };
-
-      const request = (key: string): Request =>
-        new Request("https://document-parser.internal/statement", {
-          method: "POST",
-          body: "Date,Amount\n2026-01-01,1000",
-          headers: { "X-Xlsx-Proof-Key": key },
-        });
-
-      const refused = yield* Effect.tryPromise(() =>
-        documentParsingWorker.fetch(request("wrong"), env)
-      );
-
-      expect(refused.status).toBe(404);
-
-      const accepted = yield* Effect.tryPromise(() =>
-        documentParsingWorker.fetch(request(env.XLSX_PROOF_KEY), env)
-      );
-
-      expect(accepted.status).toBe(200);
-      expect(yield* Effect.tryPromise(() => accepted.json())).toMatchObject({
-        outcome: "parsed",
-        rowCount: 1,
-      });
-    })
-  );
-
-  it.effect("sniffs CSV bytes instead of trusting a mismatched type claim", () =>
-    Effect.gen(function* () {
-      const response = yield* Effect.tryPromise(() =>
-        parse("Date,Amount\n2026-01-01,1000", { "content-type": "application/pdf" })
-      );
-
-      expect(response.status).toBe(200);
-      expect(yield* Effect.tryPromise(() => response.json())).toMatchObject({
-        format: "csv",
-        outcome: "parsed",
-        rowCount: 1,
-      });
-    })
-  );
-
-  it.effect("parses the representative XLSX fixture without evaluating active content", () =>
-    Effect.gen(function* () {
-      const outboundFetch = vi.spyOn(globalThis, "fetch");
-      const workbook = XLSX.utils.book_new();
-
-      const sheet = XLSX.utils.aoa_to_sheet([
-        ["Date", "Amount", "Description"],
-        ["2026-01-01", 1000, "Synthetic coffee"],
-        ["2026-01-02", 2000, "Synthetic fare"],
-      ]);
-
-      sheet.B3 = { t: "n", v: 2000, f: "1000*2" };
-      sheet["!rows"] = [{}, {}, { hidden: true }];
-      XLSX.utils.book_append_sheet(workbook, sheet, "Statement");
-      const bytes: unknown = XLSX.write(workbook, { type: "array", bookType: "xlsx" });
-
-      if (!isArrayBuffer(bytes)) return yield* Effect.die("Expected XLSX ArrayBuffer");
-      const response = yield* Effect.tryPromise(() => parse(new Uint8Array(bytes)));
-
-      expect(response.status).toBe(200);
-      expect(yield* Effect.tryPromise(() => response.json())).toMatchObject({
-        format: "xlsx",
-        outcome: "parsed",
-        rowCount: 2,
-      });
-      expect(outboundFetch).not.toHaveBeenCalled();
-      outboundFetch.mockRestore();
-    })
-  );
-
-  it.effect("rejects a genuinely encrypted PDF instead of interpreting it as CSV", () =>
-    Effect.gen(function* () {
-      const bytes = yield* readFixture("./fixtures/protected-document.pdf");
-      const response = yield* Effect.tryPromise(() => parse(new Uint8Array(bytes)));
-
-      expect(response.status).toBe(422);
-      expect(yield* Effect.tryPromise(() => response.json())).toEqual({
-        outcome: "rejected",
-        reason: "unsupported-format",
-      });
-    })
-  );
-
-  it.effect("rejects image bytes instead of interpreting them as CSV", () =>
-    Effect.gen(function* () {
-      const bytes = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 0]);
-      const response = yield* Effect.tryPromise(() => parse(bytes));
-
-      expect(response.status).toBe(422);
-      expect(yield* Effect.tryPromise(() => response.json())).toEqual({
-        outcome: "rejected",
-        reason: "unsupported-format",
-      });
-    })
-  );
-
-  it.effect("rejects an oversized declared body before reading it", () =>
-    Effect.gen(function* () {
-      const response = yield* Effect.tryPromise(() =>
-        parse("not read", {
-          "content-length": String(statementParserLimits.maximumDecodedBytes + 1),
-        })
-      );
-
-      expect(response.status).toBe(413);
-      expect(yield* Effect.tryPromise(() => response.json())).toEqual({
-        outcome: "rejected",
-        reason: "resource-limit",
-      });
-    })
-  );
-
-  it.effect("cancels an oversized stream immediately after it crosses the byte ceiling", () =>
-    Effect.gen(function* () {
-      let cancelled = false;
-      const chunk = new Uint8Array(statementParserLimits.maximumDecodedBytes / 5);
-      let emittedChunks = 0;
-
-      const body = new ReadableStream<Uint8Array>({
-        cancel: (): void => {
-          cancelled = true;
-        },
-        pull: (controller): void => {
-          emittedChunks += 1;
-          controller.enqueue(chunk);
-        },
-      });
-
-      const response = yield* Effect.tryPromise(() => parse(body));
-
-      expect(response.status).toBe(413);
-      expect(cancelled).toBe(true);
-      expect(emittedChunks).toBeLessThanOrEqual(7);
-      expect(yield* Effect.tryPromise(() => response.json())).toEqual({
-        outcome: "rejected",
-        reason: "resource-limit",
-      });
-    })
-  );
-
-  it.effect("interrupts body collection when the request is cancelled in flight", () => {
-    const abort = new AbortController();
-
-    return Effect.gen(function* () {
-      let cancelled = false;
-
-      const body = new ReadableStream<Uint8Array>({
-        cancel: (): void => {
-          cancelled = true;
-        },
-        pull: (controller): void => {
-          controller.enqueue(new TextEncoder().encode("Date,Amount\n"));
-          abort.abort();
-        },
-      });
-
-      const response = yield* Effect.tryPromise(() => parse(body, {}, abort.signal));
-
-      expect(response.status).toBe(499);
-      expect(cancelled).toBe(true);
-      expect(yield* Effect.tryPromise(() => response.json())).toEqual({
-        outcome: "rejected",
-        reason: "cancelled",
-      });
-    });
-  });
+  return { status: response.status, body: answer } satisfies Answer;
 });
+
+const fixture = Effect.fnUntraced(function* (path: string) {
+  return yield* Effect.tryPromise(() => Bun.file(new URL(path, import.meta.url)).bytes());
+});
+
+const claiming = (contentType: string): RequestInit => ({
+  headers: { "content-type": contentType },
+});
+
+const rejected = (status: number, reason: string): Answer => ({
+  status,
+  body: { outcome: "rejected", reason },
+});
+
+const elapsed: unknown = expect.toSatisfy((milliseconds: number) => milliseconds >= 0);
+
+const parsed = (format: string, rowCount: number): Answer => ({
+  status: 200,
+  body: { outcome: "parsed", format, rowCount, elapsedMilliseconds: elapsed },
+});
+
+it.effect("parses only with the configured proof key", () =>
+  Effect.gen(function* () {
+    const withKey = (key: string): ReturnType<typeof parse> =>
+      parse(csv, { headers: { "X-Xlsx-Proof-Key": key } }, { XLSX_PROOF_KEY: "right" });
+
+    expect(yield* withKey("wrong")).toEqual(rejected(404, "not-found"));
+    expect(yield* withKey("right")).toEqual(parsed("csv", 3));
+  })
+);
+
+it.effect("recognizes statements from their bytes and makes no network request", () =>
+  Effect.gen(function* () {
+    const network = vi.spyOn(globalThis, "fetch");
+    const xlsx = yield* fixture("../ingestion/internal/fixtures/synthetic-statement.xlsx");
+    expect(yield* parse(csv, claiming("application/pdf"))).toEqual(parsed("csv", 3));
+    expect(yield* parse(xlsx, claiming("text/csv"))).toEqual(parsed("xlsx", 2));
+    expect(network).not.toHaveBeenCalled();
+  })
+);
+
+it.effect.each(["valid-document.pdf", "protected-document.pdf", "valid-image.png"])(
+  "refuses %s as an unsupported format",
+  (name) =>
+    Effect.gen(function* () {
+      const bytes = yield* fixture(`./fixtures/${name}`);
+      expect(yield* parse(bytes, claiming("text/csv"))).toEqual(
+        rejected(422, "unsupported-format")
+      );
+    })
+);
+
+it.effect("refuses a declared length above the ceiling before reading the body", () =>
+  Effect.gen(function* () {
+    let reads = 0;
+
+    const declaring = (length: number): ReturnType<typeof parse> =>
+      parse(
+        new ReadableStream<Uint8Array>(
+          {
+            pull: (controller): void => {
+              reads += 1;
+              controller.enqueue(new TextEncoder().encode(csv));
+              controller.close();
+            },
+          },
+          { highWaterMark: 0 }
+        ),
+        { headers: { "content-length": String(length) } }
+      );
+
+    expect(yield* declaring(ceiling + 1)).toEqual(rejected(413, "resource-limit"));
+    expect(reads).toBe(0);
+    expect(yield* declaring(ceiling)).toEqual(parsed("csv", 3));
+  })
+);
+
+it.effect("cancels a stream soon after it crosses the ceiling", () =>
+  Effect.gen(function* () {
+    let reads = 0;
+    const cancelled = Promise.withResolvers<string>();
+
+    const endless = new ReadableStream<Uint8Array>(
+      {
+        pull: (controller): void => {
+          reads += 1;
+          controller.enqueue(new Uint8Array(ceiling / 5));
+        },
+        cancel: (): void => cancelled.resolve("cancelled"),
+      },
+      { highWaterMark: 0 }
+    );
+
+    expect(yield* parse(endless)).toEqual(rejected(413, "resource-limit"));
+    expect(yield* Effect.tryPromise(() => cancelled.promise)).toBe("cancelled");
+    expect(reads).toBeLessThanOrEqual(7);
+  })
+);
+
+const makeAbortController = (): AbortController => new AbortController();
+
+it.effect("answers cancelled and cancels the stream when the request is aborted", () =>
+  Effect.gen(function* () {
+    const abort = makeAbortController();
+    const cancelled = Promise.withResolvers<string>();
+
+    const silent = new ReadableStream<Uint8Array>(
+      {
+        pull: (): void => abort.abort(),
+        cancel: (): void => cancelled.resolve("cancelled"),
+      },
+      { highWaterMark: 0 }
+    );
+
+    expect(yield* parse(silent, { signal: abort.signal })).toEqual(rejected(499, "cancelled"));
+    expect(yield* Effect.tryPromise(() => cancelled.promise)).toBe("cancelled");
+  })
+);

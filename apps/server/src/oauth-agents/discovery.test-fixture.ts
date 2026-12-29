@@ -121,15 +121,3 @@ export const discoveryCases = [
     additionalDeclarations: [...additionalReadDeclarations, ...additionalWriteDeclarations],
   },
 ];
-
-export const excludedAccountSecurityDiscovery = [
-  "emailAuthentication.completeEmailReplacement",
-  "emailAuthentication.requestEmailReplacement",
-  "pats.approvePATPairing",
-  "pats.createManualPAT",
-  "pats.inspectPATPairing",
-  "pats.listPATs",
-  "pats.revokeAllPATs",
-  "pats.revokePAT",
-  "recovery.rotateBackupRecoveryCode",
-];

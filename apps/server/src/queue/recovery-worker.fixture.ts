@@ -1,28 +1,25 @@
 import { DurableObject } from "cloudflare:workers";
 import { Clock, Effect, Option, Schema } from "effect";
+import { cloudflareWorkerTelemetry } from "~/runtime/telemetry/telemetry";
 import { settledRowsOf } from "~/test-support/settled-rows.test-fixture";
 import { coreQueue } from "./queue-runtime";
-import { cloudflareWorkerTelemetry } from "~/runtime/telemetry/telemetry";
-
-const runCoreQueue =
-  (
-    telemetry: Parameters<typeof coreQueue>[0]
-  ): ((...args: Parameters<ReturnType<typeof coreQueue>>) => Promise<void>) =>
-  (...args) =>
-    Effect.runPromise(coreQueue(telemetry)(...args));
-
-const user = "10000000-0000-4000-8000-000000000001";
 
 type Environment = Readonly<{ OWNER: DurableObjectNamespace<QueueRecorder>; WORK: Queue }>;
-
-const availableStatus = 200,
-  missingStatus = 404;
 
 const Work = Schema.Struct({
   version: Schema.Literal(1),
   userId: Schema.String,
   submissionId: Schema.String,
 });
+
+type Work = typeof Work.Type;
+
+const Offer = Schema.Struct({ userId: Schema.String, backlog: Schema.Int });
+
+const decodeOffer = Schema.decodeUnknownPromise(Offer);
+
+const maximumSendBatch = 100,
+  submissionDigits = 12;
 
 const unavailable = (): Promise<never> =>
   Promise.reject(new Error("Synthetic unavailable Workflow"));
@@ -39,150 +36,124 @@ const instance = (id: string): WorkflowInstance => ({
   status: () => Promise.resolve({ status: "running" }),
 });
 
+const now = (): number => Effect.runSync(Clock.currentTimeMillis);
+
 export class QueueRecorder extends DurableObject {
   private readonly settledRows = settledRowsOf(this.ctx.storage);
-  offerable(now: number): (typeof Work.Type)[] {
-    const sql = this.ctx.storage.sql;
+  private readonly sql = this.ctx.storage.sql;
+  constructor(state: DurableObjectState, env: Environment) {
+    super(state, env);
+    this.sql.exec(
+      "CREATE TABLE IF NOT EXISTS statements(id TEXT PRIMARY KEY,queued_at_ms INTEGER)"
+    );
+    this.sql.exec("CREATE TABLE IF NOT EXISTS outage(id TEXT PRIMARY KEY)");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS deliveries(id TEXT,attempt INTEGER)");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS dead_letters(id TEXT)");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS handoffs(id TEXT,completed_at_ms INTEGER)");
+  }
+  offer(userId: string, backlog: number): Work[] {
+    this.sql.exec("DELETE FROM outage");
 
-    const rows = sql
+    return Array.from({ length: backlog }, (_, index) => {
+      const submissionId = `20000000-0000-4000-8000-${String(index).padStart(submissionDigits, "0")}`;
+
+      const added = this.sql
+        .exec("INSERT OR IGNORE INTO statements VALUES(?,?) RETURNING 1", submissionId, now())
+        .toArray();
+
+      if (added.length > 0 && index === backlog / 2) {
+        this.sql.exec("INSERT INTO outage VALUES(?)", submissionId);
+      }
+
+      return { version: 1, userId, submissionId };
+    });
+  }
+  record(id: string, attempt: number, dead: boolean): void {
+    if (dead) this.sql.exec("INSERT INTO dead_letters VALUES(?)", id);
+    else this.sql.exec("INSERT INTO deliveries VALUES(?,?)", id, attempt);
+  }
+  create(id: string): void {
+    const [refused] = this.sql
       .exec(
-        "UPDATE statement_submissions SET queued_at_ms=coalesce(queued_at_ms,?) WHERE status IN ('queued','processing') AND retention_expires_at_ms>? RETURNING 1 AS version,user_id AS userId,id AS submissionId",
-        now,
-        now
+        "SELECT 1 FROM outage WHERE ?1 LIKE '%'||id UNION ALL SELECT 1 FROM handoffs WHERE id=?1",
+        id
       )
       .toArray();
 
-    return rows.map((row) => Schema.decodeUnknownSync(Work)(row));
-  }
-  record(id: string, attempt: number, dead: boolean): void {
-    this.ctx.storage.sql.exec(
-      dead ? "INSERT INTO dead_letters VALUES(?,?)" : "INSERT INTO deliveries VALUES(?,?)",
-      id,
-      attempt
-    );
-  }
-  create(id: string, now: number): void {
-    const sql = this.ctx.storage.sql;
-
-    if (sql.exec("SELECT 1 FROM blocked WHERE id=?", id).toArray().length > 0) {
-      throw Error("Synthetic provider outage");
-    }
-
-    sql.exec("INSERT INTO handoffs(id,completed_at_ms) VALUES(?,?)", id, now);
+    if (refused !== undefined) throw Error("Synthetic refused Workflow");
+    this.sql.exec("INSERT INTO handoffs VALUES(?,?)", id, now());
   }
   exists(id: string): boolean {
-    return (
-      this.ctx.storage.sql.exec("SELECT 1 FROM handoffs WHERE id=?", id).toArray().length === 1
-    );
+    return this.sql.exec("SELECT 1 FROM handoffs WHERE id=?", id).toArray().length > 0;
   }
   override fetch(request: Request): Promise<Response> {
-    const settled = this.settledRows.answer(request);
-
-    if (Option.isSome(settled)) return settled.value;
-
-    return Effect.runPromise(
-      Effect.gen({ self: this }, function* () {
-        const work = yield* Schema.decodeUnknownEffect(Work)(
-          yield* Effect.tryPromise(() => request.json())
-        );
-
-        const now = yield* Clock.currentTimeMillis;
-
-        const found = this.ctx.storage.sql
-          .exec(
-            "SELECT 1 FROM statement_submissions WHERE id=? AND user_id=? AND status IN('queued','processing') AND retention_expires_at_ms>?",
-            work.submissionId,
-            work.userId,
-            now
-          )
-          .toArray();
-
-        return new Response(null, { status: found.length === 1 ? availableStatus : missingStatus });
-      })
+    return Option.getOrElse(this.settledRows.answer(request), () =>
+      Promise.resolve(new Response(null, { status: 200 }))
     );
   }
 }
 
 const workflow = (owner: DurableObjectStub<QueueRecorder>): Workflow => ({
-  create: (options) =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        const id = options?.id;
+  create: (options): Promise<WorkflowInstance> => {
+    const id = options?.id ?? "missing";
 
-        if (id === undefined) throw Error("Missing identity");
-        const now = yield* Clock.currentTimeMillis;
-        yield* Effect.tryPromise(() => owner.create(id, now));
-
-        return instance(id);
-      })
-    ),
-  get: (id) =>
-    owner.exists(id).then((exists) => {
-      if (!exists) throw Error("Workflow does not exist");
-
-      return instance(id);
-    }),
+    return owner.create(id).then(() => instance(id));
+  },
+  get: (id) => owner.exists(id).then((exists) => (exists ? instance(id) : unavailable())),
   createBatch: unavailable,
   deleteBatch: unavailable,
 });
 
-const consume = runCoreQueue(cloudflareWorkerTelemetry);
+const consume = coreQueue(cloudflareWorkerTelemetry);
+
+const receive = Effect.fnUntraced(function* (batch: MessageBatch<unknown>, env: Environment) {
+  const dead = batch.queue === "recovery-dead";
+
+  const works = batch.messages.map((message) => ({
+    attempt: message.attempts,
+    work: Schema.decodeUnknownSync(Work)(message.body),
+  }));
+
+  yield* Effect.forEach(
+    works,
+    ({ work, attempt }) =>
+      Effect.tryPromise(() =>
+        env.OWNER.getByName(work.userId).record(work.submissionId, attempt, dead)
+      ),
+    { discard: true }
+  );
+
+  const [first] = works;
+
+  if (dead || first === undefined) return;
+
+  yield* consume(batch, {
+    RELEASE_GIT_SHA: "synthetic-proof",
+    USER_STORE: env.OWNER,
+    STATEMENT_EXTRACTION_WORKFLOW: workflow(env.OWNER.getByName(first.work.userId)),
+  });
+});
+
+const offer = Effect.fnUntraced(function* (request: Request, env: Environment) {
+  const { userId, backlog } = yield* Effect.tryPromise(() => request.json().then(decodeOffer));
+  const works = yield* Effect.tryPromise(() => env.OWNER.getByName(userId).offer(userId, backlog));
+
+  const messages = works.map((body) => ({ body }));
+
+  const pages = Array.from({ length: Math.ceil(backlog / maximumSendBatch) }, (_, index) =>
+    messages.slice(index * maximumSendBatch, (index + 1) * maximumSendBatch)
+  );
+
+  yield* Effect.forEach(pages, (page) => Effect.tryPromise(() => env.WORK.sendBatch(page)), {
+    discard: true,
+  });
+
+  return new Response(null, { status: 202 });
+});
 
 export default {
-  fetch: (_req: Request, env: Environment): Promise<Response> =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        const now = yield* Clock.currentTimeMillis;
-        const work = yield* Effect.tryPromise(() => env.OWNER.getByName(user).offerable(now));
-        const maximumOfferBatch = 100;
-
-        const batches = Array.from(
-          { length: Math.ceil(work.length / maximumOfferBatch) },
-          (_, index) =>
-            work
-              .slice(index * maximumOfferBatch, (index + 1) * maximumOfferBatch)
-              .map((body) => ({ body }))
-        );
-
-        yield* Effect.forEach(
-          batches,
-          (messages) => Effect.tryPromise(() => env.WORK.sendBatch(messages)),
-          {
-            discard: true,
-          }
-        );
-
-        return new Response(null, { status: 202 });
-      })
-    ),
+  fetch: (request: Request, env: Environment): Promise<Response> =>
+    Effect.runPromise(offer(request, env)),
   queue: (batch: MessageBatch<unknown>, env: Environment): Promise<void> =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        const dead = batch.queue === "recovery-dead",
-          owner = env.OWNER.getByName(user);
-
-        yield* Effect.forEach(
-          batch.messages,
-          Effect.fnUntraced(function* (message) {
-            const work = yield* Schema.decodeUnknownEffect(Work)(message.body);
-            yield* Effect.tryPromise(() => owner.record(work.submissionId, message.attempts, dead));
-          }),
-          { discard: true }
-        );
-
-        if (dead) {
-          batch.ackAll();
-
-          return;
-        }
-
-        yield* Effect.tryPromise(() =>
-          consume(batch, {
-            RELEASE_GIT_SHA: "synthetic-proof",
-            USER_STORE: env.OWNER,
-            STATEMENT_EXTRACTION_WORKFLOW: workflow(owner),
-          })
-        );
-      })
-    ),
+    Effect.runPromise(receive(batch, env)),
 };

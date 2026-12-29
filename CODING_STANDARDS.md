@@ -287,8 +287,10 @@ What review looks for:
   operation set; use exhaustive typed probes when each operation needs explicit behavior.
 - **Vitest `expect` is the default for ordinary values.** Its Effect equality testers are a no-op in
   the current beta, so use `Equal.equals` for `BigDecimal` and hashed collections. When a tagged
-  error class is part of the contract, compare the whole `Exit` with `assert.deepStrictEqual` so a
-  structurally identical instance of the wrong class cannot pass.
+  error class is part of the contract, compare the whole `Exit` with `toStrictEqual` so a
+  structurally identical instance of the wrong class cannot pass. The `assert`
+  that `@effect/vitest` exports accepts any two tagged errors with the same tag, whatever their
+  fields.
 
 ### Waiting in tests
 

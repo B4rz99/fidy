@@ -1,357 +1,228 @@
-import { BunServices } from "@effect/platform-bun";
-import { expect, it } from "@effect/vitest";
-import { categoryIds } from "@fidy/server/client";
+import { describe, expect, it } from "@effect/vitest";
 import {
-  Deferred,
-  Effect,
-  Exit,
-  Fiber,
-  Layer,
-  Option,
-  Predicate,
-  Schema,
-  type Scope,
-  Tracer,
-} from "effect";
+  StartedBrowserLoginPairing,
+  browserLoginApprovalUrl,
+  categoryIds,
+} from "@fidy/server/client";
+import { Effect, Fiber, Layer, Option, Schema } from "effect";
 import { HttpClient } from "effect/http";
-import type { HostFailure } from "../cli/host";
-import { sendRemoteCommand } from "../cli/remote";
 import { Approve, FromAppFrame, Run, ToAppFrame } from "@/bridge/protocol";
 import { runBridge } from "@/bridge/remote";
-import { OpenedPage } from "@/commands/opened-page.fixture";
-import { postToFixture } from "@/commands/login-approval.fixture";
 import {
   type AppCommand,
   type AppState,
   ContinueWithWhatsApp,
   Login,
   Logout,
-  Open,
   State,
 } from "@/commands/catalog";
-import { DashboardSignedOut, OpenCategory, SelectPeriod } from "@/features/dashboard/contract";
-import { Inicio, Movimientos } from "@/navigation/routes";
+import { dismissedIdentity } from "@/commands/login-approval.fixture";
+import { OpenedPage } from "@/commands/opened-page.fixture";
 import {
   Cancel,
   ProviderSheet,
   ReopenWhatsApp,
   SheetDismissed,
-  WaitingForWhatsApp,
   choosingLogin,
 } from "@/features/authentication/contract";
-import { AuthenticationModel } from "@/features/authentication/model";
-import { headlessApp, nativeHttpClient } from "@/runtime";
-import { localApp } from "./local-app";
-import { LocalServerProcess, localServer } from "./local-server";
-import { pairingProxy, redeemPath } from "./pairing-proxy";
+import { OpenCategory, SelectPeriod } from "@/features/dashboard/contract";
+import { routeNamed } from "@/navigation/routes";
+import { nativeHttpClient } from "@/runtime";
+import { signedOut } from "@/session/contract";
+import type { HostFailure } from "../cli/host";
+import { sendRemoteCommand } from "../cli/remote";
+import { alice, bob, namesOf, usualMovements } from "./fixtures";
+import { origins } from "./in-process-server";
+import { goTo } from "./moves";
+import { openApp } from "./open-app";
 
-const testBridgePort = 4198;
+const host = "127.0.0.1";
 
-const guardedBridgePort = 4199;
+const approval = "POST /approve";
 
-const upgradeRequired = 426;
+const redeem = "POST /app/pairings/redeem";
 
-const firstEvent = (
-  headers: Readonly<Record<string, string>>
-): Effect.Effect<"message" | "close"> =>
+const state = State.make({});
+
+const openRemoteApp = Effect.fnUntraced(function* (port: number) {
+  const app = yield* openApp({
+    session: "None",
+    transactions: usualMovements,
+    pairingLifetime: "30 days",
+  });
+
+  const target = { fixtureOrigin: origins.fixtures, port };
+
+  yield* runBridge({ host, ...target }).pipe(
+    Effect.provideService(
+      ProviderSheet,
+      ProviderSheet.of({ open: () => Effect.succeed(SheetDismissed.make({})) })
+    ),
+    app.within,
+    Effect.forkScoped
+  );
+
+  return {
+    ...app,
+    page: app.within(Effect.flatMap(OpenedPage, ({ latest }) => latest)),
+    remote: (command: AppCommand): Effect.Effect<AppState, HostFailure> =>
+      sendRemoteCommand(command, target).pipe(
+        Effect.provideService(HttpClient.HttpClient, app.network.client),
+        Effect.scoped
+      ),
+  };
+});
+
+const userOf = ({ session }: Pick<AppState, "session">): string =>
+  "user" in session ? session.user.id : session._tag;
+
+const publicCode = Schema.decodeSync(StartedBrowserLoginPairing.fields.publicCode)("BCDF-GHJK");
+
+const encodeToApp = Schema.encodeSync(ToAppFrame);
+
+const strayApproval = Schema.encodeSync(FromAppFrame)(Approve.make({ publicCode, as: "alice" }));
+
+const connectFrom = (port: number, origin?: string): Effect.Effect<ReadonlyArray<string>> =>
   Effect.callback((resume) => {
-    const socket = new WebSocket(`ws://127.0.0.1:${guardedBridgePort}`, { headers });
+    const received: Array<string> = [];
 
-    socket.addEventListener("message", () => resume(Effect.succeed("message")));
-    socket.addEventListener("close", () => resume(Effect.succeed("close")));
+    const socket = new WebSocket(`ws://${host}:${port}`, {
+      headers: origin === undefined ? {} : { origin },
+    });
+
+    socket.onmessage = ({ data }): void => {
+      received.push(String(data));
+      socket.send(strayApproval);
+    };
+
+    socket.onclose = (): void => resume(Effect.succeed(received));
 
     return Effect.sync(() => socket.close());
   });
 
-const encodeFromApp = Schema.encodeSync(FromAppFrame);
-
-const decodeFromApp = Schema.decodeUnknownOption(FromAppFrame);
-
-const encodeToApp = Schema.encodeSync(ToAppFrame);
-
-const fixturePublicCode = Schema.decodeSync(Approve.fields.publicCode)("BCDF-GHJK");
-
-const abandonedBridgePort = 4197;
-
-const whatsAppBridgePort = 4196;
-
-const abandonedWhatsAppBridgePort = 4195;
-
-const loginTracer = (ended: Deferred.Deferred<Exit.Exit<unknown, unknown>>): Tracer.Tracer =>
-  Tracer.make({
-    span: (options) => {
-      const span = new Tracer.NativeSpan(options);
-      const end = span.end.bind(span);
-
-      span.end = (endTime, exit): void => {
-        end(endTime, exit);
-
-        if (span.name === "WebSessionOwner.login") {
-          Deferred.doneUnsafe(ended, Effect.succeed(exit));
-        }
-      };
-
-      return span;
-    },
-  });
-
-const leaveAtApproval = (
-  port: number,
-  command: AppCommand
-): Effect.Effect<unknown, never, Scope.Scope> =>
-  Effect.acquireRelease(
-    Effect.sync(() => {
-      const started = { sent: false };
-
-      return Bun.serve({
-        hostname: "127.0.0.1",
-        port,
-        fetch: (request, bun) => (bun.upgrade(request) ? undefined : new Response(null)),
-        websocket: {
-          open: (socket) => {
-            if (started.sent) return socket.close();
-
-            started.sent = true;
-            socket.send(encodeToApp(Run.make({ command })));
-          },
-          message: (socket, data) => {
-            if (Option.exists(decodeFromApp(String(data)), Predicate.isTagged("Approve"))) {
-              socket.close();
-            }
-          },
-        },
-      });
-    }),
-    (server) =>
-      Effect.tryPromise(() => server.stop(true)).pipe(
-        Effect.catch((cause) =>
-          Effect.logWarning("The abandoning client did not stop cleanly", cause)
-        )
-      )
-  );
-
-const approvalOutsideLogin: Effect.Effect<"message" | "close"> = Effect.callback((resume) => {
-  const socket = new WebSocket(`ws://127.0.0.1:${guardedBridgePort}`);
-
-  socket.addEventListener("message", () =>
-    socket.send(encodeFromApp(Approve.make({ publicCode: fixturePublicCode, as: "alice" })))
-  );
-  socket.addEventListener("close", () => resume(Effect.succeed("close")));
-
-  return Effect.sync(() => socket.close());
-});
-
-const restaurantes = categoryIds.restaurantes;
-
-const seedFullLedger = Effect.fn(function* (fixtures: string) {
-  return yield* postToFixture({
-    client: yield* HttpClient.HttpClient,
-    url: new URL("/seed", fixtures),
-    body: { as: "alice", ledger: "full" },
-  }).pipe(Effect.as(true));
-});
-
-const dismissingSheet = ProviderSheet.of({ open: () => Effect.succeed(SheetDismissed.make({})) });
-
-const bridgedApp = Effect.fn(function* (port: number) {
-  const server = yield* localServer;
-
-  const inApp = yield* localApp(server);
-
-  yield* runBridge({
-    host: "127.0.0.1",
-    port,
-    fixtureOrigin: server.fixtures,
-  }).pipe(Effect.provideService(ProviderSheet, dismissingSheet), inApp, Effect.forkScoped);
-
-  const remote = (
-    command: AppCommand
-  ): Effect.Effect<AppState, HostFailure, HttpClient.HttpClient> =>
-    sendRemoteCommand(command, { fixtureOrigin: server.fixtures, port });
-
-  return { server, remote, inApp };
-});
-
-const spendingLabels = ({ dashboard }: AppState): ReadonlyArray<string> =>
-  Predicate.isTagged(dashboard, "Ready")
-    ? dashboard.summary.currencies.flatMap((currency) =>
-        currency.bars.map((bar) => bar.category.label)
-      )
-    : [];
-
-const counterparties = ({ feedRows }: AppState): ReadonlyArray<string> =>
-  feedRows.flatMap((row) => Option.toArray(row.counterparty));
-
-it.layer(
-  LocalServerProcess.layer.pipe(
-    Layer.provideMerge(Layer.merge(BunServices.layer, nativeHttpClient))
-  ),
-  { excludeTestServices: true }
-)("fidy-app --remote against a running app", (it) => {
-  it.effect("drives the app's own runtime through the development bridge", () =>
+describe("the command line of a running Fidy", () => {
+  it.effect("drives the app itself, which keeps its place between commands", () =>
     Effect.gen(function* () {
-      const { server, remote } = yield* bridgedApp(testBridgePort);
+      const { remote, observed } = yield* openRemoteApp(4281);
 
-      expect(yield* remote(State.make({}))).toMatchObject({
-        route: Inicio.make({}),
-        dashboard: DashboardSignedOut.make({}),
+      expect(yield* Effect.result(remote(Login.make({ as: "nobody" })))).toMatchObject({
+        failure: { reason: "ApprovalRefused" },
       });
 
-      expect(yield* seedFullLedger(server.fixtures)).toBe(true);
+      const loggedIn = yield* remote(Login.make({ as: "alice" }));
 
-      const signedIn = yield* remote(Login.make({ as: "alice" }));
+      expect(userOf(loggedIn)).toBe(alice);
+      expect(userOf(yield* observed)).toBe(alice);
 
-      expect(signedIn).toMatchObject({
-        session: { user: { id: server.users.alice } },
-        dashboard: { period: "this-month", summary: {} },
+      yield* remote(SelectPeriod.make({ period: "last-month" }));
+
+      const category = yield* remote(OpenCategory.make({ category: categoryIds.transporte }));
+
+      expect(category.route).toStrictEqual(routeNamed("movimientos"));
+      expect(category.historyFilters).toMatchObject({
+        category: Option.some(categoryIds.transporte),
+        period: Option.some("last-month"),
       });
-      expect(spendingLabels(signedIn)).toEqual([
-        "Vivienda",
-        "Mercado",
-        "Restaurantes",
-        "Servicios",
-        "Entretenimiento",
-        "Transporte",
-      ]);
-      expect(counterparties(signedIn)).toEqual([
-        "Acme S.A.",
-        "El Corral",
-        "Crepes & Waffles",
-        "Éxito",
-        "Cabify",
-        "Arriendo",
-        "Claro",
-        "Cine Colombia",
-      ]);
+      expect(namesOf(category.historyRows)).toStrictEqual(["Cabify"]);
 
-      expect(yield* remote(SelectPeriod.make({ period: "last-month" }))).toMatchObject({
-        dashboard: { period: "last-month", summary: {} },
-      });
+      yield* remote(goTo("presupuestos"));
 
-      expect(yield* remote(OpenCategory.make({ category: restaurantes }))).toMatchObject({
-        route: Movimientos.make({}),
-        historyFilters: {
-          category: Option.some(restaurantes),
-          period: Option.some("last-month"),
-        },
-      });
+      const stayed = yield* remote(state);
 
-      expect(yield* remote(Open.make({ route: Movimientos.make({}) }))).toMatchObject({
-        route: Movimientos.make({}),
-      });
+      expect(stayed.route).toStrictEqual(routeNamed("presupuestos"));
+      expect(stayed.dashboard).toMatchObject({ period: "last-month" });
 
-      expect(yield* remote(Open.make({ route: Inicio.make({}) }))).toMatchObject({
-        route: Inicio.make({}),
-        dashboard: { period: "last-month", summary: {} },
-      });
+      yield* remote(Logout.make({}));
 
-      expect(yield* remote(Logout.make({}))).toMatchObject({
-        dashboard: DashboardSignedOut.make({}),
-      });
+      expect((yield* observed).session).toStrictEqual(signedOut);
     })
   );
 
-  it.effect("drives the WhatsApp login through the development bridge", () =>
+  it.effect("reopens and cancels a WhatsApp login, and never reports the page", () =>
     Effect.gen(function* () {
-      const { server, remote, inApp } = yield* bridgedApp(whatsAppBridgePort);
+      const { remote, page } = yield* openRemoteApp(4282);
+      const waiting = yield* remote(ContinueWithWhatsApp.make({ as: dismissedIdentity }));
 
-      const waiting = yield* remote(ContinueWithWhatsApp.make({ as: "dismiss" }));
-
-      expect(Schema.is(WaitingForWhatsApp)(waiting.authentication)).toBe(true);
-
-      const inPhone = inApp(OpenedPage.use(({ latest }) => latest));
-
-      expect(Option.isNone(yield* inPhone)).toBe(true);
-
-      expect(yield* remote(ReopenWhatsApp.make({}))).toMatchObject({
-        authentication: waiting.authentication,
-        openedPage: Option.none(),
+      expect(waiting.authentication).toMatchObject({
+        publicCode,
+        confirmationNumber: 42,
       });
-      expect(Option.isSome(yield* inPhone)).toBe(true);
+      expect(yield* page).toStrictEqual(Option.none());
 
-      expect((yield* remote(Cancel.make({}))).authentication).toEqual(choosingLogin);
+      const reopened = yield* remote(ReopenWhatsApp.make({}));
 
-      expect(yield* remote(ContinueWithWhatsApp.make({ as: "bob" }))).toMatchObject({
-        session: { user: { id: server.users.bob } },
-        authentication: choosingLogin,
-      });
+      expect(reopened.authentication).toStrictEqual(waiting.authentication);
+      expect(reopened.openedPage).toStrictEqual(Option.none());
+      expect(yield* page).toStrictEqual(Option.some(browserLoginApprovalUrl(publicCode)));
+      expect((yield* remote(Cancel.make({}))).authentication).toStrictEqual(choosingLogin);
+      expect(userOf(yield* remote(ContinueWithWhatsApp.make({ as: "bob" })))).toBe(bob);
     })
   );
 
-  it.effect("interrupts a login waiting on approval when the remote client leaves", () =>
+  it.effect("interrupts a login whose client leaves before its approval", () =>
     Effect.gen(function* () {
-      const server = yield* localServer;
-      const endedLogin = yield* Deferred.make<Exit.Exit<unknown, unknown>>();
+      const { remote, network } = yield* openRemoteApp(4283);
+      const { asked, release } = yield* network.hold(approval);
+      const login = yield* Effect.forkChild(remote(Login.make({ as: "alice" })));
 
-      yield* leaveAtApproval(abandonedBridgePort, Login.make({ as: "alice" }));
+      yield* asked;
+      yield* Fiber.interrupt(login);
+      yield* release;
 
-      const services = yield* Layer.build(
-        headlessApp({ apiOrigin: server.api, fixtureOrigin: server.fixtures })
-      );
+      expect(userOf(yield* remote(state))).toBe("SignedOut");
+      expect(network.sent(redeem)).toBe(0);
+      expect(userOf(yield* remote(Login.make({ as: "bob" })))).toBe(bob);
+    })
+  );
 
-      yield* runBridge({
-        host: "127.0.0.1",
-        port: abandonedBridgePort,
-        fixtureOrigin: server.fixtures,
-      }).pipe(
-        Effect.provideContext(services),
-        Effect.provideService(ProviderSheet, dismissingSheet),
-        Effect.provideService(Tracer.Tracer, loginTracer(endedLogin)),
+  it.effect("keeps a WhatsApp login waiting when its client leaves", () =>
+    Effect.gen(function* () {
+      const { remote, network } = yield* openRemoteApp(4284);
+      const { asked } = yield* network.hold(approval);
+      const login = yield* Effect.forkChild(remote(ContinueWithWhatsApp.make({ as: "alice" })));
+
+      yield* asked;
+      yield* Fiber.interrupt(login);
+
+      const poll = yield* network.hold(redeem);
+
+      yield* poll.asked;
+
+      const waiting = yield* remote(state);
+
+      expect(waiting.authentication).toMatchObject({ publicCode });
+      expect(waiting.session).toStrictEqual(signedOut);
+    })
+  );
+
+  it.effect("answers only the app, and approves nothing outside a login", () =>
+    Effect.gen(function* () {
+      const port = 4285;
+      const { client, sent } = (yield* openApp()).network;
+
+      yield* sendRemoteCommand(state, { fixtureOrigin: origins.fixtures, port }).pipe(
+        Effect.provideService(HttpClient.HttpClient, client),
+        Effect.scoped,
         Effect.forkScoped
       );
+      yield* Effect.yieldNow;
 
-      expect(Exit.hasInterrupts(yield* Deferred.await(endedLogin))).toBe(true);
-    })
-  );
-
-  it.effect("a WhatsApp login keeps asking the server after the remote client leaves", () =>
-    Effect.gen(function* () {
-      const server = yield* localServer;
-      const proxy = yield* pairingProxy(server.api);
-      const inApp = yield* localApp({ api: proxy.api, fixtures: server.fixtures });
-      const redeeming = yield* proxy.askedNext(redeemPath, (forwarded) => forwarded);
-
-      yield* leaveAtApproval(
-        abandonedWhatsAppBridgePort,
-        ContinueWithWhatsApp.make({ as: "alice" })
+      const plain = yield* HttpClient.get(`http://${host}:${port}`).pipe(
+        Effect.provideContext(yield* Layer.build(nativeHttpClient))
       );
 
-      yield* runBridge({
-        host: "127.0.0.1",
-        port: abandonedWhatsAppBridgePort,
-        fixtureOrigin: server.fixtures,
-      }).pipe(Effect.provideService(ProviderSheet, dismissingSheet), inApp, Effect.forkScoped);
+      expect(plain.status).toBe(426);
 
-      yield* redeeming.asked;
-
-      const state = yield* inApp(AuthenticationModel.use((model) => model.state));
-
-      expect(Schema.is(WaitingForWhatsApp)(state)).toBe(true);
-    })
-  );
-
-  it.effect("refuses browser pages and approvals outside a login", () =>
-    Effect.gen(function* () {
-      const server = yield* localServer;
-
-      const pending = yield* sendRemoteCommand(State.make({}), {
-        fixtureOrigin: server.fixtures,
-        port: guardedBridgePort,
-      }).pipe(Effect.scoped, Effect.forkChild({ startImmediately: true }));
-
-      const listening = yield* (yield* HttpClient.HttpClient).get(
-        `http://127.0.0.1:${guardedBridgePort}`
+      const strangers = yield* Effect.forEach(
+        ["https://fidyapp.com", `http://localhost:${port}`, `http://${host}:80`, "null"],
+        (origin) => connectFrom(port, origin)
       );
 
-      expect(listening.status).toBe(upgradeRequired);
-
-      expect(yield* firstEvent({ origin: "https://attacker.example" })).toBe("close");
-      expect(yield* firstEvent({ origin: `http://attacker.example:${guardedBridgePort}` })).toBe(
-        "close"
-      );
-      expect(yield* approvalOutsideLogin).toBe("close");
-
-      yield* Fiber.interrupt(pending);
+      expect(strangers).toStrictEqual([[], [], [], []]);
+      expect(yield* connectFrom(port, `http://${host}:${port}`)).toStrictEqual([
+        encodeToApp(Run.make({ command: state })),
+      ]);
+      expect(sent(approval)).toBe(0);
     })
   );
 });

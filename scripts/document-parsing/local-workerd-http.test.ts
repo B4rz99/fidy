@@ -1,273 +1,233 @@
-import { it } from "@effect/vitest";
-import { Data, Effect, Layer, ManagedRuntime, Option, Predicate, Stream } from "effect";
+import { expect, it, layer } from "@effect/vitest";
+import { type Cause, Effect, Exit, Fiber, Layer, Option, type Scope } from "effect";
 import { FetchHttpClient, HttpClient } from "effect/http";
-import { afterEach, expect, vi } from "vitest";
+import { vi } from "vitest";
 import { ProofHttpLive, requestWorkerd } from "./local-workerd-http";
 import { inspectorTarget } from "./workerd-inspector";
 
-const stops: Array<() => Promise<void>> = [];
+type Handler = (request: Request) => Response | Promise<Response>;
 
-class ProofFixtureFailure extends Data.TaggedError("ProofFixtureFailure") {}
+const never = Promise.withResolvers<never>().promise;
 
-const drainFirstChunk = Effect.gen(function* () {
-  const client = yield* HttpClient.HttpClient;
-  const response = yield* HttpClient.withScope(client).get("https://proof.example/statement");
-  yield* Stream.runDrain(response.stream.pipe(Stream.take(1)));
-}).pipe(Effect.scoped);
+const serve = (handler: Handler): Effect.Effect<number, Cause.NoSuchElementError, Scope.Scope> =>
+  Effect.acquireRelease(
+    Effect.sync(() => Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: handler })),
+    (server) => Effect.tryPromise(() => server.stop(true)).pipe(Effect.orDie)
+  ).pipe(Effect.flatMap((server) => Effect.fromNullishOr(server.port)));
 
-it.live("refuses proof redirects before sending the proof key to another destination", () =>
-  Effect.gen(function* () {
-    let received = false;
+const send = (
+  options: Parameters<typeof requestWorkerd>[0]
+): Effect.Effect<Response, Cause.UnknownError> => Effect.tryPromise(() => requestWorkerd(options));
 
-    const destination = serve(() => {
-      received = true;
+const newCaller = (): AbortController => new AbortController();
 
-      return new Response("unexpected");
-    });
+const { signal: unaborted } = newCaller();
 
-    const port = serve(() => Response.redirect(`http://127.0.0.1:${destination}/target`));
+const get = (
+  port: number,
+  path = "/",
+  signal = unaborted
+): Effect.Effect<Response, Cause.UnknownError> => send({ method: "GET", port, path, signal });
 
-    const response = yield* Effect.tryPromise(() =>
-      requestWorkerd({
-        method: "POST",
-        port,
-        path: "/statement",
-        body: "synthetic",
-        headers: { "x-proof-key": "synthetic-proof" },
-        signal: new AbortController().signal,
+const fakeTimers = Effect.acquireRelease(
+  Effect.sync(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })),
+  () => Effect.sync(() => vi.useRealTimers())
+);
+
+const stallingServer = Effect.fnUntraced(function* (phase: "headers" | "body") {
+  const stalled = Promise.withResolvers<void>();
+  const released = Promise.withResolvers<void>();
+
+  const port = yield* serve((request) => {
+    if (new URL(request.url).pathname === "/ready") return new Response("ready");
+
+    if (phase === "headers") {
+      request.signal.addEventListener("abort", () => released.resolve());
+      stalled.resolve();
+
+      return never;
+    }
+
+    let pulls = 0;
+
+    return new Response(
+      new ReadableStream({
+        pull: (controller): Promise<void> => {
+          pulls += 1;
+
+          if (pulls === 1) {
+            controller.enqueue(new Uint8Array([1]));
+
+            return Promise.resolve();
+          }
+
+          stalled.resolve();
+
+          return never;
+        },
+        cancel: (): void => released.resolve(),
       })
     );
+  });
 
-    expect(response.status).toBe(302);
-    expect(received).toBe(false);
+  return {
+    port,
+    stalled: Effect.tryPromise(() => stalled.promise).pipe(Effect.andThen(get(port, "/ready"))),
+    released: Effect.tryPromise(() => released.promise),
+  };
+});
+
+it.effect("returns a redirect without sending the proof key anywhere else", () =>
+  Effect.gen(function* () {
+    const visited: Array<string> = [];
+
+    const other = yield* serve(() => {
+      visited.push("other");
+
+      return new Response("followed");
+    });
+
+    const port = yield* serve(() => {
+      visited.push("proof");
+
+      return Response.redirect(`http://127.0.0.1:${other}/`, 307);
+    });
+
+    const response = yield* send({
+      method: "POST",
+      port,
+      path: "/statement-work",
+      body: "Date,Amount",
+      headers: { "x-proof-key": "proof" },
+      signal: unaborted,
+    });
+
+    expect([response.status, response.headers.get("location")]).toEqual([
+      307,
+      `http://127.0.0.1:${other}/`,
+    ]);
+    expect(visited).toEqual(["proof"]);
   })
 );
 
-it.live(
-  "owns the request's native proof reader despite a Fetch override and pending cancellation",
-  () =>
+it.effect("passes body bytes and content types unchanged in both directions", () =>
+  Effect.gen(function* () {
+    const sent = new Uint8Array([0, 255, 128, 13, 10]);
+    const answered = new Uint8Array([254, 0, 192, 10, 13]);
+    const received: Array<unknown> = [];
+
+    const port = yield* serve((request) =>
+      request.bytes().then((bytes) => {
+        received.push([request.method, request.headers.get("content-type"), bytes]);
+
+        return new Response(answered, { headers: { "content-type": "application/x-answer" } });
+      })
+    );
+
+    const response = yield* send({
+      method: "POST",
+      port,
+      path: "/",
+      body: sent,
+      headers: { "content-type": "application/x-question" },
+      signal: unaborted,
+    });
+
+    expect(received).toEqual([["POST", "application/x-question", sent]]);
+    expect(response.headers.get("content-type")).toBe("application/x-answer");
+    expect(yield* Effect.tryPromise(() => response.bytes())).toEqual(answered);
+  })
+);
+
+it.effect("accepts a response of 1 MiB and refuses one byte more", () =>
+  Effect.gen(function* () {
+    const port = yield* serve(
+      (request) => new Response(new Uint8Array(Number(new URL(request.url).pathname.slice(1))))
+    );
+
+    const largest = yield* get(port, "/1048576");
+    expect((yield* Effect.tryPromise(() => largest.bytes())).byteLength).toBe(1_048_576);
+    expect(yield* Effect.flip(get(port, "/1048577"))).toMatchObject({
+      cause: { name: "WorkerdResponseTooLarge", maximumBytes: 1_048_576 },
+    });
+  })
+);
+
+it.effect.each(["headers", "body"] as const)(
+  "ends a request that stalls in its %s when the caller aborts",
+  (phase) =>
     Effect.gen(function* () {
-      const cancelled = vi.fn(() => Promise.withResolvers<void>().promise);
+      const server = yield* stallingServer(phase);
+      const caller = newCaller();
+      const pending = yield* Effect.forkChild(get(server.port, "/", caller.signal));
+      yield* server.stalled;
+      caller.abort();
 
-      const raw = new ReadableStream<Uint8Array>({
-        start(controller): void {
-          controller.enqueue(new Uint8Array([1]));
-        },
-        cancel: cancelled,
-      });
-
-      const native: typeof fetch = Object.assign(() => Promise.resolve(new Response(raw)), {
-        preconnect: fetch.preconnect,
-      });
-
-      const stale = vi.fn(() => Promise.resolve(new Response(null, { status: 204 })));
-      const assembled: typeof fetch = Object.assign(stale, { preconnect: fetch.preconnect });
-      yield* Effect.acquireUseRelease(
-        Effect.sync(() =>
-          ManagedRuntime.make(
-            ProofHttpLive.pipe(Layer.provide(Layer.succeed(FetchHttpClient.Fetch, assembled)))
-          )
-        ),
-        (runtime) =>
-          Effect.tryPromise({
-            try: () =>
-              runtime.runPromise(
-                drainFirstChunk.pipe(Effect.provideService(FetchHttpClient.Fetch, native))
-              ),
-            catch: () => new ProofFixtureFailure(),
-          }),
-        (runtime) =>
-          Effect.tryPromise({
-            try: () => runtime.dispose(),
-            catch: () => new ProofFixtureFailure(),
-          }).pipe(Effect.orDie)
-      );
-      expect(cancelled).toHaveBeenCalledOnce();
-      expect(stale).not.toHaveBeenCalled();
-      expect(raw.locked).toBe(false);
+      expect(Exit.isFailure(yield* Fiber.await(pending))).toBe(true);
+      yield* server.released;
     })
 );
 
-const serve = (handle: (request: Request) => Response | Promise<Response>): number => {
-  const server = Bun.serve({ port: 0, fetch: handle });
-  stops.push(() => server.stop(true));
+it.effect.each(["headers", "body"] as const)(
+  "gives a request that stalls in its %s 30 seconds",
+  (phase) =>
+    Effect.gen(function* () {
+      yield* fakeTimers;
+      const server = yield* stallingServer(phase);
+      const pending = yield* Effect.forkChild(get(server.port).pipe(Effect.flip));
+      yield* server.stalled;
+      yield* Effect.tryPromise(() => vi.advanceTimersByTimeAsync(29_999));
+      expect(pending.pollUnsafe()).toBeUndefined();
+      yield* Effect.tryPromise(() => vi.advanceTimersByTimeAsync(1));
 
-  return Number(server.url.port);
-};
+      expect(yield* Fiber.join(pending)).toMatchObject({
+        cause: { name: "TimeoutError" },
+      });
+      yield* server.released;
+    })
+);
 
-afterEach(() => Promise.all(stops.splice(0).map((stop) => stop())));
-
-it.live("preserves statement bytes and explicit content type through the local HTTP boundary", () =>
+it.effect("returns the debugger URL of the first inspector target", () =>
   Effect.gen(function* () {
-    const port = serve((request) =>
-      request.arrayBuffer().then(
-        (body) =>
-          new Response(body, {
-            headers: { "content-type": request.headers.get("content-type") ?? "" },
-          })
+    const port = yield* serve((request) =>
+      Response.json(
+        new URL(request.url).pathname === "/json"
+          ? [{ webSocketDebuggerUrl: "ws://first" }, { webSocketDebuggerUrl: "ws://second" }]
+          : []
       )
     );
 
-    const bytes = new TextEncoder().encode("2026-01-01,1\n");
-
-    const response = yield* Effect.tryPromise(() =>
-      requestWorkerd({
-        method: "POST",
-        port,
-        path: "/statement",
-        body: bytes,
-        headers: { "content-type": "application/pdf" },
-        signal: new AbortController().signal,
-      })
-    );
-
-    expect(response.headers.get("content-type")).toBe("application/pdf");
-    expect(new Uint8Array(yield* Effect.tryPromise(() => response.arrayBuffer()))).toEqual(bytes);
+    expect(yield* inspectorTarget({ port, signal: Option.none() })).toBe("ws://first");
   })
 );
 
-it.live("returns a readable DevTools target with the inspector's request lifetime", () =>
-  Effect.gen(function* () {
-    const port = serve(() => Response.json([{ webSocketDebuggerUrl: "ws://127.0.0.1:1234" }]));
-    expect(yield* inspectorTarget({ port, signal: Option.none() })).toBe("ws://127.0.0.1:1234");
-  })
-);
+const answering = (body: ReadableStream | string): typeof fetch =>
+  Object.assign(() => Promise.resolve(new Response(body)), { preconnect: fetch.preconnect });
 
-it.live("rejects a response that exceeds the streamed proof budget", () =>
-  Effect.gen(function* () {
-    const huge = new Uint8Array(Number("1048577"));
-    const port = serve(() => new Response(huge));
+layer(
+  ProofHttpLive.pipe(
+    Layer.provide(Layer.succeed(FetchHttpClient.Fetch, answering("built with the layer")))
+  )
+)((it) => {
+  it.effect("uses the Fetch of the request and releases a body it leaves unread", () =>
+    Effect.gen(function* () {
+      let cancelled = false;
 
-    const failure = yield* Effect.tryPromise(() =>
-      requestWorkerd({
-        method: "GET",
-        port,
-        path: "/json",
-        signal: new AbortController().signal,
-      })
-    ).pipe(Effect.flip);
+      const body = new ReadableStream({
+        cancel: (): Promise<void> => {
+          cancelled = true;
 
-    expect(String(failure.cause)).toContain("WorkerdResponseTooLarge");
-  })
-);
+          return never;
+        },
+      });
 
-it.live("aborts an in-flight request after response headers arrive", () => {
-  const controller = new AbortController();
+      const client = HttpClient.withScope(yield* HttpClient.HttpClient);
 
-  return Effect.gen(function* () {
-    const cancelled = Promise.withResolvers<void>();
-    const requested = Promise.withResolvers<void>();
+      yield* client
+        .get("http://127.0.0.1/")
+        .pipe(Effect.scoped, Effect.provideService(FetchHttpClient.Fetch, answering(body)));
 
-    const port = serve(() => {
-      requested.resolve();
-
-      return new Response(
-        new ReadableStream({
-          start(stream): void {
-            stream.enqueue(new TextEncoder().encode("partial"));
-          },
-          cancel: (): void => cancelled.resolve(),
-        })
-      );
-    });
-
-    const request = requestWorkerd({
-      method: "GET",
-      port,
-      path: "/json",
-      signal: controller.signal,
-    });
-
-    yield* Effect.tryPromise(() => requested.promise);
-    controller.abort();
-    const failure = yield* Effect.tryPromise(() => request).pipe(Effect.flip);
-    expect(failure).toBeDefined();
-    yield* Effect.tryPromise(() => cancelled.promise);
-  });
-});
-
-it.each(["headers", "body"] as const)(
-  "bounds full local HTTP %s lifetime without caller abort",
-  (stall) =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-        const pending = Promise.withResolvers<Response>();
-
-        try {
-          const requested = Promise.withResolvers<void>();
-          const cancelled = Promise.withResolvers<void>();
-
-          const port = serve(() => {
-            requested.resolve();
-
-            return stall === "headers"
-              ? pending.promise
-              : new Response(
-                  new ReadableStream({
-                    start(stream): void {
-                      stream.enqueue(new TextEncoder().encode("partial"));
-                    },
-                    cancel(): void {
-                      cancelled.resolve();
-                    },
-                  })
-                );
-          });
-
-          const signal = yield* Effect.abortSignal;
-
-          const outcome = requestWorkerd({
-            method: "GET",
-            port,
-            path: "/json",
-            signal,
-          }).then(
-            () => "unexpected success",
-            (failure: unknown) => failure
-          );
-
-          yield* Effect.tryPromise(() => requested.promise);
-          yield* Effect.tryPromise(() => vi.advanceTimersByTimeAsync(30_001));
-          expect(Predicate.isTagged(yield* Effect.tryPromise(() => outcome), "TimeoutError")).toBe(
-            true
-          );
-
-          if (stall === "body") {
-            yield* Effect.tryPromise(() => cancelled.promise);
-          }
-        } finally {
-          pending.resolve(Response.json([]));
-          vi.useRealTimers();
-        }
-      }).pipe(Effect.scoped)
-    )
-);
-
-it.live("aborts an in-flight request before response headers arrive", () => {
-  const controller = new AbortController();
-
-  return Effect.gen(function* () {
-    const pending = Promise.withResolvers<Response>();
-    const requested = Promise.withResolvers<void>();
-
-    const port = serve(() => {
-      requested.resolve();
-
-      return pending.promise;
-    });
-
-    const request = requestWorkerd({
-      method: "GET",
-      port,
-      path: "/json",
-      signal: controller.signal,
-    });
-
-    yield* Effect.tryPromise(() => requested.promise);
-    controller.abort();
-    const failure = yield* Effect.tryPromise(() => request).pipe(Effect.flip);
-    expect(failure).toBeDefined();
-    pending.resolve(Response.json([]));
-  });
+      expect({ cancelled, locked: body.locked }).toEqual({ cancelled: true, locked: false });
+    })
+  );
 });

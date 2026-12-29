@@ -1,42 +1,36 @@
 import { expect, it } from "vitest";
 import { cloudflareTestShards } from "./test-shards";
 
-const file = (name: string): string => `src/${name}.test.ts`;
+const history = "src/transactions/native-history-channels.adapter.test.ts";
 
-const serverFile = (name: string): string => `${name}.test.ts`;
+const platform = "src/ingestion/native-platform.adapter.test.ts";
 
-it("separates the two slowest suites and fills spare capacity with smaller suites", () => {
-  const transactions = serverFile("src/transactions/transactions.adapter");
-  const recovery = serverFile("src/subscription/cancellation-recovery.adapter");
-  const grants = serverFile("src/oauth-agents/native-grant.adapter");
-  const memory = serverFile("src/memory/memory.adapter");
-  expect(
-    cloudflareTestShards({
-      files: [memory, grants, recovery, transactions],
-      count: 2,
-    })
-  ).toEqual([[transactions], [recovery, grants, memory]]);
+const memory = "src/memory/memory.adapter.test.ts";
+
+const grant = "src/oauth-agents/native-grant.adapter.test.ts";
+
+it("orders one shard from the longest file and balances two around the longest", () => {
+  const files = [grant, history, memory, platform];
+
+  expect(cloudflareTestShards({ files, count: 1 })).toEqual([[history, platform, memory, grant]]);
+  expect(cloudflareTestShards({ files, count: 2 })).toEqual([[history], [platform, memory, grant]]);
 });
 
-it("assigns new and measured files exactly once regardless of discovery order", () => {
-  const files = [
-    file("new-feature"),
-    serverFile("src/transactions/transactions.adapter"),
-    file("another-feature"),
-  ];
+it.each([1, 2, 3, 4, 8, 12])(
+  "assigns every file once to %i shards in any order of discovery",
+  (count) => {
+    const files = [
+      grant,
+      history,
+      memory,
+      platform,
+      ...Array.from({ length: 9 }, (_, index) => `src/new/suite-${index}.adapter.test.ts`),
+    ];
 
-  for (const count of [1, 2, 3, 4, 8, 12]) {
     const shards = cloudflareTestShards({ files, count });
-    expect(shards).toHaveLength(count);
-    expect(shards).toEqual(cloudflareTestShards({ files: [...files].reverse(), count }));
-    expect(shards.flat().sort()).toEqual([...files].sort());
-  }
-});
 
-it("orders the entire discovered suite longest-first when only one shard is requested", () => {
-  const transactions = serverFile("src/transactions/transactions.adapter");
-  const files = [file("new-feature"), transactions];
-  const shards = cloudflareTestShards({ files, count: 1 });
-  expect(shards).toHaveLength(1);
-  expect(shards.flat()).toEqual([transactions, file("new-feature")]);
-});
+    expect(shards).toHaveLength(count);
+    expect(shards.flat().toSorted()).toEqual(files.toSorted());
+    expect(cloudflareTestShards({ files: files.toReversed(), count })).toEqual(shards);
+  }
+);

@@ -374,7 +374,13 @@ const comeBackWith = (deps: Deps): Effect.Effect<void> =>
 
     if ((yield* Ref.get(deps.presence)) !== "active") return;
 
-    if (yield* Ref.get(deps.owesPrompt)) return yield* unlockWith(deps);
+    if (yield* Ref.get(deps.owesPrompt)) {
+      const { isLocked } = yield* read(deps, factsAtom);
+
+      yield* unlockWith(deps);
+
+      if (isLocked) return;
+    }
 
     yield* deps.reviews.reread;
   });

@@ -1,13 +1,15 @@
-import { it } from "@effect/vitest";
+import { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
 import { NodeFileSystem } from "@effect/platform-node";
-import { Clock, Effect, Result, Schema } from "effect";
+import { it } from "@effect/vitest";
+import { Clock, Effect, Layer, Predicate, Schema, Stream } from "effect";
+import { Reactivity } from "effect/reactivity";
+import { SqlClient, Statement } from "effect/sql";
 import { afterAll, expect } from "vitest";
-import { DisclosureSnapshot } from "./model.pure";
+import { handleLocalProcessingConsent } from "./consent-runtime";
+import type { DisclosureSnapshot } from "./declarations";
 import { webSignupDisclosure, whatsappSignupDisclosure } from "./operations";
-import {
-  ProcessingAuthorization,
-  ProcessingConsentStatus,
-} from "~/processing-consent/declarations";
+import { StoreCapacity } from "~/runtime/sqlite/sqlite-contract";
+import { newId } from "~/secret-material/secret-material";
 import {
   type NativeSubject,
   closeSharedNativeRuntimes,
@@ -15,530 +17,615 @@ import {
 } from "~/test-support/financial-user-store.test-fixture";
 import { native } from "~/test-support/user-store.test-fixture";
 
-const path = "/web/consent",
-  auth = path + "/authorization",
-  withdrawal = path + "/withdraw",
-  renewal = path + "/renew";
-
-const grantId = "30000000-0000-4000-8000-000000000000",
-  remoteGrant = "30000000-0000-4000-8000-000000000001";
-
 afterAll(closeSharedNativeRuntimes);
 
-type Journey = Effect.Success<typeof sharedNativeTransactionJourney>;
+const acceptedAtMs = 1_700_000_000_000;
 
-type Call = { user: NativeSubject; path: string } & Partial<
-  Readonly<{ method: string; body: unknown; headers: Readonly<Record<string, string>> }>
->;
+const webGrant = "Web_grant-".padEnd(43, "0");
 
-const send = Effect.fn(function* (db: Journey, input: Call) {
-  const init = {
-    method: input.method ?? "GET",
-    headers: {
-      origin: "https://app.fidyapp.com",
-      "content-type": "application/json",
-      "fidy-session-binding": input.user.session,
-      cookie: "__Host-fidy_session=" + input.user.bearer,
-      ...input.headers,
-    },
-  };
+const whatsappGrant = "10000000-0000-4000-8000-000000000901";
 
-  return yield* native(() =>
-    db.send(
-      new Request(
-        "https://api.fidyapp.com" + input.path,
-        input.method === "GET" || input.body === undefined
-          ? init
-          : { ...init, body: JSON.stringify(input.body) }
-      )
-    )
-  );
-});
+const otherReference = "10000000-0000-4000-8000-000000000902";
 
-const json = Effect.fn(function* <Value, Encoded>(
-  reply: Response,
-  codec: Schema.Codec<Value, Encoded>
-) {
-  expect(reply.status).toBe(200);
+const origin = "https://app.fidyapp.com";
 
-  return yield* Schema.decodeUnknownEffect(codec)(yield* native(() => reply.json()));
-});
+const freshMs = 600_000;
 
-const expectStatus = Effect.fn(function* (db: Journey, input: Call, status: number) {
-  expect((yield* send(db, input)).status, String(status)).toBe(status);
-});
+const lifetimeMs = 7_776_000_000;
 
-const refusedConsentRead = Effect.fn(function* (db: Journey, testPath: string) {
-  const [alice] = db.subjects;
+const idleMs = 60_000;
 
-  const reply = yield* send(
-    db,
-    testPath === withdrawal
-      ? {
-          user: alice,
-          path: testPath,
-          method: "POST",
-          body: { confirm: true, decisionReference: grantId },
-        }
-      : { user: alice, path: testPath }
-  );
+const webDisclosureJson = JSON.stringify(webSignupDisclosure());
 
-  expect(reply.status).toBe(401);
-  expect(yield* native(() => reply.text())).not.toContain(webSignupDisclosure().contentSha256);
-});
+const routes = {
+  status: { method: "GET", path: "/web/consent" },
+  authorization: { method: "GET", path: "/web/consent/authorization" },
+  withdraw: { method: "POST", path: "/web/consent/withdraw" },
+  renew: { method: "POST", path: "/web/consent/renew" },
+} as const;
 
-const historyMutations = ["processing_withdrawal", "processing_renewal"].flatMap((type) =>
-  [
-    "UPDATE consent_history SET occurred_at_ms=0 WHERE record_type=?",
-    "DELETE FROM consent_history WHERE record_type=?",
-  ].map((statement) => [type, statement] as const)
-);
+type Action = keyof typeof routes;
 
-const refusedHistoryMutation = Effect.fn(function* (
-  db: Journey,
-  [type, statement]: readonly [string, string]
-) {
-  const result = yield* Effect.result(Effect.tryPromise(() => db.exec(statement, type)));
-  expect(Result.isFailure(result)).toBe(true);
-});
-
-const granted = Effect.fn(function* (
-  db: Journey,
+const consentRequest = (
   subject: NativeSubject,
-  { reference, disclosure }: { reference: string; disclosure: DisclosureSnapshot }
-) {
-  const saved = yield* Schema.encodeEffect(Schema.fromJsonString(DisclosureSnapshot))(disclosure);
-  const now = yield* Clock.currentTimeMillis;
-  yield* native(() =>
-    db
-      .owner(subject.user)
-      .exec(
-        "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms,disclosure_json) VALUES(?,?,'processing_grant',?,?)",
-        reference,
-        subject.user,
-        now,
-        saved
-      )
-  );
+  action: Action,
+  init: RequestInit = {}
+): Request => {
+  const headers = new Headers({
+    origin,
+    cookie: "__Host-fidy_session=" + subject.bearer,
+    "Fidy-Session-Binding": subject.session,
+    "content-type": "application/json",
+  });
 
-  return { reference, acceptedAtMs: now, disclosure };
+  new Headers(init.headers).forEach((value, name) => headers.set(name, value));
+
+  return new Request("https://api.fidyapp.com" + routes[action].path, {
+    method: routes[action].method,
+    ...init,
+    headers,
+  });
+};
+
+const Withdrawn = Schema.Struct({
+  status: Schema.Literal("Revoked"),
+  withdrawal: Schema.Struct({ reference: Schema.String, occurredAtMs: Schema.Int }),
 });
 
-const setup = Effect.fn(function* () {
+const Renewed = Schema.Struct({
+  status: Schema.Literal("Granted"),
+  renewal: Schema.Struct({
+    reference: Schema.String,
+    withdrawalReference: Schema.String,
+    acceptedAtMs: Schema.Int,
+  }),
+});
+
+const unauthenticated = {
+  status: 401,
+  body: {
+    error: {
+      code: "unauthenticated",
+      message: "Present a currently authorized credential and retry.",
+    },
+    next: [],
+  },
+};
+
+const unavailable = {
+  status: 503,
+  body: {
+    error: { code: "unavailable", message: "The operation is unavailable. Retry later." },
+    next: [],
+  },
+};
+
+const forbidden = { status: 403, body: { error: { code: "consent_unavailable" } } };
+
+type Answer = Readonly<{ status: number; body: unknown }>;
+
+const authorizationOf = (reference: string, disclosure: DisclosureSnapshot): Answer => ({
+  status: 200,
+  body: { authorization: { reference, acceptedAtMs, disclosure } },
+});
+
+const scenario = Effect.gen(function* () {
   const db = yield* sharedNativeTransactionJourney;
   const [alice, bob] = db.subjects;
 
-  const first = yield* granted(db, alice, {
-    reference: grantId,
-    disclosure: webSignupDisclosure(),
+  const sql = (
+    subject: NativeSubject,
+    statement: string,
+    ...params: ReadonlyArray<unknown>
+  ): Effect.Effect<ReadonlyArray<unknown>> =>
+    native(() => db.owner(subject.user).exec(statement, ...params));
+
+  const grant = (
+    subject: NativeSubject,
+    reference: string,
+    disclosure: DisclosureSnapshot
+  ): ReturnType<typeof sql> =>
+    sql(
+      subject,
+      `CREATE TRIGGER unlimited_burst AFTER INSERT ON canonical_request_buckets
+        BEGIN DELETE FROM canonical_request_buckets; END;
+      INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms,disclosure_json)
+        VALUES(?,?,'processing_grant',?,?)`,
+      reference,
+      subject.user,
+      acceptedAtMs,
+      JSON.stringify(disclosure)
+    );
+
+  yield* grant(alice, webGrant, webSignupDisclosure());
+  yield* grant(bob, whatsappGrant, whatsappSignupDisclosure());
+
+  const call = Effect.fn(function* (subject: NativeSubject, action: Action, init?: RequestInit) {
+    const response = yield* native(() => db.send(consentRequest(subject, action, init)));
+    const body: unknown = yield* native(() => response.json());
+
+    return { status: response.status, body };
   });
 
-  const second = yield* granted(db, bob, {
-    reference: remoteGrant,
-    disclosure: whatsappSignupDisclosure(),
+  const evidence = (subject: NativeSubject): ReturnType<typeof sql> =>
+    sql(
+      subject,
+      `SELECT (SELECT json_group_array(json_array(id,record_type,session_id,occurred_at_ms)) FROM consent_history) AS decisions,
+        (SELECT json_group_array(id) FROM audit_entries WHERE operation LIKE 'consent.%') AS audit`
+    );
+
+  const ageSession = Effect.fn(function* (ageMs: number, idleMs: number, revoked: boolean = false) {
+    yield* sql(
+      alice,
+      `UPDATE web_sessions SET created_at_ms=now-?,fresh_until_ms=now+?,idle_expires_at_ms=now+?,
+        hard_expires_at_ms=now+?,revoked_at_ms=iif(?,now,NULL) FROM (SELECT unixepoch()*1000 AS now)`,
+      ageMs,
+      freshMs - ageMs,
+      idleMs,
+      lifetimeMs - ageMs,
+      Number(revoked)
+    );
   });
 
-  return { db, alice, bob, first, second };
+  return { db, alice, bob, sql, call, evidence, ageSession };
 });
 
-const withdraw = (db: Journey, decisionReference: string = grantId): ReturnType<typeof send> =>
-  send(db, {
-    user: db.subjects[0],
-    path: withdrawal,
-    method: "POST",
-    body: { confirm: true, decisionReference },
-  });
+type Scenario = Effect.Success<typeof scenario>;
 
-const decision = Effect.fn(function* (db: Journey, reference: string = grantId) {
-  const reply = yield* json(yield* withdraw(db, reference), ProcessingConsentStatus);
+type Changes = Readonly<Record<string, string | boolean>>;
 
-  if (reply.status !== "Revoked") throw Error("Missing native withdrawal");
+type Decision = Readonly<{ body: string }>;
 
-  return {
+const withdrawing = (decisionReference: string, changes: Changes = {}): Decision => ({
+  body: JSON.stringify({ confirm: true, decisionReference, ...changes }),
+});
+
+const renewing = (withdrawalReference: string, changes: Changes = {}): Decision => ({
+  body: JSON.stringify({
     confirm: true,
-    withdrawalReference: reply.withdrawal.reference,
-    authorizationReference: grantId,
+    withdrawalReference,
+    authorizationReference: webGrant,
     disclosureSha256: webSignupDisclosure().contentSha256,
-  };
+    ...changes,
+  }),
 });
 
-const original = Effect.fn(function* (db: Journey) {
-  return yield* json(
-    yield* send(db, { user: db.subjects[0], path: auth }),
-    ProcessingAuthorization
+const withdrawOnce = Effect.fn(function* ({ db, alice, sql, call }: Scenario) {
+  expect(yield* call(alice, "status")).toEqual({
+    status: 200,
+    body: { status: "Granted", decisionReference: webGrant, withdrawal: null },
+  });
+  const decision = withdrawing(webGrant);
+
+  const [first, second] = yield* Effect.all(
+    [call(alice, "withdraw", decision), call(alice, "withdraw", decision)],
+    { concurrency: 2 }
   );
+
+  const { withdrawal } = yield* Schema.decodeUnknownEffect(Withdrawn)(first.body);
+  expect(first.status).toBe(200);
+  expect(second).toEqual(first);
+  expect(yield* call(alice, "withdraw", decision)).toEqual(first);
+  expect(yield* call(alice, "status")).toEqual(first);
+  expect(
+    yield* sql(
+      alice,
+      "SELECT id,user_id,grant_record_id,session_id,occurred_at_ms FROM consent_history WHERE record_type='processing_withdrawal'"
+    )
+  ).toEqual([
+    {
+      id: withdrawal.reference,
+      user_id: alice.user,
+      grant_record_id: webGrant,
+      session_id: alice.session,
+      occurred_at_ms: withdrawal.occurredAtMs,
+    },
+  ]);
+  expect((yield* native(() => db.browser(0))).status).toBe(401);
+  expect((yield* native(() => db.browser(1))).status).toBe(200);
+
+  return withdrawal;
 });
 
-const counts = Effect.fn(function* (db: Journey, user: NativeSubject) {
-  return yield* native(() =>
-    db
-      .owner(user.user)
-      .exec(
-        "SELECT (SELECT count(*) FROM consent_history WHERE record_type!='processing_grant') AS decisions,(SELECT count(*) FROM audit_entries WHERE operation IN('consent.withdraw','consent.renew') AND outcome='accepted') AS audit"
-      )
+const renewOnce = Effect.fn(function* (
+  { db, alice, bob, sql, call, evidence }: Scenario,
+  withdrawal: typeof Withdrawn.Type.withdrawal
+) {
+  const decision = renewing(withdrawal.reference);
+  const before = yield* Effect.all([evidence(alice), evidence(bob)]);
+
+  const refused = yield* Effect.all([
+    call(bob, "renew", decision),
+    call(alice, "renew", renewing(otherReference)),
+    call(alice, "renew", renewing(withdrawal.reference, { authorizationReference: whatsappGrant })),
+    call(alice, "renew", renewing(withdrawal.reference, { disclosureSha256: "0".repeat(64) })),
+  ]);
+
+  expect(refused).toEqual(refused.map(() => forbidden));
+  expect(yield* Effect.all([evidence(alice), evidence(bob)])).toEqual(before);
+
+  const renewed = yield* call(alice, "renew", decision);
+  const { renewal } = yield* Schema.decodeUnknownEffect(Renewed)(renewed.body);
+  expect(renewed.status).toBe(200);
+  expect(renewal.withdrawalReference).toBe(withdrawal.reference);
+  expect(yield* call(alice, "renew", decision)).toEqual(renewed);
+  expect(yield* call(alice, "renew", renewing(otherReference))).toEqual(forbidden);
+  expect((yield* native(() => db.browser(0))).status).toBe(200);
+  expect(
+    yield* sql(
+      alice,
+      "SELECT id,withdrawal_id,grant_record_id,session_id,disclosure_json,occurred_at_ms FROM consent_history WHERE record_type='processing_renewal'"
+    )
+  ).toEqual([
+    {
+      id: renewal.reference,
+      withdrawal_id: withdrawal.reference,
+      grant_record_id: webGrant,
+      session_id: alice.session,
+      disclosure_json: webDisclosureJson,
+      occurred_at_ms: renewal.acceptedAtMs,
+    },
+  ]);
+  expect(
+    yield* sql(
+      alice,
+      "SELECT user_id,session_id,operation,outcome,occurred_at_ms FROM audit_entries WHERE operation LIKE 'consent.%' ORDER BY rowid"
+    )
+  ).toEqual(
+    [
+      { operation: "consent.withdraw", occurred_at_ms: withdrawal.occurredAtMs },
+      { operation: "consent.renew", occurred_at_ms: renewal.acceptedAtMs },
+    ].map((entry) => ({
+      ...entry,
+      user_id: alice.user,
+      session_id: alice.session,
+      outcome: "accepted",
+    }))
   );
+
+  return { decision, renewal };
 });
 
-const cancelledDelivery = Effect.fn(function* (db: Journey, target: string) {
-  const [alice] = db.subjects;
-
-  const body =
-    target === withdrawal ? { confirm: true, decisionReference: grantId } : yield* decision(db);
-
-  const before = yield* counts(db, alice);
-  const encoded = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(body);
-
-  const outcome = yield* Effect.result(
-    Effect.tryPromise(() =>
-      db.runtime.dispatchFetch("https://api.fidyapp.com" + target, {
-        method: "POST",
-        headers: {
-          origin: "https://app.fidyapp.com",
-          cookie: "__Host-fidy_session=" + alice.bearer,
-          "fidy-session-binding": alice.session,
-          "content-type": "application/json",
-        },
-        body: encoded,
-        signal: AbortSignal.abort(),
-      })
+const refusesRewriting = Effect.fn(function* (
+  { db }: Scenario,
+  record: "processing_withdrawal" | "processing_renewal"
+) {
+  yield* native(() =>
+    expect(
+      db.exec("UPDATE consent_history SET occurred_at_ms=0 WHERE record_type=?", record)
+    ).rejects.toThrow("consent_immutable")
+  );
+  yield* native(() =>
+    expect(db.exec("DELETE FROM consent_history WHERE record_type=?", record)).rejects.toThrow(
+      "consent_history_retention_required"
     )
   );
-
-  expect(Result.isSuccess(outcome) ? outcome.success.status : 503).toBe(503);
-  expect(yield* counts(db, alice)).toEqual(before);
 });
 
-it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
-  test.effect(
-    "returns each original signup disclosure before and after withdrawal, renews its exact reference once and allows a new withdrawal",
-    () =>
-      Effect.gen(function* () {
-        const { db, alice, bob, first, second } = yield* setup();
-        expect(yield* original(db)).toEqual({ authorization: first });
-        const body = yield* decision(db);
-        expect(yield* original(db)).toEqual({ authorization: first });
-        expect(
-          yield* json(yield* send(db, { user: bob, path: auth }), ProcessingAuthorization)
-        ).toEqual({ authorization: second });
+const isSqliteClient = (client: SqlClient.SqlClient): client is typeof SqliteClient.Service =>
+  Predicate.isFunction(client);
 
-        yield* Effect.forEach(
-          [
-            { user: bob, body },
-            { user: alice, body: { ...body, authorizationReference: remoteGrant } },
-            { user: alice, body: { ...body, disclosureSha256: "0".repeat(64) } },
-          ],
-          (input) => expectStatus(db, { ...input, path: renewal, method: "POST" }, 403),
-          { discard: true }
-        );
+const makeAbortController = (): AbortController => new AbortController();
 
-        const renew = (): ReturnType<typeof send> =>
-          send(db, { user: alice, path: renewal, method: "POST", body });
+const decideInStore = Effect.fn(function* (
+  { alice, sql }: Scenario,
+  request: Request,
+  {
+    aborted,
+    owner,
+  }: Readonly<{
+    aborted: "never" | "before the request" | "after its body is read";
+    owner: NativeSubject;
+  }>
+) {
+  const controller = makeAbortController();
 
-        const one = yield* renew(),
-          repeated = yield* renew();
+  if (aborted === "before the request") controller.abort();
 
-        expect(one.status).toBe(200);
-        expect(yield* native(() => repeated.text())).toBe(yield* native(() => one.text()));
-        expect(yield* counts(db, alice)).toEqual([{ decisions: 2, audit: 2 }]);
-        expect(yield* counts(db, bob)).toEqual([{ decisions: 0, audit: 0 }]);
-        const active = yield* json(yield* send(db, { user: alice, path }), ProcessingConsentStatus);
+  const rows = (statement: string, params: ReadonlyArray<unknown>): ReturnType<typeof sql> =>
+    sql(alice, statement, ...params);
 
-        if (active.status !== "Granted") throw Error("Missing renewal");
-        const next = yield* decision(db, active.decisionReference);
-        expect(next.withdrawalReference).not.toBe(body.withdrawalReference);
-        expect((yield* renew()).status).toBe(403);
-      })
-  );
-  test.effect(
-    "keeps pressure retryable and refuses hostile, mixed, oversized and mismatched browser decisions before legal or accounting effects",
-    () =>
-      Effect.gen(function* () {
-        const { db, alice, bob } = yield* setup();
+  const client = yield* SqlClient.make({
+    acquirer: Effect.succeed({
+      execute: rows,
+      executeRaw: rows,
+      executeStream: () => Stream.empty,
+      executeValues: () => Effect.succeed([]),
+      executeValuesUnprepared: () => Effect.succeed([]),
+      executeUnprepared: () => Effect.succeed([]),
+    }),
+    begin: () =>
+      Effect.sync(() => {
+        if (aborted === "after its body is read") controller.abort();
+      }),
+    commit: () => Effect.void,
+    compiler: Statement.makeCompilerSqlite(),
+    driver: "native-store",
+    spanAttributes: [],
+  });
 
-        const attempts: ReadonlyArray<Partial<Call> & { status: number }> = [
-          { headers: { origin: "https://other.example" }, status: 403 },
-          { headers: { authorization: "Bearer forbidden" }, status: 403 },
-          { headers: { "fidy-session-binding": bob.session }, status: 401 },
-          { body: { confirm: true }, status: 400 },
-          { body: { confirm: false }, status: 400 },
-          { body: { confirm: true, extra: "x" }, status: 400 },
-          { body: { confirm: "x".repeat(2048) }, status: 400 },
-          { method: "GET", status: 405 },
-        ];
+  if (!isSqliteClient(client)) return yield* Effect.die("Missing SQLite client");
 
-        yield* Effect.forEach(
-          attempts,
-          ({ status, ...request }) =>
-            expectStatus(
-              db,
-              {
-                user: alice,
-                path: withdrawal,
-                method: "POST",
-                body: { confirm: true, decisionReference: grantId },
-                ...request,
-              },
-              status
-            ),
-          { discard: true }
-        );
+  const capacity = Effect.succeed({
+    owner: "user",
+    bytes: 1,
+    ceilingBytes: 2,
+    band: "normal",
+  } as const);
 
-        const available = (yield* Clock.currentTimeMillis) + 60000;
-        yield* native(() =>
-          db.exec(
-            "INSERT OR REPLACE INTO canonical_request_buckets VALUES(?,?)",
-            "user:" + alice.user,
-            available
-          )
-        );
-        const refused = yield* send(db, { user: alice, path });
-        expect(refused.status).toBe(429);
-        expect(refused.headers.get("retry-after")).toBe("1");
-        expect(refused.headers.get("cache-control")).toBe("no-store");
-        yield* native(() => db.exec("DELETE FROM canonical_request_buckets"));
-        expect((yield* send(db, { user: alice, path })).status).toBe(200);
-        expect(yield* counts(db, alice)).toEqual([{ decisions: 0, audit: 0 }]);
-      })
-  );
-  test.effect.each(["ignore", "abort"] as const)(
-    "rolls back withdrawal and renewal with their Audit when SQLite rejects publication by %s and preserves replay",
-    (failure) =>
-      Effect.gen(function* () {
-        const { db, alice } = yield* setup();
-
-        const interrupt = (action: string): Effect.Effect<unknown> =>
-          native(() =>
-            db.exec(
-              "CREATE TRIGGER break_decision BEFORE INSERT ON audit_entries WHEN NEW.operation='" +
-                action +
-                "' BEGIN SELECT " +
-                (failure === "ignore" ? "RAISE(IGNORE)" : "RAISE(ABORT,'required_audit')") +
-                "; END"
-            )
-          );
-
-        yield* interrupt("consent.withdraw");
-        expect((yield* withdraw(db)).status).toBe(503);
-        expect(yield* counts(db, alice)).toEqual([{ decisions: 0, audit: 0 }]);
-        yield* native(() => db.exec("DROP TRIGGER break_decision"));
-        const body = yield* decision(db);
-        yield* interrupt("consent.renew");
-
-        const renew = (): ReturnType<typeof send> =>
-          send(db, { user: alice, path: renewal, method: "POST", body });
-
-        expect((yield* renew()).status).toBe(503);
-        expect(yield* counts(db, alice)).toEqual([{ decisions: 1, audit: 1 }]);
-        yield* native(() => db.exec("DROP TRIGGER break_decision"));
-
-        const accepted = yield* renew(),
-          replay = yield* renew();
-
-        expect(accepted.status).toBe(200);
-        expect(yield* native(() => accepted.text())).toBe(yield* native(() => replay.text()));
-        expect(yield* counts(db, alice)).toEqual([{ decisions: 2, audit: 2 }]);
-      })
-  );
-  test.effect.each(["withdraw", "renew"] as const)(
-    "prevents %s after erasure starts without appending decision or audit",
-    (action) =>
-      Effect.gen(function* () {
-        const { db, alice } = yield* setup();
-
-        const body =
-          action === "renew" ? yield* decision(db) : { confirm: true, decisionReference: grantId };
-
-        const before = yield* counts(db, alice);
-
-        yield* native(() =>
-          db.exec(
-            "INSERT INTO erasure_requests(id,user_id,state) VALUES('erase',?,'Draining')",
-            alice.user
-          )
-        );
-        yield* expectStatus(
-          db,
-          { user: alice, path: action === "renew" ? renewal : withdrawal, method: "POST", body },
-          401
-        );
-        expect(yield* counts(db, alice)).toEqual(before);
-      })
-  );
-  test.effect.each(["idle", "hard", "revoked", "foreign-route", "retired-binding"] as const)(
-    "revalidates %s proof inside the original User before any disclosure or new decision",
-    (mode) =>
-      Effect.gen(function* () {
-        const { db, alice, bob } = yield* setup();
-
-        if (mode === "foreign-route") {
-          yield* native(() =>
-            db.directory.exec(
-              "UPDATE session_routes SET user_id=? WHERE session_id=?",
-              bob.user,
-              alice.session
-            )
-          );
-        } else if (mode === "retired-binding") {
-          yield* native(() =>
-            db.directory.exec("DELETE FROM session_routes WHERE session_id=?", alice.session)
-          );
-        } else if (mode === "revoked") {
-          yield* native(() => db.exec("UPDATE web_sessions SET revoked_at_ms=created_at_ms"));
-        } else if (mode === "hard") {
-          yield* native(() =>
-            db.exec(
-              "UPDATE web_sessions SET created_at_ms=0,fresh_until_ms=600000,idle_expires_at_ms=7776000000,hard_expires_at_ms=7776000000"
-            )
-          );
-        } else {
-          yield* native(() => db.exec("UPDATE web_sessions SET idle_expires_at_ms=created_at_ms"));
-        }
-
-        yield* Effect.forEach(
-          [path, auth, withdrawal],
-          (testPath) => refusedConsentRead(db, testPath),
-          { discard: true }
-        );
-
-        expect(yield* counts(db, alice)).toEqual([{ decisions: 0, audit: 0 }]);
-        expect(yield* counts(db, bob)).toEqual([{ decisions: 0, audit: 0 }]);
-      })
-  );
-  test.effect.each(["copy", "withdraw", "renew"] as const)(
-    "revalidates original clock and credential after admitted pressure or receipt work for %s",
-    (mode) =>
-      Effect.gen(function* () {
-        const { db, alice, bob } = yield* setup(),
-          body =
-            mode === "renew" ? yield* decision(db) : { confirm: true, decisionReference: grantId };
-
-        const before = yield* counts(db, alice);
-        yield* native(() => db.exec("DELETE FROM canonical_request_buckets"));
-
-        const edge =
-          mode === "copy"
-            ? "AFTER INSERT ON canonical_request_buckets"
-            : "AFTER INSERT ON audit_entries WHEN NEW.operation='consent." + mode + "'";
-
-        yield* native(() =>
-          db.exec(
-            "CREATE TRIGGER revoke_in_flight " +
-              edge +
-              " BEGIN UPDATE web_sessions SET revoked_at_ms=created_at_ms; END"
-          )
-        );
-
-        const target = { copy: auth, renew: renewal, withdraw: withdrawal }[mode];
-
-        const result = yield* send(
-          db,
-          mode === "copy"
-            ? { user: alice, path: target }
-            : { user: alice, path: target, method: "POST", body }
-        );
-
-        expect(result.status).toBe(401);
-        expect(yield* native(() => result.text())).not.toContain(
-          webSignupDisclosure().contentSha256
-        );
-        expect(yield* counts(db, alice)).toEqual(before);
-        expect(yield* counts(db, bob)).toEqual([{ decisions: 0, audit: 0 }]);
-      })
-  );
-  test.effect(
-    "a cancelled native browser delivery cannot publish withdrawal or renewal evidence",
-    () =>
-      Effect.gen(function* () {
-        const { db } = yield* setup();
-
-        yield* Effect.forEach([withdrawal, renewal], (target) => cancelledDelivery(db, target), {
-          discard: true,
-        });
-      })
-  );
-  test.effect.each(["short", "long", "bad-character", "bad-json", "oversized"] as const)(
-    "withholds malformed saved authorization (%s) without returning any legal copy",
-    (mode) =>
-      Effect.gen(function* () {
-        const db = yield* sharedNativeTransactionJourney;
-        const [alice] = db.subjects;
-
-        const saved = yield* Schema.encodeEffect(Schema.fromJsonString(DisclosureSnapshot))(
-          webSignupDisclosure()
-        );
-
-        const corrupt = {
-          short: { reference: "a".repeat(42), body: saved },
-          long: { reference: "a".repeat(44), body: saved },
-          "bad-character": { reference: "!".repeat(43), body: saved },
-          "bad-json": { reference: grantId, body: "{" },
-          oversized: { reference: grantId, body: saved + " ".repeat(32768) },
-        };
-
-        const { reference, body } = corrupt[mode];
-        yield* native(() =>
-          db.exec(
-            "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms,disclosure_json) VALUES(?,?,'processing_grant',100,?)",
-            reference,
-            alice.user,
-            body
-          )
-        );
-        const reply = yield* send(db, { user: alice, path: auth });
-        expect(reply.status).toBe(503);
-        expect(yield* native(() => reply.text())).not.toContain(
-          webSignupDisclosure().contentSha256
-        );
-      })
-  );
-  test.effect(
-    "requires fresh proof for renewal and retains immutable legal evidence through a lost response",
-    () =>
-      Effect.gen(function* () {
-        const { db, alice } = yield* setup(),
-          body = yield* decision(db);
-
-        yield* native(() =>
-          db.exec(
-            "UPDATE web_sessions SET created_at_ms=created_at_ms-1200000,fresh_until_ms=fresh_until_ms-1200000,hard_expires_at_ms=hard_expires_at_ms-1200000"
-          )
-        );
-
-        const renew = (): ReturnType<typeof send> =>
-          send(db, { user: alice, path: renewal, method: "POST", body });
-
-        expect((yield* renew()).status).toBe(401);
-        expect(yield* counts(db, alice)).toEqual([{ decisions: 1, audit: 1 }]);
-        yield* native(() =>
-          db.exec(
-            "UPDATE web_sessions SET created_at_ms=created_at_ms+1200000,fresh_until_ms=fresh_until_ms+1200000,hard_expires_at_ms=hard_expires_at_ms+1200000"
-          )
-        );
-        expect((yield* renew()).status).toBe(200);
-
-        yield* Effect.forEach(
-          historyMutations,
-          (mutation) => refusedHistoryMutation(db, mutation),
-          { discard: true }
-        );
-
-        expect((yield* renew()).status).toBe(200);
-        expect(yield* counts(db, alice)).toEqual([{ decisions: 2, audit: 2 }]);
-      })
+  return yield* handleLocalProcessingConsent(
+    new Request(request, { signal: controller.signal }),
+    origin,
+    (id) => id === owner.user
+  ).pipe(
+    Effect.provideService(SqliteClient, client),
+    Effect.provideService(SqlClient.SqlClient, client),
+    Effect.provideService(StoreCapacity, { measure: capacity, observe: capacity }),
+    Effect.map(({ status }) => status)
   );
 });
 
-it("rejects receipt/status combinations that cannot represent a processing authorization", () => {
-  const decode = Schema.decodeUnknownOption(ProcessingConsentStatus);
-  const receipt = { reference: "10000000-0000-4000-8000-000000000051", occurredAtMs: 1000 };
+const refusedRequests = Effect.fn(function* (user: Scenario) {
+  const { alice, bob, call } = user;
+  const withdrawal = withdrawing(webGrant);
+  const foreign = { origin: "https://foreign.example" };
+  const bearer = { authorization: "Bearer " + alice.bearer };
+  const foreignBinding = { "Fidy-Session-Binding": bob.session };
+  const foreignCookie = { cookie: "__Host-fidy_session=" + bob.bearer };
+  const unreferenced = { body: '{"confirm":true}' };
+  const oversized = withdrawal.body.padEnd(1025);
 
-  for (const value of [
-    { status: "Revoked", withdrawal: null },
-    { status: "Granted", withdrawal: receipt },
-    { status: "Missing", withdrawal: receipt },
-  ]) {
-    expect(decode(value)._tag).toBe("None");
+  const refusals: ReadonlyArray<readonly [number, Action, RequestInit]> = [
+    [403, "withdraw", { ...withdrawal, headers: foreign }],
+    [403, "withdraw", { ...withdrawal, headers: bearer }],
+    [401, "withdraw", { ...withdrawal, headers: foreignBinding }],
+    [405, "withdraw", { ...withdrawal, method: "PUT" }],
+    [400, "withdraw", unreferenced],
+    [400, "withdraw", withdrawing(webGrant, { confirm: false })],
+    [400, "withdraw", withdrawing(webGrant, { extra: true })],
+    [400, "withdraw", { body: oversized }],
+    [400, "renew", unreferenced],
+    [400, "renew", renewing(otherReference, { confirm: false })],
+    [400, "renew", renewing(otherReference, { extra: true })],
+  ];
+
+  const atStore: ReadonlyArray<readonly [number, Action, RequestInit]> = [
+    [200, "authorization", {}],
+    [403, "withdraw", { ...withdrawal, headers: foreign }],
+    [403, "withdraw", { ...withdrawal, headers: bearer }],
+    [405, "withdraw", { ...withdrawal, method: "PUT" }],
+    [401, "authorization", { headers: foreignBinding }],
+    [401, "authorization", { headers: foreignCookie }],
+  ];
+
+  expect(
+    yield* Effect.forEach(refusals, ([, action, init]) =>
+      call(alice, action, init).pipe(Effect.map(({ status }) => status))
+    )
+  ).toEqual(refusals.map(([status]) => status));
+  expect(
+    yield* Effect.forEach(atStore, ([, action, init]) =>
+      decideInStore(user, consentRequest(alice, action, init), {
+        aborted: "never",
+        owner: alice,
+      })
+    )
+  ).toEqual(atStore.map(([status]) => status));
+});
+
+const spentBurst = Effect.fn(function* ({ db, alice, sql, call }: Scenario) {
+  const now = yield* Clock.currentTimeMillis;
+  yield* sql(
+    alice,
+    "DROP TRIGGER unlimited_burst; INSERT INTO canonical_request_buckets VALUES(?,?)",
+    "user:" + alice.user,
+    now + freshMs
+  );
+  const limited = yield* native(() => db.send(consentRequest(alice, "status")));
+  expect(limited.status).toBe(429);
+  expect(limited.headers.get("retry-after")).toBe("1");
+  expect(limited.headers.get("cache-control")).toBe("no-store");
+  yield* native(() => db.refillRequestBurst(alice.user));
+  expect((yield* call(alice, "status")).status).toBe(200);
+});
+
+const malformedAuthorizations = Effect.fn(function* ({ alice, sql, call }: Scenario) {
+  const disclosure = webDisclosureJson;
+  yield* sql(alice, "DROP TRIGGER credential_consent_immutable");
+
+  const stored = Effect.fn(function* (reference: string, json: string) {
+    yield* sql(
+      alice,
+      "DELETE FROM canonical_request_buckets; UPDATE consent_history SET id=?,disclosure_json=?",
+      reference,
+      json
+    );
+
+    return yield* call(alice, "authorization");
+  });
+
+  const malformed = yield* Effect.all([
+    stored(webGrant.slice(1), disclosure),
+    stored(webGrant + "0", disclosure),
+    stored("+" + webGrant.slice(1), disclosure),
+    stored(webGrant, disclosure.slice(1)),
+    stored(webGrant, disclosure.padEnd(32_769)),
+  ]);
+
+  expect(malformed).toEqual(malformed.map(() => unavailable));
+  expect(yield* stored(webGrant, disclosure.padEnd(32_768))).toEqual(
+    authorizationOf(webGrant, webSignupDisclosure())
+  );
+});
+
+const deadSessions = Effect.fn(function* (user: Scenario) {
+  const { db, alice, bob, call, ageSession } = user;
+
+  const refusedEverywhere = Effect.fn(function* (state: string) {
+    yield* native(() => db.refillRequestBurst(alice.user));
+
+    const answers = yield* Effect.all([
+      call(alice, "status"),
+      call(alice, "authorization"),
+      call(alice, "withdraw", withdrawing(webGrant)),
+    ]);
+
+    expect(answers, state).toEqual(answers.map(() => unauthenticated));
+  });
+
+  yield* ageSession(freshMs, 0);
+  yield* refusedEverywhere("idle-expired");
+  yield* ageSession(lifetimeMs, 0);
+  yield* refusedEverywhere("past its lifetime");
+  yield* ageSession(0, idleMs, true);
+  yield* refusedEverywhere("revoked");
+  yield* ageSession(0, idleMs);
+  yield* native(() =>
+    db.directory.exec(
+      "UPDATE session_routes SET user_id=? WHERE session_id=?",
+      bob.user,
+      alice.session
+    )
+  );
+  yield* refusedEverywhere("routed to another User");
+  expect(
+    yield* decideInStore(user, consentRequest(alice, "authorization"), {
+      aborted: "never",
+      owner: bob,
+    })
+  ).toBe(401);
+  yield* native(() =>
+    db.directory.exec("DELETE FROM session_routes WHERE session_id=?", alice.session)
+  );
+  yield* refusedEverywhere("without its route");
+});
+
+const interruptions = [
+  ["SELECT RAISE(IGNORE)", "BEFORE", unavailable],
+  ["SELECT RAISE(ABORT,'audit')", "BEFORE", unavailable],
+  ["UPDATE web_sessions SET revoked_at_ms=1", "AFTER", unauthenticated],
+] as const;
+
+const decidesAtomically = Effect.fn(function* (
+  user: Scenario,
+  action: "withdraw" | "renew",
+  decision: Decision
+) {
+  const { alice, sql, call, evidence } = user;
+  const before = yield* evidence(alice);
+
+  yield* Effect.forEach(interruptions, ([effect, moment, refusal]) =>
+    Effect.gen(function* () {
+      yield* sql(
+        alice,
+        `CREATE TRIGGER interrupted_audit ${moment} INSERT ON audit_entries BEGIN ${effect}; END`
+      );
+      expect(yield* call(alice, action, decision), action + " " + effect).toEqual(refusal);
+      yield* sql(alice, "DROP TRIGGER interrupted_audit");
+      expect(yield* evidence(alice), action + " " + effect).toEqual(before);
+    })
+  );
+
+  yield* Effect.forEach(["before the request", "after its body is read"] as const, (moment) =>
+    Effect.gen(function* () {
+      const status = yield* decideInStore(user, consentRequest(alice, action, decision), {
+        aborted: moment,
+        owner: alice,
+      });
+
+      expect(status, action + " aborted " + moment).toBe(503);
+      expect(yield* evidence(alice), action + " aborted " + moment).toEqual(before);
+    })
+  );
+
+  const decided = yield* call(alice, action, decision);
+  expect(decided.status).toBe(200);
+  expect(yield* call(alice, action, decision)).toEqual(decided);
+
+  return decided.body;
+});
+
+it.layer(Layer.merge(NodeFileSystem.layer, Reactivity.layer), { excludeTestServices: true })(
+  (test) => {
+    test.effect(
+      "withdraws and renews processing Consent once per decision, for its own User only",
+      () =>
+        Effect.gen(function* () {
+          const user = yield* scenario;
+          const { alice, bob, call } = user;
+          const original = authorizationOf(webGrant, webSignupDisclosure());
+          expect(yield* call(alice, "authorization")).toEqual(original);
+          expect(yield* call(bob, "authorization")).toEqual(
+            authorizationOf(whatsappGrant, whatsappSignupDisclosure())
+          );
+
+          const withdrawal = yield* withdrawOnce(user);
+          expect(yield* call(alice, "authorization")).toEqual(original);
+          const { decision: earlier, renewal } = yield* renewOnce(user, withdrawal);
+          expect(yield* call(alice, "authorization")).toEqual(original);
+
+          expect(yield* call(alice, "withdraw", withdrawing(webGrant))).toEqual(forbidden);
+          const again = yield* call(alice, "withdraw", withdrawing(renewal.reference));
+          const next = (yield* Schema.decodeUnknownEffect(Withdrawn)(again.body)).withdrawal;
+          expect(next.reference).not.toBe(withdrawal.reference);
+          expect(yield* call(alice, "renew", earlier)).toEqual(forbidden);
+          expect((yield* call(alice, "renew", renewing(next.reference))).status).toBe(200);
+          expect(yield* call(alice, "renew", earlier)).toEqual(forbidden);
+
+          yield* refusesRewriting(user, "processing_withdrawal");
+          yield* refusesRewriting(user, "processing_renewal");
+        })
+    );
+
+    test.effect("refuses unproven, limited and malformed requests without any effect", () =>
+      Effect.gen(function* () {
+        const user = yield* scenario;
+        const { alice, bob, sql, call, evidence } = user;
+        const before = yield* Effect.all([evidence(alice), evidence(bob)]);
+        yield* refusedRequests(user);
+
+        yield* sql(
+          alice,
+          "CREATE TRIGGER revoke_read AFTER INSERT ON canonical_request_buckets BEGIN UPDATE web_sessions SET revoked_at_ms=1; END"
+        );
+        expect(yield* call(alice, "authorization")).toEqual(unauthenticated);
+        yield* sql(alice, "DROP TRIGGER revoke_read");
+        expect((yield* call(alice, "authorization")).status).toBe(200);
+
+        yield* spentBurst(user);
+        yield* malformedAuthorizations(user);
+        yield* deadSessions(user);
+        expect(yield* Effect.all([evidence(alice), evidence(bob)])).toEqual(before);
+      })
+    );
+
+    test.effect("records a decision with its Audit entry and a live session, or not at all", () =>
+      Effect.gen(function* () {
+        const user = yield* scenario;
+        const { alice, sql, call, evidence, ageSession } = user;
+        const withdrawal = withdrawing(webGrant);
+        const revoked = yield* decidesAtomically(user, "withdraw", withdrawal);
+        const { reference } = (yield* Schema.decodeUnknownEffect(Withdrawn)(revoked)).withdrawal;
+        const renewal = renewing(reference);
+
+        const withdrawn = yield* evidence(alice);
+        yield* ageSession(freshMs, idleMs);
+        expect(yield* call(alice, "renew", renewal)).toEqual(unauthenticated);
+        expect(yield* evidence(alice)).toEqual(withdrawn);
+        yield* ageSession(0, idleMs);
+        yield* decidesAtomically(user, "renew", renewal);
+
+        const renewed = yield* evidence(alice);
+        yield* sql(
+          alice,
+          "INSERT INTO erasure_requests(id,user_id,state) VALUES(?,?,'Draining')",
+          newId(),
+          alice.user
+        );
+        expect(yield* call(alice, "withdraw", withdrawal)).toEqual(unauthenticated);
+        expect(yield* call(alice, "renew", renewal)).toEqual(unauthenticated);
+        expect(yield* evidence(alice)).toEqual(renewed);
+      })
+    );
   }
-
-  expect(decode({ status: "Revoked", withdrawal: receipt })._tag).toBe("Some");
-});
+);

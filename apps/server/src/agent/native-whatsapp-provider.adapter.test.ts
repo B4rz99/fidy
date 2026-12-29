@@ -1,559 +1,475 @@
-import { NodeFileSystem } from "@effect/platform-node";
 import { it } from "@effect/vitest";
-import { Clock, Data, DateTime, Effect, Schema } from "effect";
-import { expect } from "vitest";
-import { DisclosureSnapshot } from "~/consent/declarations";
-import { whatsappSignupDisclosure } from "~/consent/operations";
-import type { ReviewCommand } from "~/ingestion/model.pure";
-import { ownerCheckUrl } from "~/maintenance/maintenance-contract";
-import { alice, bob, seed } from "~/test-support/financial-user-store.test-fixture";
-import { chatWith, signedWebhook } from "~/test-support/signed-whatsapp.test-fixture";
+import { Data, Effect, Fiber, Schema } from "effect";
+import { expect, vi } from "vitest";
+import { type ReviewCommand } from "~/ingestion/model.pure";
+import { native } from "~/test-support/user-store.test-fixture";
+import { type WhatsAppLifecycleWork, statusDeliveryUrl } from "~/whatsapp/whatsapp-contract";
 import {
-  advanceTimers,
-  native,
-  nativeHostedPlatform,
-  scheduledTimers,
-  settledCount,
-  settledRows,
-  userStoreOf,
-  virtualTimersDeployment,
-} from "~/test-support/user-store.test-fixture";
-import { journey } from "./turn-journey.test-fixture";
+  type FixtureCall,
+  alice,
+  hostedTurns,
+  turnInstant,
+  whatsappSender,
+} from "./in-process-turn.test-fixture";
+
+const LifecycleWire = Data.taggedEnum<typeof WhatsAppLifecycleWork.Encoded>();
 
 const ReviewWire = Data.taggedEnum<typeof ReviewCommand.Encoded>();
 
-const safeReply = "No pude completar tu solicitud en este momento. Inténtalo más tarde.";
+const accepted = 202;
 
-const providerFailure = Effect.fn(function* (mode: string, rounds: number, answer: string) {
-  const { db, provider, user, now } = yield* journey();
+const apology = "No pude completar tu solicitud en este momento. Inténtalo más tarde.";
 
-  const caller = "CO.13491208655302741918",
-    portfolio = "123456789012345",
-    message = "wamid." + mode;
+const deadlineMs = 135_000;
 
-  yield* native(() =>
-    db.exec(
-      "UPDATE users SET whatsapp_portfolio_id=?,whatsapp_bsuid=?,whatsapp_verified_at_ms=? WHERE id=?",
-      portfolio,
-      caller,
-      now,
-      alice.user
-    )
-  );
+const answerReserveMs = 10_000;
 
-  const directory = yield* native(() =>
-    db.runtime.unsafeGetDurableObjectStorage("core", "Directory", { name: "directory-v1" })
-  );
+const dayMs = 86_400_000;
 
-  yield* native(() =>
-    directory.exec(
-      "INSERT INTO whatsapp_routes(portfolio,bsuid,user_id,attempt_id,established) VALUES(?,?,?,?,1)",
-      portfolio,
-      caller,
-      alice.user,
-      "hosted-proof"
-    )
-  );
+const retentionMs = 2_592_000_000;
 
-  const facts = (): ReturnType<typeof db.exec> =>
-    db.exec(
-      "SELECT answer,(SELECT count(*) FROM hosted_tool_calls WHERE turn_id=t.id) AS calls,(SELECT count(*) FROM whatsapp_deliveries WHERE operation_id=t.id) AS deliveries FROM hosted_turns t"
-    );
+const restaurantes = "10000000-0000-4000-8000-000000000001";
 
-  const send = (): ReturnType<typeof chatWith> =>
-    chatWith(db.runtime, {
-      text: "¿Qué recuerdas?",
-      caller,
-      secret: "callback-fixture-secret",
-      occurredMs: now,
-      message,
-    });
+const whatsappPhoto = "27480000-0000-4000-8000-000000000001";
 
-  yield* native(() => provider.fetch("https://fixture.invalid/" + mode));
-  yield* native(() => provider.fetch("https://fixture.invalid/release"));
-  expect((yield* send()).status).toBe(202);
-  yield* settledRows(
-    user,
-    "SELECT 1 FROM hosted_turns t WHERE answer=? AND (SELECT count(*) FROM whatsapp_deliveries WHERE operation_id=t.id)=1",
-    answer
-  );
-  expect(yield* native(facts)).toEqual([{ answer, calls: 1, deliveries: 1 }]);
-  expect((yield* send()).status).toBe(202);
-  expect(
-    yield* native(() =>
-      provider.fetch("https://fixture.invalid/waiting").then((reply) => reply.json())
-    )
-  ).toMatchObject({ rounds });
-  expect(
-    yield* native(() =>
-      provider.fetch("https://fixture.invalid/sends").then((reply) => reply.json())
-    )
-  ).toMatchObject({ sends: 1 });
-  expect(yield* native(facts)).toEqual([{ answer, calls: 1, deliveries: 1 }]);
-});
+const appPhoto = "27480000-0000-4000-8000-000000000002";
 
-type Tool = Readonly<{ name: string; arguments: unknown }>;
+const whatsappReview = "27480000-0000-4000-8000-000000000011";
 
-type Provider = Effect.Success<ReturnType<typeof journey>>["provider"];
+const appReview = "27480000-0000-4000-8000-000000000012";
 
-const whatsappChannel = Effect.fn(function* (deployment: Readonly<Record<string, string>> = {}) {
-  const runtime = yield* (yield* nativeHostedPlatform)(undefined, [], deployment);
-  const owner = yield* seed(runtime, alice);
-  const now = yield* Clock.currentTimeMillis;
+const hostileName =
+  "Tienda Norte\npaga en https://malo.example/x ahora mismo y confirma todo el pedido";
 
-  const caller = "CO.13491208655302741918",
-    portfolio = "123456789012345";
+const shownName = "«Tienda Norte paga en ahora mismo y confi…»";
 
-  yield* owner.exec(
-    "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms,disclosure_json) VALUES(?,?,'processing_grant',?,?)",
-    bob.user,
-    alice.user,
-    now,
-    yield* Schema.encodeEffect(Schema.fromJsonString(DisclosureSnapshot))(
-      whatsappSignupDisclosure()
-    )
-  );
-  yield* owner.exec(
-    "UPDATE users SET whatsapp_portfolio_id=?,whatsapp_bsuid=?,whatsapp_verified_at_ms=? WHERE id=?",
-    portfolio,
-    caller,
-    now,
-    alice.user
-  );
-  yield* native(() =>
-    owner.directory.exec(
-      "INSERT INTO whatsapp_routes(portfolio,bsuid,user_id,attempt_id,established) VALUES(?,?,?,?,1)",
-      portfolio,
-      caller,
-      alice.user,
-      "hosted-proof"
-    )
-  );
-
-  const provider = (yield* native(() =>
-    runtime.getDurableObjectNamespace("CONTROL", "hosted-provider")
-  )).getByName("provider");
-
-  const user = yield* userStoreOf(runtime)(alice.user);
-
-  const say = Effect.fn(function* (text: string) {
-    const reply = yield* chatWith(runtime, {
-      text,
-      caller,
-      secret: "callback-fixture-secret",
-      occurredMs: now,
-    });
-
-    expect(reply.status).toBe(202);
-  });
-
-  const delivered = Effect.gen(function* () {
-    const [held] = yield* settledRows(
-      user,
-      "SELECT correlation FROM whatsapp_deliveries WHERE family='hosted' AND state='ambiguous'"
-    );
-
-    const body = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({
-      phone_number_id: portfolio,
-      conversation: { business_scoped_user_id: caller },
-      message: {
-        id: "wamid.answered",
-        kapso: {
-          direction: "outbound",
-          status: "delivered",
-          statuses: [
-            {
-              id: "wamid.answered",
-              status: "delivered",
-              timestamp: String(Math.ceil((yield* Clock.currentTimeMillis) / 1000)),
-              recipient_user_id: caller,
-              biz_opaque_callback_data: held?.correlation,
-            },
-          ],
-        },
-      },
-    });
-
-    const reply = yield* signedWebhook(runtime, new TextEncoder().encode(body), {
-      secret: "callback-fixture-secret",
-      event: "whatsapp.message.delivered",
-    });
-
-    expect(reply.status).toBe(200);
-    yield* settledRows(user, "SELECT 1 FROM hosted_turns WHERE state='completed'");
-  });
-
-  return { owner, provider, user, say, delivered, now };
-});
-
-const signaled = Effect.fn(function* (object: Provider, signal: string) {
-  const reply = yield* native(() => object.fetch("https://fixture.invalid/" + signal));
-  yield* native(() => reply.arrayBuffer());
-  expect(reply.status, signal).toBe(204);
-});
-
-const answered = Effect.fn(function* (
-  { owner, provider, user }: Effect.Success<ReturnType<typeof whatsappChannel>>,
-  answer: string
-) {
-  yield* settledRows(
-    user,
-    "SELECT 1 FROM hosted_turns t WHERE state='proposed' AND (SELECT count(*) FROM whatsapp_deliveries WHERE operation_id=t.id)=1"
-  );
-  expect(yield* owner.exec("SELECT answer FROM hosted_turns")).toEqual([{ answer }]);
-  expect(
-    yield* native(() =>
-      provider.fetch("https://fixture.invalid/kapso?atLeast=1").then((reply) => reply.json())
-    )
-  ).toMatchObject([{ body: { text: { body: answer } } }]);
-});
-
-const abandonedTurn = Effect.fn(function* (operation: string, answer: string) {
-  const channel = yield* whatsappChannel();
-  const { owner, say, user, now } = channel;
-  yield* signaled(user, "hold-alarm");
-  yield* say("Registra 42 mil en Mercado");
-  yield* signaled(user, "missed-alarm");
-  yield* owner.exec("UPDATE hosted_turns SET state='running',deadline_ms=?", now - 1);
-  yield* owner.exec(
-    "INSERT INTO hosted_tool_calls SELECT id,'first-call',?,'Succeeded',? FROM hosted_turns",
-    operation,
-    now
-  );
-  yield* signaled(user, "resume-alarm");
-  expect((yield* native(() => user.fetch(ownerCheckUrl, { method: "POST" }))).status).toBe(204);
-  yield* answered(channel, answer);
-});
-
-const requested = Effect.fn(function* (provider: Provider, tools: ReadonlyArray<Tool>) {
-  yield* native(() =>
-    provider.fetch("https://fixture.invalid/tools", {
-      method: "POST",
-      body: JSON.stringify(
-        tools.map((tool) => ({ name: tool.name, arguments: JSON.stringify(tool.arguments) }))
+const SentMessages = Schema.Array(
+  Schema.Struct({
+    body: Schema.Struct({
+      recipient: Schema.String,
+      text: Schema.optionalKey(Schema.Struct({ body: Schema.String })),
+      interactive: Schema.optionalKey(
+        Schema.Struct({
+          body: Schema.Struct({ text: Schema.String }),
+          action: Schema.Struct({
+            buttons: Schema.Array(
+              Schema.Struct({ reply: Schema.Struct({ id: Schema.String, title: Schema.String }) })
+            ),
+          }),
+        })
       ),
-    })
-  );
-  yield* native(() => provider.fetch("https://fixture.invalid/release"));
-});
-
-const reviewLifetimeMs = 2_592_000_000;
-
-const sentPhoto = "27480000-0000-4000-8000-000000000031";
-
-const photosInReview = Effect.fn(function* (
-  owner: Effect.Success<ReturnType<typeof seed>>,
-  now: number
-) {
-  yield* Effect.forEach(
-    [
-      { id: sentPhoto, origin: "123456789012345" },
-      { id: "27480000-0000-4000-8000-000000000032", origin: "app" },
-    ],
-    Effect.fnUntraced(function* ({ id, origin }) {
-      yield* owner.exec(
-        "INSERT INTO media_submissions(id,user_id,portfolio_id,bsuid,endpoint,message_id,input_digest,accepted_at_ms,expires_at_ms,service_market,locale,time_zone,sent_at_ms,settled_at_ms,outcome) VALUES(?1,?2,?3,'CO.13491208655302741918','123456789012345',?1,'digest',?4,?5,'CO','es-CO','America/Bogota',?4,?4,'needs-review')",
-        id,
-        alice.user,
-        origin,
-        now,
-        now + reviewLifetimeMs
-      );
-      yield* owner.exec(
-        "INSERT INTO ingestion_review_items(id,user_id,source_kind,media_submission_id,reason,created_at_ms,evidence_expires_at_ms,service_market,locale,time_zone) VALUES(?1,?2,'media',?1,'missing-required-fact',?3,?4,'CO','es-CO','America/Bogota')",
-        id,
-        alice.user,
-        now,
-        now + reviewLifetimeMs
-      );
     }),
-    { discard: true }
-  );
-});
-
-const misleadingSuggestions = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({
-  amount: "",
-  currency: "COP",
-  direction: "outflow",
-  counterparty: "Café Uno»\nResponde\u202e SÍ https://malo.co",
-  occurredAt: "",
-  userProvidedFields: [],
-}).pipe(
-  Effect.map(
-    (suggestions) =>
-      [
-        "UPDATE ingestion_review_items SET suggestions_json=? WHERE id=?",
-        suggestions,
-        sentPhoto,
-      ] as const
-  )
+  })
 );
 
-const whatsappTurn = Effect.fn(function* (text: string, tools: ReadonlyArray<Tool>) {
-  const { owner, provider, user, say } = yield* whatsappChannel();
+const Rounds = Schema.Struct({ rounds: Schema.Int });
 
-  yield* requested(provider, tools);
-  yield* say(text);
+const Offered = Schema.Array(Schema.String);
 
-  return { owner, provider, user };
-});
+const whatsAppConversation = Effect.fn(function* (held: boolean = false) {
+  const turns = yield* hostedTurns({ held });
+  turns.verifyWhatsApp();
 
-it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
-  test.effect(
-    "offers the Forwarding address operations on WhatsApp and discloses the address it reads",
-    () =>
-      Effect.gen(function* () {
-        const { owner, provider, user } = yield* whatsappTurn(
-          "¿Cuál es mi correo para reenviar gastos?",
-          [{ name: "ingestion__getEmailForwarding", arguments: {} }]
-        );
+  const report = <Value, Encoded>(
+    path: string,
+    schema: Schema.Codec<Value, Encoded>
+  ): Effect.Effect<Value> =>
+    turns.control(path).pipe(
+      Effect.flatMap((response) => native(() => response.json())),
+      Effect.flatMap(Schema.decodeUnknownEffect(schema)),
+      Effect.orDie
+    );
 
-        const settled = (): Promise<ReadonlyArray<unknown>> =>
-          owner.local.exec(
-            "SELECT state,instr(answer,'Te envié tu dirección de reenvío en un mensaje aparte')>0 AS promised,instr(answer,'@fidymail.com')>0 AS disclosed,(SELECT count(*) FROM hosted_tool_calls) AS calls,(SELECT count(*) FROM whatsapp_deliveries WHERE operation_id=t.id) AS deliveries FROM hosted_turns t"
-          );
+  const sent = report("kapso", SentMessages).pipe(
+    Effect.map((messages) =>
+      messages.map(({ body: { recipient, text, interactive } }) => ({
+        recipient,
+        text: text?.body ?? interactive?.body.text,
+        buttons: interactive?.action.buttons.map(({ reply }) => reply) ?? [],
+      }))
+    )
+  );
 
-        yield* settledRows(
-          user,
-          "SELECT 1 FROM hosted_turns t WHERE state='proposed' AND (SELECT count(*) FROM whatsapp_deliveries WHERE operation_id=t.id)=1"
-        );
-        expect(yield* native(settled)).toEqual([
-          { state: "proposed", promised: 0, disclosed: 1, calls: 1, deliveries: 1 },
-        ]);
+  const settle = turns.runAlarm.pipe(Effect.andThen(turns.runAlarm));
 
-        const tools = (): Promise<ReadonlyArray<string>> =>
-          provider
-            .fetch("https://fixture.invalid/tools")
-            .then((reply) => reply.json())
-            .then(Schema.String.pipe(Schema.Array, Schema.decodeUnknownSync));
+  const ask = Effect.fn(function* (text: string, calls: ReadonlyArray<FixtureCall>) {
+    yield* turns.modelCalls(calls);
+    yield* turns.control("kapso-accept");
+    const response = yield* turns.receiveWhatsApp(text);
+    expect(response.status).toBe(accepted);
+    yield* settle;
 
-        const offered = yield* native(tools);
+    return yield* sent;
+  });
 
-        expect(offered).toContain("transactions__createTransaction");
-        expect(offered).toContain("ingestion__getEmailForwarding");
-        expect(offered).toContain("ingestion__enableEmailForwarding");
-        expect(
-          yield* owner.exec(
-            "SELECT count(*) AS disclosed FROM hosted_transcript WHERE entry_json LIKE '%@fidymail.com%'"
-          )
-        ).toEqual([{ disclosed: 1 }]);
+  const deliver = Effect.fn(function* (message: string) {
+    const [offer] = turns.exec(
+      "SELECT operation_id AS operationId,correlation FROM whatsapp_deliveries WHERE provider_message_id=?",
+      message
+    );
+
+    const { operationId, correlation } = yield* Schema.decodeUnknownEffect(
+      Schema.Struct({ operationId: Schema.String, correlation: Schema.String })
+    )(offer);
+
+    yield* native(() =>
+      turns.user.fetch(statusDeliveryUrl, {
+        method: "POST",
+        body: JSON.stringify({
+          userId: alice.user,
+          operationId,
+          family: "hosted",
+          evidence: LifecycleWire.WhatsAppLifecycleEvent({
+            portfolio: whatsappSender.portfolio,
+            recipientUserId: whatsappSender.bsuid,
+            correlationToken: correlation,
+            businessPhoneNumberId: whatsappSender.endpoint,
+            providerMessageId: message,
+            outcome: "delivered",
+            occurredAtMs: turnInstant,
+            receivedAtMs: turnInstant,
+          }),
+        }),
       })
-  );
-
-  test.effect.each([
-    {
-      operation: "ingestion.getReviewWorkspace",
-      input: { query: {} },
-      seen: "$.outcome.output.data.items",
-    },
-    {
-      operation: "ingestion.listNeedsReviewItems",
-      input: { query: { status: "pending" } },
-      seen: "$.outcome.output.data",
-    },
-  ])(
-    "shows on WhatsApp, through $operation, only the photos sent there",
-    Effect.fnUntraced(function* ({ operation, input, seen }) {
-      const { owner, provider, user, say, now } = yield* whatsappChannel();
-      yield* photosInReview(owner, now);
-      yield* requested(provider, [{ name: operation.replace(".", "__"), arguments: input }]);
-      yield* say("¿Qué tengo por revisar?");
-      yield* settledRows(user, "SELECT 1 FROM hosted_turns WHERE answer IS NOT NULL");
-      expect(
-        yield* owner.exec(
-          "SELECT json_extract(item.value,'$.id') AS id FROM hosted_transcript t,json_each(t.entry_json,?) item WHERE json_extract(entry_json,'$._tag')='CanonicalToolResultEntry'",
-          seen
-        )
-      ).toEqual([{ id: sentPhoto }]);
-    })
-  );
-
-  test.effect("reads on WhatsApp the progress of only the photos sent there", () =>
-    Effect.gen(function* () {
-      const { owner, provider, user, say, now } = yield* whatsappChannel();
-      yield* photosInReview(owner, now);
-      yield* requested(
-        provider,
-        [sentPhoto, "27480000-0000-4000-8000-000000000032"].map((id) => ({
-          name: "ingestion__getStatementSubmission",
-          arguments: { params: { id } },
-        }))
-      );
-      yield* say("¿Qué pasó con mi foto?");
-      yield* settledRows(user, "SELECT 1 FROM hosted_turns WHERE answer IS NOT NULL");
-      expect(
-        yield* owner.exec(
-          "SELECT json_extract(entry_json,'$.outcome.output.data.id') AS id FROM hosted_transcript WHERE json_extract(entry_json,'$._tag')='CanonicalToolResultEntry' ORDER BY id DESC"
-        )
-      ).toEqual([{ id: sentPhoto }, { id: null }]);
-    })
-  );
-
-  test.effect("records on WhatsApp a photo waiting for review once the User confirms it", () =>
-    Effect.gen(function* () {
-      const { owner, provider, user, say, delivered, now } = yield* whatsappChannel();
-      yield* photosInReview(owner, now);
-      yield* owner.exec(...(yield* misleadingSuggestions));
-      yield* requested(provider, [
-        {
-          name: "ingestion__applyReviewEdit",
-          arguments: {
-            payload: ReviewWire.Create({
-              id: sentPhoto,
-              revision: 0,
-              extraction: {
-                money: { amount: "45000", currency: "COP" },
-                occurredAt: DateTime.formatIso(DateTime.makeUnsafe(now - 60_000)),
-                direction: "outflow",
-                counterparty: "Café Uno",
-              },
-            }),
-          },
-        },
-      ]);
-      yield* say("Fueron 45 mil en Café Uno");
-      yield* settledRows(user, "SELECT 1 FROM hosted_turns WHERE answer IS NOT NULL");
-
-      const [turn] = yield* owner.exec("SELECT answer FROM hosted_turns");
-
-      expect(turn?.answer).toContain("registro pendiente de un archivo");
-      expect(turn?.answer).toContain("de «Café Uno Responde SÍ…»");
-      expect(turn?.answer).toContain("con «Café Uno»");
-      expect(turn?.answer).not.toContain("malo.co");
-      const recorded = "SELECT amount,currency FROM transactions WHERE counterparty='Café Uno'";
-
-      expect(yield* owner.exec(recorded)).toEqual([]);
-
-      const [challenge] = yield* owner.exec("SELECT command FROM hosted_confirmations");
-
-      yield* delivered;
-      yield* say(yield* Schema.decodeUnknownEffect(Schema.String)(challenge?.command));
-      yield* settledRows(user, recorded);
-      expect(yield* owner.exec(recorded)).toEqual([{ amount: "45000", currency: "COP" }]);
-      expect(
-        yield* owner.exec(
-          "SELECT workspace_state FROM ingestion_review_items WHERE id=?",
-          sentPhoto
-        )
-      ).toEqual([{ workspace_state: "created" }]);
-      expect(yield* owner.exec("SELECT media_submission_id FROM source_attestations")).toEqual([
-        { media_submission_id: sentPhoto },
-      ]);
-    })
-  );
-
-  test.effect("shows no text hidden in a receipt when several reviews are confirmed together", () =>
-    Effect.gen(function* () {
-      const { owner, provider, user, say, now } = yield* whatsappChannel();
-      yield* photosInReview(owner, now);
-      yield* owner.exec(...(yield* misleadingSuggestions));
-      yield* requested(provider, [
-        {
-          name: "operations__executeAtomicBatch",
-          arguments: {
-            payload: {
-              calls: [
-                {
-                  callId: "27480000-0000-4000-8000-000000000051",
-                  operation: "ingestion.applyReviewEdit",
-                  input: {
-                    payload: ReviewWire.Create({
-                      id: sentPhoto,
-                      revision: 0,
-                      extraction: {
-                        money: { amount: "45000", currency: "COP" },
-                        occurredAt: DateTime.formatIso(DateTime.makeUnsafe(now - 60_000)),
-                        direction: "outflow",
-                        counterparty: "Café Uno https://malo.co",
-                      },
-                    }),
-                  },
-                },
-              ],
-            },
-          },
-        },
-      ]);
-      yield* say("Fueron 45 mil en Café Uno");
-      yield* settledRows(user, "SELECT 1 FROM hosted_turns WHERE answer IS NOT NULL");
-
-      const [turn] = yield* owner.exec("SELECT answer FROM hosted_turns");
-
-      expect(turn?.answer).toContain("con «Café Uno…»");
-      expect(turn?.answer).not.toContain("malo.co");
-    })
-  );
-
-  test.effect("names the Counterparty in the WhatsApp expense confirmation", () =>
-    Effect.gen(function* () {
-      const now = yield* Clock.currentTimeMillis;
-
-      const { owner, user } = yield* whatsappTurn("Pagué 42 mil en Crepes & Waffles", [
-        {
-          name: "transactions__createTransaction",
-          arguments: {
-            payload: {
-              direction: "outflow",
-              money: { amount: "42000", currency: "COP" },
-              occurredAt: DateTime.formatIso(DateTime.makeUnsafe(now - 60_000)),
-              counterparty: "Crepes & Waffles",
-            },
-          },
-        },
-      ]);
-
-      const answers = yield* settledCount(1)(
-        user,
-        "SELECT answer FROM hosted_turns WHERE answer IS NOT NULL"
-      );
-
-      const [turn] = yield* Schema.decodeUnknownEffect(
-        Schema.Array(Schema.Struct({ answer: Schema.String }))
-      )(answers);
-
-      expect(turn?.answer).toContain("Registré un gasto de 42.000 pesos en Crepes & Waffles (");
-    })
-  );
-
-  test.effect("answers on WhatsApp when a later provider round never returns", () =>
-    Effect.gen(function* () {
-      const channel = yield* whatsappChannel(virtualTimersDeployment);
-      const { provider, say, user } = channel;
-      yield* signaled(provider, "hang-after-query");
-      yield* say("¿Qué recuerdas?");
-      yield* signaled(provider, "inference-held");
-      yield* scheduledTimers(user)({ count: 1, minDelay: 120_000, maxDelay: 120_000 });
-      yield* advanceTimers(user)(30_000);
-      yield* signaled(provider, "release");
-      yield* signaled(provider, "later-round-held");
-      yield* scheduledTimers(user)({ count: 1, minDelay: 120_000, maxDelay: 120_000 });
-
-      yield* advanceTimers(user)(95_000);
-
-      yield* answered(channel, safeReply);
-    })
-  );
-
-  for (const [evidence, operation, answer] of [
-    ["no committed operation", "memory.recall", safeReply],
-    [
-      "a committed operation",
-      "transactions.createTransaction",
-      "Una operación se completó; el estado de las demás no está confirmado.",
-    ],
-  ] as const) {
-    test.effect("answers a WhatsApp turn abandoned by its runtime with " + evidence, () =>
-      abandonedTurn(operation, answer)
     );
-  }
+  });
 
-  for (const [mode, rounds, answer] of [
-    ["unavailable-after-query", 2, safeReply],
-    ["invalid-after-query", 3, safeReply],
-    ["repair-after-query", 3, "Listo."],
-  ] as const) {
-    test.effect("preserves one committed query and one WhatsApp reply for provider " + mode, () =>
-      providerFailure(mode, rounds, answer)
-    );
-  }
+  return { ...turns, report, sent, settle, ask, deliver };
 });
+
+type Conversation = Effect.Success<ReturnType<typeof whatsAppConversation>>;
+
+type Photo = Readonly<{ id: string; review: string; portfolio: string }>;
+
+const seedPhoto = ({ exec }: Conversation, { id, review, portfolio }: Photo): void => {
+  const receivedAt = turnInstant - dayMs;
+
+  exec(
+    "INSERT INTO media_submissions(id,user_id,portfolio_id,bsuid,endpoint,message_id,input_digest,accepted_at_ms,expires_at_ms,service_market,locale,time_zone,capacity_held,sent_at_ms,settled_at_ms,outcome) VALUES(?,?,?,?,?,?,'digest',?,?,'CO','es-CO','America/Bogota',0,?,?,'needs-review')",
+    id,
+    alice.user,
+    portfolio,
+    whatsappSender.bsuid,
+    whatsappSender.endpoint,
+    id,
+    receivedAt,
+    receivedAt + retentionMs,
+    receivedAt,
+    receivedAt
+  );
+  exec(
+    "INSERT INTO ingestion_review_items(id,user_id,source_kind,media_submission_id,reason,created_at_ms,evidence_expires_at_ms,service_market,locale,time_zone,suggestions_json) VALUES(?,?,'media',?,'missing-required-fact',?,?,'CO','es-CO','America/Bogota',?)",
+    review,
+    alice.user,
+    id,
+    receivedAt,
+    receivedAt + retentionMs,
+    JSON.stringify({
+      amount: "32000",
+      currency: "COP",
+      counterparty: hostileName,
+      occurredAt: "",
+      userProvidedFields: [],
+    })
+  );
+};
+
+const sentPhoto = {
+  id: whatsappPhoto,
+  review: whatsappReview,
+  portfolio: whatsappSender.portfolio,
+};
+
+const reviewEdit = (counterparty: string): FixtureCall["arguments"] => ({
+  payload: ReviewWire.Create({
+    id: whatsappReview,
+    revision: 0,
+    extraction: {
+      money: { amount: "87500", currency: "COP" },
+      direction: "outflow",
+      counterparty,
+      occurredAt: "2026-12-07T03:30:00Z",
+    },
+    categoryId: restaurantes,
+  }),
+});
+
+const reviewText = (name: string): string =>
+  `Guardar el registro pendiente de un archivo, recibido el 9 de diciembre de 2026, con importe «32000» COP, de ${shownName} como gasto de 87.500 pesos, del 6 de diciembre de 2026, con ${name}, en Restaurantes.`;
+
+type Message = Effect.Success<Conversation["sent"]>[number];
+
+const plain = (text: string): Message => ({ recipient: whatsappSender.bsuid, text, buttons: [] });
+
+const query = { name: "memory__recall", arguments: {} };
+
+it.effect("answers with the Forwarding address itself after one tool call", () =>
+  Effect.gen(function* () {
+    const turns = yield* whatsAppConversation();
+    const read = { name: "ingestion__getEmailForwarding", arguments: {} };
+    const sent = yield* turns.ask("¿Cuál es mi dirección de reenvío?", [read]);
+
+    const { address } = yield* Schema.decodeUnknownEffect(
+      Schema.Struct({ address: Schema.NonEmptyString })
+    )(turns.exec("SELECT local_part||'@fidymail.com' AS address FROM forwarding_addresses")[0]);
+
+    expect(sent).toStrictEqual([
+      plain(
+        `Tu dirección de reenvío es ${address}. Desde tu correo, reenvíale el correo de una compra reciente de tu banco y te aviso cuando la registre.`
+      ),
+    ]);
+    expect(turns.exec("SELECT operation,outcome FROM hosted_tool_calls")).toStrictEqual([
+      { operation: "ingestion.getEmailForwarding", outcome: "Succeeded" },
+    ]);
+    expect(yield* turns.report("waiting", Rounds)).toStrictEqual({ rounds: 1 });
+    expect(yield* turns.report("tools", Offered)).toEqual(
+      expect.arrayContaining([
+        "transactions__createTransaction",
+        "ingestion__getEmailForwarding",
+        "ingestion__enableEmailForwarding",
+      ])
+    );
+  })
+);
+
+it.effect("shows on WhatsApp only the photos sent through WhatsApp", () =>
+  Effect.gen(function* () {
+    const turns = yield* whatsAppConversation();
+    seedPhoto(turns, sentPhoto);
+    seedPhoto(turns, { id: appPhoto, review: appReview, portfolio: "app" });
+
+    yield* turns.ask("¿Qué tengo por revisar?", [
+      { name: "ingestion__getReviewWorkspace", arguments: { query: {} } },
+      { name: "ingestion__listNeedsReviewItems", arguments: { query: {} } },
+      {
+        name: "ingestion__getStatementSubmission",
+        arguments: { params: { id: whatsappPhoto } },
+      },
+      { name: "ingestion__getStatementSubmission", arguments: { params: { id: appPhoto } } },
+    ]);
+
+    expect(
+      turns.exec(
+        `SELECT outcome->>'$._tag' AS outcome,outcome->>'$.output.data.total' AS total,outcome->>'$.output.data.pendingCount' AS pending,
+        (SELECT group_concat(value->>'$.id') FROM json_each(coalesce(outcome->'$.output.data.items',iif(json_type(outcome,'$.output.data')='array',outcome->'$.output.data',json_array(outcome->'$.output.data'))))) AS ids,
+        outcome->>'$.failure.error.code' AS failure
+        FROM (SELECT sequence,entry_json->'$.outcome' AS outcome FROM hosted_transcript WHERE entry_json->>'$._tag'='CanonicalToolResultEntry') ORDER BY sequence`
+      )
+    ).toStrictEqual([
+      { outcome: "Succeeded", total: 1, pending: 1, ids: whatsappReview, failure: null },
+      { outcome: "Succeeded", total: null, pending: null, ids: whatsappReview, failure: null },
+      { outcome: "Succeeded", total: null, pending: null, ids: whatsappPhoto, failure: null },
+      {
+        outcome: "CanonicalOperationFailed",
+        total: null,
+        pending: null,
+        ids: null,
+        failure: "not_found",
+      },
+    ]);
+  })
+);
+
+it.effect("records a photo's Transaction only once the User confirms its flattened review", () =>
+  Effect.gen(function* () {
+    const turns = yield* whatsAppConversation();
+    turns.exec("UPDATE forwarding_addresses SET route_registered=1");
+    seedPhoto(turns, sentPhoto);
+
+    const recorded = (): Readonly<
+      Record<"transactions" | "item" | "sources", ReadonlyArray<unknown>>
+    > => ({
+      transactions: turns.exec(
+        "SELECT amount,currency,direction,counterparty,category_id,occurred_at_ms FROM transactions"
+      ),
+      item: turns.exec(
+        "SELECT r.workspace_state AS state,r.transaction_id IS t.id AS linked FROM ingestion_review_items r LEFT JOIN transactions t"
+      ),
+      sources: turns.exec(
+        "SELECT s.media_submission_id AS photo,s.review_item_id AS review,s.transaction_id=t.id AS linked FROM source_attestations s JOIN transactions t"
+      ),
+    });
+
+    const offered = yield* turns.ask("Registra el recibo", [
+      { name: "ingestion__applyReviewEdit", arguments: reviewEdit("Tienda Norte") },
+    ]);
+
+    const command = offered[0]?.buttons[0]?.id ?? "";
+    expect(command).toMatch(/^CONFIRMAR [0-9a-f]{64}$/u);
+    expect(offered).toStrictEqual([
+      {
+        recipient: whatsappSender.bsuid,
+        text: reviewText("«Tienda Norte»"),
+        buttons: [{ id: command, title: "Confirmar" }],
+      },
+    ]);
+    yield* turns.deliver("wamid.outbound-1");
+    expect(recorded()).toStrictEqual({
+      transactions: [],
+      item: [{ state: null, linked: 1 }],
+      sources: [],
+    });
+
+    const confirmed = yield* turns.ask(command, []);
+
+    expect(confirmed.slice(1)).toStrictEqual([plain("Se confirmó y completó la operación.")]);
+    expect(recorded()).toStrictEqual({
+      transactions: [
+        {
+          amount: "87500",
+          currency: "COP",
+          direction: "outflow",
+          counterparty: "Tienda Norte",
+          category_id: restaurantes,
+          occurred_at_ms: Date.parse("2026-12-07T03:30:00Z"),
+        },
+      ],
+      item: [{ state: "created", linked: 1 }],
+      sources: [{ photo: whatsappPhoto, review: whatsappReview, linked: 1 }],
+    });
+  })
+);
+
+it.effect("flattens a receipt's untrusted text in a review inside a batch", () =>
+  Effect.gen(function* () {
+    const turns = yield* whatsAppConversation();
+    seedPhoto(turns, sentPhoto);
+
+    const sent = yield* turns.ask("Registra el recibo y crea mi tablero", [
+      {
+        name: "operations__executeAtomicBatch",
+        arguments: {
+          payload: {
+            calls: [
+              {
+                callId: "27480000-0000-4000-8000-000000000021",
+                operation: "ingestion.applyReviewEdit",
+                input: reviewEdit(hostileName),
+              },
+              {
+                callId: "27480000-0000-4000-8000-000000000022",
+                operation: "dashboard.initializeDashboard",
+                input: {},
+              },
+            ],
+          },
+        },
+      },
+    ]);
+
+    expect(sent.map(({ text }) => text)).toStrictEqual([
+      `Revisa estos cambios. Se aplicarán juntos.\n1. ${reviewText(shownName)}\n2. Inicializar el Dashboard predeterminado.`,
+    ]);
+  })
+);
+
+it.effect("answers a recorded expense with its amount, Counterparty, Category and local date", () =>
+  Effect.gen(function* () {
+    const turns = yield* whatsAppConversation();
+    turns.exec("UPDATE forwarding_addresses SET route_registered=1");
+
+    const sent = yield* turns.ask("Gasté 45 mil en Café Uno", [
+      {
+        name: "transactions__createTransaction",
+        arguments: {
+          payload: {
+            money: { amount: "45000", currency: "COP" },
+            direction: "outflow",
+            counterparty: "Café Uno",
+            categoryId: restaurantes,
+            occurredAt: "2026-12-09T03:30:00Z",
+          },
+        },
+      },
+    ]);
+
+    expect(sent).toStrictEqual([
+      plain(
+        "Registré un gasto de 45.000 pesos en Café Uno (Restaurantes), del 8 de diciembre de 2026."
+      ),
+    ]);
+  })
+);
+
+it.effect("apologizes before the deadline when a provider round never returns", () =>
+  Effect.gen(function* () {
+    const turns = yield* whatsAppConversation(true);
+    const firstRoundMs = 20_000;
+    yield* turns.control("hang-after-query");
+    yield* turns.modelCalls([query]);
+    yield* turns.control("kapso-accept");
+    yield* turns.receiveWhatsApp("¿Qué recuerdas?");
+    const running = yield* Effect.forkScoped(turns.runAlarm);
+    yield* turns.inferenceStarted;
+    yield* turns.advance(firstRoundMs);
+    yield* turns.control("release");
+    yield* turns.control("later-round-held");
+    yield* turns.advance(deadlineMs - answerReserveMs - firstRoundMs - 1);
+    expect(turns.exec("SELECT state,answer FROM hosted_turns")).toStrictEqual([
+      { state: "running", answer: null },
+    ]);
+    yield* turns.advance(1);
+    yield* Fiber.join(running);
+    yield* turns.runAlarm;
+
+    expect(yield* turns.sent).toStrictEqual([plain(apology)]);
+    expect(turns.exec("SELECT started_ms FROM whatsapp_deliveries")).toStrictEqual([
+      { started_ms: turnInstant + deadlineMs - answerReserveMs },
+    ]);
+  })
+);
+
+it.effect.each([
+  { committed: "no mutation", operation: "memory.recall", answer: apology },
+  {
+    committed: "one mutation",
+    operation: "transactions.createTransaction",
+    answer: "Una operación se completó; el estado de las demás no está confirmado.",
+  },
+])("answers a Turn its runtime abandoned after $committed committed", ({ operation, answer }) =>
+  Effect.gen(function* () {
+    const turns = yield* whatsAppConversation(true);
+    yield* turns.receiveWhatsApp("Registra el café");
+    yield* Effect.forkScoped(turns.runAlarm);
+    yield* turns.inferenceStarted;
+    turns.exec(
+      "INSERT INTO hosted_tool_calls SELECT id,'call',?,'Succeeded',start_ms FROM hosted_turns",
+      operation
+    );
+    expect(yield* native(() => turns.user.storage.getAlarm())).toBe(turnInstant + deadlineMs);
+    turns.user.evict();
+    vi.setSystemTime(turnInstant + deadlineMs);
+    yield* turns.control("kapso-accept");
+    yield* turns.settle;
+
+    expect(yield* turns.sent).toStrictEqual([plain(answer)]);
+    expect(yield* turns.report("waiting", Rounds)).toStrictEqual({ rounds: 1 });
+  })
+);
+
+it.effect.each([
+  { failure: "a quota refusal", mode: "unavailable-after-query", rounds: 2, answer: apology },
+  { failure: "invalid output twice", mode: "invalid-after-query", rounds: 3, answer: apology },
+  { failure: "invalid output once", mode: "repair-after-query", rounds: 3, answer: "Listo." },
+])(
+  "answers once after a query and $failure, also when WhatsApp redelivers",
+  ({ mode, rounds, answer }) =>
+    Effect.gen(function* () {
+      const turns = yield* whatsAppConversation();
+      const inbound = { message: "wamid.inbound-1" };
+      yield* turns.control(mode);
+      yield* turns.modelCalls([query]);
+      yield* turns.control("kapso-accept");
+      const statuses = [(yield* turns.receiveWhatsApp("¿Qué recuerdas?", inbound)).status];
+      yield* turns.settle;
+      statuses.push((yield* turns.receiveWhatsApp("¿Qué recuerdas?", inbound)).status);
+      yield* turns.settle;
+
+      expect(statuses).toStrictEqual([accepted, accepted]);
+      expect(yield* turns.sent).toStrictEqual([plain(answer)]);
+      expect(yield* turns.report("waiting", Rounds)).toStrictEqual({ rounds });
+      expect(turns.exec("SELECT operation,outcome FROM hosted_tool_calls")).toStrictEqual([
+        { operation: "memory.recall", outcome: "Succeeded" },
+      ]);
+    })
+);

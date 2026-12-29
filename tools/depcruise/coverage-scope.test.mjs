@@ -4,24 +4,21 @@ import test from "node:test";
 import { files } from "../../apps/server/coverage-scope.generated.mjs";
 import { UNIT_COVERAGE_INCLUDE } from "../../apps/server/source-scope.mjs";
 
-const initialManifestEntries = 99;
+const server = new URL("../../apps/server/", import.meta.url);
 
-const purePattern = /\.pure\.ts$/u;
+const maximumEntries = 99;
 
-const declarationsPattern = /(?:^|\/)declarations\.ts$/u;
+const coveredElsewhere =
+  /\.pure\.ts$|\/declarations\.ts$|\.(?:test|spec|fixture|test-fixture)\.ts$|^src\/test-support\//u;
 
-await test("coverage manifest entries exist, are production sources and may only shrink", () => {
-  assert.ok(files.length <= initialManifestEntries, `manifest grew to ${files.length} entries`);
-  assert.equal(new Set(files).size, files.length);
-  assert.deepEqual(files, [...files].sort());
+const isCoverable = (path = "") =>
+  path.startsWith("src/") && !coveredElsewhere.test(path) && existsSync(new URL(path, server));
 
-  for (const file of files) {
-    assert.equal(existsSync(new URL(`../../apps/server/${file}`, import.meta.url)), true, file);
-    assert.match(file, /^src\//u);
-    assert.ok(!purePattern.test(file), file);
-    assert.ok(!declarationsPattern.test(file), file);
-    assert.ok(!file.endsWith(".test.ts") && !file.endsWith(".test-fixture.ts"), file);
-    assert.ok(!file.startsWith("src/test-support/"), file);
-    assert.ok(UNIT_COVERAGE_INCLUDE.includes(file), file);
-  }
+await test("keeps the coverage manifest to at most 99 existing production files", () => {
+  assert.ok(files.length > 0 && files.length <= maximumEntries);
+  assert.deepEqual(files, [...new Set(files)].sort());
+  assert.deepEqual(
+    files.filter((path) => !isCoverable(path) || !UNIT_COVERAGE_INCLUDE.includes(path)),
+    []
+  );
 });

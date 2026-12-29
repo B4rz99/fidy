@@ -1,220 +1,190 @@
 import { expect, it } from "@effect/vitest";
-import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Redacted, Schema } from "effect";
+import { Cause, Deferred, Effect, Exit, Fiber, Layer, Option } from "effect";
 import { TestClock } from "effect/testing";
-import { FetchHttpClient, HttpClient } from "effect/http";
-import { makeKapsoOutboundHttp } from "./operations";
-import { OutboundHttpRequest } from "./declarations";
+import { FetchHttpClient, Headers } from "effect/http";
+import { BancolombiaSandboxHttpRequest, OutboundHttpFailure } from "./declarations";
+import { BancolombiaSandboxHttp } from "./operations";
 import { OutboundHttpLive } from "./outbound-http-runtime";
-import { WhatsAppBusinessPhoneNumberId, WhatsAppMediaId } from "~/whatsapp/declarations";
 
-const pendingCancellation = (): Promise<void> => Promise.withResolvers<void>().promise;
+const limit = 65_536;
 
-const makeTransport = Effect.fn(function* (response: Response) {
-  const fetch: typeof globalThis.fetch = Object.assign(
-    (): Promise<Response> => Promise.resolve(response),
-    { preconnect: (): void => undefined }
+type NativeBody = Readonly<{
+  response: Response;
+  pulling: Deferred.Deferred<void>;
+  cancelled: () => boolean;
+}>;
+
+const nativeBody = (
+  chunks: ReadonlyArray<unknown>,
+  end: "closes" | "hangs",
+  init: ResponseInit = {}
+): NativeBody => {
+  const pulling = Deferred.makeUnsafe<void>();
+  const pending = chunks.values();
+  let cancelled = false;
+
+  const body = new ReadableStream<unknown>(
+    {
+      pull: (controller): void => {
+        const next = pending.next();
+
+        if (next.done !== true) controller.enqueue(next.value);
+        else if (end === "closes") controller.close();
+        else Deferred.doneUnsafe(pulling, Effect.void);
+      },
+      cancel: (): Promise<void> => {
+        cancelled = true;
+
+        return Promise.withResolvers<void>().promise;
+      },
+    },
+    { highWaterMark: 0 }
   );
 
-  const services = yield* Layer.build(
-    OutboundHttpLive.pipe(Layer.provide(Layer.succeed(FetchHttpClient.Fetch, fetch)))
+  return { response: new Response(body, init), pulling, cancelled: () => cancelled };
+};
+
+const fetching = (respond: () => Promise<Response>): typeof fetch =>
+  Object.assign(respond, { preconnect: (): void => undefined });
+
+const discover = Effect.fnUntraced(function* (native: typeof fetch, captured: typeof fetch) {
+  const context = yield* Layer.build(OutboundHttpLive).pipe(
+    Effect.provideService(FetchHttpClient.Fetch, captured)
   );
 
-  return makeKapsoOutboundHttp({
-    apiKey: Redacted.make("test-secret"),
-    httpClient: Context.get(services, HttpClient.HttpClient),
+  return yield* BancolombiaSandboxHttp.make.pipe(
+    Effect.flatMap((service) => service.execute(BancolombiaSandboxHttpRequest.Discovery())),
+    Effect.provideContext(context),
+    Effect.provideService(FetchHttpClient.Fetch, native)
+  );
+});
+
+const unused = fetching(() => Promise.reject(new Error("unexpected Fetch")));
+
+const receive = (response: Response): ReturnType<typeof discover> =>
+  discover(
+    fetching(() => Promise.resolve(response)),
+    unused
+  );
+
+const failure = (reason: OutboundHttpFailure["reason"]): OutboundHttpFailure =>
+  new OutboundHttpFailure({
+    reason,
+    responseStatus: Option.some(200),
+    responseHeaders: Headers.empty,
   });
-});
 
-const request = OutboundHttpRequest.KapsoMediaMetadata({
-  mediaId: Schema.decodeSync(WhatsAppMediaId)("test"),
-  businessPhoneNumberId: Schema.decodeSync(WhatsAppBusinessPhoneNumberId)("123"),
-});
-
-[false, true].forEach((declared) => {
-  it.effect(
-    `releases native overflow ownership with pending cancellation (declared=${declared})`,
-    () =>
-      Effect.gen(function* () {
-        let cancelled = false;
-
-        const raw = new ReadableStream<Uint8Array>({
-          pull: (controller): void => controller.enqueue(new Uint8Array(65_537)),
-          cancel: (): Promise<void> => {
-            cancelled = true;
-
-            return pendingCancellation();
-          },
-        });
-
-        const outbound = yield* makeTransport(
-          new Response(raw, {
-            headers: declared ? { "content-length": "65537" } : {},
-          })
-        );
-
-        const result = yield* outbound.execute(request).pipe(Effect.exit);
-        expect(Exit.isFailure(result) && Cause.hasFails(result.cause)).toBe(true);
-        expect(cancelled).toBe(true);
-        expect(raw.locked).toBe(false);
-      })
-  );
-});
-
-(["timeout", "interruption"] as const).forEach((termination) => {
-  it.effect(`releases stalled native response after ${termination} with pending cancellation`, () =>
+it.effect.each([
+  {
+    refused: "a declared overflow",
+    chunks: [],
+    init: { headers: { "content-length": String(limit + 1) } },
+    expected: failure("response-too-large"),
+  },
+  {
+    refused: "a streamed overflow",
+    chunks: [new Uint8Array(limit), new Uint8Array(1)],
+    init: {},
+    expected: failure("response-too-large"),
+  },
+  {
+    refused: "a chunk that is not bytes",
+    chunks: ["text"],
+    init: {},
+    expected: failure("response-body-failed"),
+  },
+])(
+  "releases the native body on $refused although its cancellation never settles",
+  ({ chunks, init, expected }) =>
     Effect.gen(function* () {
-      const started = yield* Deferred.make<void>();
-      const services = yield* Effect.context<never>();
-      const runPromise = Effect.runPromiseWith(services);
-      let cancelled = false;
+      const native = nativeBody(chunks, "hangs", init);
 
-      const raw = new ReadableStream<Uint8Array>(
-        {
-          pull: (): Promise<void> => {
-            started.pipe(Deferred.succeed<void>(undefined), runPromise).catch(() => undefined);
-
-            return pendingCancellation();
-          },
-          cancel: (): Promise<void> => {
-            cancelled = true;
-
-            return pendingCancellation();
-          },
-        },
-        { highWaterMark: 0 }
-      );
-
-      const outbound = yield* makeTransport(new Response(raw));
-      const execution = outbound.execute(request);
-
-      const fiber = yield* (
-        termination === "timeout" ? execution.pipe(Effect.timeout("1 second")) : execution
-      ).pipe(Effect.forkChild);
-
-      yield* Deferred.await(started);
-
-      if (termination === "timeout") yield* TestClock.adjust("1 second");
-      else yield* Fiber.interrupt(fiber);
-      const exit = yield* Fiber.await(fiber);
-      expect(Exit.isFailure(exit)).toBe(true);
-      expect(cancelled).toBe(true);
-      expect(raw.locked).toBe(false);
+      expect(yield* receive(native.response).pipe(Effect.flip)).toStrictEqual(expected);
+      expect(native.cancelled()).toBe(true);
+      expect(native.response.body?.locked).toBe(false);
     })
-  );
-});
+);
 
-it.effect("releases successful native body ownership", () =>
+it.effect("releases a stalled native body when the call times out", () =>
   Effect.gen(function* () {
-    const raw = new ReadableStream<Uint8Array>({
-      start: (controller): void => {
-        controller.enqueue(new Uint8Array([1, 2]));
-        controller.close();
-      },
-    });
+    const native = nativeBody([], "hangs");
+    const fiber = yield* receive(native.response).pipe(Effect.flip, Effect.forkChild);
+    yield* Deferred.await(native.pulling);
+    yield* TestClock.adjust("10 seconds");
 
-    const outbound = yield* makeTransport(new Response(raw));
-    const response = yield* outbound.execute(request);
-    expect(response.body).toEqual(new Uint8Array([1, 2]));
-    expect(raw.locked).toBe(false);
+    expect(Cause.isTimeoutError(yield* Fiber.join(fiber))).toBe(true);
+    expect(native.cancelled()).toBe(true);
+    expect(native.response.body?.locked).toBe(false);
   })
 );
 
-it.effect("rejects malformed native response chunks and releases ownership", () =>
+it.effect("releases a stalled native body when the caller is interrupted", () =>
   Effect.gen(function* () {
-    let cancelled = false;
+    const native = nativeBody([], "hangs");
+    const fiber = yield* Effect.forkChild(receive(native.response));
+    yield* Deferred.await(native.pulling);
+    yield* Fiber.interrupt(fiber);
 
-    const raw = new ReadableStream<unknown>({
-      pull: (controller): void => controller.enqueue("invalid native bytes"),
-      cancel: (): Promise<void> => {
-        cancelled = true;
-
-        return pendingCancellation();
-      },
-    });
-
-    const outbound = yield* makeTransport(new Response(raw));
-    const result = yield* outbound.execute(request).pipe(Effect.result);
-    expect(result._tag).toBe("Failure");
-    expect(cancelled).toBe(true);
-    expect(raw.locked).toBe(false);
+    expect(Exit.hasInterrupts(yield* Fiber.await(fiber))).toBe(true);
+    expect(native.cancelled()).toBe(true);
+    expect(native.response.body?.locked).toBe(false);
   })
 );
 
-it.effect("preserves no-content provider status and releases an unexpected native body", () =>
+it.effect("releases a native body that arrives after the caller was interrupted", () =>
   Effect.gen(function* () {
-    let cancelled = false;
+    const native = nativeBody([], "hangs");
+    const requested = yield* Deferred.make<void>();
+    const arrival = Promise.withResolvers<Response>();
 
-    const raw = new ReadableStream<Uint8Array>({
-      cancel: (): Promise<void> => {
-        cancelled = true;
+    const fiber = yield* Effect.forkChild(
+      discover(
+        fetching(() => {
+          Deferred.doneUnsafe(requested, Effect.void);
 
-        return pendingCancellation();
-      },
-    });
+          return arrival.promise;
+        }),
+        unused
+      )
+    );
 
-    const response = new Response(raw);
-    Object.defineProperty(response, "status", { value: 204 });
-    const outbound = yield* makeTransport(response);
-    const result = yield* outbound.execute(request);
-    expect(result.status).toBe(204);
-    expect(result.body).toEqual(new Uint8Array());
-    expect(cancelled).toBe(true);
-    expect(raw.locked).toBe(false);
+    yield* Deferred.await(requested);
+    yield* Fiber.interrupt(fiber);
+    arrival.resolve(native.response);
+    yield* Effect.tryPromise(() => arrival.promise);
+
+    expect(native.cancelled()).toBe(true);
+    expect(native.response.body?.locked).toBe(false);
   })
 );
 
-it.effect(
-  "uses the request's supplied Fetch while retaining hostile body cancellation ownership",
-  () =>
+it.effect.each([204, 205, 304])(
+  "returns empty bytes and cancels an unexpected body on status %i",
+  (status) =>
     Effect.gen(function* () {
-      let staleCalls = 0;
-      let currentCalls = 0;
-      let cancelled = false;
+      const native = nativeBody([Uint8Array.of(1)], "hangs");
+      Object.defineProperty(native.response, "status", { value: status });
 
-      const stale: typeof fetch = Object.assign(
-        (): Promise<Response> => {
-          staleCalls += 1;
-
-          return Promise.resolve(new Response(null, { status: 204 }));
-        },
-        { preconnect: (): void => undefined }
-      );
-
-      const body = new ReadableStream<Uint8Array>({
-        pull: (controller): void => controller.enqueue(new Uint8Array(65_537)),
-        cancel: (): Promise<void> => {
-          cancelled = true;
-
-          return pendingCancellation();
-        },
+      expect(yield* receive(native.response)).toStrictEqual({
+        status,
+        headers: Headers.empty,
+        body: new Uint8Array(0),
       });
-
-      const current: typeof fetch = Object.assign(
-        (): Promise<Response> => {
-          currentCalls += 1;
-
-          return Promise.resolve(new Response(body));
-        },
-        { preconnect: (): void => undefined }
-      );
-
-      const services = yield* Layer.build(
-        OutboundHttpLive.pipe(Layer.provide(Layer.succeed(FetchHttpClient.Fetch, stale)))
-      );
-
-      const outbound = makeKapsoOutboundHttp({
-        apiKey: Redacted.make("test-secret"),
-        httpClient: Context.get(services, HttpClient.HttpClient),
-      });
-
-      const result = yield* outbound
-        .execute(request)
-        .pipe(Effect.provideService(FetchHttpClient.Fetch, current), Effect.exit);
-
-      expect(Exit.isFailure(result) && Cause.hasFails(result.cause)).toBe(true);
-      expect(staleCalls).toBe(0);
-      expect(currentCalls).toBe(1);
-      expect(cancelled).toBe(true);
-      expect(body.locked).toBe(false);
+      expect(native.cancelled()).toBe(true);
+      expect(native.response.body?.locked).toBe(false);
     })
+);
+
+it.effect("reads and releases the body of the Fetch supplied by the request", () =>
+  Effect.gen(function* () {
+    const native = nativeBody([Uint8Array.of(1, 2), Uint8Array.of(3)], "closes", { status: 201 });
+
+    expect(yield* receive(native.response)).toStrictEqual({
+      status: 201,
+      headers: Headers.empty,
+      body: Uint8Array.of(1, 2, 3),
+    });
+    expect(native.cancelled()).toBe(false);
+    expect(native.response.body?.locked).toBe(false);
+  })
 );

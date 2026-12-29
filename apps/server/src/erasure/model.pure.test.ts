@@ -1,73 +1,61 @@
-import { ErasureCustodyEvidence, ErasureOperatorReceipt, ErasureRequest } from "./model.pure";
 import { Result, Schema } from "effect";
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
+import { ErasureCustodyEvidence, ErasureOperatorReceipt, ErasureRequest } from "./model.pure";
 
-const reference = "10000000-0000-4000-8000-000000000001";
+const reference = "20000000-0000-4000-8000-000000000001";
 
-it("requires explicit erasure confirmation", () => {
-  expect(Result.isSuccess(Schema.decodeResult(ErasureRequest)({ confirm: true }))).toBe(true);
-  expect(Result.isFailure(Schema.decodeUnknownResult(ErasureRequest)({ confirm: false }))).toBe(
-    true
-  );
-});
+const refused = (schema: Schema.ConstraintDecoder<unknown>, value: unknown): boolean =>
+  Result.isFailure(Schema.decodeUnknownResult(schema)(value));
 
-it("preserves completed work and unresolved external evidence in the operator receipt", () => {
-  const value = {
-    reference,
-    state: "ExternalPending",
-    next: "provider-evidence",
-    completed: ["transactions"],
-    custodians: [
-      { custodian: "Cloudflare", status: "Accepted" },
-      { custodian: "Resend", status: "Unresolved", reason: "capability-unverified" },
-    ],
-    recoveryUntilMs: null,
-  };
+const evidence = { reference, custodian: "Resend", evidenceRef: reference };
 
-  const decoded = Schema.decodeUnknownSync(ErasureOperatorReceipt)(value);
-  expect(Schema.encodeSync(ErasureOperatorReceipt)(decoded)).toEqual(value);
-});
+describe("erasure contracts", () => {
+  it("admits only an explicitly confirmed request", () => {
+    expect(Schema.decodeSync(ErasureRequest)({ confirm: true })).toEqual({ confirm: true });
+    expect(refused(ErasureRequest, { confirm: false })).toBe(true);
+  });
 
-it("retains accepted custody evidence and safe unresolved reasons", () => {
-  const identity = {
-    reference: "10000000-0000-4000-8000-000000000001",
-    custodian: "Cloudflare",
-    evidenceRef: "10000000-0000-4000-8000-000000000002",
-  };
+  it.each([
+    ["Draining", "admitted-work"],
+    ["Draining", "connection-suppression"],
+    ["Sealing", "continue"],
+    ["Erasing", "continue"],
+    ["ExternalPending", "provider-evidence"],
+    ["Complete", "none"],
+  ])("round-trips an operator receipt that is %s with next step %s", (state, next) => {
+    const receipt = {
+      reference,
+      state,
+      next,
+      completed: ["transactions", "memory", "consent"],
+      custodians: [
+        { custodian: "Cloudflare", status: "Accepted" },
+        { custodian: "Resend", status: "Unresolved", reason: "retention-conflict" },
+      ],
+      recoveryUntilMs: null,
+    };
 
-  const outcomes = [
-    ...["Accepted", "Verified", "NotApplicable"].map((status) => ({ status })),
-    ...["capability-unverified", "retention-conflict", "request-declined"].map((reason) => ({
-      status: "Unresolved",
-      reason,
-    })),
-  ];
+    const decoded = Schema.decodeUnknownSync(ErasureOperatorReceipt)(receipt);
+    expect(Schema.encodeSync(ErasureOperatorReceipt)(decoded)).toEqual(receipt);
+  });
 
-  for (const outcome of outcomes) {
-    const value = { ...identity, outcome };
-    expect(
-      Schema.encodeSync(ErasureCustodyEvidence)(
-        Schema.decodeUnknownSync(ErasureCustodyEvidence)(value)
-      )
-    ).toEqual(value);
-  }
-});
+  it.each([
+    { status: "Accepted" },
+    { status: "Verified" },
+    { status: "NotApplicable" },
+    { status: "Unresolved", reason: "capability-unverified" },
+    { status: "Unresolved", reason: "retention-conflict" },
+    { status: "Unresolved", reason: "request-declined" },
+  ])("round-trips custody evidence with outcome %j", (outcome) => {
+    const decoded = Schema.decodeUnknownSync(ErasureCustodyEvidence)({ ...evidence, outcome });
+    expect(Schema.encodeSync(ErasureCustodyEvidence)(decoded)).toEqual({ ...evidence, outcome });
+  });
 
-it("refuses unknown custodians, initialization outcomes and unapproved unresolved reasons", () => {
-  const evidence = {
-    reference,
-    custodian: "Kapso",
-    evidenceRef: "10000000-0000-4000-8000-000000000002",
-    outcome: { status: "Accepted" },
-  };
-
-  for (const candidate of [
-    { ...evidence, custodian: "Unknown" },
-    { ...evidence, outcome: { status: "Pending" } },
-    { ...evidence, outcome: { status: "Unresolved", reason: "attempts-exhausted" } },
-  ]) {
-    expect(Result.isFailure(Schema.decodeUnknownResult(ErasureCustodyEvidence)(candidate))).toBe(
-      true
-    );
-  }
+  it.each([
+    { custodian: "Dropbox", outcome: { status: "Accepted" } },
+    { outcome: { status: "Pending" } },
+    { outcome: { status: "Unresolved", reason: "attempts-exhausted" } },
+  ])("refuses custody evidence with %j", (change) => {
+    expect(refused(ErasureCustodyEvidence, { ...evidence, ...change })).toBe(true);
+  });
 });

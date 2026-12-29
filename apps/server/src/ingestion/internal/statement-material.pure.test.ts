@@ -1,32 +1,38 @@
+import { expect, it } from "@effect/vitest";
 import { Option } from "effect";
-import { expect, it } from "vitest";
 import { statementMaterialText } from "./statement-material.pure";
 
-const spreadsheetRow = JSON.stringify({
+const place = { recordNumber: 2, startLine: 2, endLine: 2, rawRecord: "" };
+
+const csv = JSON.stringify({ sourceFormat: "csv", ...place, fields: ["Cafe", " ", "-9.000", "x"] });
+
+const xlsx = JSON.stringify({
   sourceFormat: "xlsx",
-  sheetName: "Movimientos",
+  sheetName: "Hoja1",
   sheetIndex: 0,
-  rowNumber: 5,
+  rowNumber: 2,
   hidden: false,
   cells: [
-    { address: "A5", cellType: "date", value: "46382", formattedText: "26/12/2026" },
-    { address: "B5", cellType: "blank", value: "" },
-    { address: "C5", cellType: "number", value: "320000" },
-    { address: "D5", cellType: "string", value: "Bogotá" },
+    { address: "A2", cellType: "string", value: "Cafe" },
+    { address: "B2", cellType: "number", value: "-9000", formattedText: "$ -9.000" },
   ],
 });
 
-it("shows a spreadsheet row as the User saw it, each value under its own heading", () => {
-  expect(
-    statementMaterialText({
-      evidence: spreadsheetRow,
-      headers: Option.some(JSON.stringify(["Fecha", "Oficina", "Valor", " "])),
-    })
-  ).toBe("Fecha: 26/12/2026\nValor: 320000\nBogotá");
-});
+it("shows each cell of a row under its heading, as the spreadsheet showed it", () => {
+  const shown = (evidence: string, headers?: string): string =>
+    statementMaterialText({ evidence, headers: Option.fromUndefinedOr(headers) });
 
-it("keeps the values of a row whose headings were not retained", () => {
-  expect(statementMaterialText({ evidence: spreadsheetRow, headers: Option.none() })).toBe(
-    "26/12/2026\n320000\nBogotá"
-  );
+  expect([
+    shown(csv, '[" Detalle ","Saldo"," "]'),
+    shown(xlsx, '["Detalle","Valor"]'),
+    shown(csv),
+    shown(csv, "not headings"),
+    shown("not evidence", '["Detalle"]'),
+  ]).toStrictEqual([
+    "Detalle: Cafe\n-9.000\nx",
+    "Detalle: Cafe\nValor: $ -9.000",
+    "Cafe\n-9.000\nx",
+    "Cafe\n-9.000\nx",
+    "not evidence",
+  ]);
 });

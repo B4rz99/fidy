@@ -7,599 +7,617 @@ import {
   createRouter,
 } from "@tanstack/react-router";
 import { type Cause, DateTime, Deferred, Effect, Layer, Option, Predicate, Schema } from "effect";
-import { HttpClient, HttpClientResponse, UrlParams } from "effect/http";
+import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
 import { AtomRegistry } from "effect/reactivity";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { expect, it, vi } from "vitest";
-import { makeFidyClient } from "@/transport/client";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { preloadBudgetScreen } from "@/features/budgets/code";
+import { BudgetMonth, useMonthlyBudgets } from "@/features/budgets/controller";
+import type { BudgetEditing, WorkspaceProps } from "@/features/budgets/model";
+import type { BudgetStatus } from "@/features/budgets/presentation";
 import { BudgetScreen } from "@/features/budgets/screen";
-import { reactRendered } from "../../support/transitions";
+import { User, makeFidyClient } from "@/transport/client";
+import { reactRendered, signalChange } from "../../support/transitions";
 
-const category = {
-  id: "24000000-0000-4000-8000-000000000102",
-  label: "Restaurantes",
-  icon: "utensils",
-  kind: "expense",
-  isSystem: true,
+type Settled = Effect.Effect<void, Cause.UnknownError>;
+
+type Element = ReturnType<typeof createElement>;
+
+const uuid = (index: number): string =>
+  `24000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
+
+const categories = [
+  { id: uuid(101), label: "Restaurantes" },
+  { id: uuid(102), label: "Mercado" },
+  { id: uuid(103), label: "Salud" },
+];
+
+const user = {
+  id: uuid(1),
+  serviceMarket: "CO",
+  locale: "es-CO",
+  timeZone: "America/Bogota",
+  createdAt: "2026-01-01T00:00:00Z",
+  trialPeriod: { startedAt: "2026-01-01T00:00:00Z", endsAt: "2026-01-08T00:00:00Z" },
 };
 
-type WireBudget = Readonly<{
+const instant = "2026-11-01T05:00:00Z";
+
+type PlannedBudget = Readonly<{ category: number; amount: string; groupName: string }>;
+
+type Plan = ReadonlyArray<PlannedBudget>;
+
+const inherited: Plan = [
+  { category: 0, amount: "100000", groupName: "Alimentación" },
+  { category: 1, amount: "250000", groupName: "Alimentación" },
+];
+
+type Money = Readonly<{ amount: string; currency: string }>;
+
+type BudgetJson = Readonly<{
   id: string;
   categoryId: string;
-  cap: Readonly<{ amount: string; currency: string }>;
+  cap: Money;
   groupName: string;
   createdAt: string;
   updatedAt: string;
 }>;
 
-const budget = (amount: string): WireBudget => ({
-  id: "24000000-0000-4000-8000-000000000101",
-  categoryId: category.id,
+const budgetOf = ({ category, amount, groupName }: PlannedBudget): BudgetJson => ({
+  id: uuid(201 + category),
+  categoryId: uuid(101 + category),
   cap: { amount, currency: "COP" },
-  groupName: "Alimentación",
-  createdAt: "2026-11-01T05:00:00.000Z",
-  updatedAt: "2026-11-01T05:00:00.000Z",
+  groupName,
+  createdAt: instant,
+  updatedAt: instant,
 });
 
-const profile = {
-  id: "10000000-0000-4000-8000-000000000001",
-  serviceMarket: "CO",
-  locale: "es-CO",
-  timeZone: "America/Bogota",
-  createdAt: "2026-01-01T00:00:00.000Z",
-  trialPeriod: { startedAt: "2026-01-01T00:00:00.000Z", endsAt: "2026-01-08T00:00:00.000Z" },
-};
-
-type TargetChange = "same" | "deleted" | "reassigned";
-
-const validationFailedBody =
-  '{"_tag":"ValidationFailed","error":{"code":"validation_failed","message":"Rejected","fields":[]},"next":[]}';
-
-const report = ({
-  month,
-  amount,
-  secondCategory,
-  targetChange,
-}: Readonly<{
-  month: string;
-  amount: string;
-  secondCategory: boolean;
-  targetChange: TargetChange;
-}>): Response => {
-  const november = month === "2026-11";
+const monthResponse = (month: string, plan: Plan): Response => {
   const from = DateTime.makeUnsafe(`${month}-01T05:00:00Z`);
 
   const period = {
     from: DateTime.formatIso(from),
     to: from.pipe(DateTime.add({ months: 1 }), DateTime.formatIso),
-    timeZone: "America/Bogota",
+    timeZone: user.timeZone,
   };
-
-  const secondBudget = {
-    ...budget("50000"),
-    id: "24000000-0000-4000-8000-000000000103",
-    categoryId: "24000000-0000-4000-8000-000000000104",
-  };
-
-  const initialBudgets = november
-    ? [budget(amount)].concat(secondCategory ? [secondBudget] : [])
-    : [];
-
-  const budgets = initialBudgets
-    .filter((value) => targetChange !== "deleted" || value.categoryId !== category.id)
-    .map((value) =>
-      targetChange === "reassigned" && value.categoryId === category.id
-        ? { ...value, groupName: "Otro grupo" }
-        : value
-    );
 
   return Response.json({
     data: {
       period,
       initialized: true,
-      budgets,
-      statuses: budgets.map((value) => ({
+      statuses: plan.map((planned) => ({
         type: "under",
-        budget: value,
         period,
+        budget: budgetOf(planned),
         spent: { amount: "0", currency: "COP" },
-        remaining: value.cap,
+        remaining: { amount: planned.amount, currency: "COP" },
       })),
       unbudgetedExpenses: [],
       cashFlow: { income: [], expenses: [] },
+      budgets: plan.map(budgetOf),
     },
     next: [],
   });
 };
 
-const work = (run: () => void): Promise<void> => Promise.resolve(act(() => Promise.resolve(run())));
+type Answer = "saved" | "refused" | "lost";
 
-const check = (run: () => void): Promise<void> => Effect.runPromise(reactRendered(run));
-
-const button = (container: HTMLElement, label: string): HTMLButtonElement => {
-  const found = Array.from(container.querySelectorAll("button")).find(
-    (item) => item.getAttribute("aria-label") === label || item.textContent === label
-  );
-
-  if (found === undefined) {
-    throw new Error(`Missing ${label}`);
-  }
-
-  return found;
+type Server = {
+  plan: Plan;
+  answers: Array<Answer>;
+  held: Option.Option<Deferred.Deferred<void>>;
+  readonly writes: Array<WriteJson>;
+  readonly client: ReturnType<typeof makeFidyClient>;
 };
 
-const monthTrigger = (container: HTMLElement): HTMLButtonElement => {
-  const found = container.querySelector<HTMLButtonElement>('[data-recurring-slot="month-picker"]');
+const WriteBody = Schema.Struct({
+  categoryId: Schema.String,
+  cap: Schema.Struct({ amount: Schema.String, currency: Schema.String }),
+  month: Schema.String,
+  groupName: Schema.String,
+});
 
-  if (found === null) {
-    throw new Error("Missing month picker");
-  }
+const readBody = Schema.decodeUnknownEffect(Schema.fromJsonString(WriteBody), {
+  onExcessProperty: "error",
+});
 
-  return found;
-};
+type WriteJson = Readonly<{ request: string; body: typeof WriteBody.Type }>;
 
-const monthChoice = (label: string): HTMLButtonElement => {
-  const found = document.body.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+const written = (amount: string): WriteJson => ({
+  request: `PUT /budgets/${uuid(201)}`,
+  body: {
+    categoryId: uuid(101),
+    cap: { amount, currency: "COP" },
+    month: "2026-11",
+    groupName: "Alimentación",
+  },
+});
 
-  if (found === null) {
-    throw new Error(`Missing ${label}`);
-  }
-
-  return found;
-};
-
-const chooseMonth = (container: HTMLElement, label: string): Promise<void> =>
-  work(() => monthTrigger(container).click())
-    .then(() => check(() => monthChoice(label)))
-    .then(() => work(() => monthChoice(label).click()));
-
-const navigate = (container: HTMLElement, control: string): Promise<void> =>
-  control === "Hoy"
-    ? work(() => button(container, "Hoy").focus()).then(() =>
-        work(() => button(container, "Hoy").click())
-      )
-    : work(() => monthTrigger(container).focus()).then(() => chooseMonth(container, control));
-
-const input = (container: HTMLElement): HTMLInputElement => {
-  const found = container.querySelector<HTMLInputElement>(
-    'input[aria-label="Presupuesto de Restaurantes (COP)"]'
-  );
-
-  if (found === null) {
-    throw new Error(`Missing Budget input: ${container.innerHTML}`);
-  }
-
-  return found;
-};
-
-type TestView = Readonly<{
-  container: HTMLDivElement;
-  settle: (outcome?: "saved" | "uncertain" | "failed", committed?: boolean) => Promise<void>;
-  writes: ReadonlyArray<unknown>;
-  changeTarget: (change: TargetChange) => void;
-  close: () => Promise<void>;
-}>;
-
-const setup = (secondCategory = false): Effect.Effect<TestView, Cause.UnknownError> =>
-  Effect.gen(function* () {
-    yield* Effect.tryPromise(() => import("@/features/budgets/dev-preview"));
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(DateTime.makeUnsafe("2026-12-17T12:00:00Z").epochMilliseconds);
-    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        observe(): void {}
-        disconnect(): void {}
-      }
-    );
-    vi.stubGlobal("matchMedia", () => ({
-      matches: false,
-      addEventListener: (): void => undefined,
-      removeEventListener: (): void => undefined,
-    }));
-    vi.spyOn(window, "scrollTo").mockImplementation(() => undefined);
-    const services = yield* Effect.context<never>();
-    let reply = Deferred.makeUnsafe<Response>();
-    const writes: unknown[] = [];
-    let amount = "100000";
-    let targetChange: TargetChange = "same";
-
-    const http = HttpClient.make((request) => {
-      if (request.method === "PUT") {
-        if (Predicate.isTagged(request.body, "Uint8Array")) {
-          writes.push(JSON.parse(new TextDecoder().decode(request.body.body)));
-        }
-
-        return reply.pipe(
-          Deferred.await,
-          Effect.map((value) => HttpClientResponse.fromWeb(request, value))
+const makeServer = (...answers: Array<Answer>): Server => {
+  const http = HttpClient.make((request, url) =>
+    Effect.gen(function* () {
+      if (request.method === "GET") {
+        return HttpClientResponse.fromWeb(
+          request,
+          url.pathname === "/user"
+            ? Response.json({ data: user, categories, next: [] })
+            : monthResponse(url.searchParams.get("month") ?? "", server.plan)
         );
       }
 
-      const secondCategoryEntry = {
-        ...category,
-        id: "24000000-0000-4000-8000-000000000104",
-        label: "Mercado",
-      };
+      const text = Predicate.isTagged(request.body, "Uint8Array")
+        ? new TextDecoder().decode(request.body.body)
+        : "{}";
 
-      const response = Effect.succeed(
-        request.url.includes("budget-status")
-          ? report({
-              month: request.urlParams.pipe(
-                UrlParams.getFirst("month"),
-                Option.getOrElse(() => "2026-11")
-              ),
-              amount,
-              secondCategory,
-              targetChange,
-            })
-          : Response.json({
-              data: request.url.endsWith("categories")
-                ? [category].concat(secondCategory ? [secondCategoryEntry] : [])
-                : profile,
-              next: [],
-            })
-      );
+      const body = yield* readBody(text).pipe(Effect.orDie);
+      server.writes.push({ request: `${request.method} ${url.pathname}`, body });
 
-      return Effect.map(response, (value) => HttpClientResponse.fromWeb(request, value));
-    });
+      if (Option.isSome(server.held)) yield* Deferred.await(server.held.value);
 
-    const apiClient = makeFidyClient({
+      const answer = server.answers.shift();
+
+      if (answer === "saved") {
+        const { amount } = body.cap;
+
+        server.plan = server.plan.map((row) => (row.category === 0 ? { ...row, amount } : row));
+
+        return HttpClientResponse.fromWeb(
+          request,
+          Response.json({ data: server.plan.map(budgetOf)[0], next: [] })
+        );
+      }
+
+      if (answer === "refused") {
+        return HttpClientResponse.fromWeb(
+          request,
+          Response.json(
+            { error: { code: "validation_failed", message: "Refused", fields: [] }, next: [] },
+            { status: 400 }
+          )
+        );
+      }
+
+      return yield* new HttpClientError.HttpClientError({
+        reason: new HttpClientError.TransportError({ request }),
+      });
+    })
+  );
+
+  const server: Server = {
+    plan: inherited,
+    answers,
+    held: Option.none(),
+    writes: [],
+    client: makeFidyClient({
       apiOrigin: "https://api.test.fidyapp.com",
       httpClient: Layer.succeed(HttpClient.HttpClient, http),
-    });
+    }),
+  };
 
-    const registry = AtomRegistry.make();
-    const parent = createRootRoute();
-    const screenProps = { children: null };
+  return server;
+};
 
-    const route = createRoute({
-      getParentRoute: () => parent,
-      path: "/app/budgets",
-      component: () => createElement(BudgetScreen, screenProps),
-      validateSearch: (search) => ({
-        month: Predicate.isString(search.month) ? search.month : "2026-11",
-      }),
-    });
-
-    const router = createRouter({
-      routeTree: parent.addChildren([route]),
-      context: { apiClient },
-      history: createMemoryHistory({ initialEntries: ["/app/budgets?month=2026-11"] }),
-    });
-
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
-    yield* Effect.tryPromise(() => router.load());
-    yield* Effect.tryPromise(() =>
-      work(() =>
-        root.render(
-          createElement(
-            RegistryContext.Provider,
-            { value: registry },
-            createElement(RouterProvider, { router })
-          )
-        )
-      )
-    );
-
-    return {
-      container,
-      writes,
-      changeTarget: (change): void => {
-        targetChange = change;
-      },
-      settle: (outcome = "saved", committed = outcome === "saved"): Promise<void> => {
-        const written = Schema.decodeUnknownSync(
-          Schema.Struct({ month: Schema.String, cap: Schema.Struct({ amount: Schema.String }) })
-        )(writes.at(-1));
-
-        if (committed && written.month === "2026-11") {
-          amount = written.cap.amount;
-        }
-
-        let response = Response.json({ data: budget(written.cap.amount), next: [] });
-
-        if (outcome === "uncertain") {
-          response = Response.json({});
-        }
-
-        if (outcome === "failed") {
-          response = new Response(validationFailedBody, {
-            status: 400,
-            headers: { "content-type": "application/json" },
-          });
-        }
-
-        const waiting = reply;
-        reply = Deferred.makeUnsafe<Response>();
-
-        return Promise.resolve(
-          act(() =>
-            waiting
-              .pipe(Deferred.succeed(response), Effect.runPromiseWith(services))
-              .then(() => undefined)
-          )
-        );
-      },
-      close: (): Promise<void> =>
-        work(() => {
-          root.unmount();
-          container.remove();
-          registry.dispose();
-          vi.useRealTimers();
-          vi.restoreAllMocks();
-          vi.unstubAllGlobals();
-        }),
-    };
+const release = (server: Server): Settled =>
+  work(() => {
+    if (Option.isSome(server.held)) Deferred.doneUnsafe(server.held.value, Effect.void);
+    server.held = Option.none();
   });
 
+const work = (run: () => void): Settled =>
+  Effect.tryPromise(() => Promise.resolve(act(() => Promise.resolve(run()))));
+
+const cleanup: Array<() => Promise<void>> = [];
+
+beforeAll(() => Promise.all([import("@/features/budgets/dev-preview"), preloadBudgetScreen()]));
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2027-01-01T03:00:00Z") });
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe(): void {}
+      disconnect(): void {}
+    }
+  );
+  vi.stubGlobal("matchMedia", () => ({
+    matches: false,
+    addEventListener: (): void => undefined,
+    removeEventListener: (): void => undefined,
+  }));
+  vi.spyOn(window, "scrollTo").mockImplementation(() => undefined);
+});
+
+afterEach(() =>
+  Promise.all(cleanup.splice(0).map((dispose) => dispose())).then(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  })
+);
+
+const mount = (element: Element): Settled => {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const registry = AtomRegistry.make();
+  cleanup.push(() =>
+    Promise.resolve(act(() => Promise.resolve(root.unmount()))).then(() => {
+      registry.dispose();
+      container.remove();
+    })
+  );
+
+  return work(() =>
+    root.render(createElement(RegistryContext.Provider, { value: registry }, element))
+  );
+};
+
+type Month = Readonly<{
+  editing: () => BudgetEditing;
+  row: (label: string) => BudgetStatus;
+  reaches: (check: (editing: BudgetEditing) => void) => Settled;
+  type: (amount: string) => Settled;
+  move: (navigate: () => void) => Settled;
+  refresh: Settled;
+}>;
+
+const currentUser = Schema.decodeSync(Schema.toCodecJson(User))(user);
+
+const openMonth = (server: Server): Effect.Effect<Month, Cause.UnknownError> => {
+  let latest = Option.none<WorkspaceProps>();
+
+  const Host = (): Element => {
+    latest = BudgetMonth.$match(
+      useMonthlyBudgets({
+        apiClient: server.client,
+        user: currentUser,
+        month: "2026-11",
+        profileCurrent: true,
+      }),
+      {
+        Loading: () => Option.none(),
+        Failure: () => Option.none(),
+        Ready: ({ workspace, waiting }) => (waiting ? Option.none() : Option.some(workspace)),
+      }
+    );
+    signalChange();
+
+    return createElement("output");
+  };
+
+  const workspace = (): WorkspaceProps => Option.getOrThrow(latest);
+  const editing = (): BudgetEditing => workspace().editing;
+
+  const row = (label: string): BudgetStatus => {
+    const category = workspace().categories.find((entry) => entry.label === label);
+
+    const status = workspace().report.statuses.find(
+      (entry) => entry.budget.categoryId === category?.id
+    );
+
+    if (status === undefined) throw new Error(`Missing ${label}`);
+
+    return status;
+  };
+
+  const month: Month = {
+    editing,
+    row,
+    reaches: (check) => Effect.asVoid(reactRendered(() => check(editing()))),
+    type: (amount) => work(() => editing().changeRow(row("Restaurantes"), amount)),
+    move: (navigate) => work(() => editing().moveMonth(navigate)),
+    refresh: work(() => editing().refresh()),
+  };
+
+  return mount(createElement(Host)).pipe(
+    Effect.andThen(month.reaches((ready) => expect(ready.saveState).toBe("idle"))),
+    Effect.as(month)
+  );
+};
+
+it("saves the pending amount once in its own month and opens only the last requested month", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const server = makeServer("saved");
+      server.held = Option.some(Deferred.makeUnsafe<void>());
+      const month = yield* openMonth(server);
+      const [first, last] = [vi.fn(), vi.fn()];
+      yield* month.move(first);
+      expect(first).toHaveBeenCalledOnce();
+      yield* month.type("125.000,50");
+      yield* month.move(first);
+      yield* month.move(last);
+      expect(month.editing().saveState).toBe("saving");
+      expect(server.writes).toEqual([written("125000.5")]);
+      expect(last).not.toHaveBeenCalled();
+      yield* release(server);
+      yield* month.reaches((editing) => expect(editing.saveState).toBe("saved"));
+      expect([first.mock.calls.length, last.mock.calls.length]).toEqual([1, 1]);
+      expect(server.writes).toHaveLength(1);
+      expect(month.editing().hasInlineDraft).toBe(false);
+      expect(month.editing().rowAmount(month.row("Restaurantes"))).toBe("125000,5");
+    })
+  ));
+
 it.each([
-  ["Octubre de 2026", "Octubre de 2026"],
-  ["Diciembre de 2026", "Diciembre de 2026"],
-  ["Hoy", "Diciembre de 2026"],
-])(
-  "choosing %s saves the inline Budget in November and opens the requested month",
-  (control, destination) =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        const view = yield* setup();
+  ["already has the amount", "125000", 1],
+  ["still has the earlier amount", "100000", 2],
+])("after a lost answer and a reread, when the plan %s", (_case, amount, writes) =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const server = makeServer("lost", "saved");
+      const month = yield* openMonth(server);
+      const [abandoned, requested] = [vi.fn(), vi.fn()];
+      yield* month.type("125.000");
+      yield* month.move(abandoned);
+      yield* month.reaches((editing) => expect(editing.saveState).toBe("uncertain"));
+      const locked = month.editing();
+      expect(locked.rowAmount(month.row("Restaurantes"))).toBe("125.000");
+      expect(locked.rowDisabled(month.row("Restaurantes"))).toBe(true);
+      expect(locked.navigationDisabled).toBe(true);
+      yield* month.move(abandoned);
 
-        try {
-          yield* Effect.tryPromise(() =>
-            check(() => expect(input(view.container).value).toBe("100000"))
-          );
-          const field = input(view.container);
-          yield* Effect.tryPromise(() =>
-            work(() => {
-              field.focus();
-              Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
-                field,
-                "190000"
-              );
-              field.dispatchEvent(new Event("input", { bubbles: true }));
-            })
-          );
-          yield* Effect.tryPromise(() => navigate(view.container, control));
-          expect(view.writes).toEqual([
-            expect.objectContaining({
-              month: "2026-11",
-              cap: { amount: "190000", currency: "COP" },
-            }),
-          ]);
-          yield* Effect.tryPromise(() => view.settle());
-          yield* Effect.tryPromise(() =>
-            check(() => expect(view.container.textContent).toContain(destination))
-          );
-        } finally {
-          yield* Effect.tryPromise(view.close);
-        }
-      })
-    )
+      server.plan = inherited.map((row) => (row.category === 0 ? { ...row, amount } : row));
+      yield* month.refresh;
+      yield* month.reaches((editing) => {
+        expect(editing.saveState).toBe("idle");
+        expect(editing.rowDisabled(month.row("Restaurantes"))).toBe(false);
+      });
+      expect(month.row("Restaurantes").budget.cap.amount.value).toBe(BigInt(amount));
+      expect(month.editing().rowAmount(month.row("Restaurantes"))).toBe("125.000");
+      expect(server.writes).toHaveLength(1);
+
+      yield* month.move(requested);
+      yield* reactRendered(() => expect(requested).toHaveBeenCalledOnce());
+      expect(server.writes).toEqual(Array.from({ length: writes }, () => written("125000")));
+      expect(abandoned).not.toHaveBeenCalled();
+    })
+  )
 );
 
-it.each([false, true])(
-  "checking an uncertain save retains the draft and reconciles before continuing: committed %s",
-  (committed) =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        const view = yield* setup();
+it("keeps a refused amount, retries it for the next chosen month, and forgets the refused month", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const server = makeServer("refused", "saved", "refused", "saved");
+      const month = yield* openMonth(server);
+      const [refused, retried] = [vi.fn(), vi.fn()];
+      yield* month.type("125.000");
+      yield* month.move(refused);
+      yield* month.reaches((editing) => expect(editing.saveState).toBe("failed"));
+      expect(month.editing().rowAmount(month.row("Restaurantes"))).toBe("125.000");
+      expect(month.editing().navigationDisabled).toBe(false);
+      yield* month.move(retried);
+      yield* month.reaches((editing) => expect(editing.saveState).toBe("saved"));
+      expect(retried).toHaveBeenCalledOnce();
 
-        try {
-          yield* Effect.tryPromise(() =>
-            check(() => expect(input(view.container).value).toBe("100000"))
-          );
-          yield* Effect.tryPromise(() => editAmount(view.container, "190000"));
-          yield* Effect.tryPromise(() => work(() => monthTrigger(view.container).focus()));
-          yield* Effect.tryPromise(() => chooseMonth(view.container, "Octubre de 2026"));
-          yield* Effect.tryPromise(() => view.settle("uncertain", committed));
-          yield* Effect.tryPromise(() =>
-            check(() =>
-              expect(view.container.textContent).toContain("No pudimos confirmar el guardado")
-            )
-          );
-          expect(view.container.textContent).toContain("Noviembre de 2026");
-          expect(input(view.container).value).toBe("190000");
-          yield* Effect.tryPromise(() => work(() => button(view.container, "Actualizar").click()));
-          yield* Effect.tryPromise(() =>
-            check(() => expect(input(view.container).disabled).toBe(false))
-          );
-          expect(input(view.container).value).toBe("190000");
-          expect(view.writes).toHaveLength(1);
-          yield* Effect.tryPromise(() => chooseMonth(view.container, "Octubre de 2026"));
+      yield* month.type("90.000");
+      yield* month.move(refused);
+      yield* month.reaches((editing) => expect(editing.saveState).toBe("failed"));
+      yield* work(() => month.editing().saveRow(month.row("Restaurantes"), "90.000"));
+      yield* month.reaches((editing) => expect(editing.saveState).toBe("saved"));
+      expect(server.writes).toEqual(["125000", "125000", "90000", "90000"].map(written));
+      expect(refused).not.toHaveBeenCalled();
+    })
+  ));
 
-          yield* committed
-            ? Effect.void
-            : Effect.gen(function* () {
-                expect(view.container.textContent).toContain("Noviembre de 2026");
-                expect(view.writes).toHaveLength(2);
-                yield* Effect.tryPromise(() => view.settle());
-              });
+it("sends no invalid amount and forgets its month before a later valid save", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const server = makeServer("saved");
+      const month = yield* openMonth(server);
+      const abandoned = vi.fn();
+      yield* month.type("0");
+      yield* month.move(abandoned);
+      expect(month.editing().saveState).toBe("failed");
+      expect(server.writes).toEqual([]);
+      yield* month.type("90.000");
+      yield* work(() => month.editing().saveRow(month.row("Restaurantes"), "90.000"));
+      yield* month.reaches((editing) => expect(editing.saveState).toBe("saved"));
+      expect(server.writes).toEqual([written("90000")]);
+      expect(abandoned).not.toHaveBeenCalled();
+    })
+  ));
 
-          yield* Effect.tryPromise(() =>
-            check(() => expect(view.container.textContent).toContain("Octubre de 2026"))
-          );
-          expect(view.writes).toHaveLength(committed ? 1 : 2);
-        } finally {
-          yield* Effect.tryPromise(view.close);
-        }
-      })
-    )
+it("locks the other Categories until the inline amount returns to its saved value", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const month = yield* openMonth(makeServer());
+
+      const locks = (): ReadonlyArray<boolean> => [
+        ...["Restaurantes", "Mercado"].map((label) =>
+          month.editing().rowDisabled(month.row(label))
+        ),
+        month.editing().disabled,
+      ];
+
+      expect(locks()).toEqual([false, false, false]);
+      yield* month.type("125.000");
+      expect(locks()).toEqual([false, true, true]);
+      yield* work(() => month.editing().changeRow(month.row("Mercado"), "1"));
+      expect(month.editing().rowAmount(month.row("Mercado"))).toBe("250000");
+      expect(month.editing().rowAmount(month.row("Restaurantes"))).toBe("125.000");
+      yield* month.type("100.000");
+      expect(locks()).toEqual([false, false, false]);
+    })
+  ));
+
+it.each<[string, Plan]>([
+  ["deleted", inherited.slice(1)],
+  ["moved to another Budget Group", inherited.map((row) => ({ ...row, groupName: "Salidas" }))],
+])("sets an amount apart when its Budget was %s, until the User discards it", (_case, plan) =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const server = makeServer("lost");
+      const month = yield* openMonth(server);
+      const navigate = vi.fn();
+      yield* month.type("125.000");
+      yield* month.move(navigate);
+      yield* month.reaches((editing) => expect(editing.saveState).toBe("uncertain"));
+      server.plan = plan;
+      yield* month.refresh;
+      yield* month.reaches((editing) =>
+        expect(
+          Option.map(editing.inlineRecovery, ({ amount, currency, target }) => [
+            target.category.label,
+            currency,
+            amount,
+          ])
+        ).toEqual(Option.some(["Restaurantes", "COP", "125.000"]))
+      );
+      expect(month.editing().saveState).toBe("idle");
+      expect(month.editing().rowDisabled(month.row("Mercado"))).toBe(true);
+      yield* month.move(navigate);
+      expect(navigate).not.toHaveBeenCalled();
+
+      yield* work(() => month.editing().discardInline());
+      expect(month.editing().inlineRecovery).toEqual(Option.none());
+      expect(month.editing().saveState).toBe("idle");
+      expect(month.editing().rowDisabled(month.row("Mercado"))).toBe(false);
+      yield* month.move(navigate);
+      expect(navigate).toHaveBeenCalledOnce();
+      expect(server.writes).toHaveLength(1);
+    })
+  )
 );
 
-const editAmount = (container: HTMLElement, amount: string): Promise<void> =>
+const named = <Tag extends "button" | "input">(
+  tag: Tag,
+  name: string
+): HTMLElementTagNameMap[Tag] => {
+  const found = Array.from(document.querySelectorAll(tag)).find(
+    (entry) => (entry.getAttribute("aria-label") ?? entry.textContent) === name
+  );
+
+  if (found === undefined) throw new Error(`Missing ${name}`);
+
+  return found;
+};
+
+const press = (name: string): Settled =>
   work(() => {
-    const field = input(container);
+    named("button", name).focus();
+    named("button", name).click();
+  });
+
+const cap = (label: string): HTMLInputElement => named("input", `Presupuesto de ${label} (COP)`);
+
+const enter = (amount: string): Settled =>
+  work(() => {
+    const field = cap("Restaurantes");
     field.focus();
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(field, amount);
     field.dispatchEvent(new Event("input", { bubbles: true }));
   });
 
-it("a refused inline save keeps its draft and a second month choice retries before navigating", () =>
+const reads = (text: string): Settled =>
+  Effect.asVoid(reactRendered(() => expect(document.body.textContent).toContain(text)));
+
+const showsMonth = (label: string): Settled =>
+  Effect.asVoid(
+    reactRendered(() => {
+      expect(named("button", `Elegir mes, ${label}`).textContent).toBe(label);
+      expect(cap("Restaurantes").disabled).toBe(false);
+    })
+  );
+
+const choose = (from: string, to: string): Settled =>
+  press(`Elegir mes, ${from}`).pipe(
+    Effect.andThen(reactRendered(() => named("button", to))),
+    Effect.andThen(press(to))
+  );
+
+const openPage = (server: Server): Effect.Effect<() => string, Cause.UnknownError> =>
+  Effect.gen(function* () {
+    const parent = createRootRoute({
+      component: () => createElement(BudgetScreen, null, null),
+    });
+
+    const router = createRouter({
+      routeTree: parent.addChildren([
+        createRoute({ getParentRoute: () => parent, path: "/app/budgets" }),
+      ]),
+      context: { apiClient: server.client },
+      history: createMemoryHistory({ initialEntries: ["/app/budgets?month=2026-11"] }),
+    });
+
+    yield* Effect.tryPromise(() => router.load());
+    yield* mount(createElement(RouterProvider, { router }));
+    yield* showsMonth("Noviembre de 2026");
+
+    return () => router.latestLocation.href;
+  });
+
+it("keeps a refused amount in its field, then saves the next one on leaving it", () =>
   Effect.runPromise(
     Effect.gen(function* () {
-      const view = yield* setup();
+      const server = makeServer("saved");
+      const location = yield* openPage(server);
+      expect(named("button", "Asignar presupuesto a Salud").textContent).toBe(
+        "Asignar presupuesto"
+      );
 
-      try {
-        yield* Effect.tryPromise(() =>
-          check(() => expect(input(view.container).value).toBe("100000"))
-        );
-        yield* Effect.tryPromise(() => editAmount(view.container, "190000"));
-        yield* Effect.tryPromise(() => work(() => monthTrigger(view.container).focus()));
-        yield* Effect.tryPromise(() => chooseMonth(view.container, "Octubre de 2026"));
-        yield* Effect.tryPromise(() => view.settle("failed"));
-        yield* Effect.tryPromise(() =>
-          check(() => expect(view.container.textContent).toContain("No se pudo guardar"))
-        );
-        expect(input(view.container).value).toBe("190000");
-        expect(view.container.textContent).toContain("Noviembre de 2026");
-        yield* Effect.tryPromise(() => chooseMonth(view.container, "Octubre de 2026"));
-        expect(view.container.textContent).toContain("Noviembre de 2026");
-        expect(view.writes).toHaveLength(2);
-        yield* Effect.tryPromise(() => view.settle());
-        yield* Effect.tryPromise(() =>
-          check(() => expect(view.container.textContent).toContain("Octubre de 2026"))
-        );
-      } finally {
-        yield* Effect.tryPromise(view.close);
-      }
+      yield* enter("0");
+      yield* press("Hoy");
+      yield* reads("No se pudo guardar. Tu importe se conserva.");
+      expect(cap("Restaurantes").getAttribute("aria-invalid")).toBe("true");
+      expect(cap("Restaurantes").value).toBe("0");
+      expect(cap("Mercado").disabled).toBe(true);
+      expect(location()).toBe("/app/budgets?month=2026-11");
+
+      yield* enter("90.000");
+      expect(server.writes).toEqual([]);
+      yield* work(() => cap("Restaurantes").blur());
+      yield* reads("Presupuesto guardado");
+      yield* reactRendered(() => expect(cap("Mercado").disabled).toBe(false));
+      expect(cap("Restaurantes").getAttribute("aria-invalid")).toBeNull();
+      expect(server.writes).toEqual([written("90000")]);
+      expect(location()).toBe("/app/budgets?month=2026-11");
     })
   ));
 
-it("an invalid inline amount does not leave a navigation action for a later unrelated save", () =>
+it("opens a chosen month once the pending save ends, and today from there", () =>
   Effect.runPromise(
     Effect.gen(function* () {
-      const view = yield* setup();
+      const server = makeServer("saved");
+      const location = yield* openPage(server);
+      server.held = Option.some(Deferred.makeUnsafe<void>());
+      yield* enter("80.000");
+      yield* choose("Noviembre de 2026", "Octubre de 2026");
+      expect(location()).toBe("/app/budgets?month=2026-11");
+      yield* release(server);
+      yield* showsMonth("Octubre de 2026");
+      expect(server.writes).toEqual([written("80000")]);
 
-      try {
-        yield* Effect.tryPromise(() =>
-          check(() => expect(input(view.container).value).toBe("100000"))
-        );
-        yield* Effect.tryPromise(() => editAmount(view.container, "0"));
-        yield* Effect.tryPromise(() => work(() => monthTrigger(view.container).focus()));
-        yield* Effect.tryPromise(() => chooseMonth(view.container, "Octubre de 2026"));
-        expect(view.container.textContent).toContain("Noviembre de 2026");
-        expect(input(view.container).getAttribute("aria-invalid")).toBe("true");
-        expect(view.writes).toHaveLength(0);
-        yield* Effect.tryPromise(() => editAmount(view.container, "190000"));
-        yield* Effect.tryPromise(() => work(() => button(view.container, "Actualizar").focus()));
-        yield* Effect.tryPromise(() => view.settle());
-        yield* Effect.tryPromise(() =>
-          check(() => expect(view.container.textContent).toContain("Presupuesto guardado"))
-        );
-        expect(view.container.textContent).toContain("Noviembre de 2026");
-      } finally {
-        yield* Effect.tryPromise(view.close);
-      }
+      yield* press("Hoy");
+      yield* showsMonth("Diciembre de 2026");
+      expect(location()).toBe("/app/budgets?month=2026-12");
     })
   ));
 
-it("an unresolved inline Budget keeps its draft while other Category edits wait for recovery", () =>
+it("explains a lost answer and keeps the typed amount until the User discards it", () =>
   Effect.runPromise(
     Effect.gen(function* () {
-      const view = yield* setup(true);
+      const server = makeServer("lost");
+      const location = yield* openPage(server);
+      yield* enter("125.000");
+      yield* press("Hoy");
+      yield* reads("No pudimos confirmar el guardado. Tu importe se conserva.");
+      expect(cap("Restaurantes").value).toBe("125.000");
+      expect(cap("Restaurantes").disabled).toBe(true);
+      expect(location()).toBe("/app/budgets?month=2026-11");
 
-      try {
-        yield* Effect.tryPromise(() =>
-          check(() => expect(input(view.container).value).toBe("100000"))
-        );
-        yield* Effect.tryPromise(() => editAmount(view.container, "190000"));
-        yield* Effect.tryPromise(() => work(() => monthTrigger(view.container).focus()));
-        yield* Effect.tryPromise(() => chooseMonth(view.container, "Octubre de 2026"));
-        yield* Effect.tryPromise(() => view.settle("failed"));
-        yield* Effect.tryPromise(() =>
-          check(() => expect(view.container.textContent).toContain("No se pudo guardar"))
-        );
-        expect(input(view.container).value).toBe("190000");
-        expect(
-          view.container.querySelector<HTMLInputElement>(
-            'input[aria-label="Presupuesto de Mercado (COP)"]'
-          )?.disabled
-        ).toBe(true);
-      } finally {
-        yield* Effect.tryPromise(view.close);
-      }
-    })
-  ));
-
-it.each(["deleted", "reassigned"] as const)(
-  "a canonical reread exposes recovery for an inline Budget that was %s",
-  (change) =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        const view = yield* setup(true);
-
-        try {
-          yield* Effect.tryPromise(() =>
-            check(() => expect(input(view.container).value).toBe("100000"))
-          );
-          yield* Effect.tryPromise(() => editAmount(view.container, "190000"));
-          yield* Effect.tryPromise(() => work(() => monthTrigger(view.container).focus()));
-          yield* Effect.tryPromise(() => chooseMonth(view.container, "Octubre de 2026"));
-          yield* Effect.tryPromise(() => view.settle("uncertain", false));
-          yield* Effect.tryPromise(() =>
-            check(() =>
-              expect(view.container.textContent).toContain("No pudimos confirmar el guardado")
-            )
-          );
-          view.changeTarget(change);
-          yield* Effect.tryPromise(() => work(() => button(view.container, "Actualizar").click()));
-          yield* Effect.tryPromise(() =>
-            check(() =>
-              expect(
-                view.container.querySelector<HTMLInputElement>(
-                  'input[aria-label="Edición pendiente de Restaurantes (COP)"]'
-                )?.value
-              ).toBe("190000")
-            )
-          );
-          expect(view.container.textContent).not.toContain("Presupuesto guardado");
-          yield* Effect.tryPromise(() =>
-            work(() => button(view.container, "Descartar edición").click())
-          );
-          yield* Effect.tryPromise(() =>
-            check(() =>
-              expect(
-                view.container.querySelector<HTMLInputElement>(
-                  'input[aria-label="Presupuesto de Mercado (COP)"]'
-                )?.disabled
-              ).toBe(false)
-            )
-          );
-          yield* Effect.tryPromise(() => chooseMonth(view.container, "Octubre de 2026"));
-          yield* Effect.tryPromise(() =>
-            check(() => expect(view.container.textContent).toContain("Octubre de 2026"))
-          );
-          expect(view.writes).toHaveLength(1);
-        } finally {
-          yield* Effect.tryPromise(view.close);
-        }
-      })
-    )
-);
-
-it("names each budget assignment action after the Category it assigns", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const view = yield* setup();
-
-      try {
-        yield* Effect.tryPromise(() =>
-          check(() => expect(input(view.container).value).toBe("100000"))
-        );
-        yield* Effect.tryPromise(() => chooseMonth(view.container, "Octubre de 2026"));
-        yield* Effect.tryPromise(() =>
-          check(() =>
-            expect(button(view.container, "Asignar presupuesto a Restaurantes").textContent).toBe(
-              "Asignar presupuesto"
-            )
-          )
-        );
-      } finally {
-        yield* Effect.tryPromise(view.close);
-      }
+      server.plan = inherited.slice(1);
+      yield* press("Actualizar");
+      yield* reactRendered(() =>
+        expect(named("input", "Edición pendiente de Restaurantes (COP)").value).toBe("125.000")
+      );
+      expect(cap("Mercado").disabled).toBe(true);
+      expect(document.body.textContent).not.toContain("Presupuesto guardado");
+      yield* press("Descartar edición");
+      expect(document.body.textContent).not.toContain("Edición pendiente");
+      expect(cap("Mercado").disabled).toBe(false);
+      expect(server.writes).toHaveLength(1);
     })
   ));

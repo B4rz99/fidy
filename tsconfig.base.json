@@ -147,7 +147,7 @@
             }
           },
           {
-            "include": ["./apps/cli/src/main.ts", "./apps/cli/test/recovery-entry.ts"],
+            "include": ["./apps/cli/src/main.ts"],
             "options": {
               "diagnosticSeverity": {
                 "strictEffectProvide": "off"

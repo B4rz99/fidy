@@ -1,129 +1,103 @@
+import { expect, it, vi } from "@effect/vitest";
 import { BigDecimal } from "effect";
-import { describe, expect, it } from "vitest";
 import {
+  type Currency,
+  type ReadonlyMoney,
   formatCurrencyAmount,
   formatMoney,
   formatMoneyWithCode,
   formatMoneyWithCompactCode,
 } from "./money.pure";
 
-describe("Money formatter cache", () => {
-  it("reuses formatters and clears the cache before storing a thirty-third key", () => {
-    const original = Intl.NumberFormat;
-    let constructions = 0;
-
-    const counted = function (
-      ...args: ConstructorParameters<typeof Intl.NumberFormat>
-    ): Intl.NumberFormat {
-      constructions += 1;
-
-      return new original(...args);
-    };
-
-    Object.defineProperty(Intl, "NumberFormat", {
-      value: counted,
-      configurable: true,
-      writable: true,
-    });
-
-    try {
-      const yen = (locale: string): string =>
-        formatMoney({
-          locale,
-          money: { currency: "JPY", amount: BigDecimal.fromStringUnsafe("1") },
-        });
-
-      yen("ja-JP");
-      yen("ja-JP");
-      expect(constructions).toBe(1);
-
-      for (let index = 0; index < 31; index += 1) {
-        yen(`en-US-x-${index.toString(36)}`);
-      }
-
-      expect(constructions).toBe(32);
-
-      yen("en-US-x-v");
-      expect(constructions).toBe(33);
-
-      yen("ja-JP");
-      expect(constructions).toBe(34);
-      yen("en-US-x-v");
-      expect(constructions).toBe(34);
-    } finally {
-      Object.defineProperty(Intl, "NumberFormat", {
-        value: original,
-        configurable: true,
-        writable: true,
-      });
-    }
-  });
+const money = (amount: string, currency: Currency): ReadonlyMoney => ({
+  amount: BigDecimal.fromStringUnsafe(amount),
+  currency,
 });
 
-describe("Explicit currency Money", () => {
-  it.each([
-    ["COP", "12345678901.99", "COP 12.345.678.901,99"],
-    ["USD", "12345678901.99", "USD 12.345.678.901,99"],
-    ["KWD", "0.001", "KWD 0,001"],
-    ["JPY", "1", "JPY 1"],
-    ["USD", "9007199254740993.12", "USD 9.007.199.254.740.993,12"],
-    ["COP", "-524000", "COP -524.000,00"],
-    ["USD", "-12.50", "USD -12,50"],
-    ["USD", "-0.01", "USD -0,01"],
-  ])("identifies %s once while preserving exact precision", (currency, amount, expected) => {
-    expect(
-      formatMoneyWithCode({
-        locale: "es-CO",
-        money: { currency, amount: BigDecimal.fromStringUnsafe(amount) },
-      })
-    ).toBe(expected);
-  });
-  it.each([
-    ["USD", "12.34", "$ 12,34"],
-    ["USD", "9007199254740993.12", "$ 9.007.199.254.740.993,12"],
-    ["COP", "25000", "$ 25.000,00"],
-    ["UYW", "1.2345", "UYW 1,2345"],
-  ])("preserves exact %s %s in symbol presentation", (currency, amount, expected) => {
-    expect(
-      formatMoney({
-        locale: "es-CO",
-        money: { currency, amount: BigDecimal.fromStringUnsafe(amount) },
-      })
-    ).toBe(expected);
-  });
+it("reuses formatters and clears the cache when storing one more than 32", () => {
+  using constructed = vi.spyOn(Intl, "NumberFormat");
 
-  it("removes only literal whitespace around an explicit currency code", () => {
-    expect(
-      formatMoneyWithCode({
-        locale: "fr-FR",
-        money: { currency: "EUR", amount: BigDecimal.fromStringUnsafe("1234.56") },
-      })
-    ).toBe("EUR 1 234,56");
-  });
+  const builds = (locale: string): number => {
+    const before = constructed.mock.calls.length;
+    formatMoney({ locale, money: money("1", "JPY") });
 
-  it("formats exact decimal text without applying compact integer omission", () => {
-    expect(formatCurrencyAmount({ locale: "es-CO", currency: "USD", amount: "25000" })).toBe(
-      "$ 25.000,00"
-    );
-    expect(formatCurrencyAmount({ locale: "es-CO", currency: "USD", amount: "1234.56" })).toBe(
-      "$ 1.234,56"
-    );
-  });
+    return constructed.mock.calls.length - before;
+  };
+
+  const locales = Array.from({ length: 64 }, (_, index) => `es-CO-x-n${index}`);
+  builds("es-CO");
+
+  const cleared = locales.findIndex((locale) => builds(locale) === 1 && builds("es-CO") === 1);
+  const following = locales.slice(cleared + 1);
+  expect(cleared).toBeGreaterThanOrEqual(0);
+  expect(following.slice(0, 30).map(builds)).toEqual(Array.from({ length: 30 }, () => 1));
+  expect(builds("es-CO")).toBe(0);
+  expect(following.slice(30, 31).map(builds)).toEqual([1]);
+  expect(builds("es-CO")).toBe(1);
 });
 
-describe("Compact explicit-currency Money", () => {
-  it.each([
-    ["COP", "28900", "$ 28.900 COP"],
-    ["COP", "28900.00", "$ 28.900 COP"],
-    ["COP", "28900.50", "$ 28.900,50 COP"],
-    ["COP", "9007199254740993", "$ 9.007.199.254.740.993 COP"],
-    ["USD", "9007199254740993.12", "$ 9.007.199.254.740.993,12 USD"],
-  ])("keeps %s %s exact while omitting only empty fractions", (currency, amount, expected) => {
-    expect(
-      formatMoneyWithCompactCode({
-        locale: "es-CO",
-        money: { currency, amount: BigDecimal.fromStringUnsafe(amount) },
-      })
-    ).toBe(expected);
-  });
+it("formats exact amounts with an explicit code", () => {
+  const colombian = [
+    money("12345678901.99", "COP"),
+    money("0.001", "KWD"),
+    money("1", "JPY"),
+    money("9007199254740993.12", "USD"),
+    money("-524000", "COP"),
+    money("-12.5", "USD"),
+    money("-0.01", "USD"),
+  ];
+
+  expect(colombian.map((value) => formatMoneyWithCode({ locale: "es-CO", money: value }))).toEqual([
+    "COP 12.345.678.901,99",
+    "KWD 0,001",
+    "JPY 1",
+    "USD 9.007.199.254.740.993,12",
+    "COP -524.000,00",
+    "USD -12,50",
+    "USD -0,01",
+  ]);
+  expect(formatMoneyWithCode({ locale: "fr-FR", money: money("1234.56", "EUR") })).toBe(
+    "EUR 1\u202f234,56"
+  );
+});
+
+it("formats exact amounts with the symbol and spacing of the locale", () => {
+  const amounts = [
+    money("12.34", "USD"),
+    money("9007199254740993.12", "USD"),
+    money("25000", "COP"),
+    money("1.2345", "UYW"),
+  ];
+
+  expect(amounts.map((value) => formatMoney({ locale: "es-CO", money: value }))).toEqual([
+    "$\u00a012,34",
+    "$\u00a09.007.199.254.740.993,12",
+    "$\u00a025.000,00",
+    "UYW\u00a01,2345",
+  ]);
+  expect(
+    ["25000", "1234.56"].map((amount) =>
+      formatCurrencyAmount({ amount, currency: "USD", locale: "es-CO" })
+    )
+  ).toEqual(["$\u00a025.000,00", "$\u00a01.234,56"]);
+});
+
+it("leaves out only an empty fraction in the compact form and uses ordinary spaces", () => {
+  const amounts = [
+    money("28900", "COP"),
+    money("28900.00", "COP"),
+    money("28900.5", "COP"),
+    money("9007199254740993", "COP"),
+    money("9007199254740993.12", "USD"),
+  ];
+
+  expect(
+    amounts.map((value) => formatMoneyWithCompactCode({ locale: "es-CO", money: value }))
+  ).toEqual([
+    "$ 28.900 COP",
+    "$ 28.900 COP",
+    "$ 28.900,50 COP",
+    "$ 9.007.199.254.740.993 COP",
+    "$ 9.007.199.254.740.993,12 USD",
+  ]);
 });

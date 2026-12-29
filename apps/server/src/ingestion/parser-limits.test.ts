@@ -1,168 +1,120 @@
-import assert from "node:assert/strict";
-import { Buffer } from "node:buffer";
-import { expect, it } from "@effect/vitest";
-import { Effect, Exit, Predicate, Schema } from "effect";
-import { StatementParseFailed } from "./declarations";
+import { afterEach, expect, it, vi } from "@effect/vitest";
+import { Effect, Schema } from "effect";
+import { deflateRawSync } from "node:zlib";
+import { type ParsedStatement, statementParserLimits } from "./declarations";
+import { parseStatementFile } from "./operations";
 import { parseStatementTable } from "./statement-table.test-fixture";
 
-const encode = (text: string): Uint8Array => new TextEncoder().encode(text);
+const { maximumDecodedBytes, maximumRows } = statementParserLimits;
 
-const BufferDecoder = Schema.Struct({ toString: Schema.declare(Predicate.isFunction) });
+const utf8 = (text: string): Uint8Array => new TextEncoder().encode(text);
 
-const resourceLimit = Exit.fail(new StatementParseFailed({ safeReason: "resource-limit" }));
+const refusal = (bytes: Uint8Array): Effect.Effect<string, ParsedStatement> =>
+  parseStatementFile(bytes).pipe(
+    Effect.flip,
+    Effect.map(({ safeReason }) => safeReason)
+  );
 
-const maximumColumns = 200;
-
-const maximumCells = 250_000;
-
-const maximumRows = 20_000;
-
-const maximumBytes = 5 * 1024 * 1024;
-
-const fullRow = Array.from({ length: maximumColumns }, () => "").join(",");
-
-it.effect("rejects delimiter-only maximum-byte uploads as resource limits", () =>
-  Effect.forEach(
-    [",", ";", "\t"],
-    (delimiter) =>
-      Effect.gen(function* () {
-        const result = yield* Effect.exit(
-          parseStatementTable(encode(delimiter.repeat(maximumBytes)))
-        );
-
-        assert.deepStrictEqual(result, resourceLimit);
-      }),
-    { discard: true }
-  )
+const bufferPrototype = Schema.decodeUnknownSync(Schema.instanceOf(Uint8Array))(
+  Object.getPrototypeOf(deflateRawSync(""))
 );
 
-it.effect("stops on the first surplus header or data field before a malformed tail", () =>
-  Effect.forEach(
-    ["", "Header,Other\n"],
-    (prefix) =>
-      Effect.gen(function* () {
-        const result = yield* Effect.exit(
-          parseStatementTable(encode(`${prefix}${",".repeat(maximumColumns + 1)}"unterminated`))
-        );
+const emptyCells = ",".repeat(199);
 
-        assert.deepStrictEqual(result, resourceLimit);
-      }),
-    { discard: true }
-  )
-);
+const fullRecords = Array.from({ length: 1_250 }, () => emptyCells).join("\n");
 
-it.effect("counts empty header and data cells exactly and refuses the first surplus cell", () =>
+const headerThatFillsTheDelimiterSample = "h".repeat(65_536);
+
+const recordsBelowHeader = (records: number): string =>
+  `${headerThatFillsTheDelimiterSample}\n${"x\n".repeat(records)}`;
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+it.effect.each([
+  { name: "an empty file", bytes: new Uint8Array() },
+  { name: "NUL bytes that are not UTF-8", bytes: new Uint8Array([0x61, 0xff, 0x00, 0x0a]) },
+  { name: "a quoted field that never closes", bytes: utf8('a;b\n1;"2\n3;4\n') },
+])("refuses $name as a malformed file", ({ bytes }) =>
   Effect.gen(function* () {
-    const recordCount = maximumCells / maximumColumns;
-    const exact = `${fullRow}\n`.repeat(recordCount);
-    const accepted = yield* parseStatementTable(encode(exact));
-    expect(accepted.headers).toHaveLength(maximumColumns);
-    expect(accepted.rows).toHaveLength(recordCount - 1);
-    expect(accepted.rows.at(-1)?.fields).toEqual(Array.from({ length: maximumColumns }, () => ""));
-    const rejected = yield* Effect.exit(parseStatementTable(encode(`${exact},"unterminated`)));
-    assert.deepStrictEqual(rejected, resourceLimit);
+    expect(yield* refusal(bytes)).toBe("malformed-file");
   })
 );
 
-it.effect("bounds the final logical record even when it has no trailing newline", () =>
+it.effect.each([
+  { name: "201 columns in the header", text: `${emptyCells},x,"open` },
+  { name: "201 columns in a data record", text: `a,b\n${emptyCells},x,"open` },
+  { name: "a cell after 250,000", text: `${fullRecords}\nx,"open` },
+  { name: "a record after 20,000", text: `${recordsBelowHeader(maximumRows)}x` },
+])("refuses $name for its size", ({ text }) =>
   Effect.gen(function* () {
-    const exact = `Header\n${"value\n".repeat(maximumRows - 1)}value`;
-    const parsed = yield* parseStatementTable(encode(exact));
-    expect(parsed.rows).toHaveLength(maximumRows);
-    const rejected = yield* Effect.exit(parseStatementTable(encode(`${exact}\nvalue`)));
-    assert.deepStrictEqual(rejected, resourceLimit);
+    expect(yield* refusal(utf8(text))).toBe("resource-limit");
   })
 );
 
-it.effect("preserves quoted delimiters, escaped quotes, raw records and physical lines", () =>
-  Effect.forEach(
-    ["\n", "\r", "\r\n"],
-    (newline) =>
-      Effect.gen(function* () {
-        const rawRecord = `00123,"a,b;\t""quoted""${newline}next",""${newline}`;
-        const parsed = yield* parseStatementTable(encode(`\ufeffA,B,C${newline}${rawRecord}`));
-        expect(parsed.headers).toEqual(["A", "B", "C"]);
-        expect(parsed.rows).toHaveLength(1);
-        expect(parsed.rows[0]?.fields).toEqual(["00123", `a,b;\t"quoted"${newline}next`, ""]);
-        expect(parsed.rows[0]?.evidence).toEqual({
-          sourceFormat: "csv",
-          recordNumber: 2,
-          startLine: newline === "\r\n" ? 3 : 2,
-          endLine: newline === "\r\n" ? 4 : 3,
-          rawRecord: newline === "\r\n" ? rawRecord.slice(0, -1) : rawRecord,
-          fields: ["00123", `a,b;\t"quoted"${newline}next`, ""],
-        });
-      }),
-    { discard: true }
-  )
+it.effect.each([";", ",", "\t"])("refuses an upload made only of the delimiter %j", (delimiter) =>
+  Effect.gen(function* () {
+    const bytes = utf8(delimiter.repeat(maximumDecodedBytes));
+
+    expect(yield* refusal(bytes)).toBe("resource-limit");
+  })
 );
 
-it.effect("keeps empty-line, ragged-record, delimiter tie and string-value semantics", () =>
+it.effect("accepts 250,000 cells in records of 200 columns", () =>
   Effect.gen(function* () {
-    const tied = yield* parseStatementTable(
-      encode('A;B,C\n"";00123\n\n"a;b"\ntrue;2026-01-01;extra')
+    const { headers, rows } = yield* parseStatementTable(utf8(fullRecords));
+
+    expect(headers).toHaveLength(200);
+    expect(rows).toHaveLength(1_249);
+    expect(rows.at(-1)?.fields).toHaveLength(200);
+  })
+);
+
+it.effect("accepts 20,000 records below the header", () =>
+  Effect.gen(function* () {
+    const { rows } = yield* parseStatementTable(utf8(recordsBelowHeader(20_000)));
+
+    expect(rows).toHaveLength(20_000);
+    expect(rows.at(-1)?.evidence).toMatchObject({ recordNumber: 20_001, startLine: 20_001 });
+  })
+);
+
+it.effect("does not count delimiters and escaped quotes inside a quoted field as cells", () =>
+  Effect.gen(function* () {
+    const { rows } = yield* parseStatementTable(utf8(`a;b\n"${',;\t""'.repeat(201)}";1`));
+
+    expect(rows.map(({ fields }) => fields)).toStrictEqual([[',;\t"'.repeat(201), "1"]]);
+  })
+);
+
+it.effect("decodes long records with work proportional to the file", () =>
+  Effect.gen(function* () {
+    const long = "a".repeat(250_000);
+    const record = `${long}${emptyCells}\n`;
+    const bytes = utf8(`a,b\n${record.repeat(3)}`);
+    const decode = vi.spyOn(bufferPrototype, "toString");
+    const { rows } = yield* parseStatementTable(bytes);
+
+    const characters = decode.mock.results.reduce(
+      (total, { value }) => total + String(value).length,
+      0
     );
 
-    expect(tied.headers).toEqual(["A", "B,C"]);
-    expect(tied.rows.map((row) => row.fields)).toEqual([
-      ["", "00123"],
-      ["a;b"],
-      ["true", "2026-01-01", "extra"],
-    ]);
-    const mixedLines = yield* parseStatementTable(encode('A,B\n"",1\r2\n'));
-    expect(mixedLines.rows[0]?.fields).toEqual(["", "1\r2"]);
-    const malformed = yield* Effect.exit(parseStatementTable(encode('A,B\n"unterminated')));
-    assert.deepStrictEqual(
-      malformed,
-      Exit.fail(new StatementParseFailed({ safeReason: "malformed-file" }))
+    expect(characters).toBeGreaterThan(0);
+    expect(characters).toBeLessThan(6 * bytes.length);
+    expect(
+      rows.map(({ fields: [first, ...others], evidence }) => ({
+        keepsText: first === long && others.length === 199 && others.join("") === "",
+        keepsRecord: evidence.sourceFormat === "csv" && evidence.rawRecord === record,
+        lines: evidence.sourceFormat === "csv" ? [evidence.startLine, evidence.endLine] : [],
+      }))
+    ).toStrictEqual(
+      [2, 3, 4].map((line) => ({
+        keepsText: true,
+        keepsRecord: true,
+        lines: [line, line],
+      }))
     );
-  })
-);
-
-it.effect("does not count quoted delimiters or escaped quotes as additional cells", () =>
-  Effect.gen(function* () {
-    const punctuation = ",;\t".repeat(maximumColumns + 1);
-    const parsed = yield* parseStatementTable(encode(`A,B\n"${punctuation}""quoted""",00123`));
-    expect(parsed.rows[0]?.fields).toEqual([`${punctuation}"quoted"`, "00123"]);
-  })
-);
-
-it.effect("bounds decoding work for long leading fields followed by many empty cells", () =>
-  Effect.gen(function* () {
-    const leadingField = "x".repeat(250_000);
-    const rawRecord = `${leadingField}${fullRow}\n`;
-    const bytes = encode(`${fullRow}\n${rawRecord.repeat(20)}`);
-    const prototype: unknown = Object.getOwnPropertyDescriptor(Buffer, "prototype")?.value;
-
-    if (!Schema.is(BufferDecoder)(prototype)) return yield* Effect.die("Missing Buffer decoder");
-    const decodeBuffer = prototype.toString;
-    let decodedCharacters = 0;
-
-    const observeDecoding = function (this: unknown, ...args: Array<unknown>): string {
-      const result: unknown = decodeBuffer.apply(this, args);
-      const decoded = Schema.decodeUnknownSync(Schema.String)(result);
-      decodedCharacters += decoded.length;
-
-      return decoded;
-    };
-
-    assert.ok(Reflect.set(prototype, "toString", observeDecoding));
-
-    const parsed = yield* parseStatementTable(bytes).pipe(
-      Effect.ensuring(Effect.sync(() => Reflect.set(prototype, "toString", decodeBuffer)))
-    );
-
-    expect(parsed.rows).toHaveLength(20);
-    expect(parsed.rows.every((row) => row.fields.length === maximumColumns)).toBe(true);
-    expect(parsed.rows[0]?.fields).toEqual([
-      leadingField,
-      ...Array.from({ length: 199 }, () => ""),
-    ]);
-    expect(parsed.rows[0]?.evidence).toMatchObject({
-      rawRecord,
-      startLine: 2,
-      endLine: 2,
-    });
-    expect(decodedCharacters).toBeLessThan(bytes.length * 6);
   })
 );

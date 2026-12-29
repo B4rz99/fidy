@@ -1,123 +1,107 @@
-import { afterEach, expect } from "vitest";
-import { it } from "@effect/vitest";
-import { Data, Effect } from "effect";
+import { BunFileSystem } from "@effect/platform-bun";
+import { layer } from "@effect/vitest";
+import { type Cause, Effect, FileSystem } from "effect";
+import { expect } from "vitest";
 
-class FixtureUnavailable extends Data.TaggedError("FixtureUnavailable") {}
+const script = Bun.file(new URL("./install-workspace.sh", import.meta.url));
 
-const fixtures: Array<string> = [];
+const authorizedLock = "authorized lockfile\n";
 
-afterEach(() => {
-  for (const fixture of fixtures.splice(0)) Bun.spawnSync(["rm", "-rf", fixture]);
-});
+const authorizedDigest = new Bun.CryptoHasher("sha256").update(authorizedLock).digest("hex");
 
-const authorizedLock = "authorized frozen fixture\n";
+const fakeBun = `#!/bin/sh
+printf '%s ' "$@"
+`;
 
-const fixtureDigest = new Bun.CryptoHasher("sha256").update(authorizedLock).digest("hex");
+const fakeDate = `#!/bin/sh
+[ "$*" = '-u +%Y-%m-%d' ] && echo "$FAKE_TODAY"
+`;
 
-const installer = (
-  await Bun.file(new URL("./install-workspace.sh", import.meta.url)).text()
-).replace(/actual" == '[0-9a-f]{64}'/u, `actual" == '${fixtureDigest}'`);
+const frozen = "install --frozen-lockfile ";
 
-const runInstaller = Effect.fnUntraced(function* (
-  lock: string,
-  day: string,
-  args: ReadonlyArray<string> = []
-) {
-  const temporary = Bun.spawnSync(["mktemp", "-d"]);
+const undelayed = "--minimum-release-age=0 ";
 
-  if (temporary.exitCode !== 0) return yield* new FixtureUnavailable();
-  const root = new TextDecoder().decode(temporary.stdout).trim();
-  fixtures.push(root);
-  yield* Effect.tryPromise({
-    try: () => Bun.write(`${root}/scripts/install-workspace.sh`, installer),
-    catch: () => new FixtureUnavailable(),
-  });
-  yield* Effect.tryPromise({
-    try: () => Bun.write(`${root}/bun.lock`, lock),
-    catch: () => new FixtureUnavailable(),
-  });
-  yield* Effect.tryPromise({
-    try: () => Bun.write(`${root}/bin/bun`, '#!/usr/bin/env bash\nprintf "%s\\n" "$@"\n'),
-    catch: () => new FixtureUnavailable(),
-  });
-  yield* Effect.tryPromise({
-    try: () => Bun.write(`${root}/bin/date`, `#!/usr/bin/env bash\nprintf '%s\\n' '${day}'\n`),
-    catch: () => new FixtureUnavailable(),
-  });
-  Bun.spawnSync(["chmod", "+x", `${root}/bin/bun`, `${root}/bin/date`]);
+const workspace = Effect.fn(function* (lock: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const root = yield* fs.makeTempDirectoryScoped({ prefix: "fidy-install-workspace-" });
 
-  return Bun.spawnSync(["bash", `${root}/scripts/install-workspace.sh`, ...args], {
-    env: { ...Bun.env, PATH: `${root}/bin:${Bun.env.PATH}` },
-  });
-});
+  yield* fs.makeDirectory(`${root}/bin`);
+  yield* fs.writeFileString(`${root}/bin/bun`, fakeBun, { mode: 0o755 });
+  yield* fs.writeFileString(`${root}/bin/date`, fakeDate, { mode: 0o755 });
+  yield* Effect.tryPromise(() =>
+    script
+      .text()
+      .then((text) =>
+        Promise.all([
+          Bun.write(
+            `${root}/scripts/install-workspace.sh`,
+            text.replace(/'[0-9a-f]{64}'/u, `'${authorizedDigest}'`)
+          ),
+          Bun.write(`${root}/bun.lock`, lock),
+        ])
+      )
+  );
 
-it.effect(
-  "admits only the authorized frozen snapshot before expiry and preserves script suppression",
-  () =>
-    Effect.gen(function* () {
-      const result = yield* runInstaller(authorizedLock, "2026-10-09", ["--ignore-scripts"]);
-      expect(result.exitCode).toBe(0);
-      expect(new TextDecoder().decode(result.stdout)).toBe(
-        "install\n--frozen-lockfile\n--ignore-scripts\n--minimum-release-age=0\n"
+  return (
+    today: string,
+    args: ReadonlyArray<string>
+  ): Effect.Effect<Readonly<{ exitCode: number; installed: string }>, Cause.UnknownError> =>
+    Effect.tryPromise(() => {
+      const child = Bun.spawn(["bash", `${root}/scripts/install-workspace.sh`, ...args], {
+        env: { PATH: `${root}/bin:${Bun.env.PATH ?? ""}`, FAKE_TODAY: today },
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "ignore",
+      });
+
+      return Promise.all([child.exited, new Response(child.stdout).text()]).then(
+        ([exitCode, installed]) => ({ exitCode, installed })
       );
+    });
+});
+
+layer(BunFileSystem.layer, { concurrent: true })((it) => {
+  it.effect("waives the release delay only for the authorized lockfile before 2026-10-10", () =>
+    Effect.gen(function* () {
+      const authorized = yield* workspace(authorizedLock);
+      const changed = yield* workspace("changed lockfile\n");
+
+      expect(
+        yield* Effect.all([
+          authorized("2026-10-09", []),
+          authorized("2026-10-10", []),
+          changed("2026-10-09", []),
+        ])
+      ).toEqual([
+        { exitCode: 0, installed: `${frozen}${undelayed}` },
+        { exitCode: 0, installed: frozen },
+        { exitCode: 0, installed: frozen },
+      ]);
     })
-);
+  );
 
-it.effect("uses the ordinary cooldown for a changed dependency snapshot", () =>
-  Effect.gen(function* () {
-    const result = yield* runInstaller(`${authorizedLock}\n`, "2026-10-09");
-    expect(result.exitCode).toBe(0);
-    expect(new TextDecoder().decode(result.stdout)).toBe("install\n--frozen-lockfile\n");
-  })
-);
+  it.effect("installs the packages each option selects and refuses any other argument", () =>
+    Effect.gen(function* () {
+      const install = yield* workspace(authorizedLock);
 
-it.effect("returns to the ordinary cooldown at the exception deadline", () =>
-  Effect.gen(function* () {
-    const result = yield* runInstaller(authorizedLock, "2026-10-10");
-    expect(result.exitCode).toBe(0);
-    expect(new TextDecoder().decode(result.stdout)).toBe("install\n--frozen-lockfile\n");
-  })
-);
+      const outcomes = yield* Effect.forEach(
+        ["--ignore-scripts", "--cli-release", "--server-tests", "--unit-tests", "--production"],
+        (option) => install("2026-10-09", [option])
+      );
 
-it.effect("refuses arguments that could change the admitted install graph", () =>
-  Effect.gen(function* () {
-    const result = yield* runInstaller(authorizedLock, "2026-10-09", ["--no-save"]);
-    expect(result.exitCode).toBe(2);
-    expect(new TextDecoder().decode(result.stdout)).toBe("");
-  })
-);
-
-it.effect("installs only the frozen CLI production closure without development hooks", () =>
-  Effect.gen(function* () {
-    const result = yield* runInstaller(authorizedLock, "2026-10-10", ["--cli-release"]);
-    expect(result.exitCode).toBe(0);
-    expect(new TextDecoder().decode(result.stdout)).toBe(
-      "install\n--frozen-lockfile\n--production\n--ignore-scripts\n--filter\n@fidy/cli\n"
-    );
-  })
-);
-
-const expectFrozenClosure = Effect.fnUntraced(function* (
-  scope: string,
-  filters: ReadonlyArray<string>
-) {
-  const result = yield* runInstaller(authorizedLock, "2026-10-10", [scope]);
-  expect(result.exitCode).toBe(0);
-  expect(new TextDecoder().decode(result.stdout)).toBe(
-    ["install", "--frozen-lockfile", ...filters.flatMap((filter) => ["--filter", filter]), ""].join(
-      "\n"
-    )
+      expect(outcomes).toEqual([
+        { exitCode: 0, installed: `${frozen}--ignore-scripts ${undelayed}` },
+        {
+          exitCode: 0,
+          installed: `${frozen}--production --ignore-scripts --filter @fidy/cli ${undelayed}`,
+        },
+        { exitCode: 0, installed: `${frozen}--filter @fidy/server ${undelayed}` },
+        {
+          exitCode: 0,
+          installed: `${frozen}--filter @fidy/server --filter @fidy/cli --filter @fidy/web ${undelayed}`,
+        },
+        { exitCode: 2, installed: "" },
+      ]);
+    })
   );
 });
-
-it.effect(
-  "keeps frozen native and unit test closures while preserving ordinary lifecycle scripts",
-  () =>
-    Effect.forEach(
-      [
-        ["--server-tests", ["@fidy/server"]],
-        ["--unit-tests", ["@fidy/server", "@fidy/cli", "@fidy/web"]],
-      ] as const,
-      ([scope, filters]) => expectFrozenClosure(scope, filters)
-    )
-);

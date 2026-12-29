@@ -1,149 +1,149 @@
+import { Effect } from "effect";
+import { type Recording, recording } from "~/test-support/recording.test-fixture";
+import { idleRecoveryResponse, ownerCheckResponse } from "./maintenance-contract";
 import { Maintenance } from "./maintenance-runtime";
-import { ownerCheckResponse, recoveryAlarmHeader } from "./maintenance-contract";
 
-type Environment = ConstructorParameters<typeof Maintenance>[1] & Readonly<{ MODE: string }>;
+export type OwnerReply = "healthy" | "idle" | "failed" | "lost" | "held" | "slow";
 
-type Ledger = {
-  names: string[];
-  active: number;
-  peak: number;
-  aborted: number;
-  cancelled: number;
-  cursors: Array<Readonly<{ rowsRead: number }>>;
-};
+type Ledger = { checked: string[]; active: number; peak: number; aborted: number };
+
+type Owner = Readonly<{ getByName: (name: string) => Pick<Fetcher, "fetch"> }>;
+
+type WatchdogOwners = Readonly<{ ledger: Ledger; stalled: Recording<string>; owner: Owner }>;
 
 const slowReplyMs = 990;
 
-const probeLimitMs = 1000;
+const heldResponse = (cancelled: () => void): Response =>
+  new Response(
+    new ReadableStream({
+      cancel: (): Promise<void> => {
+        cancelled();
 
-const runtimeSetTimeout = globalThis.setTimeout.bind(globalThis);
+        return Promise.withResolvers<void>().promise;
+      },
+    }),
+    { status: 503 }
+  );
 
-const expireProbesImmediately = (): void => {
+export const watchdogOwners = (replyOf: (name: string) => OwnerReply): WatchdogOwners => {
+  const ledger: Ledger = { checked: [], active: 0, peak: 0, aborted: 0 };
+  const stalled = recording<string>();
+
+  const unanswered = (name: string, signal: AbortSignal): Promise<Response> => {
+    const lost = Promise.withResolvers<Response>();
+    const slow = replyOf(name) === "slow";
+    const lose = (): void => lost.reject(new Error("reply lost"));
+
+    if (slow) Effect.runPromise(Effect.sleep(slowReplyMs)).then(lose, lose);
+
+    signal.addEventListener("abort", () => {
+      ledger.aborted += 1;
+
+      if (!slow) lose();
+    });
+    stalled.push(name);
+
+    return lost.promise;
+  };
+
+  const answer = (name: string, signal: AbortSignal): Promise<Response> => {
+    switch (replyOf(name)) {
+      case "healthy":
+        return Promise.resolve(ownerCheckResponse());
+      case "idle":
+        return Promise.resolve(idleRecoveryResponse());
+      case "failed":
+        return Promise.resolve(new Response(null, { status: 503 }));
+      case "held":
+        return Promise.resolve(heldResponse(() => stalled.push(name)));
+      case "lost":
+      case "slow":
+        return unanswered(name, signal);
+    }
+  };
+
+  const owner: Owner = {
+    getByName: (name) => ({
+      fetch: (input, init): Promise<Response> => {
+        ledger.checked.push(name);
+        ledger.active += 1;
+        ledger.peak = Math.max(ledger.peak, ledger.active);
+
+        return answer(name, new Request(input, init).signal).finally(() => {
+          ledger.active -= 1;
+        });
+      },
+    }),
+  };
+
+  return { ledger, stalled, owner };
+};
+
+export const watchdogLedgerUrl = "https://fixture.invalid/ledger";
+
+const scenario = { name: "healthy", rowsRead: 0 };
+
+const { ledger, owner } = watchdogOwners((name) => {
+  if (scenario.name === "slow") return "slow";
+
+  if (scenario.name === "held" && name.endsWith("000000000001")) return "held";
+
+  return name.endsWith("000000000002") ? "failed" : "healthy";
+});
+
+const probeLimitMs = 1_000;
+
+const expireHeldProbesImmediately = (): void => {
+  const runtimeSetTimeout = globalThis.setTimeout.bind(globalThis);
+
   Object.assign(globalThis, {
     setTimeout: (
       handler: (...args: ReadonlyArray<unknown>) => void,
       delay = 0,
       ...args: ReadonlyArray<unknown>
-    ) => runtimeSetTimeout(handler, delay <= probeLimitMs ? 0 : delay, ...args),
-  });
-};
-
-const heldBody = (name: string, mode: string): boolean =>
-  (name.endsWith("000000000001") && mode === "held-body") ||
-  (name === "directory-v1" && mode === "held-fixed");
-
-const reply = ({
-  name,
-  mode,
-  signal,
-  ledger,
-}: Readonly<{
-  name: string;
-  mode: string;
-  signal: AbortSignal;
-  ledger: Ledger;
-}>): Promise<Response> => {
-  ledger.names.push(name);
-  ledger.active++;
-  ledger.peak = Math.max(ledger.peak, ledger.active);
-
-  const transport = (): Promise<Response> => {
-    if (mode === "slow-cleanup" || (name.endsWith("000000000001") && mode === "lost")) {
-      const lost = Promise.withResolvers<Response>();
-
-      if (mode === "slow-cleanup") {
-        scheduler.wait(slowReplyMs).then(() => lost.reject(new Error("reply lost")), lost.reject);
-      }
-
-      signal.addEventListener(
-        "abort",
-        () => {
-          ledger.aborted++;
-
-          if (mode === "lost") lost.reject(new Error("reply lost"));
-        },
-        { once: true }
-      );
-
-      return lost.promise;
-    }
-
-    if (heldBody(name, mode)) {
-      return Promise.resolve(
-        new Response(
-          new ReadableStream({
-            cancel(): Promise<void> {
-              ledger.cancelled++;
-
-              return Promise.withResolvers<void>().promise;
-            },
-          }),
-          { status: 503 }
-        )
-      );
-    }
-
-    if (name.endsWith("000000000002")) return Promise.resolve(new Response(null, { status: 503 }));
-
-    const response = ownerCheckResponse();
-
-    if (mode === "freshness") {
-      response.headers.set(recoveryAlarmHeader, "idle");
-      response.headers.set("fidy-schema-version", "1");
-      response.headers.set("fidy-schema-release", "22530000-0000-4000-8000-000000000001");
-      response.headers.set("fidy-storage-band", "normal");
-    }
-
-    return Promise.resolve(response);
-  };
-
-  return transport().finally(() => {
-    ledger.active--;
+    ) =>
+      runtimeSetTimeout(
+        handler,
+        scenario.name === "held" && delay <= probeLimitMs ? 0 : delay,
+        ...args
+      ),
   });
 };
 
 export class WatchdogFixture extends Maintenance {
-  private readonly ledger;
-  constructor(state: DurableObjectState, env: Environment) {
-    const ledger: Ledger = {
-      names: [],
-      active: 0,
-      peak: 0,
-      aborted: 0,
-      cancelled: 0,
-      cursors: [],
-    };
+  private readonly cursors: Array<Readonly<{ rowsRead: number }>> = [];
+  constructor(state: DurableObjectState, env: ConstructorParameters<typeof Maintenance>[1]) {
+    super(state, { ...env, DIRECTORY: owner, PRICING: owner, ERASURE: owner, USER_STORE: owner });
 
-    const exec = state.storage.sql.exec.bind(state.storage.sql);
-    Object.assign(state.storage.sql, {
+    const { sql } = state.storage;
+    const exec = sql.exec.bind(sql);
+
+    Object.assign(sql, {
       exec: (query: string, ...bindings: ReadonlyArray<unknown>) => {
         const cursor = exec(query, ...bindings);
-        ledger.cursors.push(cursor);
+        this.cursors.push(cursor);
 
         return cursor;
       },
     });
-
-    const peer = {
-      getByName: (name: string): Pick<Fetcher, "fetch"> => ({
-        fetch: (input, init) =>
-          reply({ name, mode: env.MODE, signal: new Request(input, init).signal, ledger }),
-      }),
-    };
-
-    super(state, { ...env, DIRECTORY: peer, PRICING: peer, ERASURE: peer, USER_STORE: peer });
-    this.ledger = ledger;
-
-    if (env.MODE.startsWith("held-")) expireProbesImmediately();
   }
   override fetch(request: Request): Promise<Response> {
-    if (request.url === "https://fixture.invalid/ledger") {
-      const { cursors, ...observed } = this.ledger;
-      const rowsRead = cursors.reduce((total, cursor) => total + cursor.rowsRead, 0);
+    if (request.url !== watchdogLedgerUrl) return super.fetch(request);
 
-      return Promise.resolve(Response.json({ ...observed, rowsRead }));
+    const next = request.headers.get("fixture-scenario");
+
+    if (next !== null) {
+      expireHeldProbesImmediately();
+      scenario.name = next;
+      Object.assign(ledger, { checked: [], peak: 0, aborted: 0 });
+      this.cursors.length = 0;
     }
 
-    return super.fetch(request);
+    return Promise.resolve(
+      Response.json({
+        ...ledger,
+        rowsRead: this.cursors.reduce((total, cursor) => total + cursor.rowsRead, 0),
+      })
+    );
   }
 }

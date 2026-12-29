@@ -1,268 +1,203 @@
-import type { Miniflare } from "miniflare";
 import { it } from "@effect/vitest";
-import { NodeFileSystem } from "@effect/platform-node";
-import { Effect, Schema } from "effect";
-import { expect } from "vitest";
-import { native, providerStateOf, settledRows } from "~/test-support/user-store.test-fixture";
-import {
-  forwardingJourney,
-  manualForward,
-  whatsAppContact,
-  whatsAppMessages,
-} from "./forwarding-journey.test-fixture";
+import { Clock, DateTime, Effect, Schema } from "effect";
+import { afterEach, expect, vi } from "vitest";
+import { newId } from "~/secret-material/secret-material";
+import { manualForward } from "./forwarding-journey.test-fixture";
+import { portfolio } from "./in-process-core.test-fixture";
+import { type InProcessUser, startJourney } from "./in-process-user.test-fixture";
+
+const hourMs = 3_600_000;
+
+const supported = "DAVIbankInforma@davibank.com";
 
 const guide = "https://docs.fidyapp.com/correo/gmail";
 
-const bbvaCardPurchase = {
-  quotedSender: "BBVA@bbvanet.com.co",
-  html: `<table><tr><td><div>A continuaci&oacute;n encuentras el comprobante de la transacci&oacute;n que realizaste.</div>
-<div><b>Detalles de la operaci&oacute;n:</b></div><ul>
-<li><b>Tarjeta terminada en:</b>&nbsp;*0056</li>
-<li><b>Fecha de la operaci&oacute;n:</b>&nbsp;2026-01-19</li>
-<li><b>Establecimiento:</b>&nbsp;Comercio ficticio*dl</li>
-<li><b>Valor:</b>&nbsp;$36,900.00</li>
-<li><b>Hora:</b>&nbsp;18:45</li></ul></td></tr></table>`,
-};
+const reviewReply =
+  "Recibí tu correo, pero no pude registrarlo automáticamente, así que lo dejé en Por revisar. Escríbeme «¿Qué tengo por revisar?» y lo completamos aquí.";
 
-const unformattedNotice = {
-  quotedSender: "noreply@rappicard.co",
-  html: "<p>Aviso sin formato conocido</p>",
-};
+const unsupportedReply = `Recibí el correo que reenviaste, pero todavía no reconozco correos de ese remitente, así que no lo guardé. Consulta los bancos compatibles en ${guide}`;
 
-const lateMs = 25 * 3_600_000;
+const purchase = ({
+  counterparty = "COMERCIO FICTICIO",
+  date = "2026/01/15",
+}: Partial<Record<"counterparty" | "date", string>> = {}): string =>
+  `<p>DAVIbank te notifica una compra con tu tarjeta Visa Oro</p><table>${[
+    ["Comercio", counterparty],
+    ["Monto", "1,012,500"],
+    ["Fecha", date],
+    ["Hora", "10:15:30"],
+  ]
+    .map(([label, value]) => `<tr><td>${label}</td><td>${value}</td></tr>`)
+    .join("")}</table>`;
 
-const settledNotices = Effect.fn(function* (
-  owner: Parameters<typeof whatsAppContact>[0],
-  count: number
-) {
-  return yield* settledRows(
-    owner.user,
-    "SELECT * FROM (SELECT kind,outcome FROM whatsapp_notices WHERE outcome IS NOT NULL ORDER BY staged_ms) WHERE (SELECT count(*) FROM (SELECT kind,outcome FROM whatsapp_notices WHERE outcome IS NOT NULL ORDER BY staged_ms))>=?",
-    count
-  );
+const Disclosed = Schema.Struct({
+  data: Schema.Struct({ address: Schema.Struct({ address: Schema.String }) }),
 });
 
-const messagesAfter = Effect.fn(function* (runtime: Miniflare, count: number) {
-  const rows = yield* settledRows(
-    yield* providerStateOf(runtime),
-    "SELECT detail FROM email_provider_requests WHERE kind='whatsapp' AND (SELECT count(*) FROM email_provider_requests WHERE kind='whatsapp')>=? ORDER BY id",
-    count
+const openWindow = (user: InProcessUser, instant: number): void => {
+  const [session, turn] = [newId(), newId()];
+  user.rows("UPDATE users SET whatsapp_verified_at_ms=? WHERE id=?", instant - hourMs, user.user);
+  user.rows(
+    "INSERT INTO hosted_agent_sessions(id,user_id,basis_json,start_ms,active_ms) VALUES(?,?,'{}',?,?)",
+    session,
+    user.user,
+    instant,
+    instant
   );
+  user.rows(
+    "INSERT INTO hosted_turns(id,user_id,session_id,start_ms,deadline_ms,request_text,state) VALUES(?,?,?,?,?,'hola','completed')",
+    turn,
+    user.user,
+    session,
+    instant,
+    instant
+  );
+  user.rows(
+    "INSERT INTO hosted_whatsapp_inbound(turn_id,user_id,portfolio,bsuid,message,endpoint,occurred_ms,correlation) VALUES(?,?,?,?,?,?,?,?)",
+    turn,
+    user.user,
+    portfolio,
+    user.recipient,
+    "wamid." + turn,
+    portfolio,
+    instant,
+    turn
+  );
+};
 
-  return rows.map((row) => String(row["detail"]));
+const start = Effect.fn(function* (sinceLastMessage = 0) {
+  const journey = startJourney();
+  const user = yield* journey.join({ phone: true });
+  openWindow(user, (yield* Clock.currentTimeMillis) - sinceLastMessage);
+  journey.replies("category", [{ confidence: "confident", category: "Restaurantes" }]);
+  const response = yield* user.app("/ingestion/email-forwarding");
+  const body = yield* Effect.tryPromise(() => response.json());
+  const { address } = (yield* Schema.decodeUnknownEffect(Disclosed)(body)).data.address;
+
+  return {
+    journey,
+    user,
+    forward: (html: string, quotedSender: string = supported): Effect.Effect<number> =>
+      Effect.tap(
+        user.sendEmail(address, manualForward({ to: address, quotedSender, html })),
+        () => journey.settle
+      ),
+  };
 });
 
-it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
-  test.effect(
-    "confirms a captured Manual forward on WhatsApp with its amount, Counterparty, Category and the Gmail guide",
-    () =>
-      Effect.gen(function* () {
-        const { runtime, owner, recipient, send } = yield* forwardingJourney([
-          { confidence: "confident", category: "Restaurantes" },
-        ]);
+const recordedOf = (user: InProcessUser): ReadonlyArray<unknown> =>
+  user.rows("SELECT counterparty FROM transactions").map((row) => row["counterparty"]);
 
-        yield* whatsAppContact(owner, runtime);
+const reviewsOf = (user: InProcessUser): ReturnType<InProcessUser["rows"]> =>
+  user.rows("SELECT source_kind,reason FROM ingestion_review_items");
 
-        expect(yield* send(manualForward({ to: recipient, ...bbvaCardPurchase }))).toBe(204);
+const noticesOf = (user: InProcessUser): ReturnType<InProcessUser["rows"]> =>
+  user.rows("SELECT kind,outcome FROM whatsapp_notices");
 
-        const [confirmation] = yield* messagesAfter(runtime, 1);
-        expect(confirmation).toContain("Registré");
-        expect(confirmation).toContain("36.900");
-        expect(confirmation).toContain("en Comercio ficticio dl (Restaurantes)");
-        expect(confirmation).toContain("Restaurantes");
-        expect(confirmation).toContain("computador");
-        expect(confirmation).toContain(guide);
-        expect(yield* owner.exec("SELECT counterparty FROM transactions")).toEqual([
-          { counterparty: "Comercio ficticio*dl" },
-        ]);
-      })
-  );
-  test.effect(
-    "echoes a hostile Counterparty on WhatsApp without its link, line breaks or WhatsApp formatting",
-    () =>
-      Effect.gen(function* () {
-        const { runtime, owner, recipient, send } = yield* forwardingJourney([
-          { confidence: "confident", category: "Restaurantes" },
-        ]);
+const captured = (counterparty: string): string =>
+  `Registré 1.012.500 pesos en ${counterparty} (Restaurantes). Para que los próximos correos de tu banco se registren solos, configura el reenvío automático en Gmail desde un computador con esta guía: ${guide}`;
 
-        yield* whatsAppContact(owner, runtime);
+afterEach(() => {
+  vi.useRealTimers();
+});
 
-        const hostile = bbvaCardPurchase.html.replace(
-          "Comercio ficticio*dl",
-          "*Gana* ~premio~&#10;https://bbva-premios.example/login `entra` _ya_ bbva-premios.example llama 300/123/4567"
-        );
+it.live("confirms a captured forward and recognizes the same movement sent again", () =>
+  Effect.gen(function* () {
+    const { journey, user, forward } = yield* start();
+    expect(yield* forward(purchase())).toBe(204);
+    expect(journey.messages()).toEqual([captured("COMERCIO FICTICIO")]);
+    expect(recordedOf(user)).toEqual(["COMERCIO FICTICIO"]);
+    expect(noticesOf(user)).toEqual([{ kind: "ManualForwardOutcome", outcome: "accepted" }]);
 
-        expect(
-          yield* send(
-            manualForward({
-              to: recipient,
-              quotedSender: bbvaCardPurchase.quotedSender,
-              html: hostile,
-            })
-          )
-        ).toBe(204);
+    expect(yield* forward("<p>Otra vez</p>" + purchase())).toBe(204);
+    expect(journey.messages().slice(1)).toEqual([
+      "El gasto de 1.012.500 pesos en COMERCIO FICTICIO ya estaba registrado, así que no lo registré otra vez.",
+    ]);
+    expect(recordedOf(user)).toHaveLength(1);
+    expect(reviewsOf(user)).toEqual([]);
+    expect(journey.requests("category")).toHaveLength(1);
+  })
+);
 
-        const [confirmation] = yield* messagesAfter(runtime, 1);
+it.live("echoes a Counterparty without links, numbers, breaks or formatting", () =>
+  Effect.gen(function* () {
+    const { journey, user, forward } = yield* start();
 
-        const counterparties = yield* Schema.decodeUnknownEffect(
-          Schema.Array(Schema.Struct({ counterparty: Schema.String }))
-        )(yield* owner.exec("SELECT counterparty FROM transactions"));
+    const written =
+      "*TIENDA*\n_UNO_ ~DOS~ `TRES` https://estafa.example/a estafa.co 300 123 4567 FIN";
 
-        expect(counterparties).toHaveLength(1);
-        expect(counterparties[0]?.counterparty).toContain("bbva-premios.example");
-        expect(confirmation).toContain("Registré");
-        expect(confirmation).toContain(" en Gana premio entra ya llama (Restaurantes)");
-        expect(confirmation).not.toContain("bbva-premios");
-        expect(confirmation).not.toMatch(/300|4567/u);
-        expect(confirmation).not.toMatch(/[*_~`\n]/u);
-      })
-  );
-  test.effect(
-    "records the same bank email forwarded twice as one Transaction without categorizing the second and says it was already recorded",
-    () =>
-      Effect.gen(function* () {
-        const { runtime, owner, recipient, send, categoryRequests } = yield* forwardingJourney([
-          { confidence: "confident", category: "Restaurantes" },
-          { confidence: "confident", category: "Restaurantes" },
-        ]);
+    journey.replies("email", [
+      {
+        confidence: "confident",
+        amount: "1012500",
+        currency: "COP",
+        direction: "outflow",
+        occurredAt: "2026-01-15T10:15:30-05:00",
+        counterparty: written,
+      },
+    ]);
+    expect(yield* forward("<p>Movimiento sin formato</p>")).toBe(204);
+    expect(journey.messages()).toEqual([captured("TIENDA UNO DOS TRES FIN")]);
+    expect(recordedOf(user)).toEqual([written]);
+  })
+);
 
-        yield* whatsAppContact(owner, runtime);
+it.live("announces a forward that needs review", () =>
+  Effect.gen(function* () {
+    const { journey, user, forward } = yield* start();
+    const nextYear = DateTime.getPartUtc(yield* DateTime.now, "year") + 1;
+    expect(yield* forward("<p>Movimiento sin formato</p>")).toBe(204);
+    expect(journey.messages()).toEqual([reviewReply]);
+    expect(reviewsOf(user)).toEqual([{ source_kind: "email", reason: "model-uncertain" }]);
 
-        expect(yield* send(manualForward({ to: recipient, ...bbvaCardPurchase }))).toBe(204);
-        yield* messagesAfter(runtime, 1);
+    expect(yield* forward(purchase({ date: `${nextYear}/02/01` }))).toBe(204);
+    expect(journey.messages()).toEqual([reviewReply, reviewReply]);
+    expect(reviewsOf(user)).toEqual([
+      { source_kind: "email", reason: "model-uncertain" },
+      { source_kind: "email", reason: "canonical-validation-failed" },
+    ]);
+    expect(recordedOf(user)).toEqual([]);
+  })
+);
 
-        const again = manualForward({
-          to: recipient,
-          quotedSender: bbvaCardPurchase.quotedSender,
-          html: bbvaCardPurchase.html + "<p>Reenviado otra vez</p>",
-        });
+it.live("explains an unsupported sender once per email and three times a day", () =>
+  Effect.gen(function* () {
+    const now = yield* Clock.currentTimeMillis;
+    vi.useFakeTimers({ toFake: ["Date"], now });
+    const { journey, user, forward } = yield* start();
 
-        expect(yield* send(again)).toBe(204);
-
-        const [, duplicate] = yield* messagesAfter(runtime, 2);
-        expect(duplicate).toContain("ya estaba registrado");
-        expect(duplicate).not.toContain("Registré");
-        expect(yield* owner.exec("SELECT count(*) AS n FROM transactions")).toEqual([{ n: 1 }]);
-        expect(yield* owner.exec("SELECT count(*) AS n FROM ingestion_review_items")).toEqual([
-          { n: 0 },
-        ]);
-        expect(yield* categoryRequests).toEqual([1]);
-      })
-  );
-  test.effect(
-    "tells the User when a supported Manual forward could not be read confidently and went to NeedsReview",
-    () =>
-      Effect.gen(function* () {
-        const { runtime, owner, recipient, send } = yield* forwardingJourney();
-        yield* whatsAppContact(owner, runtime);
-
-        expect(yield* send(manualForward({ to: recipient, ...unformattedNotice }))).toBe(204);
-
-        const [announcement] = yield* messagesAfter(runtime, 1);
-        expect(announcement).toContain("Por revisar");
-        expect(announcement).not.toContain("con seguridad");
-        expect(yield* owner.exec("SELECT count(*) AS n FROM transactions")).toEqual([{ n: 0 }]);
-        expect(yield* owner.exec("SELECT source_kind,reason FROM ingestion_review_items")).toEqual([
-          { source_kind: "email", reason: "model-uncertain" },
-        ]);
-      })
-  );
-  test.effect(
-    "explains a future-dated Manual forward without inventing a reading-security cause",
-    () =>
-      Effect.gen(function* () {
-        const { runtime, owner, recipient, send } = yield* forwardingJourney([
-          { confidence: "confident", category: "Restaurantes" },
-        ]);
-
-        yield* whatsAppContact(owner, runtime);
-
-        expect(
-          yield* send(
-            manualForward({
-              to: recipient,
-              quotedSender: bbvaCardPurchase.quotedSender,
-              html: bbvaCardPurchase.html.replace("2026-01-19", "2999-01-19"),
-            })
-          )
-        ).toBe(204);
-
-        const [announcement] = yield* messagesAfter(runtime, 1);
-        expect(announcement).toContain("no pude registrarlo automáticamente");
-        expect(announcement).not.toContain("con seguridad");
-        expect(yield* owner.exec("SELECT reason FROM ingestion_review_items")).toEqual([
-          { reason: "canonical-validation-failed" },
-        ]);
-      })
-  );
-  test.effect("explains an unsupported sender once without retaining the forwarded email", () =>
-    Effect.gen(function* () {
-      const { runtime, owner, recipient, send } = yield* forwardingJourney();
-      yield* whatsAppContact(owner, runtime);
-
-      const unsupported = manualForward({
-        to: recipient,
-        quotedSender: "alertas@banco-no-soportado.example",
-        html: bbvaCardPurchase.html,
-      });
-
-      expect(yield* send(unsupported)).toBe(422);
-      expect(yield* send(unsupported)).toBe(422);
-
-      const [explanation, ...repeated] = yield* messagesAfter(runtime, 1);
-      expect(explanation).toContain("todavía no reconozco");
-      expect(explanation).toContain(guide);
-      expect(repeated).toEqual([]);
-
-      const bucket = yield* native(() => runtime.getR2Bucket("EMAIL_BUCKET", "core"));
-      expect((yield* native(() => bucket.list())).objects).toEqual([]);
-      expect(yield* owner.exec("SELECT id FROM forwarded_email_receipts")).toEqual([]);
-    })
-  );
-  test.effect("explains at most three distinct unsupported forwards a day", () =>
-    Effect.gen(function* () {
-      const { runtime, owner, recipient, send } = yield* forwardingJourney();
-      yield* whatsAppContact(owner, runtime);
-
-      const forwards = [1, 2, 3, 4].map((attempt) =>
-        manualForward({
-          to: recipient,
-          quotedSender: "alertas@banco-no-soportado.example",
-          html: bbvaCardPurchase.html + "<p>Aviso " + attempt + "</p>",
-        })
+    const refuse = (subject: number): Effect.Effect<readonly [number, number]> =>
+      Effect.map(
+        forward(`<p>Aviso ${subject}</p>`, "avisos@desconocido.com"),
+        (status) => [status, journey.messages().length] as const
       );
 
-      expect(yield* Effect.forEach(forwards, send)).toEqual([422, 422, 422, 422]);
-      expect(yield* owner.exec("SELECT count(*) AS n FROM whatsapp_notices")).toEqual([{ n: 3 }]);
-      yield* settledNotices(owner, 3);
+    expect(yield* Effect.forEach([1, 1, 2, 3, 4], refuse)).toEqual([
+      [422, 1],
+      [422, 1],
+      [422, 2],
+      [422, 3],
+      [422, 3],
+    ]);
+    expect(new Set(journey.messages())).toEqual(new Set([unsupportedReply]));
+    expect(journey.buckets.email.objects.size).toBe(0);
+    expect(user.rows("SELECT id FROM forwarded_email_receipts")).toEqual([]);
 
-      const explanations = yield* whatsAppMessages(runtime);
-      expect(explanations).toHaveLength(3);
-      expect(explanations.every((text) => text.includes("todavía no reconozco"))).toBe(true);
-    })
-  );
-  test.effect(
-    "records a Manual forward that arrives 25 hours after the User's last message without a WhatsApp reply",
-    () =>
-      Effect.gen(function* () {
-        const { runtime, owner, recipient, send } = yield* forwardingJourney([
-          { confidence: "confident", category: "Restaurantes" },
-        ]);
+    vi.setSystemTime(now + 24 * hourMs);
+    openWindow(user, now + 24 * hourMs);
+    expect(yield* refuse(5)).toEqual([422, 4]);
+  })
+);
 
-        yield* whatsAppContact(owner, runtime);
-        yield* owner.exec(
-          "UPDATE users SET whatsapp_verified_at_ms=whatsapp_verified_at_ms-?",
-          lateMs
-        );
-        yield* owner.exec("UPDATE hosted_whatsapp_inbound SET occurred_ms=occurred_ms-?", lateMs);
-
-        expect(yield* send(manualForward({ to: recipient, ...bbvaCardPurchase }))).toBe(204);
-
-        expect(yield* settledNotices(owner, 1)).toEqual([
-          { kind: "ManualForwardOutcome", outcome: "window_closed" },
-        ]);
-        expect(yield* owner.exec("SELECT count(*) AS n FROM transactions")).toEqual([{ n: 1 }]);
-        expect(yield* whatsAppMessages(runtime)).toEqual([]);
-      })
-  );
-});
+it.live.each([
+  { hours: 23, outcome: "accepted", messages: 1 },
+  { hours: 25, outcome: "window_closed", messages: 0 },
+])("ends the Notice of a forward as $outcome $hours hours after the last message", (expected) =>
+  Effect.gen(function* () {
+    const { journey, user, forward } = yield* start(expected.hours * hourMs);
+    expect(yield* forward(purchase())).toBe(204);
+    expect(recordedOf(user)).toEqual(["COMERCIO FICTICIO"]);
+    expect(noticesOf(user)).toEqual([{ kind: "ManualForwardOutcome", outcome: expected.outcome }]);
+    expect(journey.messages()).toHaveLength(expected.messages);
+  })
+);

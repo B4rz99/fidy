@@ -1,18 +1,11 @@
-import { BigDecimal, Schema } from "effect";
-import { describe, expect, it } from "vitest";
+import { expect, it } from "vitest";
+import { BigDecimal, Equal, Schema } from "effect";
 import { jsonStringSchema } from "./declarations";
 
-describe("Schema Codecs contract", () => {
-  it("derives JSON-string boundaries from the schema JSON codec", () => {
-    const Boundary = jsonStringSchema(
-      Schema.Struct({ money: Schema.Struct({ amount: Schema.BigDecimal }) })
-    );
+it("reads and writes an exact decimal through JSON text", () => {
+  const codec = jsonStringSchema(Schema.Struct({ amount: Schema.BigDecimal }));
+  const { amount } = Schema.decodeSync(codec)('{"amount":"25000.50"}');
 
-    const decoded = Schema.decodeSync(Boundary)('{"money":{"amount":"25000.50"}}');
-
-    expect(BigDecimal.equals(decoded.money.amount, BigDecimal.fromStringUnsafe("25000.50"))).toBe(
-      true
-    );
-    expect(Schema.encodeUnknownSync(Boundary)(decoded)).toBe('{"money":{"amount":"25000.5"}}');
-  });
+  expect(Equal.equals(amount, BigDecimal.make(250005n, 1))).toBe(true);
+  expect(Schema.encodeSync(codec)({ amount })).toBe('{"amount":"25000.5"}');
 });

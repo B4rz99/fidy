@@ -40,6 +40,9 @@ const sharedTestSupportFiles = new Set([
   "financial-client.test-fixture.ts",
   "financial-user-store.test-fixture.ts",
   "fixture-ledger.test-fixture.ts",
+  "in-process-objects.test-fixture.ts",
+  "in-process-platform.test-fixture.ts",
+  "in-process-storage.test-fixture.ts",
   "local-runtime.ts",
   "login-email-worker.test-fixture.ts",
   "outbound-http.ts",
@@ -52,7 +55,6 @@ const sharedTestSupportFiles = new Set([
   "storage-forward-repair.test-fixture.ts",
   "store-image-setup.test-fixture.ts",
   "store-image.test-fixture.ts",
-  "user-clock.test-fixture.ts",
   "user-store.test-fixture.ts",
   "virtual-timers.test-fixture.ts",
 ]);

@@ -1,5 +1,5 @@
+import { expect, it } from "@effect/vitest";
 import { Result, Schema } from "effect";
-import { expect, it } from "vitest";
 import {
   BrowserContinuation,
   ConnectInstitutionResult,
@@ -7,94 +7,106 @@ import {
   InstitutionSummary,
 } from "./model.pure";
 
-it("bounds institution identities to a leading lowercase letter and a short ASCII slug", () => {
-  const decode = Schema.decodeUnknownResult(InstitutionId);
+const connection = {
+  id: "10000000-0000-4000-8000-000000000001",
+  institutionId: "bancolombia",
+  state: "Active",
+};
 
-  for (const value of ["a", "z", "bank-09", "a".repeat(64)]) {
-    expect(Result.isSuccess(decode(value))).toBe(true);
-  }
+const attempt = "0123abcd-ef45-4678-89ab-cdef01234567";
 
-  for (const value of [
-    "",
-    "a".repeat(65),
-    "9bank",
-    "-bank",
-    "Bank",
-    "bank_name",
-    "bánk",
-    "bank.name",
-    "bank\n",
-  ]) {
-    expect(Result.isFailure(decode(value))).toBe(true);
-  }
+const continuationUrl = "https://app.fidyapp.com/connections/continue?attempt=" + attempt;
+
+const expiresAt = "2026-01-01T00:10:00.000Z";
+
+const accepts = (schema: Schema.Codec<unknown, unknown>, value: unknown): boolean =>
+  Schema.is(schema)(value);
+
+it("accepts an InstitutionId only as a lowercase ASCII slug of 1 to 64 characters", () => {
+  const candidates = {
+    a: true,
+    z: true,
+    "banco-9-z": true,
+    ["a".repeat(64)]: true,
+    "": false,
+    ["a".repeat(65)]: false,
+    "9banco": false,
+    "-banco": false,
+    Banco: false,
+    bancO: false,
+    banco_uno: false,
+    "banco.uno": false,
+    bancó: false,
+    "banco\n": false,
+  };
+
+  expect(
+    Object.fromEntries(Object.keys(candidates).map((id) => [id, accepts(InstitutionId, id)]))
+  ).toStrictEqual(candidates);
 });
 
-it("accepts only the fixed first-party connection continuation URL", () => {
-  const decode = Schema.decodeUnknownResult(BrowserContinuation);
-  const reference = "10000000-0000-4000-8000-000000000001";
-  const url = `https://app.fidyapp.com/connections/continue?attempt=${reference}`;
-  const value = { url, expiresAt: "2026-10-22T12:00:00Z" };
-  expect(Result.isSuccess(decode(value))).toBe(true);
+it("accepts only the exact continuation URL with one attempt reference", () => {
+  const decodes = (url: string): boolean =>
+    Result.isSuccess(Schema.decodeResult(BrowserContinuation)({ url, expiresAt }));
 
-  for (const candidate of [
-    url.replace("https:", "http:"),
-    url.replace("app.fidyapp.com", "appXfidyappYcom"),
-    url.replace("app.fidyapp.com", "evil.example"),
-    url.replace("/connections/continue", "/other"),
-    `${url}&extra=1`,
-    `${url}x`,
-    `x${url}`,
-    url.slice(0, -1),
-    url.replace(reference, "z".repeat(36)),
-    url.replace("?attempt=", "?other="),
-  ]) {
-    expect(Result.isFailure(decode({ ...value, url: candidate }))).toBe(true);
-  }
+  expect(decodes(continuationUrl)).toBe(true);
+
+  const refused = [
+    continuationUrl.replace("https:", "http:"),
+    continuationUrl.replace("app.fidyapp.com", "api.fidyapp.com"),
+    continuationUrl.replace("app.fidyapp", "appxfidyapp"),
+    continuationUrl.replace("fidyapp.com", "fidyappxcom"),
+    continuationUrl.replace("/continue", "/begin"),
+    continuationUrl.replace("attempt=", "reference="),
+    continuationUrl + "&next=1",
+    " " + continuationUrl,
+    continuationUrl + "\n",
+    continuationUrl + "0",
+    continuationUrl.slice(0, -1),
+    continuationUrl.replace("0123abcd", "0123abcg"),
+    continuationUrl.replace("0123abcd", "0123ABCD"),
+  ];
+
+  expect(refused.filter(decodes)).toStrictEqual([]);
 });
 
-it("retains the caller's current Connection projection through discovery and browser handoff", () => {
-  const id = "10000000-0000-4000-8000-000000000001";
+it("discovers an institution with its Connection as null or as id and state alone", () => {
+  const roundTrip = (current: unknown): (typeof InstitutionSummary.Encoded)["connection"] =>
+    Schema.encodeSync(InstitutionSummary)(
+      Schema.decodeUnknownSync(InstitutionSummary)({
+        id: "bancolombia",
+        displayName: "Bancolombia",
+        availability: "available",
+        connection: current,
+      })
+    ).connection;
 
-  for (const connection of [null, { id, state: "Active" }]) {
-    const value = { id: "bank", displayName: "Banco", availability: "available", connection };
-    expect(
-      Schema.encodeSync(InstitutionSummary)(Schema.decodeUnknownSync(InstitutionSummary)(value))
-    ).toEqual(value);
-  }
-
-  for (const value of [
-    { type: "already_connected", connection: { id, institutionId: "bank", state: "Active" } },
-    {
-      type: "continue_in_browser",
-      connection: { id, institutionId: "bank", state: "Connecting" },
-      continuation: {
-        url: `https://app.fidyapp.com/connections/continue?attempt=${id}`,
-        expiresAt: "2026-10-22T12:00:00.000Z",
-      },
-    },
-  ]) {
-    expect(
-      Schema.encodeSync(ConnectInstitutionResult)(
-        Schema.decodeUnknownSync(ConnectInstitutionResult)(value)
-      )
-    ).toEqual(value);
-  }
-});
-
-it("keeps the current Connection identity and state in institution discovery", () => {
-  const id = "10000000-0000-4000-8000-000000000001";
-
-  const decoded = Schema.decodeUnknownSync(InstitutionSummary)({
-    id: "bank",
-    displayName: "Banco",
-    availability: "available",
-    connection: { id, state: "Active", institutionId: "hidden" },
+  expect(roundTrip(null)).toBeNull();
+  expect(roundTrip({ ...connection, grant: "private" })).toStrictEqual({
+    id: connection.id,
+    state: "Active",
   });
+});
 
-  expect(Schema.encodeSync(InstitutionSummary)(decoded)).toEqual({
-    id: "bank",
-    displayName: "Banco",
-    availability: "available",
-    connection: { id, state: "Active" },
-  });
+it("answers a start only with an Active Connection or a Connecting one and its continuation", () => {
+  const roundTrip = (answer: unknown): typeof ConnectInstitutionResult.Encoded =>
+    Schema.encodeSync(ConnectInstitutionResult)(
+      Schema.decodeUnknownSync(ConnectInstitutionResult)(answer)
+    );
+
+  const continuation = { url: continuationUrl, expiresAt };
+  const connecting = { ...connection, state: "Connecting" };
+  const connected = { type: "already_connected", connection };
+  const continued = { type: "continue_in_browser", connection: connecting, continuation };
+
+  expect(roundTrip(connected)).toStrictEqual(connected);
+  expect(roundTrip(continued)).toStrictEqual(continued);
+
+  for (const answer of [
+    { ...connected, connection: connecting },
+    { ...continued, connection },
+    { type: "continue_in_browser", connection: connecting },
+  ]) {
+    expect(() => roundTrip(answer)).toThrow();
+  }
 });

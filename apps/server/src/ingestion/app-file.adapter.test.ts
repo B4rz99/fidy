@@ -1,340 +1,37 @@
-import { NodeFileSystem } from "@effect/platform-node";
 import { it } from "@effect/vitest";
-import { Data, Effect, Schema } from "effect";
-import { expect } from "vitest";
-import { nativeGrant, protocolFor } from "~/oauth-agents/native-grant.test-fixture";
-import { productionTopology } from "~/runtime/runtime-contract";
-import { alice, bob, seed } from "~/test-support/financial-user-store.test-fixture";
-import { native, nativeBillingPlatform, settledRows } from "~/test-support/user-store.test-fixture";
-import type { StatementCoordinatorActivity } from "./ingestion-contract";
-import type { ReceiptReading, ReviewCommand, StatementLayout } from "./model.pure";
+import { Clock, Data, DateTime, Duration, Effect, Schema } from "effect";
+import { afterEach, beforeEach, describe, expect, vi } from "vitest";
+import { oauthPaths, oauthResource } from "~/oauth-agents/declarations";
+import { StatementSubmissionId } from "./declarations";
+import { StatementWork } from "./ingestion-contract";
+import { newId } from "~/secret-material/secret-material";
+import { settledRowsOf } from "~/test-support/settled-rows.test-fixture";
+import { type InProcessUser, type Journey, startJourney } from "./in-process-user.test-fixture";
 
-const CoordinatorWire = Data.taggedEnum<typeof StatementCoordinatorActivity.Encoded>();
+const origin = "https://api.fidyapp.com";
 
-const ReviewWire = Data.taggedEnum<typeof ReviewCommand.Encoded>();
+const source = { "CF-Connecting-IP": "192.0.2.1" };
 
-const api = `https://${productionTopology.ingress.hostname}`;
+const header = "fecha,valor,moneda,contraparte\n";
 
-const file = "27480000-0000-4000-8000-000000000001";
+const clear = `${header}2026-01-15,-45000.5,COP,Café Uno\n`;
 
-const otherFile = "27480000-0000-4000-8000-000000000002";
+const otherClear = `${header}2026-01-16,-12000,COP,Panadería Sol\n`;
 
-const statement = "fecha,valor,moneda,contraparte\n2026-08-02,-12000,COP,Café\n";
+const twoUnclear = `${header}2026-01-15,incierto,COP,Tienda\n2026-01-16,incierto,COP,Taller\n`;
 
-type Uploader = Effect.Success<ReturnType<typeof seed>>;
+const oneUnclear = `${header}2026-01-17,incierto,COP,Bodega\n`;
 
-const issuePat = Effect.fn(function* ({
-  exec,
-  directory,
-  now,
-  token,
-}: Pick<Uploader, "directory" | "exec" | "now"> & Readonly<{ token: string }>) {
-  const id = "27480000-0000-4000-8000-000000000030";
-  const expiry = now + 604_800_000;
+const unknownHeader = "Dia;Detalle;Monto\n2026-01-15;Café Uno;-45000\n";
 
-  const digest = yield* native(() =>
-    crypto.subtle.digest("SHA-256", new TextEncoder().encode(token))
-  );
+const jpeg = Uint8Array.fromBase64("/9j/wAALCAZABLABAREA/9k=");
 
-  yield* exec(
-    "INSERT INTO pats(id,user_id,short_id,bearer_digest,recipient_label,scopes_json,lifetime_days,created_at_ms,issued_at_ms,expires_at_ms,request_id) VALUES(?1,?2,'abcdefgh',?3,'agent','[\"read\",\"write\"]',7,?4,?4,?5,?1)",
-    id,
-    alice.user,
-    digest,
-    now,
-    expiry
-  );
-  yield* native(() =>
-    directory.exec(
-      "INSERT INTO pat_routes VALUES ('abcdefgh',?,?,'route-pat',?)",
-      alice.user,
-      id,
-      expiry
-    )
-  );
-});
+const photo = (mark: number): Uint8Array => Uint8Array.from([...jpeg, mark]);
 
-const uploading = Effect.gen(function* () {
-  const runtime = yield* (yield* nativeBillingPlatform)(undefined, [], {
-    OPENAI_API_KEY: "test-key",
-    HOSTED_AI_MODEL: "gpt-6-luna",
-  });
-
-  const { exec, user, directory, now } = yield* seed(runtime, alice, false);
-
-  yield* exec(
-    "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms) VALUES('27480000-0000-4000-8000-000000000010',?,'processing_grant',?)",
-    alice.user,
-    now
-  );
-
-  yield* native(() => directory.exec("UPDATE session_routes SET carrier='app'"));
-
-  const authorization = "Bearer " + alice.bearer;
-
-  const put = Effect.fn(function* (
-    id: string,
-    body: string | Uint8Array<ArrayBuffer>,
-    headers: Readonly<Record<string, string>> = { authorization }
-  ) {
-    const response = yield* native(() =>
-      runtime.dispatchFetch(`${api}/ingestion/files/${id}`, {
-        method: "PUT",
-        headers: { "CF-Connecting-IP": "192.0.2.1", ...headers },
-        body,
-      })
-    );
-
-    return { status: response.status, body: yield* native(() => response.json()) };
-  });
-
-  const read = Effect.fn(function* (path: string) {
-    const response = yield* native(() =>
-      runtime.dispatchFetch(api + path, {
-        headers: { "CF-Connecting-IP": "192.0.2.1", authorization },
-      })
-    );
-
-    return { status: response.status, body: yield* native(() => response.json()) };
-  });
-
-  const provider = yield* native(() =>
-    runtime.unsafeGetDurableObjectStorage("wompi-fixture", "ProviderState", { name: "provider" })
-  );
-
-  const photograph = Effect.fn(function* (reading: ReceiptReading) {
-    const reply = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(reading);
-    yield* native(() => provider.exec("CREATE TABLE receipt_model_replies(content TEXT NOT NULL)"));
-    yield* native(() => provider.exec("INSERT INTO receipt_model_replies VALUES(?)", reply));
-  });
-
-  const bucket = yield* native(() => runtime.getR2Bucket("STATEMENT_STAGING_BUCKET", "core"));
-
-  return { bucket, directory, exec, now, photograph, provider, put, read, runtime, user };
-});
-
-const resent = Effect.gen(function* () {
-  const { exec, user, put, read } = yield* uploading;
-
-  const first = yield* put(file, statement);
-
-  expect(first).toMatchObject({ status: 202, body: { data: { id: file, sourceFormat: "csv" } } });
-  expect((yield* put(file, statement)).status).toBe(202);
-  expect(yield* exec("SELECT id FROM statement_submissions")).toEqual([{ id: file }]);
-  expect(yield* exec("SELECT submission_id FROM statement_backfill")).toEqual([
-    { submission_id: file },
-  ]);
-  expect((yield* put(file, statement + "2026-08-03,-5000,COP,Pan\n")).status).toBe(409);
-  expect(yield* put(otherFile, statement)).toMatchObject({
-    status: 402,
-    body: { error: { code: "paywall_required" } },
-  });
-  expect(yield* read(`/ingestion/statements/${file}`)).toMatchObject({
-    status: 200,
-    body: { data: { id: file } },
-  });
-  yield* settledRows(user, "SELECT 1 FROM statement_submissions WHERE status='completed'");
-  expect(yield* read(`/ingestion/statements/${file}`)).toMatchObject({
-    body: { data: { status: "completed", accounting: { inputRows: 1, acceptedRows: 1 } } },
-  });
-  expect(yield* exec("SELECT amount,counterparty FROM transactions")).toEqual([
-    { amount: "12000", counterparty: "Café" },
-  ]);
-  expect(
-    yield* exec(
-      "SELECT interpretation_revision AS revision,interpretation_json AS basis FROM source_attestations"
-    )
-  ).toEqual([{ revision: "statement-reading-v2", basis: '{"currencyBasis":"explicit"}' }]);
-});
-
-const recordedBy = (id: string): string => `/transactions?submissionId=${id}`;
-
-const remembered = Effect.gen(function* () {
-  const { exec, user, put, read } = yield* uploading;
-
-  yield* put(file, statement);
-  yield* settledRows(user, "SELECT 1 FROM statement_submissions WHERE status='completed'");
-  yield* exec("DELETE FROM statement_documents");
-  expect(yield* put(file, statement)).toMatchObject({
-    status: 202,
-    body: { data: { status: "completed" } },
-  });
-  expect((yield* put(file, statement + "2026-08-03,-5000,COP,Pan\n")).status).toBe(409);
-  expect(yield* read(recordedBy(file))).toMatchObject({
-    status: 200,
-    body: { data: [{ counterparty: "Café" }] },
-  });
-  expect(yield* read(recordedBy(otherFile))).toMatchObject({ status: 200, body: { data: [] } });
-  expect(
-    yield* exec(
-      "SELECT session_id,outcome FROM audit_entries WHERE operation='ingestion.submitForExtraction' ORDER BY rowid"
-    )
-  ).toEqual([
-    { session_id: alice.session, outcome: "success" },
-    { session_id: alice.session, outcome: "success" },
-    { session_id: alice.session, outcome: "validation_failed" },
-  ]);
-});
-
-const burst = Effect.gen(function* () {
-  const { exec, put } = yield* uploading;
-
-  const ids = Array.from(
-    { length: 5 },
-    (_, index) => `27480000-0000-4000-8000-00000000010${index}`
-  );
-
-  const replies = yield* Effect.forEach(ids, (id) => put(id, statement), {
-    concurrency: "unbounded",
-  });
-
-  expect(replies.map(({ status }) => status).toSorted()).toEqual([202, 402, 402, 402, 402]);
-  expect(
-    yield* exec(
-      "SELECT (SELECT count(*) FROM statement_submissions) AS files,(SELECT count(*) FROM statement_backfill) AS held"
-    )
-  ).toEqual([{ files: 1, held: 1 }]);
-});
-
-const photoBurst = Effect.gen(function* () {
-  const { photograph, put } = yield* uploading;
-  yield* photograph(receipt);
-
-  const replies = yield* Effect.forEach(
-    Array.from({ length: 5 }, (_, index) => `27480000-0000-4000-8000-00000000011${index}`),
-    (id) => put(id, photo),
-    { concurrency: "unbounded" }
-  );
-
-  expect(replies.map(({ status }) => status).toSorted()).toEqual([202, 202, 402, 402, 402]);
-});
-
-const undated = "fecha,valor,moneda,contraparte\nayer,-12000,COP,Café\n";
-
-const reviewing = Effect.gen(function* () {
-  const uploader = yield* uploading;
-  const { exec, put, runtime, user } = uploader;
-
-  const edit = Effect.fnUntraced(function* (command: typeof ReviewCommand.Encoded) {
-    const body = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(command);
-
-    const response = yield* native(() =>
-      runtime.dispatchFetch(`${api}/ingestion/review-workspace/edits`, {
-        method: "POST",
-        headers: {
-          "CF-Connecting-IP": "192.0.2.1",
-          "content-type": "application/json",
-          authorization: "Bearer " + alice.bearer,
-        },
-        body,
-      })
-    );
-
-    return { status: response.status, text: yield* native(() => response.text()) };
-  });
-
-  const putUndated = Effect.fnUntraced(function* (id: string) {
-    expect((yield* put(id, undated)).status).toBe(202);
-    yield* settledRows(
-      user,
-      `SELECT 1 FROM ingestion_review_items WHERE statement_submission_id='${id}'`
-    );
-    yield* exec("UPDATE statement_documents SET expires_at_ms=1");
-
-    const [row] = yield* exec(
-      "SELECT id FROM ingestion_review_items WHERE statement_submission_id=?",
-      id
-    );
-
-    return String(row?.id);
-  });
-
-  const held = exec("SELECT submission_id AS id FROM statement_backfill");
-
-  return { ...uploader, edit, held, putUndated };
-});
-
-const skipped = Effect.gen(function* () {
-  const { edit, exec, held, put, putUndated } = yield* reviewing;
-  const id = yield* putUndated(file);
-
-  expect((yield* put(otherFile, statement)).status).toBe(402);
-  expect((yield* edit(ReviewWire.Skip({ items: [{ id, revision: 0 }] }))).status).toBe(200);
-  expect(yield* held).toEqual([]);
-  expect((yield* edit(ReviewWire.Restore({ items: [{ id, revision: 1 }] }))).status).toBe(200);
-  expect(yield* held).toEqual([{ id: file }]);
-  expect((yield* put(otherFile, statement)).status).toBe(402);
-  expect((yield* edit(ReviewWire.Skip({ items: [{ id, revision: 2 }] }))).status).toBe(200);
-  expect((yield* put(otherFile, statement)).status).toBe(202);
-
-  const refused = yield* edit(ReviewWire.Restore({ items: [{ id, revision: 3 }] }));
-
-  expect(refused.status).toBe(400);
-  expect(refused.text).toContain("Tu extracto gratis ya está en uso con otro archivo.");
-  expect(yield* exec("SELECT workspace_state FROM ingestion_review_items WHERE id=?", id)).toEqual([
-    { workspace_state: "skipped" },
-  ]);
-});
-
-const restoredTogether = Effect.gen(function* () {
-  const { edit, held, putUndated } = yield* reviewing;
-  const first = yield* putUndated(file);
-
-  yield* edit(ReviewWire.Skip({ items: [{ id: first, revision: 0 }] }));
-
-  const second = yield* putUndated(otherFile);
-
-  yield* edit(ReviewWire.Skip({ items: [{ id: second, revision: 0 }] }));
-  expect(yield* held).toEqual([]);
-
-  const later = { id: second, revision: 1 };
-
-  expect(
-    (yield* edit(ReviewWire.Restore({ items: [{ id: first, revision: 1 }, later] }))).status
-  ).toBe(400);
-  expect(yield* held).toEqual([]);
-  expect((yield* edit(ReviewWire.Restore({ items: [later] }))).status).toBe(200);
-  expect(yield* held).toEqual([{ id: otherFile }]);
-});
-
-const trialStatement = Effect.gen(function* () {
-  const { edit, exec, held, now, put, putUndated } = yield* reviewing;
-
-  yield* exec(
-    "UPDATE users SET trial_started_at_ms=?1-86400000,trial_ends_at_ms=?1+518400000",
-    now
-  );
-
-  const id = yield* putUndated(file);
-
-  yield* exec("UPDATE users SET trial_started_at_ms=?1-604800001,trial_ends_at_ms=?1-1", now);
-  expect((yield* edit(ReviewWire.Skip({ items: [{ id, revision: 0 }] }))).status).toBe(200);
-  expect((yield* edit(ReviewWire.Restore({ items: [{ id, revision: 1 }] }))).status).toBe(200);
-  expect(yield* held).toEqual([]);
-  expect((yield* put(otherFile, statement)).status).toBe(202);
-  expect((yield* edit(ReviewWire.Skip({ items: [{ id, revision: 2 }] }))).status).toBe(200);
-  expect((yield* edit(ReviewWire.Restore({ items: [{ id, revision: 3 }] }))).status).toBe(200);
-  expect(yield* held).toEqual([{ id: otherFile }]);
-});
-
-const unreadable = Effect.gen(function* () {
-  const { exec, put } = yield* uploading;
-
-  expect((yield* put(file, "%PDF-1.7")).status).toBe(422);
-  expect((yield* put(file, "x".repeat(5_242_881))).status).toBe(413);
-  expect(yield* exec("SELECT count(*) AS n FROM statement_documents")).toEqual([{ n: 0 }]);
-  expect(yield* exec("SELECT count(*) AS n FROM statement_backfill")).toEqual([{ n: 0 }]);
-  expect((yield* put(file, statement)).status).toBe(202);
-});
-
-const photo = Uint8Array.fromBase64("/9j/wAALCAZABLABAREA/9k=");
-
-const otherPhoto = Uint8Array.fromBase64("/9j/wAALCAZABLEBAREA/9k=");
-
-const receipt: ReceiptReading = {
+const receipt = {
   outcome: "single",
   amount: "45000",
-  currency: null,
+  currency: "COP",
   direction: "outflow",
   counterparty: "Café Uno",
   date: null,
@@ -342,132 +39,7 @@ const receipt: ReceiptReading = {
   category: "Restaurantes",
 };
 
-const settledPhoto = "SELECT 1 FROM media_submissions WHERE outcome IS NOT NULL";
-
-const photographed = Effect.gen(function* () {
-  const { bucket, exec, user, photograph, put, read } = yield* uploading;
-  yield* photograph(receipt);
-  yield* put(otherFile, statement);
-
-  expect(yield* put(file, photo)).toMatchObject({
-    status: 202,
-    body: { data: { id: file, sourceFormat: "photo", status: "queued" } },
-  });
-  expect((yield* put(file, photo)).status).toBe(202);
-  expect((yield* put(file, otherPhoto)).status).toBe(409);
-
-  const [stored] = yield* exec("SELECT object_key FROM statement_documents WHERE id=?", file);
-  yield* settledRows(user, settledPhoto);
-  expect(yield* read(recordedBy(file))).toMatchObject({
-    body: { data: [{ counterparty: "Café Uno" }] },
-  });
-  expect((yield* put(file, photo)).status).toBe(202);
-  expect(yield* read(`/ingestion/statements/${file}`)).toMatchObject({
-    body: {
-      data: {
-        status: "completed",
-        accounting: { inputRows: 1, acceptedRows: 1, needsReviewRows: 0 },
-      },
-    },
-  });
-  expect(yield* exec("SELECT amount,counterparty FROM transactions WHERE amount='45000'")).toEqual([
-    { amount: "45000", counterparty: "Café Uno" },
-  ]);
-  yield* settledRows(
-    user,
-    `SELECT 1 FROM statement_documents WHERE id='${file}' AND disposition=2`
-  );
-  expect(yield* native(() => bucket.head(String(stored?.object_key)))).toBeNull();
-  expect(yield* exec("SELECT count(*) AS n FROM whatsapp_notices")).toEqual([{ n: 0 }]);
-});
-
-const doubtful = Effect.gen(function* () {
-  const { exec, user, photograph, put, read } = yield* uploading;
-  yield* photograph({ ...receipt, amount: null });
-
-  expect((yield* put(file, photo)).status).toBe(202);
-  expect((yield* put(otherFile, otherPhoto)).status).toBe(202);
-  expect(yield* put("27480000-0000-4000-8000-000000000003", photo)).toMatchObject({
-    status: 402,
-    body: { error: { code: "quota_exhausted", allowance: "media_submission" } },
-  });
-  yield* settledRows(user, "SELECT 1 WHERE (SELECT count(*) FROM ingestion_review_items)=2");
-  expect(yield* read(`/ingestion/statements/${file}`)).toMatchObject({
-    body: { data: { status: "awaiting-clarification", accounting: { needsReviewRows: 1 } } },
-  });
-  expect(yield* read("/ingestion/needs-review")).toMatchObject({
-    body: { data: [{ sourceChannel: "app" }, { sourceChannel: "app" }] },
-  });
-  expect(yield* exec("SELECT count(*) AS n FROM transactions")).toEqual([{ n: 0 }]);
-  yield* exec("UPDATE ingestion_review_items SET evidence_expires_at_ms=1");
-  expect(yield* read(`/ingestion/statements/${file}`)).toMatchObject({
-    body: {
-      data: { status: "abandoned", accounting: { needsReviewRows: 0, abandonedRows: 1 } },
-    },
-  });
-});
-
-const unreadablePhoto = Effect.gen(function* () {
-  const { user, photograph, put, read } = yield* uploading;
-  yield* photograph({ ...receipt, outcome: "multiple" });
-
-  expect((yield* put(file, photo)).status).toBe(202);
-  yield* settledRows(user, settledPhoto);
-  expect(yield* read(`/ingestion/statements/${file}`)).toMatchObject({
-    body: { data: { status: "failed", failureReason: "several-movements" } },
-  });
-});
-
-const separated = Effect.gen(function* () {
-  const { directory, exec, put, read, runtime } = yield* uploading;
-  const other = yield* seed(runtime, bob, false);
-  const authorization = "Bearer " + bob.bearer;
-
-  yield* other.exec(
-    "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms) VALUES('27480000-0000-4000-8000-000000000011',?,'processing_grant',?)",
-    bob.user,
-    other.now
-  );
-  yield* native(() => directory.exec("UPDATE session_routes SET carrier='app'"));
-
-  const theirs = "fecha,valor,moneda,contraparte\n2026-08-02,-7000,COP,Panadería\n";
-
-  expect((yield* put(file, statement)).status).toBe(202);
-  expect((yield* put(file, theirs, { authorization })).status).toBe(202);
-  yield* settledRows(other.user, "SELECT 1 FROM statement_submissions WHERE status='completed'");
-  expect(yield* other.exec("SELECT counterparty FROM transactions")).toEqual([
-    { counterparty: "Panadería" },
-  ]);
-  expect((yield* put(otherFile, theirs, { authorization })).status).toBe(402);
-  expect((yield* read(`/ingestion/statements/${otherFile}`)).status).toBe(404);
-  expect(yield* exec("SELECT count(*) AS n FROM statement_submissions")).toEqual([{ n: 1 }]);
-});
-
-const interrupted = Effect.gen(function* () {
-  const { exec, put } = yield* uploading;
-
-  yield* exec(
-    "CREATE TRIGGER cut BEFORE INSERT ON statement_submissions BEGIN SELECT RAISE(ABORT,'cut'); END"
-  );
-  expect((yield* put(file, statement)).status).toBe(503);
-  yield* exec("DROP TRIGGER cut");
-  expect((yield* put(file, statement + "2026-08-03,-5000,COP,Pan\n")).status).toBe(409);
-  expect((yield* put(file, statement)).status).toBe(202);
-  expect(yield* exec("SELECT id FROM statement_submissions")).toEqual([{ id: file }]);
-  expect(yield* exec("SELECT count(*) AS n FROM statement_documents")).toEqual([{ n: 1 }]);
-});
-
-const expiredWhileSending = Effect.gen(function* () {
-  const { exec, put } = yield* uploading;
-
-  yield* exec(
-    "CREATE TRIGGER lapse AFTER INSERT ON statement_documents BEGIN UPDATE statement_documents SET expires_at_ms=1 WHERE id=NEW.id; END"
-  );
-  expect((yield* put(file, statement)).status).toBe(503);
-  expect(yield* exec("SELECT count(*) AS n FROM statement_submissions")).toEqual([{ n: 0 }]);
-});
-
-const layout: StatementLayout = {
+const layout = {
   isStatement: true,
   header: 0,
   date: 0,
@@ -477,201 +49,1002 @@ const layout: StatementLayout = {
   credit: null,
   type: null,
   currency: null,
-  currencyCode: null,
-  dateOrder: "day-first",
+  currencyCode: "COP",
+  dateOrder: "year-first",
   movements: [{ row: 1, direction: "outflow" }],
 };
 
-const misread = Effect.gen(function* () {
-  const { exec, provider, put, read, user } = yield* uploading;
-  const encode = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+const taken = "Tu extracto gratis ya está en uso con otro archivo.";
 
-  yield* native(() => provider.exec("CREATE TABLE layout_model_replies(content TEXT NOT NULL)"));
-  yield* native(() => provider.exec("INSERT INTO layout_model_replies VALUES('{}')"));
-  expect((yield* put(file, "Dia;Detalle;Total\n14/12/2026;Compra;-87.450,00\n")).status).toBe(202);
+type Refusal = Readonly<{
+  error: Readonly<{ code: string; message: string }>;
+  next: ReadonlyArray<never>;
+}>;
 
-  const body = yield* encode(
-    CoordinatorWire.StatementWork({ version: 1, userId: alice.user, submissionId: file })
-  );
-
-  const attempt = native(() =>
-    user.fetch("https://coordinator.internal/statement-work", { method: "POST", body })
-  );
-
-  yield* attempt;
-  expect(yield* exec("SELECT count(*) AS n FROM ingestion_review_items")).toEqual([{ n: 0 }]);
-
-  return { attempt, encode, exec, provider, read, user };
+const refusal = (code: string, message: string): Refusal => ({
+  error: { code, message },
+  next: [],
 });
 
-const neverMapped = Effect.gen(function* () {
-  const { attempt, exec, read, user } = yield* misread;
+const paywall = refusal(
+  "paywall_required",
+  "The Free statement is already used. More statements require Pro access."
+);
 
-  yield* attempt;
-  yield* settledRows(user, "SELECT 1 FROM statement_submissions WHERE status='completed'");
-  expect(yield* exec("SELECT count(*) AS n FROM transactions")).toEqual([{ n: 0 }]);
-  expect(yield* read(`/ingestion/statements/${file}`)).toMatchObject({
-    body: { data: { status: "awaiting-clarification", accounting: { needsReviewRows: 1 } } },
-  });
-});
+const differentFile = refusal("validation_failed", "This id already names a different file.");
 
-const mappedAgain = Effect.gen(function* () {
-  const { attempt, encode, exec, provider } = yield* misread;
-  const reply = yield* encode(layout);
+const noAuthority = refusal(
+  "unauthenticated",
+  "Present a currently authorized credential and retry."
+);
 
-  yield* native(() => provider.exec("UPDATE layout_model_replies SET content=?", reply));
-  yield* attempt;
-  expect(yield* exec("SELECT amount FROM transactions")).toEqual([{ amount: "87450" }]);
-  expect(yield* exec("SELECT count(*) AS n FROM ingestion_review_items")).toEqual([{ n: 0 }]);
-});
+const rateLimited = {
+  error: {
+    code: "rate_limited",
+    message: "Too many concurrent or recent requests. Retry later.",
+    retryAfterSeconds: 1,
+  },
+  next: [],
+};
 
-const separateLimits = Effect.gen(function* () {
-  const { exec, now, photograph, put } = yield* uploading;
+type Answer = Readonly<{ status: number; body: unknown }>;
 
-  yield* photograph(receipt);
-  yield* exec(
-    "WITH n(x) AS(VALUES(1),(2),(3),(4),(5)) INSERT INTO statement_documents(id,user_id,occurred_at_ms,received_at_ms,expires_at_ms,object_key,last_stage_attempt_at_ms,kind) SELECT 'held-'||x,?1,?2,?2,?2+86400000,'held-'||x,?2,'statement' FROM n",
-    alice.user,
-    now
-  );
-  expect((yield* put(otherFile, statement)).status).toBe(429);
-  expect((yield* put(file, photo)).status).toBe(202);
-});
+const Activity = Schema.TaggedStruct("StatementWork", StatementWork.fields);
 
-const revokedWhileSending = Effect.gen(function* () {
-  const { exec, put } = yield* uploading;
+const promised = <Value>(run: () => Promise<Value>): Effect.Effect<Value> =>
+  Effect.orDie(Effect.tryPromise(run));
 
-  yield* exec(
-    "CREATE TRIGGER leave AFTER INSERT ON canonical_request_buckets BEGIN UPDATE web_sessions SET revoked_at_ms=1; END"
-  );
-  expect((yield* put(file, statement)).status).toBe(401);
-  expect(
-    yield* exec(
-      "SELECT (SELECT count(*) FROM statement_documents) AS documents,(SELECT count(*) FROM statement_backfill) AS held"
+const raw = (journey: Journey, path: string, init: RequestInit): Effect.Effect<Response> =>
+  promised(() => journey.request(new Request(new URL(path, origin), init)));
+
+const answered = (call: Effect.Effect<Response>): Effect.Effect<Answer> =>
+  Effect.flatMap(call, (response) =>
+    Effect.map(
+      promised(() => response.json()),
+      (body: unknown) => ({ status: response.status, body })
     )
-  ).toEqual([{ documents: 0, held: 0 }]);
-});
-
-const flooded = Effect.gen(function* () {
-  const { exec, now, put } = yield* uploading;
-
-  yield* exec(
-    "INSERT INTO canonical_request_buckets(subject,virtual_at_ms) VALUES(?,?)",
-    `user:${alice.user}`,
-    now + 600_000
   );
-  expect((yield* put(file, statement)).status).toBe(429);
-  expect(yield* exec("SELECT count(*) AS n FROM statement_documents")).toEqual([{ n: 0 }]);
-});
 
-const erasing = Effect.gen(function* () {
-  const { exec, put } = yield* uploading;
+const statuses = (
+  calls: ReadonlyArray<Effect.Effect<Answer>>
+): Effect.Effect<ReadonlyArray<number>> =>
+  Effect.forEach(calls, (call) => Effect.map(call, ({ status }) => status));
 
-  yield* exec(
-    "INSERT INTO erasure_requests(id,user_id,state) VALUES('erase',?,'Draining')",
-    alice.user
+const refill = (user: InProcessUser): void => {
+  user.rows("DELETE FROM canonical_request_buckets");
+};
+
+const upload = (
+  user: InProcessUser,
+  id: string,
+  body: string | Uint8Array
+): Effect.Effect<Answer> => {
+  refill(user);
+
+  return answered(user.app(`/ingestion/files/${id}`, { method: "PUT", body }));
+};
+
+const read = (user: InProcessUser, path: string): Effect.Effect<Answer> => {
+  refill(user);
+
+  return answered(user.app(path));
+};
+
+const submission = (user: InProcessUser, id: string): Effect.Effect<Answer> =>
+  read(user, `/ingestion/statements/${id}`);
+
+type Items = Readonly<{ items: ReadonlyArray<unknown> }>;
+
+const Edit = Data.taggedEnum<Data.TaggedEnum<{ Skip: Items; Restore: Items }>>();
+
+const edit = (
+  user: InProcessUser,
+  kind: "Skip" | "Restore",
+  chosen: ReadonlyArray<unknown>
+): Effect.Effect<Answer> => {
+  refill(user);
+
+  return answered(
+    user.app("/ingestion/review-workspace/edits", { body: Edit[kind]({ items: chosen }) })
   );
-  expect((yield* put(file, statement)).status).toBe(401);
-  expect(yield* exec("SELECT count(*) AS n FROM statement_documents")).toEqual([{ n: 0 }]);
+};
+
+const pass = (duration: Duration.Input): void => {
+  vi.advanceTimersByTime(Duration.toMillis(duration));
+};
+
+const documents = (user: InProcessUser): ReadonlyArray<unknown> =>
+  user.rows("SELECT id,kind FROM statement_documents ORDER BY rowid");
+
+const holds = (user: InProcessUser): ReadonlyArray<unknown> =>
+  user.rows("SELECT submission_id FROM statement_backfill").map((row) => row.submission_id);
+
+const submissions = (user: InProcessUser): ReadonlyArray<unknown> =>
+  [
+    ...user.rows("SELECT id FROM statement_submissions ORDER BY rowid"),
+    ...user.rows("SELECT id FROM media_submissions ORDER BY rowid"),
+  ].map((row) => row.id);
+
+const items = (user: InProcessUser, statement: string): ReadonlyArray<unknown> =>
+  user.rows(
+    "SELECT id,coalesce(workspace_revision,0) AS revision FROM ingestion_review_items WHERE statement_submission_id=? ORDER BY record_number",
+    statement
+  );
+
+const audits = (user: InProcessUser): ReadonlyArray<unknown> =>
+  user.rows(
+    "SELECT record_type,session_id,outcome FROM audit_entries WHERE operation='ingestion.submitForExtraction' ORDER BY rowid"
+  );
+
+const startTrial = (user: InProcessUser): Effect.Effect<void> =>
+  Effect.map(Clock.currentTimeMillis, (now) => {
+    user.rows(
+      "UPDATE users SET trial_started_at_ms=?,trial_ends_at_ms=?",
+      now,
+      now + Duration.toMillis("7 days")
+    );
+  });
+
+const revoke = (user: InProcessUser, now: number): void => {
+  user.rows("UPDATE web_sessions SET revoked_at_ms=?", now);
+};
+
+const joined = Effect.fn(function* (options?: Parameters<Journey["join"]>[0]) {
+  const journey = startJourney();
+
+  return { journey, user: yield* journey.join(options) };
 });
 
-const refusedCallers = Effect.gen(function* () {
-  const { directory, exec, now, put, runtime } = yield* uploading;
-  const token = "fin_abcdefgh_" + "a".repeat(43);
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+});
 
-  yield* issuePat({ exec, directory, now, token });
+afterEach(() => {
+  vi.useRealTimers();
+});
 
-  const authorization = "Bearer " + token;
+describe("a statement from the app", () => {
+  it.live(
+    "is admitted once, read exactly and kept bound to its bytes after they are forgotten",
+    () =>
+      Effect.gen(function* () {
+        const { journey, user } = yield* joined();
+        const id = newId();
+        const at = DateTime.formatIso(yield* DateTime.now);
 
-  const listed = yield* native(() =>
-    runtime.dispatchFetch(api + "/transactions", {
-      headers: { "CF-Connecting-IP": "192.0.2.1", authorization },
+        const base = {
+          id,
+          sourceFormat: "csv",
+          parserRevision: "statement-reading-v2",
+          submittedAt: at,
+        };
+
+        const queued = { status: 202, body: { data: { ...base, status: "queued" }, next: [] } };
+
+        expect(yield* upload(user, id, clear)).toEqual(queued);
+        expect(yield* upload(user, id, clear)).toEqual(queued);
+        expect(yield* upload(user, id, otherClear)).toEqual({ status: 409, body: differentFile });
+        expect(yield* upload(user, id, jpeg)).toEqual({ status: 409, body: differentFile });
+        expect(yield* upload(user, newId(), otherClear)).toEqual({ status: 402, body: paywall });
+        expect(submissions(user)).toEqual([id]);
+        expect(documents(user)).toEqual([{ id, kind: "statement" }]);
+        expect(holds(user)).toEqual([id]);
+        expect(audits(user)).toEqual(
+          ["success", "success", ...Array.from({ length: 3 }, () => "validation_failed")].map(
+            (outcome) => ({ record_type: "session_call", session_id: user.session, outcome })
+          )
+        );
+
+        yield* journey.settle;
+
+        const completed = {
+          ...base,
+          status: "completed",
+          startedAt: at,
+          completedAt: at,
+          accounting: { inputRows: 1, acceptedRows: 1, needsReviewRows: 0 },
+        };
+
+        expect(yield* submission(user, id)).toEqual({
+          status: 200,
+          body: { data: completed, next: [] },
+        });
+
+        const recorded = yield* read(user, `/transactions?submissionId=${id}`);
+
+        expect(recorded).toMatchObject({
+          status: 200,
+          body: {
+            data: [
+              {
+                money: { amount: "45000.5", currency: "COP" },
+                direction: "outflow",
+                counterparty: "Café Uno",
+                occurredAt: "2026-01-15T05:00:00.000Z",
+              },
+            ],
+          },
+        });
+        expect(yield* read(user, `/transactions?submissionId=${newId()}`)).toMatchObject({
+          status: 200,
+          body: { data: [] },
+        });
+        expect(
+          user.rows(
+            "SELECT kind,interpretation_revision,interpretation_json,statement_submission_id,statement_record_number,content_sha256,source_format FROM source_attestations"
+          )
+        ).toEqual([
+          {
+            kind: "statement-line",
+            interpretation_revision: "statement-reading-v2",
+            interpretation_json: '{"currencyBasis":"explicit"}',
+            statement_submission_id: id,
+            statement_record_number: 2,
+            content_sha256: new Bun.CryptoHasher("sha256").update(clear).digest("hex"),
+            source_format: "csv",
+          },
+        ]);
+
+        pass("24 hours");
+        yield* journey.settle;
+        expect(documents(user)).toEqual([]);
+        expect([...journey.buckets.statements.objects.keys()]).toEqual([]);
+        expect(yield* upload(user, id, clear)).toEqual({
+          status: 202,
+          body: { data: completed, next: [] },
+        });
+        expect(yield* upload(user, id, otherClear)).toEqual({ status: 409, body: differentFile });
+        expect(yield* upload(user, newId(), otherClear)).toEqual({ status: 402, body: paywall });
+      })
+  );
+
+  it.live("keeps two Users with the same id apart", () =>
+    Effect.gen(function* () {
+      const { journey, user: first } = yield* joined();
+      const second = yield* journey.join();
+      const id = newId();
+      const own = newId();
+
+      expect((yield* upload(first, id, clear)).status).toBe(202);
+      expect((yield* upload(second, id, otherClear)).status).toBe(202);
+      expect((yield* upload(first, own, photo(1))).status).toBe(202);
+      yield* journey.settle;
+
+      expect(yield* read(first, "/transactions")).toMatchObject({
+        body: { data: [{ money: { amount: "45000.5" }, counterparty: "Café Uno" }] },
+      });
+      expect(yield* read(second, "/transactions")).toMatchObject({
+        body: { data: [{ money: { amount: "12000" }, counterparty: "Panadería Sol" }] },
+      });
+      expect([submissions(first), submissions(second)]).toEqual([[id, own], [id]]);
+      expect([holds(first), holds(second)]).toEqual([[id], [id]]);
+      expect((yield* submission(first, own)).status).toBe(200);
+      expect((yield* submission(second, own)).status).toBe(404);
     })
   );
 
-  expect(listed.status).toBe(200);
-  expect((yield* put(file, statement, {})).status).toBe(401);
-  expect((yield* put(file, statement, { authorization })).status).toBe(401);
-  expect(
-    (yield* put(file, statement, { cookie: "__Host-fidy_session=" + "a".repeat(43) })).status
-  ).toBe(403);
-  yield* native(() => directory.exec("UPDATE session_routes SET carrier='browser'"));
-  expect((yield* put(file, statement)).status).toBe(401);
-  yield* native(() => directory.exec("UPDATE session_routes SET carrier='app'"));
-  yield* exec(
-    "INSERT INTO consent_history(id,user_id,record_type,grant_record_id,session_id,occurred_at_ms) VALUES('withdraw',?,'processing_withdrawal','27480000-0000-4000-8000-000000000010',?,?)",
-    alice.user,
-    alice.session,
+  it.live("waits for a proper layout answer and settles the statement with it", () =>
+    Effect.gen(function* () {
+      const { journey, user } = yield* joined();
+      const id = newId();
+      journey.replies("layout", [{ isStatement: "quizás" }]);
+      expect((yield* upload(user, id, unknownHeader)).status).toBe(202);
+
+      const attempt = yield* promised(() =>
+        journey.user(user.user).fetch("https://coordinator.internal/statement-work", {
+          method: "POST",
+          body: JSON.stringify(
+            Activity.make({
+              version: 1,
+              userId: user.user,
+              submissionId: StatementSubmissionId.make(id),
+            })
+          ),
+        })
+      );
+
+      expect(attempt.status).toBe(503);
+      expect(journey.requests("layout")).toHaveLength(1);
+      expect(yield* submission(user, id)).toMatchObject({
+        body: { data: { status: "processing" } },
+      });
+      expect(items(user, id)).toEqual([]);
+
+      journey.replies("layout", [layout]);
+      yield* journey.settle;
+      expect(yield* submission(user, id)).toMatchObject({
+        body: {
+          data: {
+            status: "completed",
+            accounting: { inputRows: 1, acceptedRows: 1, needsReviewRows: 0 },
+          },
+        },
+      });
+      expect(yield* read(user, `/transactions?submissionId=${id}`)).toMatchObject({
+        body: { data: [{ money: { amount: "45000", currency: "COP" } }] },
+      });
+      expect(items(user, id)).toEqual([]);
+    })
+  );
+
+  it.live("goes to review when every layout answer is malformed", () =>
+    Effect.gen(function* () {
+      const { journey, user } = yield* joined();
+      const id = newId();
+      journey.replies("layout", [{ isStatement: "quizás" }]);
+      expect((yield* upload(user, id, unknownHeader)).status).toBe(202);
+      yield* journey.settle;
+      expect(journey.requests("layout")).toHaveLength(3);
+      expect(yield* submission(user, id)).toMatchObject({
+        body: {
+          data: {
+            status: "awaiting-clarification",
+            accounting: { inputRows: 1, acceptedRows: 0, needsReviewRows: 1 },
+          },
+        },
+      });
+      expect(user.rows("SELECT reason,record_number FROM ingestion_review_items")).toEqual([
+        { reason: "mapping-unavailable", record_number: 2 },
+      ]);
+      expect(yield* read(user, "/transactions")).toMatchObject({ body: { data: [] } });
+    })
+  );
+});
+
+describe("the Free statement", () => {
+  it.live("follows the pending rows of a statement whose document expired", () =>
+    Effect.gen(function* () {
+      const { journey, user } = yield* joined();
+      const id = newId();
+      const other = newId();
+      expect((yield* upload(user, id, twoUnclear)).status).toBe(202);
+      yield* journey.settle;
+      const [first, second] = items(user, id);
+      pass("24 hours");
+
+      expect((yield* edit(user, "Skip", [first])).status).toBe(200);
+      expect(holds(user)).toEqual([id]);
+      expect(yield* upload(user, other, clear)).toEqual({ status: 402, body: paywall });
+      expect((yield* edit(user, "Skip", [second])).status).toBe(200);
+      expect(holds(user)).toEqual([]);
+
+      expect((yield* edit(user, "Restore", items(user, id).slice(0, 1))).status).toBe(200);
+      expect(holds(user)).toEqual([id]);
+      expect(yield* upload(user, other, clear)).toEqual({ status: 402, body: paywall });
+
+      expect((yield* edit(user, "Skip", items(user, id).slice(0, 1))).status).toBe(200);
+      expect((yield* upload(user, other, clear)).status).toBe(202);
+      expect(holds(user)).toEqual([other]);
+
+      expect(yield* edit(user, "Restore", items(user, id).slice(0, 1))).toMatchObject({
+        status: 400,
+        body: { error: { code: "validation_failed", message: taken } },
+      });
+      expect(
+        user.rows("SELECT workspace_state FROM ingestion_review_items ORDER BY record_number")
+      ).toEqual([{ workspace_state: "skipped" }, { workspace_state: "skipped" }]);
+      expect(holds(user)).toEqual([other]);
+    })
+  );
+
+  it.live("returns to one of two old statements, never to both", () =>
+    Effect.gen(function* () {
+      const { journey, user } = yield* joined();
+      const [first, second] = [newId(), newId()];
+
+      yield* Effect.forEach(
+        [
+          [first, twoUnclear],
+          [second, oneUnclear],
+        ] as const,
+        Effect.fnUntraced(function* ([id, file]) {
+          expect((yield* upload(user, id, file)).status).toBe(202);
+          yield* journey.settle;
+          pass("24 hours");
+          expect((yield* edit(user, "Skip", items(user, id))).status).toBe(200);
+          expect(holds(user)).toEqual([]);
+        })
+      );
+
+      expect(
+        yield* edit(user, "Restore", [...items(user, first), ...items(user, second)])
+      ).toMatchObject({ status: 400, body: { error: { message: taken } } });
+      expect(holds(user)).toEqual([]);
+      expect(
+        user.rows("SELECT 1 FROM ingestion_review_items WHERE workspace_state!='skipped'")
+      ).toEqual([]);
+
+      expect((yield* edit(user, "Restore", items(user, second))).status).toBe(200);
+      expect(holds(user)).toEqual([second]);
+    })
+  );
+
+  it.live("ignores a statement sent during the TrialPeriod", () =>
+    Effect.gen(function* () {
+      const { journey, user } = yield* joined();
+      const [trial, free] = [newId(), newId()];
+      yield* startTrial(user);
+      expect((yield* upload(user, trial, twoUnclear)).status).toBe(202);
+      yield* journey.settle;
+      expect(holds(user)).toEqual([]);
+      pass("8 days");
+
+      const skipAndRestore = Effect.fnUntraced(function* (held: ReadonlyArray<string>) {
+        expect((yield* edit(user, "Skip", items(user, trial))).status).toBe(200);
+        expect(holds(user)).toEqual(held);
+        expect((yield* edit(user, "Restore", items(user, trial))).status).toBe(200);
+        expect(holds(user)).toEqual(held);
+      });
+
+      yield* skipAndRestore([]);
+      expect((yield* upload(user, free, clear)).status).toBe(202);
+      yield* skipAndRestore([free]);
+      expect(yield* upload(user, newId(), otherClear)).toEqual({ status: 402, body: paywall });
+    })
+  );
+});
+
+const maximumBytes = 5 * 1024 * 1024;
+
+const tooLarge = {
+  status: 413,
+  body: refusal("validation_failed", "The file is larger than 5 MiB."),
+};
+
+const unsupported = {
+  status: 422,
+  body: refusal("validation_failed", "Submit a CSV, XLSX, JPEG or PNG file."),
+};
+
+const interrupted = refusal("unavailable", "The operation is unavailable. Retry later.");
+
+type Write = Parameters<Parameters<Journey["buckets"]["statements"]["onPut"]>[0]>[0];
+
+const interveneInWrites = (
+  journey: Journey,
+  intervene: (count: number, write: Write) => ReturnType<Write>
+): (() => number) => {
+  let writes = 0;
+  journey.buckets.statements.onPut((write) => {
+    writes += 1;
+
+    return intervene(writes, write);
+  });
+
+  return () => writes;
+};
+
+const loseReply = (write: Write): ReturnType<Write> =>
+  write().then(() => Promise.reject(new Error("The reply was lost")));
+
+const arriving = (
+  [first, rest]: readonly [string, string],
+  beforeRest: () => Promise<void>
+): ReadableStream =>
+  new ReadableStream({
+    start: (controller): Promise<void> => {
+      controller.enqueue(new TextEncoder().encode(first));
+
+      return beforeRest().then(() => {
+        controller.enqueue(new TextEncoder().encode(rest));
+        controller.close();
+      });
+    },
+  });
+
+type Standing = Readonly<Record<"charged" | "documents", ReadonlyArray<unknown>>>;
+
+type Interruptible = Readonly<{
+  seen: ReadonlyArray<Standing>;
+  send: (id: string, whileArriving: () => void) => Effect.Effect<Answer>;
+}>;
+
+const interruptible = (journey: Journey, user: InProcessUser): Interruptible => {
+  const { until } = settledRowsOf(journey.user(user.user).storage);
+  const sql = "SELECT subject FROM canonical_request_buckets";
+  const seen: Array<Standing> = [];
+
+  const send: Interruptible["send"] = (id, whileArriving) => {
+    refill(user);
+
+    const body = arriving([header, clear.slice(header.length)], () =>
+      until({ sql, params: [] }).then((charged) => {
+        seen.push({ charged, documents: documents(user) });
+        whileArriving();
+      })
+    );
+
+    const headers = { ...source, authorization: `Bearer ${user.bearer}` };
+
+    return answered(raw(journey, `/ingestion/files/${id}`, { method: "PUT", headers, body }));
+  };
+
+  return { seen, send };
+};
+
+describe("an upload that is refused or cut", () => {
+  it.live.each([
+    ["a PDF", "%PDF-1.7", unsupported],
+    ["an empty file", new Uint8Array(), unsupported],
+    ["a file one byte over 5 MiB", new Uint8Array(maximumBytes + 1).fill(97), tooLarge],
+  ] as const)("refuses %s and leaves its id free", ([, file, refused]) =>
+    Effect.gen(function* () {
+      const { journey, user } = yield* joined();
+      const id = newId();
+      expect(yield* upload(user, id, file)).toEqual(refused);
+      expect([documents(user), holds(user), submissions(user)]).toEqual([[], [], []]);
+      expect(journey.buckets.statements.objects.size).toBe(0);
+      expect((yield* upload(user, id, new Uint8Array(maximumBytes).fill(97))).status).toBe(202);
+      expect(holds(user)).toEqual([id]);
+    })
+  );
+
+  it.live("resumes only with the same bytes once they were stored", () =>
+    Effect.gen(function* () {
+      const { journey, user } = yield* joined();
+      const id = newId();
+
+      const writes = interveneInWrites(journey, (count, write) =>
+        count === 2 ? loseReply(write) : write()
+      );
+
+      expect(yield* upload(user, id, clear)).toEqual({ status: 503, body: interrupted });
+      expect(submissions(user)).toEqual([]);
+      expect(yield* upload(user, id, otherClear)).toEqual({ status: 409, body: differentFile });
+      expect(yield* upload(user, id, jpeg)).toEqual({ status: 409, body: differentFile });
+      expect(submissions(user)).toEqual([]);
+      expect((yield* upload(user, id, clear)).status).toBe(202);
+      expect(writes()).toBe(2);
+      expect(submissions(user)).toEqual([id]);
+      expect(documents(user)).toEqual([{ id, kind: "statement" }]);
+      expect(journey.buckets.statements.objects.size).toBe(1);
+      expect(user.rows("SELECT 1 FROM original_writers")).toEqual([]);
+    })
+  );
+
+  it.live.each([
+    ["the bytes were sent", 1],
+    ["the submission was published", 2],
+  ] as const)("publishes nothing when the reservation expired before %s", ([, expiring]) =>
+    Effect.gen(function* () {
+      const { journey, user } = yield* joined();
+      const id = newId();
+
+      const writes = interveneInWrites(journey, (count, write) => {
+        if (count === expiring) pass("24 hours");
+
+        return write();
+      });
+
+      expect(yield* upload(user, id, clear)).toEqual({ status: 503, body: interrupted });
+      expect(writes()).toBe(expiring);
+      expect(submissions(user)).toEqual([]);
+    })
+  );
+
+  it.live("reserves nothing when the WebSession is revoked while the file arrives", () =>
+    Effect.gen(function* () {
+      const { journey, user } = yield* joined();
+      const [id, now] = [newId(), yield* Clock.currentTimeMillis];
+      const { seen, send } = interruptible(journey, user);
+      const accepted = { charged: [{ subject: `user:${user.user}` }], documents: [] };
+
+      expect(yield* send(id, () => revoke(user, now))).toEqual({ status: 401, body: noAuthority });
+      expect(seen).toEqual([accepted]);
+      expect([documents(user), holds(user), submissions(user)]).toEqual([[], [], []]);
+      expect(journey.buckets.statements.objects.size).toBe(0);
+
+      user.rows("UPDATE web_sessions SET revoked_at_ms=NULL");
+      expect((yield* send(id, () => undefined)).status).toBe(202);
+      expect(seen).toEqual([accepted, accepted]);
+      expect(holds(user)).toEqual([id]);
+    })
+  );
+
+  it.live("refuses a User over the request rate until it recovers", () =>
+    Effect.gen(function* () {
+      const { user } = yield* joined();
+      const id = newId();
+      const send = user.app(`/ingestion/files/${id}`, { method: "PUT", body: clear });
+
+      const reads = yield* Effect.forEach(Array.from({ length: 10 }), () =>
+        user.app("/ingestion/review-workspace")
+      );
+
+      expect(new Set(reads.map(({ status }) => status))).toEqual(new Set([200]));
+      const refused = yield* send;
+      expect(refused.headers.get("retry-after")).toBe("1");
+      expect(yield* answered(Effect.succeed(refused))).toEqual({ status: 429, body: rateLimited });
+      expect(documents(user)).toEqual([]);
+      pass("100 millis");
+      expect((yield* send).status).toBe(202);
+    })
+  );
+});
+
+describe("limits per kind of file", () => {
+  it.live("counts five unfinished statements and five unfinished photos apart", () =>
+    Effect.gen(function* () {
+      const { journey, user } = yield* joined();
+      yield* startTrial(user);
+      journey.replies("receipt", [receipt]);
+
+      const five = (file: (mark: number) => string | Uint8Array): Effect.Effect<unknown> =>
+        statuses([1, 2, 3, 4, 5].map((mark) => upload(user, newId(), file(mark))));
+
+      const statement = (mark: number): string => `${header}2026-01-15,-${mark},COP,Tienda\n`;
+      const allowed = [202, 202, 202, 202, 202];
+
+      expect(yield* five(statement)).toEqual(allowed);
+      expect(yield* upload(user, newId(), statement(6))).toEqual({
+        status: 429,
+        body: rateLimited,
+      });
+      expect(yield* five(photo)).toEqual(allowed);
+      expect((yield* upload(user, newId(), photo(6))).status).toBe(429);
+      expect(documents(user)).toHaveLength(10);
+      yield* journey.settle;
+      expect((yield* upload(user, newId(), statement(6))).status).toBe(202);
+      expect((yield* upload(user, newId(), photo(6))).status).toBe(202);
+    })
+  );
+
+  it.live("counts unread and read app photos against the two Free photos", () =>
+    Effect.gen(function* () {
+      const { journey, user } = yield* joined();
+      journey.replies("receipt", [receipt]);
+
+      const resetsAt = (yield* DateTime.now).pipe(
+        DateTime.subtract({ hours: 5 }),
+        DateTime.startOf("month"),
+        DateTime.add({ months: 1, hours: 5 }),
+        DateTime.formatIso
+      );
+
+      const exhausted = {
+        status: 402,
+        body: {
+          error: {
+            code: "quota_exhausted",
+            message: "Your Free receipt/screenshot allowance is exhausted.",
+            allowance: "media_submission",
+            resetsAt,
+          },
+          next: [],
+        },
+      };
+
+      const [first, second] = [newId(), newId()];
+      expect((yield* upload(user, first, photo(1))).status).toBe(202);
+      expect((yield* upload(user, second, photo(2))).status).toBe(202);
+      expect(yield* upload(user, newId(), photo(3))).toEqual(exhausted);
+      expect(submissions(user)).toEqual([first, second]);
+      expect(documents(user)).toHaveLength(2);
+      yield* journey.settle;
+      expect(yield* upload(user, newId(), photo(3))).toEqual(exhausted);
+    })
+  );
+});
+
+describe("a photo from the app", () => {
+  it.live("is recorded once without a Notice while the Free statement is held", () =>
+    Effect.gen(function* () {
+      const { journey, user } = yield* joined({ phone: true });
+      const [statement, id] = [newId(), newId()];
+      journey.replies("receipt", [receipt]);
+      expect((yield* upload(user, statement, twoUnclear)).status).toBe(202);
+      const at = DateTime.formatIso(yield* DateTime.now);
+
+      const base = { id, sourceFormat: "photo", parserRevision: "capture-v1", submittedAt: at };
+      const queued = { status: 202, body: { data: { ...base, status: "queued" }, next: [] } };
+      expect(yield* upload(user, id, photo(1))).toEqual(queued);
+      expect(yield* upload(user, id, photo(1))).toEqual(queued);
+      expect(yield* upload(user, id, photo(2))).toEqual({ status: 409, body: differentFile });
+      expect(journey.buckets.statements.objects.size).toBe(2);
+      yield* journey.settle;
+
+      const data = {
+        ...base,
+        status: "completed",
+        startedAt: at,
+        completedAt: at,
+        accounting: { inputRows: 1, acceptedRows: 1, needsReviewRows: 0 },
+      };
+
+      expect(yield* submission(user, id)).toEqual({ status: 200, body: { data, next: [] } });
+      expect(yield* upload(user, id, photo(1))).toEqual({ status: 202, body: { data, next: [] } });
+      expect(yield* upload(user, id, photo(2))).toEqual({ status: 409, body: differentFile });
+      expect(journey.requests("receipt")).toHaveLength(1);
+      expect(yield* read(user, "/transactions")).toMatchObject({
+        body: { data: [{ money: { amount: "45000", currency: "COP" }, counterparty: "Café Uno" }] },
+      });
+      expect(yield* read(user, `/transactions?submissionId=${id}`)).toMatchObject({
+        body: { data: [{ counterparty: "Café Uno" }] },
+      });
+      expect(journey.buckets.statements.objects.size).toBe(1);
+      expect(user.rows("SELECT 1 FROM whatsapp_notices")).toEqual([]);
+
+      yield* user.whatsApp({ type: "image", image: { id: "media_photo_receipt" } });
+      yield* journey.settle;
+      expect(user.rows("SELECT kind FROM whatsapp_notices")).toEqual([{ kind: "PhotoOutcome" }]);
+    })
+  );
+
+  it.live("waits in Needs review without an amount until its evidence expires", () =>
+    Effect.gen(function* () {
+      const { journey, user } = yield* joined();
+      const id = newId();
+      journey.replies("receipt", [{ ...receipt, amount: null }]);
+      expect((yield* upload(user, id, photo(1))).status).toBe(202);
+      yield* journey.settle;
+      expect(yield* submission(user, id)).toMatchObject({
+        body: {
+          data: {
+            status: "awaiting-clarification",
+            accounting: { inputRows: 1, acceptedRows: 0, needsReviewRows: 1 },
+          },
+        },
+      });
+      expect(yield* read(user, "/transactions")).toMatchObject({ body: { data: [] } });
+      expect(yield* read(user, "/ingestion/needs-review")).toMatchObject({
+        body: {
+          data: [
+            {
+              mediaSubmissionId: id,
+              reason: "missing-required-fact",
+              sourceChannel: "app",
+              sourceFormat: "image",
+              status: "pending",
+            },
+          ],
+        },
+      });
+
+      user.rows(
+        "UPDATE ingestion_review_items SET evidence_expires_at_ms=?",
+        yield* Clock.currentTimeMillis
+      );
+      const expired = yield* submission(user, id);
+      expect(expired).toMatchObject({ body: { data: { status: "abandoned" } } });
+      expect(expired).toHaveProperty("body.data.accounting", {
+        inputRows: 1,
+        acceptedRows: 0,
+        needsReviewRows: 0,
+        abandonedRows: 1,
+      });
+    })
+  );
+
+  it.live("fails when it shows several movements", () =>
+    Effect.gen(function* () {
+      const { journey, user } = yield* joined();
+      const id = newId();
+      journey.replies("receipt", [{ ...receipt, outcome: "multiple" }]);
+      expect((yield* upload(user, id, photo(1))).status).toBe(202);
+      yield* journey.settle;
+      expect(yield* submission(user, id)).toMatchObject({
+        status: 200,
+        body: { data: { status: "failed", failureReason: "several-movements" } },
+      });
+      expect(yield* read(user, "/transactions")).toMatchObject({ body: { data: [] } });
+    })
+  );
+});
+
+const withHeaders = (
+  journey: Journey,
+  id: string,
+  headers: Readonly<Record<string, string>>
+): Effect.Effect<Answer> =>
+  answered(
+    raw(journey, `/ingestion/files/${id}`, {
+      method: "PUT",
+      headers: { ...source, ...headers },
+      body: clear,
+    })
+  );
+
+const IssuedPAT = Schema.Struct({ data: Schema.Struct({ bearer: Schema.String }) });
+
+const issuePAT = Effect.fn(function* (user: InProcessUser) {
+  const issued = yield* answered(
+    user.browser("/pats", {
+      body: {
+        requestId: newId(),
+        grant: {
+          recipientLabel: "Agente",
+          scopes: ["read", "write"],
+          lifetimeDays: 7,
+          reviewExpiresAt: (yield* DateTime.now).pipe(
+            DateTime.add({ days: 7 }),
+            DateTime.formatIso
+          ),
+        },
+      },
+    })
+  );
+
+  return (yield* Schema.decodeUnknownEffect(IssuedPAT)(issued.body)).data.bearer;
+});
+
+const withdraw = (user: InProcessUser, now: number): void => {
+  user.rows(
+    "INSERT INTO consent_history(id,user_id,record_type,grant_record_id,occurred_at_ms) SELECT ?,user_id,'processing_withdrawal',id,? FROM consent_history WHERE record_type='processing_grant'",
+    newId(),
     now
   );
-  expect((yield* put(file, statement)).status).toBe(401);
-  yield* exec("UPDATE web_sessions SET revoked_at_ms=1");
-  expect((yield* put(file, statement)).status).toBe(401);
-  expect(yield* exec("SELECT count(*) AS n FROM statement_documents")).toEqual([{ n: 0 }]);
-});
+};
 
-const refusedAgent = Effect.gen(function* () {
-  const { credential, owner, runtime } = yield* nativeGrant;
-  const listed = yield* protocolFor(runtime)(credential.access_token, "tools/list");
+const requestErasure = (user: InProcessUser): void => {
+  user.rows(
+    "INSERT INTO erasure_requests(id,user_id,state) VALUES(?,?,'Draining')",
+    newId(),
+    user.user
+  );
+};
 
-  expect(listed.status).toBe(200);
-  yield* native(() => listed.text());
-
-  const response = yield* native(() =>
-    runtime.dispatchFetch(`${api}/ingestion/files/${file}`, {
-      method: "PUT",
-      headers: {
-        "CF-Connecting-IP": "192.0.2.75",
-        authorization: "Bearer " + credential.access_token,
-      },
-      body: statement,
+describe("who may upload", () => {
+  it.live.each([
+    ["withdrawing Processing Consent", withdraw],
+    ["revoking the WebSession", revoke],
+    ["asking for erasure", requestErasure],
+  ] as const)("refuses the app after %s", ([, change]) =>
+    Effect.gen(function* () {
+      const { user } = yield* joined();
+      yield* startTrial(user);
+      const admitted = newId();
+      expect((yield* upload(user, admitted, clear)).status).toBe(202);
+      change(user, yield* Clock.currentTimeMillis);
+      expect(yield* upload(user, newId(), otherClear)).toEqual({ status: 401, body: noAuthority });
+      expect(documents(user)).toEqual([{ id: admitted, kind: "statement" }]);
     })
   );
 
-  expect(response.status).toBe(401);
-  yield* native(() => response.text());
-  expect(yield* owner.exec("SELECT count(*) AS n FROM statement_documents")).toEqual([{ n: 0 }]);
+  it.live("refuses every credential but an app WebSession", () =>
+    Effect.gen(function* () {
+      const { journey, user } = yield* joined({ carrier: "browser" });
+      const id = newId();
+      const pat = `Bearer ${yield* issuePAT(user)}`;
+      const session = `Bearer ${user.bearer}`;
+      const transactions = yield* user.app("/transactions", { headers: { authorization: pat } });
+      expect(transactions.status).toBe(200);
+      expect((yield* user.browser("/transactions")).status).toBe(200);
+
+      const refused = yield* statuses(
+        Array.of<Readonly<Record<string, string>>>(
+          {},
+          { authorization: pat },
+          { authorization: session }
+        ).map((headers) => withHeaders(journey, id, headers))
+      );
+
+      expect(refused).toEqual([401, 401, 401]);
+      expect(
+        yield* answered(user.browser(`/ingestion/files/${id}`, { method: "PUT", body: clear }))
+      ).toEqual({ status: 403, body: { status: "forbidden_origin" } });
+      expect(documents(user)).toEqual([]);
+
+      journey.directoryRows("UPDATE session_routes SET carrier='app'");
+      expect((yield* withHeaders(journey, id, { authorization: session })).status).toBe(202);
+    })
+  );
 });
 
-it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
-  test.effect(
-    "submits one statement from the app however often it is resent, and holds the Free statement once",
-    () => resent
+const callback = "https://client.example/callback";
+
+const verifier = "test-verifier-".repeat(4);
+
+const located = (text: string): URL => new URL(text, origin);
+
+const textField = (name: string, call: Effect.Effect<Response>): Effect.Effect<string> =>
+  answered(call).pipe(
+    Effect.flatMap(({ body }) =>
+      Schema.decodeUnknownEffect(Schema.Record(Schema.String, Schema.Unknown))(body)
+    ),
+    Effect.flatMap((fields) => Schema.decodeUnknownEffect(Schema.String)(fields[name])),
+    Effect.orDie
   );
-  test.effect("answers a file sent again a day later with what it recorded", () => remembered);
-  test.effect("admits one Free statement when five are sent at once", () => burst);
-  test.effect("admits two Free photos when five are sent at once", () => photoBurst);
-  test.effect("frees the Free statement once every row of an old one is skipped", () => skipped);
-  test.effect(
-    "restores only one of two statements that gave back the Free statement",
-    () => restoredTogether
+
+const json = { ...source, "content-type": "application/json" };
+
+const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+
+const accessToken = Effect.fn(function* (journey: Journey, user: InProcessUser) {
+  const client_id = yield* textField(
+    "client_id",
+    raw(journey, oauthPaths.register, {
+      method: "POST",
+      headers: json,
+      body: yield* encodeJson({ client_name: "Agente", redirect_uris: [callback] }),
+    })
   );
-  test.effect(
-    "restores a statement sent during the trial without the Free statement",
-    () => trialStatement
+
+  const query = new URLSearchParams({
+    client_id,
+    response_type: "code",
+    redirect_uri: callback,
+    resource: oauthResource,
+    code_challenge_method: "S256",
+    code_challenge: new Bun.CryptoHasher("sha256").update(verifier).digest("base64url"),
+    scope: "read write",
+  });
+
+  const started = yield* raw(journey, `${oauthPaths.authorize}?${query.toString()}`, {
+    headers: source,
+  });
+
+  const requestId =
+    located(started.headers.get("location") ?? "")
+      .pathname.split("/")
+      .at(-1) ?? "";
+
+  const reviewedAt = yield* textField(
+    "reviewedAt",
+    user.browser(`${oauthPaths.review}?requestId=${requestId}`)
   );
-  test.effect("keeps apart two Users who send different files under one id", () => separated);
-  test.effect("refuses an unreadable file without spending the Free statement", () => unreadable);
-  test.effect("records a photo from the app and forgets it once read", () => photographed);
-  test.effect(
-    "counts unread photos against the Free ones and shows what waits for review",
-    () => doubtful
+
+  const connected = yield* textField(
+    "callback",
+    user.browser(oauthPaths.connect, {
+      body: {
+        requestId,
+        scopes: ["read", "write"],
+        lifetimeDays: 7,
+        reviewedAt,
+        expiresAt: DateTime.makeUnsafe(reviewedAt).pipe(
+          DateTime.add({ days: 7 }),
+          DateTime.formatIso
+        ),
+      },
+    })
   );
-  test.effect("reports why a photo recorded nothing", () => unreadablePhoto);
-  test.effect("resumes an upload cut before it was published", () => interrupted);
-  test.effect(
-    "reserves nothing for a WebSession revoked while its file arrives",
-    () => revokedWhileSending
+
+  return yield* textField(
+    "access_token",
+    raw(journey, oauthPaths.token, {
+      method: "POST",
+      headers: { ...source, "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        client_id,
+        resource: oauthResource,
+        code: located(connected).searchParams.get("code") ?? "",
+        grant_type: "authorization_code",
+        redirect_uri: callback,
+        code_verifier: verifier,
+      }).toString(),
+    })
   );
-  test.effect("maps a statement again after a malformed answer from the model", () => mappedAgain);
-  test.effect(
-    "leaves a statement in review when the model never answers properly",
-    () => neverMapped
-  );
-  test.effect("publishes no upload whose reservation lapsed", () => expiredWhileSending);
-  test.effect("counts unfinished statements and photos apart", () => separateLimits);
-  test.effect("limits how often one User sends files", () => flooded);
-  test.effect("accepts no file once the User asks for erasure", () => erasing);
-  test.effect("accepts files only from a live app WebSession", () => refusedCallers);
-  test.effect("accepts no file from an OAuth agent", () => refusedAgent);
 });
+
+it.live("refuses an OAuthConnection token that works for MCP", () =>
+  Effect.gen(function* () {
+    const { journey, user } = yield* joined({ carrier: "browser" });
+    const authorization = `Bearer ${yield* accessToken(journey, user)}`;
+
+    const listed = yield* raw(journey, oauthPaths.mcp, {
+      method: "POST",
+      headers: {
+        ...json,
+        authorization,
+        accept: "application/json, text/event-stream",
+        "mcp-protocol-version": "2026-07-28",
+        "mcp-method": "tools/list",
+      },
+      body: yield* encodeJson({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/list",
+        params: {
+          _meta: {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {},
+          },
+        },
+      }),
+    });
+
+    expect(listed.status).toBe(200);
+    expect((yield* withHeaders(journey, newId(), { authorization })).status).toBe(401);
+    expect(documents(user)).toEqual([]);
+  })
+);

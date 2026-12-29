@@ -102,7 +102,7 @@ Latest focused verification, 2026-10-14: all 11 built-browser checks across `acc
 ## Rerun
 
 ```sh
-bun run --cwd apps/web test test/features/pats/reauthentication-draft.test.ts
+bun run --cwd apps/web test test/features/pats/reauthentication-draft.node.test.ts
 ```
 
 On 2026-10-12 the MCP read boundary was changed to require a live session, while individual and aggregate revocation retain fresh-session admission and commit-time guards. All 15 Worker/D1 management tests passed, including the freshness-expired read, both mutation refusals, and revoked-session read refusal. All four combined-access browser checks and five native OAuth browser journeys passed with the updated dependency pins.
@@ -150,7 +150,7 @@ page hide or authentication replacement cannot reopen disclosure.
 
 The removed `issuance.test.tsx` suite supplied historical rendered evidence for restoration,
 explicit retry identity, storage refusal, late completion and disclosure cleanup. Current storage
-decisions are exercised in `reauthentication-draft.test.ts`; mounted workflows use browser journeys.
+decisions are exercised in `reauthentication-draft.node.test.ts`; mounted workflows use browser journeys.
 Metadata listing/revocation and CLI pairing retain their independent ownership. Existing storage,
 clipboard, combined-page and native provider browser journeys remain applicable.
 

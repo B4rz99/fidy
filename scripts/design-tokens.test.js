@@ -1,97 +1,82 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import test from "node:test";
+import { test } from "node:test";
 
 const css = readFileSync(new URL("../design/tokens.css", import.meta.url), "utf8");
 
 const tokens = new Map(
-  [...css.matchAll(/(--[\w-]+):\s*([^;]+);/gu)].map((match) => [match[1], match[2]])
+  Array.from(css.matchAll(/--fidy-([\w-]+):\s*([^;]+);/gu), ([, name = "", value = ""]) => [
+    name,
+    value,
+  ])
 );
 
-/**
- * @param {string} name - Semantic token name.
- * @param {string} theme - Appearance to resolve.
- * @returns {string} Resolved color value.
- */
-const color = (name, theme) => {
-  let value = tokens.get(`--fidy-${name}`);
-  assert.ok(value, `Missing ${name}`);
-  value = value.replace(/var\(--fidy-([\w-]+)\)/gu, (_, key) => color(String(key), theme));
-  const pair = /^light-dark\(([^,]+),\s*([^)]+)\)$/u.exec(value);
+const colorOf = (theme = "", name = "") => {
+  const themed = (tokens.get(name) ?? "").replace(
+    /^light-dark\((.+), (.+)\)$/u,
+    theme === "light" ? "$1" : "$2"
+  );
 
-  return pair ? pair[theme === "light" ? 1 : 2].trim() : value;
+  const color = themed.replace(
+    /^var\(--fidy-(.+)\)$/u,
+    (_, reference = "") => tokens.get(String(reference)) ?? ""
+  );
+
+  assert.match(color, /^#[\da-f]{6}$/u, `${name} has no ${theme} color`);
+
+  return color;
 };
 
-/** @param {string} hex - Six-digit sRGB color. */
-const luminance = (hex) => {
-  const channels = hex
-    .slice(1)
-    .match(/../gu)
-    .map((channel) => {
-      const value = Number.parseInt(channel, 16) / 255;
+const luminance = (color = "") => {
+  const [red = 0, green = 0, blue = 0] = [1, 3, 5].map((start) => {
+    const channel = Number.parseInt(color.slice(start, start + 2), 16) / 255;
 
-      return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
-    });
+    return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+  });
 
-  return channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722;
+  return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
 };
 
-/**
- * @param {string} foreground - Text or border color.
- * @param {string} background - Adjacent surface color.
- */
-const contrast = (foreground, background) => {
-  const values = [luminance(foreground), luminance(background)].sort((left, right) => right - left);
+const contrast = (first = "", second = "") => {
+  const [darker = 0, lighter = 0] = [luminance(first), luminance(second)].sort(
+    (left, right) => left - right
+  );
 
-  return (values[0] + 0.05) / (values[1] + 0.05);
+  return (lighter + 0.05) / (darker + 0.05);
 };
+
+const backgrounds = ["background-canvas", "background-surface", "background-raised"];
+
+const textPairs = [
+  ...["primary-default", "primary-hover", "primary-pressed", "disabled"].map((state) => [
+    `button-${state}-foreground`,
+    `button-${state}-background`,
+  ]),
+  ...["success", "warning", "error", "info"].flatMap((meaning) =>
+    [`semantic-${meaning}-subtle-background`, ...backgrounds].map((background) => [
+      `semantic-${meaning}-foreground`,
+      background,
+    ])
+  ),
+];
+
+const edgePairs = ["border-control", "focus-ring-color", "button-primary-default-border"].flatMap(
+  (edge) => backgrounds.map((background) => [edge, background])
+);
+
+const belowContrast = (theme = "", pairs = [[""]], minimum = 0) =>
+  pairs.flatMap(([foreground, background]) => {
+    const ratio = contrast(colorOf(theme, foreground), colorOf(theme, background));
+
+    return ratio >= minimum ? [] : [`${foreground} on ${background}: ${ratio.toFixed(2)}`];
+  });
 
 await Promise.all(
-  ["light", "dark"].flatMap((theme) => [
-    test(`${theme}: primary remains the approved lime and all button states have readable labels`, () => {
-      assert.equal(color("button-primary-default-background", theme), "#88cc20");
-
-      for (const state of ["default", "hover", "pressed"]) {
-        assert.ok(
-          contrast(
-            color(`button-primary-${state}-foreground`, theme),
-            color(`button-primary-${state}-background`, theme)
-          ) >= 4.5
-        );
-      }
-
-      assert.ok(
-        contrast(
-          color("button-disabled-foreground", theme),
-          color("button-disabled-background", theme)
-        ) >= 4.5
-      );
-    }),
-    test(`${theme}: semantic messages remain readable on their paired fills and base surfaces`, () => {
-      for (const state of ["success", "warning", "error", "info"]) {
-        const foreground = color(`semantic-${state}-foreground`, theme);
-
-        for (const background of [
-          `semantic-${state}-subtle-background`,
-          "background-canvas",
-          "background-surface",
-          "background-raised",
-        ]) {
-          assert.ok(
-            contrast(foreground, color(background, theme)) >= 4.5,
-            `${state} on ${background}`
-          );
-        }
-      }
-    }),
-    test(`${theme}: controls and focus are distinguishable on supported surfaces`, () => {
-      for (const surface of ["background-canvas", "background-surface", "background-raised"]) {
-        assert.ok(contrast(color("border-control", theme), color(surface, theme)) >= 3);
-        assert.ok(contrast(color("focus-ring-color", theme), color(surface, theme)) >= 3);
-        assert.ok(
-          contrast(color("button-primary-default-border", theme), color(surface, theme)) >= 3
-        );
-      }
-    }),
-  ])
+  ["light", "dark"].map((theme) =>
+    test(`the ${theme} theme keeps the brand lime and readable contrast`, () => {
+      assert.equal(colorOf(theme, "button-primary-default-background"), "#88cc20");
+      assert.deepEqual(belowContrast(theme, textPairs, 4.5), []);
+      assert.deepEqual(belowContrast(theme, edgePairs, 3), []);
+    })
+  )
 );

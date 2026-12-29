@@ -1,77 +1,64 @@
-import { OperationAccessCaller } from "~/canonical-policy/declarations";
-import { describe, expect, it } from "vitest";
-import { Schema } from "effect";
+import { expect, it } from "vitest";
+import type { Schema } from "effect";
 import { operationCatalog } from "~/api";
-import { NextOperations } from "~/public-http/declarations";
-import { canCallOperation, checkpointResponseSuggestions } from "./operations";
+import type { OperationCatalog } from "~/canonical-catalog/declarations";
+import {
+  type SuggestedOperationCaller,
+  canCallOperation,
+  checkpointResponseSuggestions,
+  freePatCaller,
+} from "./operations";
 
-const candidates: ReadonlyArray<Schema.Json> = [
-  { tool: "memory.recall", hint: "Read your current Memories." },
-  {
-    tool: "memory.remember",
-    hint: "Remember your economic context.",
-    args: { payload: { text: "Private economic context." } },
-  },
-];
+const reader = freePatCaller(["read"]);
 
-describe("canonical response continuation checkpoint", () => {
-  it.each(["data", "error"])(
-    "filters nested %s and envelope continuations without changing exact values",
-    (part) => {
-      Schema.decodeUnknownSync(NextOperations)(candidates);
+const listing = {
+  tool: "transactions.listTransactions",
+  args: { query: { direction: "outflow" } },
+  hint: "See the other expenses.",
+};
 
-      const value = Schema.decodeSync(Schema.Json)({
-        [part]: { amount: "9007199254740993", nested: { continuations: candidates } },
-        next: candidates,
-      });
+const removal = { tool: "transactions.deleteTransaction", hint: "Remove the duplicate." };
 
-      const projected = checkpointResponseSuggestions({
-        value,
-        catalog: operationCatalog,
-        available: (target) =>
-          canCallOperation(target.policy, {
-            accessCaller: OperationAccessCaller.OAuthAgent({ capabilities: ["read"] }),
-            tier: "free",
-          }),
-      });
+const checkpoint = (
+  value: Schema.Json,
+  caller: SuggestedOperationCaller,
+  catalog: OperationCatalog = operationCatalog
+): Schema.Json =>
+  checkpointResponseSuggestions({
+    value,
+    catalog,
+    available: ({ policy }) => canCallOperation(policy, caller),
+  });
 
-      expect(projected).toEqual({
-        [part]: { amount: "9007199254740993", nested: { continuations: [candidates[0]] } },
-        next: [candidates[0]],
-      });
-    }
+it.each(["data", "error"])(
+  "removes only uncallable suggestions from continuations in %s and from next",
+  (member) => {
+    const response = (continuations: Schema.Json, next: Schema.Json): Schema.Json => ({
+      [member]: {
+        rows: [{ amount: "900719925474099312345", count: 0, note: null, seen: false }],
+        audit: { tool: removal.tool, text: "Not a suggestion" },
+        page: { continuations },
+      },
+      next,
+    });
+
+    expect(
+      checkpoint(response([removal, listing], [listing, removal, listing]), reader)
+    ).toStrictEqual(response([listing], [listing, listing]));
+  }
+);
+
+it("keeps a suggested Pro query for a Pro caller and removes it for a Free caller", () => {
+  const operations = operationCatalog.operations.map((operation) =>
+    operation.id === listing.tool
+      ? { ...operation, policy: { ...operation.policy, requiredTier: "pro" as const } }
+      : operation
   );
 
-  it("keeps only tier-callable continuations when a declared query becomes Pro", () => {
-    const operations = operationCatalog.operations.map((operation) =>
-      operation.id === "memory.recall"
-        ? { ...operation, policy: { ...operation.policy, requiredTier: "pro" as const } }
-        : operation
-    );
+  const catalog = { operations, byId: new Map(operations.map((entry) => [entry.id, entry])) };
 
-    const catalog = {
-      ...operationCatalog,
-      operations,
-      byId: new Map(operations.map((operation) => [operation.id, operation])),
-    };
-
-    for (const tier of ["free", "pro"] as const) {
-      const value = Schema.decodeSync(Schema.Json)({
-        data: { continuations: candidates.slice(0, 1) },
-        next: [],
-      });
-
-      expect(
-        checkpointResponseSuggestions({
-          value,
-          catalog,
-          available: (target) =>
-            canCallOperation(target.policy, {
-              accessCaller: OperationAccessCaller.OAuthAgent({ capabilities: ["read"] }),
-              tier,
-            }),
-        })
-      ).toEqual({ data: { continuations: tier === "pro" ? [candidates[0]] : [] }, next: [] });
-    }
+  expect(checkpoint({ next: [listing] }, reader, catalog)).toStrictEqual({ next: [] });
+  expect(checkpoint({ next: [listing] }, { ...reader, tier: "pro" }, catalog)).toStrictEqual({
+    next: [listing],
   });
 });

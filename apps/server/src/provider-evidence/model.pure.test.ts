@@ -1,21 +1,24 @@
 import { expect, it } from "@effect/vitest";
-import { Result, Schema } from "effect";
+import { Schema } from "effect";
 import { ProviderMessageEvidence } from "./model.pure";
+
+const decode = Schema.decodeUnknownSync(ProviderMessageEvidence);
 
 const evidence = {
   channel: "whatsapp",
   provider: "kapso",
-  providerMessageId: "wamid.acceptance-101",
+  providerMessageId: "m".repeat(256),
 };
 
-it("retains one provider-qualified message without treating it as identity", () => {
-  expect(Schema.decodeSync(ProviderMessageEvidence)(evidence)).toEqual(evidence);
+it("keeps channel, provider and message ID unchanged", () => {
+  expect(decode(evidence)).toEqual(evidence);
 });
 
-it("rejects blank, untrimmed, and oversized evidence fields", () => {
-  const decode = Schema.decodeUnknownResult(ProviderMessageEvidence);
-
-  expect(Result.isFailure(decode({ ...evidence, channel: " " }))).toBe(true);
-  expect(Result.isFailure(decode({ ...evidence, provider: " kapso" }))).toBe(true);
-  expect(Result.isFailure(decode({ ...evidence, providerMessageId: "m".repeat(257) }))).toBe(true);
-});
+it.each(["channel", "provider", "providerMessageId"])(
+  "rejects a blank, untrimmed or overlong %s",
+  (field) => {
+    for (const value of ["", " ", " a", "a ", "m".repeat(257)]) {
+      expect(() => decode({ ...evidence, [field]: value })).toThrow(`at ["${field}"]`);
+    }
+  }
+);

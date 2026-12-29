@@ -1,172 +1,87 @@
-import { NodeFileSystem } from "@effect/platform-node";
 import { it } from "@effect/vitest";
-import { Clock, DateTime, Effect, Schema } from "effect";
+import { Effect } from "effect";
 import { expect } from "vitest";
-import { type InboundContent, inboundWith } from "~/test-support/signed-whatsapp.test-fixture";
-import { native, nativeHostedPlatform } from "~/test-support/user-store.test-fixture";
+import { dayMs, hourMs } from "~/kernel/time.pure";
+import { type OfferJourney, openOfferJourney } from "./offer-journey.test-fixture";
 
-const secret = "callback-fixture-secret";
+const reminder = ["fidy_provider_link_reminder"];
 
-const caller = "CO.TrialEnding";
+const withdrawn = [{ outcome: "withdrawn" }];
 
-const dayMs = 86_400_000;
+const trialDays = 7;
 
-const linkTemplate = "fidy_provider_link_reminder";
+const leadDays = 3;
 
-const Recorded = Schema.Array(Schema.Struct({ id: Schema.String }));
+const remindedAt = ({ signedUpAt }: OfferJourney): number =>
+  signedUpAt + (trialDays - leadDays) * dayMs;
 
-const acepto: InboundContent = {
-  type: "interactive",
-  interactive: {
-    type: "button_reply",
-    button_reply: { id: "fidy-consent-accept", title: "Acepto" },
-  },
+const subscribe = ({ user, userId, signedUpAt }: OfferJourney): void => {
+  user.rows("INSERT INTO subscriptions(id,user_id) VALUES('subscription',?)", userId);
+  user.rows(
+    "INSERT INTO payment_sources(id,subscription_id,method,wompi_environment,wompi_source_id) VALUES('source','subscription','card','sandbox',78001)"
+  );
+  user.rows(
+    "INSERT INTO billing_attempts(id,subscription_id,payment_source_id,paid_starts_at_ms,paid_ends_at_ms,wompi_environment) VALUES('paid','subscription','source',?,?,'sandbox')",
+    signedUpAt,
+    signedUpAt + trialDays * dayMs
+  );
+  user.rows("UPDATE subscriptions SET current_paid_attempt_id='paid'");
 };
 
-const dayAt = (start: number, days: number, time: string): number =>
-  DateTime.toEpochMillis(
-    DateTime.makeUnsafe(
-      DateTime.formatIsoDate(DateTime.makeUnsafe(start + days * dayMs)) + "T" + time + "Z"
-    )
-  );
+it.live.each([
+  { opens: "at once by day", utcHour: 15, waitMs: 0 },
+  { opens: "at 09:00 in Bogota after a night start", utcHour: 5, waitMs: 9 * hourMs },
+])("reminds a WhatsApp-only User once, three days before the trial ends, $opens", (window) =>
+  Effect.gen(function* () {
+    const journey = yield* openOfferJourney(window.utcHour);
+    const { templates, workAt } = journey;
+    const due = remindedAt(journey) + window.waitMs;
 
-const signedUpUser = Effect.fn(function* () {
-  const runtime = yield* (yield* nativeHostedPlatform)();
+    yield* workAt(due - 1);
+    expect(yield* templates).toEqual([]);
 
-  const provider = (yield* native(() =>
-    runtime.getDurableObjectNamespace("CONTROL", "hosted-provider")
-  )).getByName("provider");
+    yield* workAt(due);
+    expect(yield* templates).toEqual(reminder);
 
-  const directory = yield* native(() =>
-    runtime.unsafeGetDurableObjectStorage("core", "Directory", { name: "directory-v1" })
-  );
+    yield* workAt(due + dayMs);
+    expect(yield* templates).toEqual(reminder);
+  })
+);
 
-  const start = yield* Clock.currentTimeMillis;
-
-  const hola = yield* inboundWith(runtime, {
-    caller,
-    secret,
-    content: { type: "text", text: { body: "Hola" } },
-    occurredMs: start,
-  });
-
-  yield* native(() => hola.arrayBuffer());
-
-  const [invitation] = yield* Schema.decodeUnknownEffect(Recorded)(
-    yield* native(() =>
-      provider.fetch("https://fixture.invalid/kapso").then((reply) => reply.json())
-    )
-  );
-
-  if (invitation === undefined) return yield* Effect.die("Missing invitation");
-
-  const accepted = yield* inboundWith(runtime, {
-    caller,
-    secret,
-    content: acepto,
-    reply: invitation.id,
-    occurredMs: start + 2000,
-  });
-
-  yield* native(() => accepted.arrayBuffer());
-
-  const [route] = yield* Schema.decodeUnknownEffect(
-    Schema.Array(Schema.Struct({ user_id: Schema.String }))
-  )(yield* native(() => directory.exec("SELECT user_id FROM whatsapp_routes")));
-
-  if (route === undefined) return yield* Effect.die("Missing WhatsApp-created User");
-
-  const store = yield* native(() =>
-    runtime.unsafeGetDurableObjectStorage("core", "UserStore", { name: route.user_id })
-  );
-
-  const user = (yield* native(() =>
-    runtime.getDurableObjectNamespace("USER_STORE", "core")
-  )).getByName(route.user_id);
-
-  const alarmAt = Effect.fn(function* (instant: number) {
-    const response = yield* native(() =>
-      user.fetch("https://fixture.invalid/clocked-alarm?now=" + instant)
-    );
-
-    expect(response.status).toBe(204);
-  });
-
-  const templates = Effect.fn(function* () {
-    return yield* Schema.decodeUnknownEffect(Schema.Array(Schema.String))(
-      yield* native(() =>
-        provider.fetch("https://fixture.invalid/templates").then((reply) => reply.json())
-      )
-    );
-  });
-
-  return { start, store, alarmAt, templates };
-});
-
-it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
-  test.effect(
-    "sends the linking template once, inside the delivery window, in the last three days of the TrialPeriod",
-    () =>
-      Effect.gen(function* () {
-        const { start, alarmAt, templates } = yield* signedUpUser();
-
-        yield* alarmAt(dayAt(start, 2, "15:00:00"));
-        expect(yield* templates()).toEqual([]);
-
-        yield* alarmAt(dayAt(start, 5, "05:00:00"));
-        expect(yield* templates()).toEqual([]);
-
-        yield* alarmAt(dayAt(start, 5, "15:00:00"));
-        expect(yield* templates()).toEqual([linkTemplate]);
-
-        yield* alarmAt(dayAt(start, 5, "15:05:00"));
-        yield* alarmAt(dayAt(start, 6, "15:00:00"));
-        expect(yield* templates()).toEqual([linkTemplate]);
-      })
-  );
-  test.effect("skips a WhatsApp-only User who linked Google or Microsoft meanwhile", () =>
-    Effect.gen(function* () {
-      const { start, store, alarmAt, templates } = yield* signedUpUser();
-
-      yield* native(() =>
-        store.exec(
-          "INSERT INTO provider_credentials(issuer,subject,user_id,contact_email,established_at_ms) SELECT 'https://accounts.google.com','linked-subject',id,'linked@example.com',? FROM users",
-          start
-        )
+it.live.each([
+  {
+    who: "linked a provider",
+    arrange: ({ user, userId, signedUpAt }: OfferJourney): void => {
+      user.rows(
+        "INSERT INTO provider_credentials(issuer,subject,user_id,established_at_ms) VALUES('https://accounts.google.com','linked',?,?)",
+        userId,
+        signedUpAt
       );
+    },
+    notice: withdrawn,
+    lateDays: 0,
+  },
+  {
+    who: "pays a Subscription",
+    arrange: subscribe,
+    notice: withdrawn,
+    lateDays: 0,
+  },
+  {
+    who: "was unreachable until the trial ended",
+    arrange: (): void => undefined,
+    notice: [],
+    lateDays: leadDays,
+  },
+])("sends no reminder to a User who $who", ({ arrange, notice, lateDays }) =>
+  Effect.gen(function* () {
+    const journey = yield* openOfferJourney(15);
+    arrange(journey);
+    yield* journey.workAt(remindedAt(journey) + lateDays * dayMs);
 
-      yield* alarmAt(dayAt(start, 5, "15:00:00"));
-      expect(yield* templates()).toEqual([]);
-    })
-  );
-  test.effect("skips a WhatsApp-only User who already pays for a Subscription", () =>
-    Effect.gen(function* () {
-      const { start, store, alarmAt, templates } = yield* signedUpUser();
-
-      yield* native(() =>
-        store.exec("INSERT INTO subscriptions(id,user_id) SELECT 'subscription',id FROM users")
-      );
-      yield* native(() =>
-        store.exec(
-          "INSERT INTO payment_sources(id,subscription_id,method,wompi_environment,wompi_source_id) VALUES ('source','subscription','card','sandbox',78001)"
-        )
-      );
-      yield* native(() =>
-        store.exec(
-          "INSERT INTO billing_attempts(id,subscription_id,payment_source_id,paid_starts_at_ms,paid_ends_at_ms,wompi_environment) VALUES ('settled','subscription','source',?,?,'sandbox')",
-          start + 1000,
-          start + 30 * dayMs
-        )
-      );
-      yield* native(() =>
-        store.exec(
-          "UPDATE subscriptions SET current_paid_attempt_id='settled' WHERE id='subscription'"
-        )
-      );
-
-      yield* alarmAt(dayAt(start, 5, "15:00:00"));
-      yield* alarmAt(dayAt(start, 6, "15:00:00"));
-      expect(yield* templates()).toEqual([]);
-    })
-  );
-});
+    expect(yield* journey.templates).toEqual([]);
+    expect(
+      journey.user.rows("SELECT outcome FROM whatsapp_notices WHERE kind='ProviderLinkReminder'")
+    ).toEqual(notice);
+  })
+);

@@ -1,249 +1,233 @@
 import { Option } from "effect";
 import { describe, expect, it } from "vitest";
-import type { selectChecks } from "./ci-changes";
+import { selectChecks } from "./ci-changes";
 import {
   type CiJob,
-  type MergeGateVerdict,
   evaluateMergeGate,
   publishedCandidatesStep,
   publishedCliStep,
 } from "./merge-gate";
 
-type Plan = ReturnType<typeof selectChecks>;
+type Selection = Omit<Parameters<typeof evaluateMergeGate>[0], "jobs">;
 
-const plan = (overrides: Partial<Plan> = {}): Plan => ({
-  builds: false,
-  unit: false,
-  "cloudflare-adapters": false,
-  "cloudflare-infra": false,
-  "security-sast": false,
-  "security-sca": false,
-  ...overrides,
+const nothing: Selection = {
+  plan: selectChecks([]),
+  native: false,
+  nativeHarness: false,
+  mobile: false,
+};
+
+const job = (name: string, conclusion = "success", steps: CiJob["steps"] = []): CiJob => ({
+  name,
+  conclusion,
+  steps,
 });
-
-const job = (name: string, conclusion = "success"): CiJob => ({ name, conclusion, steps: [] });
 
 const always = [job("Select affected checks"), job("Workspace Gate"), job("Secrets")];
 
-const recorded = (name: string, step: string, marker: string): CiJob => ({
-  name,
-  conclusion: "success",
-  steps: [{ name: step, conclusion: Option.some(marker) }],
+const reasonsFor = (
+  selection: Partial<Selection>,
+  jobs: ReadonlyArray<CiJob>
+): ReadonlyArray<string> => {
+  const { passed, reasons } = evaluateMergeGate({
+    ...nothing,
+    ...selection,
+    jobs: [...always, ...jobs],
+  });
+
+  expect(passed).toBe(reasons.length === 0);
+
+  return reasons;
+};
+
+it("always requires the plan, the Workspace Gate and the secret scan", () => {
+  expect(evaluateMergeGate({ ...nothing, jobs: always })).toStrictEqual({
+    passed: true,
+    reasons: [],
+  });
+  expect(evaluateMergeGate({ ...nothing, jobs: [] })).toStrictEqual({
+    passed: false,
+    reasons: [
+      "Select affected checks did not report",
+      "Workspace Gate did not report",
+      "Secrets did not report",
+    ],
+  });
+  expect(
+    evaluateMergeGate({
+      ...nothing,
+      jobs: [
+        job("Select affected checks", "failure"),
+        job("Workspace Gate", "cancelled"),
+        job("Secrets", "skipped"),
+      ],
+    })
+  ).toStrictEqual({
+    passed: false,
+    reasons: [
+      "Select affected checks concluded failure",
+      "Workspace Gate concluded cancelled",
+      "Secrets concluded skipped",
+    ],
+  });
 });
 
-const candidatePlan = (marker: string): CiJob =>
-  recorded("Plan CLI candidates", publishedCandidatesStep, marker);
-
-const conformance = (marker: string): CiJob =>
-  recorded("Package CLI native conformance", publishedCliStep, marker);
-
-const nativeStores = (conclusion: string): ReadonlyArray<CiJob> => [
-  job("CLI native store (macos-15-intel)", conclusion),
-  job("CLI native store (windows-latest)", conclusion),
+const checkJobs = [
+  "Builds",
+  "Unit and artifact tests",
+  "Cloudflare adapters",
+  "Cloudflare infrastructure tests",
+  "SAST",
+  "SCA",
 ];
 
-const candidates = (conclusion: string): ReadonlyArray<CiJob> =>
-  ["ubuntu-latest", "macos-latest", "windows-latest"].map((os) =>
-    job(`Package CLI candidate (${os})`, conclusion)
+const everyCheck: Partial<Selection> = { plan: selectChecks(["bun.lock"]) };
+
+it("requires every selected job to succeed", () => {
+  expect(
+    reasonsFor(
+      everyCheck,
+      checkJobs.map((name) => job(name))
+    )
+  ).toStrictEqual([]);
+  expect(reasonsFor(everyCheck, [])).toStrictEqual(
+    checkJobs.map((name) => `${name} was selected but did not report`)
   );
+  expect(
+    reasonsFor(everyCheck, [
+      job("Builds", "failure"),
+      job("Unit and artifact tests", "cancelled"),
+      job("Cloudflare adapters", "skipped"),
+      ...checkJobs.slice(3).map((name) => job(name)),
+    ])
+  ).toStrictEqual([
+    "Builds concluded failure",
+    "Unit and artifact tests concluded cancelled",
+    "Cloudflare adapters concluded skipped",
+  ]);
+});
 
-describe("merge gate", () => {
-  it("accepts selected successes and explicitly skipped unselected jobs", () => {
-    const verdict = evaluateMergeGate({
-      plan: plan({ unit: true }),
-      native: false,
-      nativeHarness: false,
-      mobile: false,
-      jobs: [...always, job("Unit and artifact tests"), job("Builds", "skipped")],
-    });
+it("lets an unselected job only be skipped", () => {
+  expect(
+    reasonsFor(
+      {},
+      checkJobs.map((name) => job(name, "skipped"))
+    )
+  ).toStrictEqual([]);
+  expect(
+    reasonsFor(
+      {},
+      checkJobs.map((name) => job(name))
+    )
+  ).toStrictEqual(checkJobs.map((name) => `${name} was not selected but ran`));
+});
 
-    expect(verdict.passed).toBe(true);
-  });
+it("counts every instance of a matrix job", () => {
+  const instances = (second: string): ReadonlyArray<CiJob> => [
+    ...checkJobs.flatMap((name) => (name === "Cloudflare adapters" ? [] : [job(name)])),
+    job("Cloudflare adapters (1)"),
+    job("Cloudflare adapters (2)", second),
+  ];
 
-  it("rejects a selected job that did not succeed", () => {
-    for (const conclusion of ["failure", "cancelled", "skipped"]) {
-      const verdict = evaluateMergeGate({
-        plan: plan({ builds: true }),
-        native: false,
-        nativeHarness: false,
-        mobile: false,
-        jobs: [...always, job("Builds", conclusion)],
-      });
+  expect(reasonsFor(everyCheck, instances("success"))).toStrictEqual([]);
+  expect(reasonsFor(everyCheck, instances("failure"))).toStrictEqual([
+    "Cloudflare adapters (2) concluded failure",
+  ]);
+});
 
-      expect(verdict.passed).toBe(false);
-    }
-  });
+const emulator = "Android emulator / Development client";
 
-  it("rejects an unselected job that ran", () => {
-    const verdict = evaluateMergeGate({
-      plan: plan(),
-      native: false,
-      nativeHarness: false,
-      mobile: false,
-      jobs: [...always, job("Builds")],
-    });
+it.each<readonly [boolean, CiJob, ReadonlyArray<string>]>([
+  [true, job(emulator), []],
+  [true, job(emulator, "skipped"), [`${emulator} concluded skipped`]],
+  [true, job("Android emulator cache"), ["Android emulator was selected but did not report"]],
+  [false, job(emulator, "skipped"), []],
+  [false, job(emulator), [`${emulator} was not selected but ran`]],
+  [false, job("Android emulator cache"), []],
+])("with mobile inputs changed %s and %o, gives %o", (mobile, reported, reasons) => {
+  expect(reasonsFor({ mobile }, [reported])).toStrictEqual(reasons);
+});
 
-    expect(verdict.passed).toBe(false);
-  });
+const conformance = "Package CLI native conformance";
 
-  it("counts every matrix instance of a selected group", () => {
-    const shards = ["1/4", "2/4", "3/4", "4/4"].map((shard) =>
-      job(`Cloudflare adapters (${shard})`)
-    );
+const candidatePlan = "Plan CLI candidates";
 
-    expect(
-      evaluateMergeGate({
-        plan: plan({ "cloudflare-adapters": true }),
-        native: false,
-        nativeHarness: false,
-        mobile: false,
-        jobs: [...always, ...shards],
-      }).passed
-    ).toBe(true);
-    expect(
-      evaluateMergeGate({
-        plan: plan({ "cloudflare-adapters": true }),
-        native: false,
-        nativeHarness: false,
-        mobile: false,
-        jobs: [
-          ...always,
-          ...shards.slice(0, 1),
-          job("Cloudflare adapters (2/4)", "failure"),
-          ...shards.slice(2),
-        ],
-      }).passed
-    ).toBe(false);
-  });
+const recorded = (name: string, step: string): CiJob =>
+  job(name, "success", [{ name: step, conclusion: Option.some("success") }]);
 
-  it("requires the Android emulator only when mobile inputs changed", () => {
-    const emulator = (name: string, conclusion: string, mobile: boolean): boolean =>
-      evaluateMergeGate({
-        plan: plan(),
-        native: false,
-        nativeHarness: false,
-        mobile,
-        jobs: [...always, job(name, conclusion)],
-      }).passed;
+const publishedCli = recorded(conformance, publishedCliStep);
 
-    const called = "Android emulator / Inicio smoke";
+const publishedCandidates = recorded(candidatePlan, publishedCandidatesStep);
 
-    expect(emulator(called, "success", true)).toBe(true);
-    expect(emulator(called, "failure", true)).toBe(false);
-    expect(emulator(called, "success", false)).toBe(false);
-    expect(emulator("Android emulator", "skipped", true)).toBe(false);
-    expect(emulator("Android emulator", "skipped", false)).toBe(true);
-    expect(emulator("Android emulator smoke", "success", true)).toBe(false);
-  });
-
-  it("requires macOS and Windows native stores unless the CLI matches its published release", () => {
-    const passes = (input: {
-      readonly linux: CiJob;
-      readonly stores: string;
-      readonly nativeHarness: boolean;
-    }): boolean =>
-      evaluateMergeGate({
-        plan: plan(),
-        native: true,
-        nativeHarness: input.nativeHarness,
-        mobile: false,
-        jobs: [...always, candidatePlan("success"), input.linux, ...nativeStores(input.stores)],
-      }).passed;
-
-    expect(passes({ linux: conformance("skipped"), stores: "success", nativeHarness: false })).toBe(
-      true
-    );
-    expect(passes({ linux: conformance("skipped"), stores: "skipped", nativeHarness: false })).toBe(
-      false
-    );
-    expect(
-      passes({
-        linux: job("Package CLI native conformance"),
-        stores: "skipped",
-        nativeHarness: false,
-      })
-    ).toBe(false);
-    expect(passes({ linux: conformance("success"), stores: "skipped", nativeHarness: false })).toBe(
-      true
-    );
-    expect(passes({ linux: conformance("success"), stores: "success", nativeHarness: false })).toBe(
-      false
-    );
-    expect(passes({ linux: conformance("success"), stores: "skipped", nativeHarness: true })).toBe(
-      false
-    );
-    expect(
-      passes({
-        linux: { ...conformance("success"), conclusion: "failure" },
-        stores: "skipped",
-        nativeHarness: false,
-      })
-    ).toBe(false);
-  });
-
-  it("requires every CLI candidate package unless its plan recorded the published CLI", () => {
-    const unchangedHarness = { nativeHarness: false, stores: [conformance("success")] };
-
-    const changedHarness = {
-      nativeHarness: true,
-      stores: [job("Package CLI native conformance"), ...nativeStores("success")],
-    };
-
-    const verdict = (
-      planJobs: ReadonlyArray<CiJob>,
-      packages: ReadonlyArray<CiJob>,
-      harness = unchangedHarness
-    ): MergeGateVerdict =>
-      evaluateMergeGate({
-        plan: plan(),
-        native: true,
-        nativeHarness: harness.nativeHarness,
-        mobile: false,
-        jobs: [...always, ...harness.stores, ...planJobs, ...packages],
-      });
-
-    expect(verdict([candidatePlan("skipped")], candidates("success")).passed).toBe(true);
-    expect(verdict([candidatePlan("success")], candidates("skipped")).passed).toBe(true);
-    expect(verdict([candidatePlan("skipped")], candidates("skipped")).reasons).toContain(
-      "Package CLI candidate (ubuntu-latest) concluded skipped"
-    );
-    expect(verdict([candidatePlan("success")], candidates("success")).reasons).toContain(
-      "Package CLI candidate (macos-latest) was not selected but ran"
-    );
-    expect(
-      verdict(
-        [candidatePlan("skipped")],
-        [
-          job("Package CLI candidate (ubuntu-latest)"),
-          job("Package CLI candidate (macos-latest)", "failure"),
-          job("Package CLI candidate (windows-latest)"),
-        ]
-      ).reasons
-    ).toEqual(["Package CLI candidate (macos-latest) concluded failure"]);
-    expect(verdict([], []).reasons).toEqual([
-      "Plan CLI candidates was selected but did not report",
-      "Package CLI candidate was selected but did not report",
+describe.each([
+  {
+    recorder: publishedCli,
+    step: publishedCliStep,
+    dependents: ["CLI native store (macos)", "CLI native store (windows)"],
+    others: [publishedCandidates, job("Package CLI candidate (linux)", "skipped")],
+  },
+  {
+    recorder: publishedCandidates,
+    step: publishedCandidatesStep,
+    dependents: ["Package CLI candidate (macos)", "Package CLI candidate (windows)"],
+    others: [publishedCli, job("CLI native store (linux)", "skipped")],
+  },
+])("$recorder.name", ({ recorder, step, dependents, others }) => {
+  const reasons = (
+    record: CiJob,
+    conclusion: string,
+    selection: Partial<Selection> = {}
+  ): ReadonlyArray<string> =>
+    reasonsFor({ native: true, ...selection }, [
+      ...others,
+      record,
+      ...dependents.map((name) => job(name, conclusion)),
     ]);
-    expect(
-      verdict([job("Plan CLI candidates", "failure")], candidates("skipped")).reasons
-    ).toContain("Plan CLI candidates concluded failure");
-    expect(
-      verdict([job("Plan CLI candidates")], candidates("success"), changedHarness).passed
-    ).toBe(true);
-    expect(verdict([candidatePlan("success")], candidates("skipped"), changedHarness).passed).toBe(
-      false
+
+  const concluded = (conclusion: string): ReadonlyArray<string> =>
+    dependents.map((name) => `${name} concluded ${conclusion}`);
+
+  it("requires its dependents to be skipped once it recorded the published CLI", () => {
+    expect(reasons(recorder, "skipped")).toStrictEqual([]);
+    expect(reasons(recorder, "success")).toStrictEqual(
+      dependents.map((name) => `${name} was not selected but ran`)
     );
   });
 
-  it("requires the always-on jobs and a successful run conclusion", () => {
-    expect(
-      evaluateMergeGate({
-        plan: plan(),
-        native: false,
-        nativeHarness: false,
-        mobile: false,
-        jobs: [job("Select affected checks"), job("Workspace Gate")],
-      }).passed
-    ).toBe(false);
+  it.each<readonly [string, CiJob["steps"]]>([
+    ["a skipped step", [{ name: step, conclusion: Option.some("skipped") }]],
+    ["an unfinished step", [{ name: step, conclusion: Option.none() }]],
+    ["no step", []],
+  ])("requires its dependents to succeed after %s", (_, steps) => {
+    expect(reasons({ ...recorder, steps }, "success")).toStrictEqual([]);
+    expect(reasons({ ...recorder, steps }, "skipped")).toStrictEqual(concluded("skipped"));
+    expect(reasons({ ...recorder, steps }, "failure")).toStrictEqual(concluded("failure"));
   });
+
+  it("does not trust the record of a failed job", () => {
+    expect(reasons({ ...recorder, conclusion: "failure" }, "skipped")).toStrictEqual([
+      `${recorder.name} concluded failure`,
+      ...concluded("skipped"),
+    ]);
+  });
+
+  it("requires its dependents again when the native harness changed", () => {
+    const other = others.map(({ name }) => name).find((name) => name.endsWith("(linux)"));
+    const harness = reasons(recorder, "skipped", { nativeHarness: true });
+    expect(harness.toSorted()).toStrictEqual(
+      [...concluded("skipped"), `${other} concluded skipped`].toSorted()
+    );
+  });
+});
+
+it("reports native jobs that are missing, and ones that ran unselected", () => {
+  expect(reasonsFor({ native: true }, [])).toStrictEqual(
+    [conformance, "CLI native store", candidatePlan, "Package CLI candidate"].map(
+      (name) => `${name} was selected but did not report`
+    )
+  );
+  expect(reasonsFor({}, [publishedCli, publishedCandidates])).toStrictEqual([
+    `${conformance} was not selected but ran`,
+    `${candidatePlan} was not selected but ran`,
+  ]);
 });

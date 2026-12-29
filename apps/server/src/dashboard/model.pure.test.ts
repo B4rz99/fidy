@@ -1,457 +1,256 @@
+import { expect, it } from "@effect/vitest";
+import { Result, Schema, SchemaIssue } from "effect";
 import { AppliedDashboardPeriod } from "~/kernel/time.pure";
-import { assert, expect, it } from "@effect/vitest";
-import { Option, Result, Schema } from "effect";
 import {
   DashboardBucket,
   DashboardCatalog,
   DashboardDocument,
-  DashboardTitle,
-  SplitWeight,
-  TransactionListLimit,
-  WidgetId,
-  findDashboardStructureIssue,
+  LayoutRegionSelector,
+  Widget,
 } from "./model.pure";
-import { collectDashboardCategoryReferences, collectLayoutWidgets } from "./decisions.pure";
 
-const categoryId = "10000000-0000-4000-8000-000000000001";
+type Layout = typeof DashboardDocument.Encoded.layout;
 
-it("decodes the one User dashboard without storage identity or format fields", () => {
-  const document = Schema.decodeSync(DashboardDocument)({
-    title: "Mi tablero",
-    layout: {
-      kind: "leaf",
-      widget: {
-        id: "f1d1a000-0000-4000-8000-000000000301",
-        type: "spending-chart",
-        title: "Gastos por categoría",
-        groupBy: "category",
-        period: "this-month",
-      },
-    },
-  });
+const uuid = (index: number): string =>
+  `20000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
 
-  expect(document.title).toBe("Mi tablero");
-  assert(document.layout.kind === "leaf");
-  expect(document.layout.widget.type).toBe("spending-chart");
-  expect(document.layout.widget.title).toBe("Gastos por categoría");
+const uuids = (count: number): ReadonlyArray<string> =>
+  Array.from({ length: count }, (_, index) => uuid(index));
+
+const list = (index: number): typeof Widget.Encoded => ({
+  id: uuid(index),
+  type: "transaction-list",
+  limit: 5,
 });
 
-it("decodes every closed widget variant without implicit monetary defaults", () => {
-  const widgets = [
-    {
-      id: "f1d1a000-0000-4000-8000-000000000311",
-      type: "spending-chart",
-      groupBy: "month",
-      period: "last-30-days",
-      categories: [categoryId],
-    },
-    {
-      id: "f1d1a000-0000-4000-8000-000000000312",
-      type: "budget-bar",
-      categoryId,
-      currency: "USD",
-    },
-    {
-      id: "f1d1a000-0000-4000-8000-000000000313",
-      type: "transaction-list",
-      limit: 10,
-      search: "Mercado",
-    },
-    {
-      id: "f1d1a000-0000-4000-8000-000000000314",
-      type: "custom-metric",
-      label: "Salidas del mes",
-      aggregation: "sum",
-      period: "this-month",
-    },
-  ] as const;
+const leaf = (index: number): Layout => ({ kind: "leaf", widget: list(index) });
 
-  const document = Schema.decodeUnknownSync(DashboardDocument)({
-    title: "Resumen",
+const split = (
+  axis: "row" | "column",
+  [first, second, ...rest]: readonly [Layout, Layout, ...Array<Layout>]
+): Layout => ({
+  kind: "split",
+  axis,
+  children: [
+    { weight: 1, node: first },
+    { weight: 1, node: second },
+    ...rest.map((node) => ({ weight: 1, node })),
+  ],
+});
+
+const nested = (splits: number): Layout =>
+  splits === 0
+    ? leaf(100)
+    : split(splits % 2 === 0 ? "row" : "column", [leaf(100 + splits), nested(splits - 1)]);
+
+const columnOf = (start: number, count: number): Layout => {
+  const rest = Array.from({ length: count - 2 }, (_, index) => leaf(start + index + 2));
+
+  return split("column", [leaf(start), leaf(start + 1), ...rest]);
+};
+
+const formatIssues = SchemaIssue.makeFormatterStandardSchemaV1();
+
+type Issues = ReturnType<typeof formatIssues>["issues"];
+
+const issuesOf = (schema: Schema.ConstraintDecoder<unknown>, input: unknown): Issues =>
+  Result.match(Schema.decodeUnknownResult(schema)(input), {
+    onSuccess: () => [],
+    onFailure: ({ issue }) => formatIssues(issue).issues,
+  });
+
+const accepts = (schema: Schema.ConstraintDecoder<unknown>, input: unknown): boolean =>
+  Result.isSuccess(Schema.decodeUnknownResult(schema)(input));
+
+const documentIssues = (layout: Layout): Issues =>
+  issuesOf(DashboardDocument, { title: "Casa", layout });
+
+const deepPath = Array.from({ length: 8 }, () => ["children", 1, "node"]).flat();
+
+it("decodes the four closed Widget types with their own optional titles", () => {
+  const chart = {
+    id: uuid(1),
+    type: "spending-chart",
+    title: "Gastos",
+    groupBy: "day",
+    period: "last-week",
+  };
+
+  const budget = { id: uuid(2), type: "budget-bar", categoryId: uuid(9), currency: "USD" };
+
+  const metric = {
+    id: uuid(3),
+    type: "custom-metric",
+    label: "Promedio",
+    aggregation: "average",
+    period: "last-30-days",
+  };
+
+  const widgets = [chart, budget, { ...list(4), search: "café" }, metric];
+
+  const document = {
+    title: "Mi tablero",
     layout: {
       kind: "split",
       axis: "row",
-      children: widgets.map((widget) => ({
-        weight: 1,
+      children: widgets.map((widget, index) => ({
+        weight: index + 0.5,
         node: { kind: "leaf", widget },
       })),
     },
-  });
+  };
 
-  assert(document.layout.kind === "split");
-  expect(
-    document.layout.children.map((child) => child.node.kind === "leaf" && child.node.widget.type)
-  ).toEqual(["spending-chart", "budget-bar", "transaction-list", "custom-metric"]);
-
-  expect(collectDashboardCategoryReferences(document)).toEqual([
-    {
-      categoryId,
-      widgetId: "f1d1a000-0000-4000-8000-000000000311",
-      field: "categories.0",
-    },
-    {
-      categoryId,
-      widgetId: "f1d1a000-0000-4000-8000-000000000312",
-      field: "categoryId",
-    },
+  expect(Schema.decodeUnknownSync(DashboardDocument)(document)).toEqual(document);
+  expect(accepts(Widget, { ...budget, type: "pie-chart" })).toBe(false);
+  expect(issuesOf(Widget, { id: uuid(2), type: "budget-bar", categoryId: uuid(9) })).toMatchObject([
+    { path: ["currency"] },
   ]);
 });
 
-it("requires one to sixteen unique Category references", () => {
-  const categories = Array.from(
-    { length: 16 },
-    (_, index) => `10000000-0000-4000-8000-${(index + 1).toString().padStart(12, "0")}`
-  );
-
-  const [valid, ...invalid] = [
-    categories,
-    [],
-    [...categories, categoryId],
-    [categoryId, categoryId],
-  ].map((references) => ({
-    title: "Resumen",
-    layout: {
-      kind: "leaf",
-      widget: {
-        id: "f1d1a000-0000-4000-8000-000000000320",
-        type: "transaction-list",
-        limit: 10,
-        categories: references,
-      },
-    },
-  }));
-
-  expect(Schema.decodeUnknownSync(DashboardDocument)(valid)).toBeDefined();
-
-  for (const document of invalid) {
-    expect(Result.isFailure(Schema.decodeUnknownResult(DashboardDocument)(document))).toBe(true);
-  }
+it.each([
+  ["no Category", [], false],
+  ["sixteen Categories", uuids(16), true],
+  ["seventeen Categories", uuids(17), false],
+  ["a repeated Category", [uuid(1), uuid(2), uuid(1)], false],
+])("bounds a Category filter holding %s", (_, categories, valid) => {
+  expect(accepts(Widget, { ...list(1), categories })).toBe(valid);
 });
 
-it("requires an applied period to end strictly after it starts", () => {
-  const from = "2026-07-01T05:00:00.000Z";
-  const shared = { requested: "this-month", timeZone: "America/Bogota", from };
+it("requires two children in a split", () => {
+  const only = { weight: 1, node: leaf(1) };
+  const layout = { kind: "split", axis: "row", children: [only] };
 
-  expect(
-    Schema.decodeUnknownSync(AppliedDashboardPeriod)({
-      ...shared,
-      toExclusive: "2026-07-01T05:00:00.001Z",
-    })
-  ).toBeDefined();
-
-  for (const toExclusive of [from, "2026-07-01T04:59:59.999Z"]) {
-    const result = Schema.decodeUnknownResult(AppliedDashboardPeriod)({
-      ...shared,
-      toExclusive,
-    });
-
-    assert(Result.isFailure(result));
-    expect(String(result.failure)).toContain('["toExclusive"]');
-  }
+  expect(accepts(DashboardDocument, { title: "Casa", layout })).toBe(false);
 });
 
-it("requires every split to contain at least two child regions", () => {
-  const oneChild = {
-    title: "Resumen",
-    layout: {
-      kind: "split",
-      axis: "row",
-      children: [
-        {
-          weight: 1,
-          node: {
-            kind: "leaf",
-            widget: transactionWidget("f1d1a000-0000-4000-8000-000000000327"),
-          },
-        },
-      ],
-    },
-  };
-
-  expect(Result.isFailure(Schema.decodeUnknownResult(DashboardDocument)(oneChild))).toBe(true);
+it("accepts a layout at its limits of 24 Widgets and 8 nested splits", () => {
+  expect(documentIssues(split("row", [columnOf(0, 12), columnOf(12, 12)]))).toEqual([]);
+  expect(documentIssues(nested(8))).toEqual([]);
 });
 
-it("requires exactly four catalog entries", () => {
-  expect(Result.isFailure(Schema.decodeUnknownResult(DashboardCatalog)([]))).toBe(true);
-});
-
-it("collects every leaf in recursive mobile order", () => {
-  const decoded = Schema.decodeSync(DashboardDocument)({
-    title: "Resumen",
-    layout: {
-      kind: "split",
-      axis: "row",
-      children: [
-        {
-          weight: 1,
-          node: {
-            kind: "leaf",
-            widget: {
-              id: "f1d1a000-0000-4000-8000-000000000324",
-              type: "transaction-list",
-              limit: 10,
-            },
-          },
-        },
-        {
-          weight: 1,
-          node: {
-            kind: "split",
-            axis: "column",
-            children: [
-              {
-                weight: 1,
-                node: {
-                  kind: "leaf",
-                  widget: {
-                    id: "f1d1a000-0000-4000-8000-000000000325",
-                    type: "custom-metric",
-                    label: "Uno",
-                    aggregation: "sum",
-                    period: "this-month",
-                  },
-                },
-              },
-              {
-                weight: 1,
-                node: {
-                  kind: "leaf",
-                  widget: {
-                    id: "f1d1a000-0000-4000-8000-000000000326",
-                    type: "transaction-list",
-                    limit: 10,
-                  },
-                },
-              },
-            ],
-          },
-        },
-      ],
-    },
-  });
-
-  expect(collectLayoutWidgets(decoded.layout).map(({ id }) => id)).toEqual([
-    "f1d1a000-0000-4000-8000-000000000324",
-    "f1d1a000-0000-4000-8000-000000000325",
-    "f1d1a000-0000-4000-8000-000000000326",
-  ]);
-});
-
-type RawTransactionWidget = Readonly<{
-  id: string;
-  type: "transaction-list";
-  limit: number;
-}>;
-
-type RawLayout =
-  | Readonly<{ kind: "leaf"; widget: RawTransactionWidget }>
-  | Readonly<{
-      kind: "split";
-      axis: "row" | "column";
-      children: readonly [RawChild, RawChild, ...ReadonlyArray<RawChild>];
-    }>;
-
-type RawChild = Readonly<{ weight: number; node: RawLayout }>;
-
-const transactionWidget = (id: string): RawTransactionWidget => ({
-  id,
-  type: "transaction-list",
-  limit: 10,
-});
-
-it("enforces the layout depth boundary and retains the first traversal issue", () => {
-  let nextId = 330;
-
-  const leaf = (id = nextId++): RawLayout => ({
-    kind: "leaf",
-    widget: transactionWidget(`f1d1a000-0000-4000-8000-${id.toString().padStart(12, "0")}`),
-  });
-
-  const nested = (splitCount: number): RawLayout => {
-    let node = leaf();
-
-    for (let depth = 0; depth < splitCount; depth += 1) {
-      node = {
-        kind: "split",
-        axis: depth % 2 === 0 ? "row" : "column",
-        children: [
-          { weight: 1, node: leaf() },
-          { weight: 1, node },
-        ],
-      };
-    }
-
-    return node;
-  };
-
-  const valid = Schema.decodeSync(DashboardDocument)({
-    title: "Resumen",
-    layout: nested(8),
-  });
-
-  const tooDeep = Schema.decodeResult(DashboardDocument)({
-    title: "Resumen",
+it.each([
+  {
+    problem: "a 25th Widget",
+    layout: split("row", [columnOf(0, 12), columnOf(12, 13)]),
+    path: ["layout", "children", 1, "node", "children", 12, "node"],
+    message: "DashboardDocument permits at most 24 widgets",
+  },
+  {
+    problem: "a ninth nested split",
     layout: nested(9),
-  });
-
-  expect(Option.isNone(findDashboardStructureIssue(valid))).toBe(true);
-  expect(Result.isFailure(tooDeep) ? String(tooDeep.failure) : "").toContain(
-    "DashboardDocument layout depth must not exceed 8"
-  );
-
-  const duplicate = leaf(399);
-
-  const firstIssue = Schema.decodeResult(DashboardDocument)({
-    title: "Resumen",
-    layout: {
-      kind: "split",
-      axis: "row",
-      children: [
-        { weight: 1, node: duplicate },
-        {
-          weight: 1,
-          node: {
-            kind: "split",
-            axis: "column",
-            children: [
-              { weight: 1, node: duplicate },
-              { weight: 1, node: nested(9) },
-            ],
-          },
-        },
-      ],
-    },
-  });
-
-  expect(Result.isFailure(firstIssue) ? String(firstIssue.failure) : "").toContain(
-    "Expected a unique WidgetId in DashboardDocument"
-  );
+    path: ["layout", ...deepPath],
+    message: "DashboardDocument layout depth must not exceed 8",
+  },
+  {
+    problem: "a repeated WidgetId",
+    layout: split("row", [leaf(1), leaf(1)]),
+    path: ["layout", "children", 1, "node", "widget", "id"],
+    message: "Expected a unique WidgetId in DashboardDocument",
+  },
+  {
+    problem: "a split directly inside a split of its axis",
+    layout: split("row", [leaf(1), split("row", [leaf(2), leaf(3)])]),
+    path: ["layout", "children", 1, "node", "axis"],
+    message: "Expected canonical layout without nested splits on the same axis",
+  },
+  {
+    problem: "a repeated WidgetId that comes before a too-deep region",
+    layout: split("row", [leaf(1), leaf(1), nested(9)]),
+    path: ["layout", "children", 1, "node", "widget", "id"],
+    message: "Expected a unique WidgetId in DashboardDocument",
+  },
+])("reports $problem at its exact path", ({ layout, path, message }) => {
+  expect(documentIssues(layout)).toEqual([{ path, message }]);
 });
 
-it("reports the exact nested WidgetId path for a duplicate identity", () => {
-  const duplicateId = WidgetId.make("f1d1a000-0000-4000-8000-000000000398");
-
-  const widget = {
-    id: duplicateId,
-    type: "transaction-list" as const,
-    limit: TransactionListLimit.make(10),
+it.each([
+  [3, false],
+  [4, true],
+  [5, false],
+])("decodes a Dashboard catalog of %i entries: %s", (count, valid) => {
+  const entry = {
+    id: "recent-transactions",
+    name: "Recientes",
+    description: "Las diez más recientes.",
+    widget: { type: "transaction-list", limit: 10 },
   };
 
-  const issue = findDashboardStructureIssue({
-    title: DashboardTitle.make("Resumen"),
-    layout: {
-      kind: "split",
-      axis: "row",
-      children: [
-        {
-          weight: SplitWeight.make(1),
-          node: { kind: "leaf", widget },
-        },
-        {
-          weight: SplitWeight.make(1),
-          node: { kind: "leaf", widget },
-        },
-      ],
-    },
-  });
-
-  expect(issue).toEqual(
-    Option.some({
-      path: ["layout", "children", 1, "node", "widget", "id"],
-      issue: "Expected a unique WidgetId in DashboardDocument",
-    })
-  );
+  expect(
+    accepts(
+      DashboardCatalog,
+      Array.from({ length: count }, () => entry)
+    )
+  ).toBe(valid);
 });
 
-it("rejects duplicate widget identities and non-canonical same-axis nesting", () => {
-  const widget = {
-    id: "f1d1a000-0000-4000-8000-000000000321",
-    type: "custom-metric",
-    label: "Salidas",
-    aggregation: "sum",
-    period: "this-month",
-  };
+it("selects a layout region by one or more valid WidgetIds in order", () => {
+  const ids = [uuid(3), uuid(1), uuid(2)];
 
-  const leaf = { kind: "leaf", widget };
-
-  const invalidLayouts = [
-    {
-      kind: "split",
-      axis: "row",
-      children: [
-        { weight: 1, node: leaf },
-        { weight: 1, node: leaf },
-      ],
-    },
-    {
-      kind: "split",
-      axis: "column",
-      children: [
-        {
-          weight: 1,
-          node: {
-            kind: "split",
-            axis: "column",
-            children: [
-              { weight: 1, node: leaf },
-              {
-                weight: 1,
-                node: {
-                  kind: "leaf",
-                  widget: { ...widget, id: "f1d1a000-0000-4000-8000-000000000322" },
-                },
-              },
-            ],
-          },
-        },
-        {
-          weight: 1,
-          node: {
-            kind: "leaf",
-            widget: { ...widget, id: "f1d1a000-0000-4000-8000-000000000323" },
-          },
-        },
-      ],
-    },
-  ];
-
-  const expectedIssues = [
-    "Expected a unique WidgetId in DashboardDocument",
-    "Expected canonical layout without nested splits on the same axis",
-  ];
-
-  for (const [index, layout] of invalidLayouts.entries()) {
-    const result = Schema.decodeUnknownResult(DashboardDocument)({ title: "Resumen", layout });
-    expect(Result.isFailure(result) ? String(result.failure) : "").toContain(expectedIssues[index]);
-  }
+  expect(Schema.decodeUnknownSync(LayoutRegionSelector)(ids)).toEqual(ids);
+  expect(accepts(LayoutRegionSelector, [uuid(1)])).toBe(true);
+  expect(accepts(LayoutRegionSelector, [])).toBe(false);
+  expect(accepts(LayoutRegionSelector, ["widget", uuid(1)])).toBe(false);
+  expect(accepts(LayoutRegionSelector, [uuid(1), uuid(2), "widget"])).toBe(false);
 });
 
-it("decodes complete local day and month chart bucket labels with their calendar component bounds", () => {
-  const decode = Schema.decodeUnknownResult(DashboardBucket);
+it("accepts only full, zero-padded calendar keys in day and month buckets", () => {
+  const validDays = ["2026-01-01", "2026-09-10", "2026-10-29", "2026-12-31", "2026-05-30"];
 
-  for (const date of ["2026-01-01", "2026-09-10", "2026-10-20", "2026-11-30", "2026-12-31"]) {
-    expect(Result.isSuccess(decode({ kind: "day", date }))).toBe(true);
-  }
-
-  for (const date of [
-    "x2026-01-01",
-    "2026-01-01x",
-    "2026-00-01",
-    "2026-13-01",
+  const invalidDays = [
+    "2026-00-10",
+    "2026-13-10",
     "2026-01-00",
     "2026-01-32",
     "2026-1-01",
     "2026-01-1",
+    "026-01-01",
+    "x2026-01-01",
+    "2026-01-01x",
+    "2026-0a-01",
+    "2026-01-1a",
+    "2026-01-a1",
     "202a-01-01",
-  ]) {
-    expect(Result.isFailure(decode({ kind: "day", date }))).toBe(true);
-  }
+  ];
 
-  for (const month of ["2026-01", "2026-09", "2026-10", "2026-12"]) {
-    expect(Result.isSuccess(decode({ kind: "month", month }))).toBe(true);
-  }
+  const validMonths = ["2026-01", "2026-09", "2026-10", "2026-12"];
 
-  for (const month of ["x2026-01", "2026-01x", "2026-00", "2026-13", "2026-1", "202a-01"]) {
-    expect(Result.isFailure(decode({ kind: "month", month }))).toBe(true);
-  }
+  const invalidMonths = [
+    "2026-00",
+    "2026-13",
+    "2026-1",
+    "026-01",
+    "x2026-01",
+    "2026-01x",
+    "2026-0a",
+    "2026-1a",
+    "202a-01",
+  ];
+
+  const days = [...validDays, ...invalidDays].filter((date) =>
+    accepts(DashboardBucket, { kind: "day", date })
+  );
+
+  const months = [...validMonths, ...invalidMonths].filter((month) =>
+    accepts(DashboardBucket, { kind: "month", month })
+  );
+
+  expect(days).toEqual(validDays);
+  expect(months).toEqual(validMonths);
+});
+
+it.each([
+  ["2026-03-01T04:59:59.999Z", false],
+  ["2026-03-01T05:00:00.000Z", false],
+  ["2026-03-01T05:00:00.001Z", true],
+])("an applied period that starts at 05:00 and ends at %s is valid: %s", (toExclusive, valid) => {
+  const period = {
+    requested: "this-month",
+    from: "2026-03-01T05:00:00.000Z",
+    toExclusive,
+    timeZone: "America/Bogota",
+  };
+
+  expect(issuesOf(AppliedDashboardPeriod, period)).toEqual(
+    valid ? [] : [{ path: ["toExclusive"], message: "Expected an instant after from" }]
+  );
 });

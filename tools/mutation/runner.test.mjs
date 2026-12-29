@@ -1,330 +1,245 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import test from "node:test";
 import { fileURLToPath } from "node:url";
-import Ajv from "ajv";
-import { ExactEquivalentIgnorer, sourceHash } from "./equivalents.mjs";
-import { schema } from "mutation-testing-report-schema";
+import { promisify } from "node:util";
+import { Instrumenter } from "@stryker-mutator/instrumenter";
+import {
+  ExactEquivalentIgnorer,
+  equivalentReason,
+  loadMutationReport,
+  sourceHash,
+  verifyEquivalentReport,
+} from "./equivalents.mjs";
 
-const here = fileURLToPath(new URL(".", import.meta.url));
+const tools = fileURLToPath(new URL(".", import.meta.url));
 
-const unobservedSourceLine = 5;
+const execute = promisify(execFile);
 
-/** @type {import("ajv").ValidateFunction<import("mutation-testing-report-schema/api").MutationTestResult>} */
-const validateReport = new Ajv({ formats: { uri: true } }).compile(schema);
-
-/** @param {string} fixture - Directory receiving the standalone mutation project. */
-const writeFixture = (fixture) => {
-  symlinkSync(join(here, "node_modules"), join(fixture, "node_modules"), "dir");
-  writeFileSync(join(fixture, "package.json"), JSON.stringify({ type: "module" }));
-  writeFileSync(
-    join(fixture, "validation.js"),
-    `export const requireEnabled = (enabled) => { if (!enabled) throw new Error("Policy unavailable"); return { enabled }; };`
-  );
-  writeFileSync(
-    join(fixture, "subject.js"),
-    `
-import { requireEnabled } from "./validation.js";
-export const policy = requireEnabled(true);
-export const next = (value) => value > 0 ? value + 1 : 0;
-export const unobserved = (value) => value + 1;
-`
-  );
-  writeFileSync(
-    join(fixture, "subject.test.js"),
-    `
-import { describe, expect, it } from "vitest";
-import { next, policy, unobserved } from "./subject.js";
-describe("outer suite", () => {
-  describe("inner suite", () => {
-    it.each([[-2, 0], [0, 0], [2, 3]])("advances %s to %s", (value, expected) => {
-      expect(next(value)).toBe(expected);
+const projectFiles = {
+  "package.json": '{ "private": true, "type": "module" }',
+  "vitest.config.js": 'export default { test: { include: ["test/*.test.js"] } };\n',
+  "src/amounts.js": `export const double = (amount) => amount * 2;
+export const triple = (amount) => amount * 3;
+`,
+  "src/limit.js": `import { requireThree } from "./require-three.js";
+export const limit = requireThree(1 + 2);
+`,
+  "src/require-three.js": `export const requireThree = (value) => {
+  if (value !== 3) throw new Error("limit must be three");
+  return value;
+};
+`,
+  "test/amounts.test.js": `import { describe, expect, it } from "vitest";
+import { double, triple } from "../src/amounts.js";
+describe("amounts", () => {
+  describe("double", () => {
+    it.each([[2, 4], [3, 6]])("doubles %i", (amount, doubled) => {
+      expect(double(amount)).toBe(doubled);
     });
-    it("uses the enabled policy", () => expect(policy.enabled).toBe(true));
-    it("executes a deliberately unasserted calculation", () => { unobserved(1); });
   });
+  it("runs triple without checking it", () => { triple(2); });
 });
-`
-  );
-  writeFileSync(
-    join(fixture, "other.test.js"),
-    `import { expect, it } from "vitest"; import { next } from "./subject.js"; it("advances in another file", () => expect(next(3)).toBe(4));`
-  );
-  writeFileSync(
-    join(fixture, "vitest.config.mjs"),
-    `export default { test: { include: ["*.test.js"], isolate: true } };`
-  );
-  writeFileSync(
-    join(fixture, "stryker.config.json"),
-    JSON.stringify({
-      plugins: [join(here, "node_modules/@stryker-mutator/vitest-runner/dist/src/index.js")],
-      testRunner: "vitest",
-      vitest: { configFile: "vitest.config.mjs" },
-      mutate: ["subject.js"],
-      concurrency: 1,
-      coverageAnalysis: "perTest",
-      mutator: { excludedMutations: ["StringLiteral", "ObjectLiteral"] },
-      thresholds: { break: 0 },
-      reporters: ["json"],
-    })
-  );
+`,
+  "test/limit.test.js": `import { expect, it } from "vitest";
+import { limit } from "../src/limit.js";
+it("loads the limit", () => { expect(limit).toBeGreaterThan(0); });
+`,
+  "stryker.conf.json": JSON.stringify({
+    plugins: ["@stryker-mutator/vitest-runner"],
+    testRunner: "vitest",
+    coverageAnalysis: "perTest",
+    concurrency: 1,
+    inPlace: true,
+    mutate: ["src/amounts.js", "src/limit.js"],
+    reporters: ["json"],
+    jsonReporter: { fileName: "mutation.json" },
+    logLevel: "error",
+  }),
 };
 
-await test("mutation selection executes nested suites and detects module initialization changes", () => {
-  const fixture = mkdtempSync(join(tmpdir(), "fidy-mutation-runner-"));
+await test("detects exactly the mutants that nested, parameterized and initialization tests observe", async (context) => {
+  const project = mkdtempSync(join(tmpdir(), "fidy-mutation-"));
+  context.after(() => rmSync(project, { recursive: true, force: true }));
+  mkdirSync(join(project, "src"));
+  mkdirSync(join(project, "test"));
+  symlinkSync(join(tools, "node_modules"), join(project, "node_modules"));
 
-  try {
-    writeFixture(fixture);
-
-    const result = spawnSync(process.execPath, [join(here, "run.mjs")], {
-      cwd: fixture,
-      encoding: "utf8",
-    });
-
-    assert.equal(result.status, 0, result.stdout + result.stderr);
-
-    /** @type {unknown} */
-    const report = JSON.parse(
-      readFileSync(join(fixture, "reports/mutation/mutation.json"), "utf8")
-    );
-
-    assert.ok(validateReport(report), JSON.stringify(validateReport.errors));
-
-    const mutants = report.files["subject.js"].mutants.filter(
-      (mutant) => mutant.status !== "Ignored"
-    );
-
-    assert.ok(mutants.length > 0);
-    assert.ok(mutants.some((mutant) => mutant.static));
-    assert.ok(mutants.some((mutant) => mutant.location.start.line === unobservedSourceLine));
-    assert.ok(
-      mutants.some((mutant) => mutant.static && mutant.statusReason?.includes("Policy unavailable"))
-    );
-
-    for (const mutant of mutants) {
-      assert.equal(
-        mutant.status,
-        mutant.location.start.line === unobservedSourceLine ? "Survived" : "Killed",
-        JSON.stringify(mutant)
-      );
-
-      if (!mutant.static) assert.ok(mutant.testsCompleted > 0, JSON.stringify(mutant));
-    }
-  } finally {
-    rmSync(fixture, { recursive: true, force: true });
+  for (const [path, source] of Object.entries(projectFiles)) {
+    writeFileSync(join(project, path), source);
   }
+
+  await execute(process.execPath, [join(tools, "run.mjs"), "stryker.conf.json"], {
+    cwd: project,
+  });
+
+  const report = loadMutationReport(join(project, "mutation.json"));
+
+  assert.deepEqual(
+    Object.values(report.testFiles ?? {})
+      .flatMap(({ tests }) => tests.map(({ name }) => name))
+      .sort(),
+    [
+      "amounts > double > doubles 2",
+      "amounts > double > doubles 3",
+      "amounts > runs triple without checking it",
+      "loads the limit",
+    ]
+  );
+
+  const mutants = Object.entries(report.files).flatMap(([file, result]) =>
+    result.mutants.map((mutant) => ({ file, ...mutant }))
+  );
+
+  assert.deepEqual(
+    mutants
+      .map(({ file, location, replacement, status, static: isStatic }) =>
+        [
+          `${file}:${location.start.line}`,
+          replacement,
+          status,
+          isStatic ? "static" : "covered",
+        ].join(" | ")
+      )
+      .sort(),
+    [
+      "src/amounts.js:1 | () => undefined | Killed | static",
+      "src/amounts.js:1 | amount / 2 | Killed | covered",
+      "src/amounts.js:2 | () => undefined | Survived | static",
+      "src/amounts.js:2 | amount / 3 | Survived | covered",
+      "src/limit.js:2 | 1 - 2 | Killed | static",
+    ]
+  );
+
+  const broken = mutants.find(({ file }) => file === "src/limit.js");
+  const tested = mutants.filter(({ file }) => file === "src/amounts.js");
+
+  assert.match(broken?.statusReason ?? "", /limit must be three/u);
+  assert.ok(tested.every(({ testsCompleted = 0 }) => testsCompleted > 0));
 });
 
-const logger = {
-  isTraceEnabled: () => false,
-  isDebugEnabled: () => false,
-  isInfoEnabled: () => false,
-  isWarnEnabled: () => false,
-  isErrorEnabled: () => false,
-  isFatalEnabled: () => false,
-  trace() {},
-  debug() {},
-  info() {},
-  warn() {},
-  error() {},
-  fatal() {},
+const file = "src/late.ts";
+
+const source = "export const late = (day) => day > 3 && day < 9;\n";
+
+const reviewed = ({ original = "", replacement = "", mutatorName = "EqualityOperator" }) => {
+  const column = source.indexOf(original) + 1;
+
+  return {
+    original,
+    replacement,
+    mutatorName,
+    reason: `No caller can observe ${replacement} here.`,
+    location: { start: { line: 1, column }, end: { line: 1, column: column + original.length } },
+  };
 };
 
-/**
- * @param {import("./equivalents.mjs").EquivalentRegistry} registry - Reviewed fixture record.
- * @param {import("@stryker-mutator/api/core").Mutant} selected - Exact fixture mutation.
- * @param {string} source - Complete fixture source.
- */
-const assertOtherMutantsStayActive = (registry, selected, source) => {
-  assert.equal(
-    new ExactEquivalentIgnorer(registry).shouldIgnoreMutant(
-      { ...selected, replacement: "value > 0" },
-      source
-    ),
-    undefined
+const lower = reviewed({ original: "day > 3", replacement: "day >= 3" });
+
+const both = reviewed({
+  original: "day > 3 && day < 9",
+  replacement: "day > 3 || day < 9",
+  mutatorName: "LogicalOperator",
+});
+
+const registryOf = (mutants = [lower]) => ({
+  files: { [file]: { sourceSha256: sourceHash(source), mutants } },
+});
+
+const instrument = async (content = source) => {
+  const quiet = () => {};
+
+  const logger = {
+    isTraceEnabled: () => false,
+    isDebugEnabled: () => false,
+    isInfoEnabled: () => false,
+    isWarnEnabled: () => false,
+    isErrorEnabled: () => false,
+    isFatalEnabled: () => false,
+    trace: quiet,
+    debug: quiet,
+    info: quiet,
+    warn: quiet,
+    error: quiet,
+    fatal: quiet,
+  };
+
+  const { mutants } = await new Instrumenter(logger).instrument(
+    [{ name: `/project/${file}`, mutate: true, content }],
+    { ignorers: [new ExactEquivalentIgnorer(registryOf())], excludedMutations: [], plugins: null }
   );
-  assert.equal(
-    new ExactEquivalentIgnorer(registry).shouldIgnoreMutant(
-      { ...selected, mutatorName: "ConditionalExpression" },
-      source
-    ),
-    undefined
-  );
-  assert.equal(
-    new ExactEquivalentIgnorer(registry).shouldIgnoreMutant(
-      { ...selected, fileName: "/fixture/src/example/other.pure.ts" },
-      source
-    ),
-    undefined
-  );
+
+  return mutants;
 };
 
-await test("reviewed equivalents exclude only the exact replacement in unchanged source", async () => {
-  const { Instrumenter } = await import("@stryker-mutator/instrumenter");
-  const { sourceHash } = await import("./equivalents.mjs");
-  const instrumenter = new Instrumenter(logger);
-  const source = "export const before = (value: number) => value < 0;\n";
-  const fileName = "/fixture/src/example/model.pure.ts";
-  const options = { plugins: null, excludedMutations: [], ignorers: [] };
+await test("excludes only the reviewed mutant while its source is unchanged", async () => {
+  const [unchanged, changed] = await Promise.all([instrument(), instrument(`${source}\n`)]);
+  const ignored = unchanged.filter(({ status }) => status === "Ignored");
 
-  const baseline = await instrumenter.instrument(
-    [{ name: fileName, content: source, mutate: true }],
-    options
+  assert.deepEqual(
+    ignored.map(({ replacement, statusReason }) => ({ replacement, statusReason })),
+    [{ replacement: "day >= 3", statusReason: `Reviewed equivalent: ${lower.reason}` }]
   );
+  assert.ok(unchanged.some(({ status, replacement }) => !status && replacement === "day <= 3"));
+  assert.equal(changed.length, unchanged.length);
+  assert.ok(changed.every(({ status }) => status !== "Ignored"));
 
-  const selected = baseline.mutants.find((mutant) => mutant.replacement === "value <= 0");
-  assert.ok(selected);
+  const mutant = { ...lower, id: "1", fileName: `/project/${file}` };
+  const { start, end } = lower.location;
 
-  const registry = {
-    files: {
-      "src/example/model.pure.ts": {
-        sourceSha256: sourceHash(source),
-        mutants: [
-          {
-            ...selected,
-            location: {
-              start: {
-                line: selected.location.start.line + 1,
-                column: selected.location.start.column + 1,
-              },
-              end: {
-                line: selected.location.end.line + 1,
-                column: selected.location.end.column + 1,
-              },
-            },
-            original: "value < 0",
-            reason: "Fixture-only exact-match control",
-          },
-        ],
-      },
+  const others = [
+    { ...mutant, fileName: "/project/src/later.ts" },
+    { ...mutant, mutatorName: "ConditionalExpression" },
+    { ...mutant, replacement: "day <= 3" },
+    { ...mutant, location: { start: { ...start, line: 2 }, end } },
+    { ...mutant, location: { start: { ...start, column: 2 }, end } },
+    { ...mutant, location: { start, end: { ...end, line: 2 } } },
+    { ...mutant, location: { start, end: { ...end, column: 2 } } },
+  ];
+
+  assert.equal(
+    equivalentReason(registryOf(), mutant, source),
+    `Reviewed equivalent: ${lower.reason}`
+  );
+  assert.deepEqual(
+    others.filter((other) => equivalentReason(registryOf(), other, source) !== undefined),
+    []
+  );
+});
+
+const reportOf = (excluded = [lower], reportSource = source) => ({
+  schemaVersion: "2",
+  thresholds: { high: 100, low: 100 },
+  files: {
+    [file]: {
+      language: "typescript",
+      source: reportSource,
+      mutants: excluded.map(({ reason, ...mutant }, index) => ({
+        ...mutant,
+        id: String(index),
+        status: "Ignored",
+        statusReason: `Reviewed equivalent: ${reason}`,
+      })),
     },
-  };
-
-  const ignorer = new ExactEquivalentIgnorer(registry);
-
-  const result = await instrumenter.instrument(
-    [{ name: fileName, content: source, mutate: true }],
-    { ...options, ignorers: [ignorer] }
-  );
-
-  assert.equal(result.mutants.length, baseline.mutants.length);
-  const ignored = result.mutants.filter((mutant) => mutant.status === "Ignored");
-  assert.equal(ignored.length, 1);
-  assert.equal(ignored[0]?.replacement, "value <= 0");
-  assert.match(ignored[0]?.statusReason ?? "", /^Reviewed equivalent:/);
-  assert.ok(
-    result.mutants.some(
-      (mutant) =>
-        mutant.location.start.line === selected.location.start.line && mutant.status === undefined
-    )
-  );
-  assertOtherMutantsStayActive(registry, selected, source);
-
-  const changed = await instrumenter.instrument(
-    [{ name: fileName, content: source + "\n", mutate: true }],
-    { ...options, ignorers: [ignorer] }
-  );
-
-  assert.equal(changed.mutants.filter((mutant) => mutant.status === "Ignored").length, 0);
+  },
 });
 
-const equivalentReportFixture = () => {
-  const source = "x < 0 && y > 0";
+await test("accepts a report only when its exclusions match the registry", () => {
+  const registry = registryOf([lower, both]);
+  const renamed = { ...both, replacement: "day > 3 ?? day < 9" };
+  const unexpected = { message: "Unexpected reviewed-equivalent count" };
 
-  const entry = {
-    location: { start: { line: 1, column: 1 }, end: { line: 1, column: source.length + 1 } },
-    mutatorName: "ConditionalExpression",
-    replacement: "true",
-    original: source,
-    reason: "Fixture-only exact-match control",
-  };
+  verifyEquivalentReport(registry, reportOf([lower, both]));
 
-  const registry = {
-    files: { "src/example/model.pure.ts": { sourceSha256: sourceHash(source), mutants: [entry] } },
-  };
-
-  /** @type {import("mutation-testing-report-schema/api").MutationTestResult} */
-  const report = {
-    schemaVersion: "3",
-    files: {
-      "src/example/model.pure.ts": {
-        source,
-        mutants: [
-          {
-            ...entry,
-            id: "1",
-            status: "Ignored",
-            statusReason: `Reviewed equivalent: ${entry.reason}`,
-          },
-        ],
-      },
-    },
-  };
-
-  return { source, registry, report };
-};
-
-await test("full reports reject stale, missing, or extra equivalent exclusions", async () => {
-  const { verifyEquivalentReport } = await import("./equivalents.mjs");
-  const { source, registry, report } = equivalentReportFixture();
-  verifyEquivalentReport(registry, report);
-  const file = report.files["src/example/model.pure.ts"];
-  assert.throws(
-    () => verifyEquivalentReport(registry, { ...report, files: {} }),
-    /Unexpected reviewed-equivalent count/
-  );
-  assert.throws(
-    () =>
-      verifyEquivalentReport(registry, {
-        ...report,
-        files: { "src/example/model.pure.ts": { ...file, source: source + "\n" } },
-      }),
-    /Stale equivalent source/
-  );
-  assert.throws(
-    () =>
-      verifyEquivalentReport(registry, {
-        ...report,
-        files: {
-          "src/example/model.pure.ts": { ...file, mutants: [...file.mutants, ...file.mutants] },
-        },
-      }),
-    /Unexpected reviewed-equivalent count/
-  );
-  assert.throws(
-    () =>
-      verifyEquivalentReport(registry, {
-        ...report,
-        files: {
-          "src/example/model.pure.ts": {
-            ...file,
-            mutants: file.mutants.map((mutant) => ({ ...mutant, replacement: "x > 0" })),
-          },
-        },
-      }),
-    /Stale equivalent mutant/
-  );
-});
-
-await test("full reports distinguish nested equivalents sharing a start position", async () => {
-  const { verifyEquivalentReport } = await import("./equivalents.mjs");
-  const { registry, report } = equivalentReportFixture();
-  const name = "src/example/model.pure.ts";
-  const entry = registry.files[name].mutants[0];
-  assert.ok(entry);
-
-  const nested = {
-    ...entry,
-    original: "x < 0",
-    location: { ...entry.location, end: { line: 1, column: 6 } },
-  };
-
-  registry.files[name].mutants.push(nested);
-  const parent = report.files[name].mutants[0];
-  assert.ok(parent);
-  report.files[name].mutants.push({ ...parent, id: "2", location: nested.location });
-  verifyEquivalentReport(registry, report);
+  assert.throws(() => verifyEquivalentReport(registry, { ...reportOf(), files: {} }), unexpected);
+  assert.throws(() => verifyEquivalentReport(registryOf(), reportOf([lower, both])), unexpected);
+  assert.throws(() => verifyEquivalentReport(registry, reportOf([lower, both], `${source}\n`)), {
+    message: `Stale equivalent source: ${file}`,
+  });
+  assert.throws(() => verifyEquivalentReport(registry, reportOf([lower, renamed])), {
+    message: `Stale equivalent mutant: ${file}:1 ${both.replacement}`,
+  });
 });

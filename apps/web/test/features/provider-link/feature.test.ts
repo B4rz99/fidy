@@ -1,513 +1,267 @@
-import { RegistryContext } from "@effect/atom-react";
-import {
-  RouterProvider,
-  createMemoryHistory,
-  createRootRoute,
-  createRouter,
-} from "@tanstack/react-router";
-import { type Cause, DateTime, Deferred, Effect, Latch, Layer, Schema, type Scope } from "effect";
-import { HttpClient, HttpClientResponse } from "effect/http";
-import { AtomRegistry } from "effect/reactivity";
-import { type ReactElement, act, createElement } from "react";
-import { createRoot } from "react-dom/client";
+import { Effect } from "effect";
+import { createElement } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { initialApplicationValues } from "@/app/initial-values";
-import { type ProviderPoll, makeProviderPoller, pairingProof } from "@/browser/provider-popup";
+import { type ProviderPoll, pairingProof } from "@/browser/provider-popup";
+import { providerLinkInitialValues } from "@/features/provider-link/code";
 import { ProviderLinkPrompt } from "@/features/provider-link/feature";
-import { providerReturnChannelName, providerReturnMessage } from "@/session/authentication-channel";
-import { BrowserSessionBindingSchema, makeFidyClient, makeWebAuthClient } from "@/transport/client";
-import { reactRendered } from "../../support/transitions";
+import {
+  type Server,
+  closePages,
+  control,
+  find,
+  focusReaches,
+  holdTime,
+  installClipboard,
+  makeServer,
+  openPage,
+  press,
+  shown,
+} from "./mounted-feature.fixture";
 
-const apiOrigin = "https://api.test.fidyapp.com";
+const offer = "Protege tu cuenta con Google o Microsoft";
 
-const recoveryCode = "ABCDE-FGHJK-LMNPQ-RSTUV-WXY23";
+const notNow = "Ahora no vincular una cuenta";
 
-const prompt = "Protege tu cuenta con Google o Microsoft";
+const recoveryCode = "ABCDE-FGHJK-LMNPQ-RSTUV-WXYZ2";
 
-type Standing = "established" | "missing";
+const authorizationUrl = "https://provider.example/authorize";
 
-type Reply = Readonly<{ status: number; body: unknown }>;
-
-const profile = {
-  data: {
-    id: "10000000-0000-4000-8000-000000000001",
-    serviceMarket: "CO",
-    locale: "es-CO",
-    timeZone: "America/Bogota",
-    createdAt: "2026-01-01T00:00:00.000Z",
-    trialPeriod: { startedAt: "2026-01-01T00:00:00.000Z", endsAt: "2026-01-08T00:00:00.000Z" },
-  },
-  next: [],
-  categories: [],
+const pairing = {
+  pairingId: "30000000-0000-4000-8000-000000000001",
+  privateVerifier: "v".repeat(43),
+  publicCode: "BCDF-GHJK",
+  confirmationNumber: 47,
+  expiresAt: "2026-06-01T12:10:00.000Z",
+  pollingIntervalSeconds: 5,
 };
 
-const sessionEntry = (standing: Standing): typeof BrowserSessionBindingSchema.Type =>
-  Schema.decodeUnknownSync(BrowserSessionBindingSchema)({
-    binding: "20000000-0000-4000-8000-000000000001",
-    initial: {
-      status: "Granted",
-      decisionReference: "80000000-0000-4000-8000-000000000001",
-      withdrawal: null,
-      profile,
-      providerCredential: standing,
-      whatsapp: { status: "connected" },
-    },
-  });
+const proof = { pairingId: pairing.pairingId, privateVerifier: pairing.privateVerifier };
 
-const linked: Reply = {
-  status: 200,
-  body: { status: "linked", backupRecoveryCode: recoveryCode },
-};
-
-type Verification = "pending" | "verified";
-
-type ProviderScript = Readonly<{
-  link: Reply;
-  verification: ReadonlyArray<Verification>;
-  onPending: () => void;
-  makePoll: () => ProviderPoll;
-}>;
-
-const verifiedLink: ProviderScript = {
-  link: linked,
-  verification: ["verified"],
-  onPending: () => undefined,
-  makePoll: makeProviderPoller,
-};
-
-const statusReplies = (
-  verification: ReadonlyArray<Verification>,
-  onPending: ProviderScript["onPending"]
-): (() => Reply) => {
-  const pending = [...verification];
-
-  return () => {
-    const status = pending.length > 1 ? pending.shift() : pending[0];
-
-    if (status === "pending") onPending();
-
-    return { status: 200, body: { status } };
-  };
-};
-
-const checksAfterFirstAwait = (next: Latch.Latch) => (): ProviderPoll => {
-  let checked = false;
-
-  return (status, { pairing }) =>
-    Effect.suspend(() => {
-      const wait = checked ? next.await : Effect.void;
-      checked = true;
-
-      return Effect.andThen(wait, status({ payload: pairingProof(pairing) }));
-    });
-};
-
-const providerReplies = (
-  { link, verification, onPending }: ProviderScript,
-  now: DateTime.Utc
-): ReadonlyMap<string, () => Reply> =>
-  new Map<string, () => Reply>([
-    [
-      "/web/pairings",
-      (): Reply => ({
-        status: 200,
-        body: {
-          pairingId: "30000000-0000-4000-8000-000000000001",
-          privateVerifier: "v".repeat(43),
-          publicCode: "BCDF-GHJK",
-          confirmationNumber: 47,
-          expiresAt: now.pipe(DateTime.add({ minutes: 10 }), DateTime.formatIso),
-          pollingIntervalSeconds: 5,
-        },
-      }),
-    ],
-    [
-      "/web/providers/google/start",
-      (): Reply => ({ status: 200, body: { authorizationUrl: "about:blank#authorize" } }),
-    ],
-    ["/web/providers/google/status", statusReplies(verification, onPending)],
-    ["/web/providers/google/link", (): Reply => link],
-  ]);
-
-const fakeTransport = (
-  replies: ReadonlyMap<string, () => Reply>
-): Layer.Layer<HttpClient.HttpClient> =>
-  Layer.succeed(
-    HttpClient.HttpClient,
-    HttpClient.make((request) => {
-      const entry = replies.get(new URL(request.url).pathname);
-
-      if (entry === undefined) return Effect.die(`Unexpected request ${request.url}`);
-      const reply = entry();
-
-      return Effect.succeed(
-        HttpClientResponse.fromWeb(request, Response.json(reply.body, { status: reply.status }))
-      );
-    })
-  );
-
-const reactWork = (work: () => void): Effect.Effect<void, Cause.UnknownError> =>
-  Effect.tryPromise(() => Promise.resolve(act(() => Promise.resolve(work()))));
-
-const reactAssertion = (assertion: () => void): Effect.Effect<void, Cause.UnknownError> =>
-  reactRendered(assertion);
-
-const click = (container: HTMLElement, label: string): Effect.Effect<void, Cause.UnknownError> =>
-  reactWork(() => {
-    const button = Array.from(container.querySelectorAll("button")).find(
-      (candidate) =>
-        candidate.textContent === label || candidate.getAttribute("aria-label") === label
-    );
-
-    if (button === undefined) throw new Error(`Missing ${label}`);
-    button.focus();
-    button.click();
-  });
-
-const popupFrame = (): Window => {
-  const frame = document.createElement("iframe");
-  document.body.append(frame);
-
-  if (frame.contentWindow === null) throw new Error("Missing popup window");
-
-  return frame.contentWindow;
-};
-
-const severedPopup = (): Window => {
-  const target = popupFrame();
-  let navigated = false;
-
-  const location = {
-    replace: (): void => {
-      navigated = true;
-    },
-  };
-
-  return new Proxy(target, {
-    get: (window, property): boolean | typeof location | (() => void) => {
-      if (property === "closed") return navigated || window.closed;
-
-      if (property === "location") return location;
-
-      if (property === "close") return (): void => window.close();
-
-      throw new Error("Unexpected window property " + String(property));
-    },
-  });
-};
-
-const announceReturn = (): void => {
-  const channel = new BroadcastChannel(providerReturnChannelName);
-  channel.postMessage(providerReturnMessage);
-  channel.close();
-};
-
-const pageHeading = "Inicio";
-
-const workspace = (): ReactElement =>
-  createElement(
-    "div",
-    { className: "application-workspace" },
-    createElement(ProviderLinkPrompt),
-    createElement("main", null, createElement("h1", null, pageHeading))
-  );
-
-const focusedText = (): string =>
-  document.activeElement === null || document.activeElement === document.body
-    ? "nothing focused"
-    : (document.activeElement.getAttribute("aria-label") ??
-      `${document.activeElement.textContent}`);
-
-const viewport = (desktop: boolean): void => {
-  vi.stubGlobal("matchMedia", () => ({
-    matches: desktop,
+const onScreen = (width: number): void => {
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: width >= Number(/min-width: (\d+)px/u.exec(query)?.[1]),
     addEventListener: (): void => undefined,
     removeEventListener: (): void => undefined,
   }));
 };
 
-beforeEach(() => viewport(false));
+type OpenedPrompt = Readonly<{ server: Server; page: HTMLElement }>;
 
-afterEach(() => {
-  document.body.replaceChildren();
-  sessionStorage.clear();
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-  Reflect.deleteProperty(navigator, "clipboard");
-});
+const openPrompt = (standing: "missing" | "established" = "missing"): OpenedPrompt => {
+  const server = makeServer();
 
-const renderPrompt = Effect.fn(function* (
-  standing: Standing,
-  script: ProviderScript = verifiedLink
-) {
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  vi.spyOn(window, "open").mockReturnValue(popupFrame());
-  const now = yield* DateTime.now;
-  const httpClient = fakeTransport(providerReplies(script, now));
-  const apiClient = makeFidyClient({ apiOrigin, httpClient });
-  const webAuthClient = makeWebAuthClient({ apiOrigin, httpClient });
-  const entry = sessionEntry(standing);
-
-  if (entry.binding === null) return yield* Effect.die("Missing binding");
-  const binding = entry.binding;
-
-  const registry = yield* Effect.acquireRelease(
-    Effect.sync(() =>
-      AtomRegistry.make({
-        initialValues: initialApplicationValues({
-          apiClient,
-          webAuthClient,
-          makePoll: script.makePoll,
-          initial: {
-            binding,
-            initial: entry.initial,
-            receivedAt: DateTime.toEpochMillis(now),
-          },
-        }),
-      })
-    ),
-    (created) => Effect.sync(() => created.dispose())
-  );
-
-  const router = createRouter({
-    routeTree: createRootRoute({ component: workspace }),
-    context: { apiClient, webAuthClient },
-    history: createMemoryHistory(),
+  const page = openPage({
+    feature: createElement(ProviderLinkPrompt),
+    server,
+    content: "<h1>Tablero</h1>",
+    values: providerLinkInitialValues({
+      standing,
+      makePoll:
+        () =>
+        (status, { pairing: started }): ReturnType<ProviderPoll> =>
+          status({ payload: pairingProof(started) }),
+    }),
   });
 
-  const container = document.createElement("div");
-  document.body.append(container);
+  return { server, page };
+};
 
-  const root = yield* Effect.acquireRelease(
-    Effect.sync(() => createRoot(container)),
-    (created) => reactWork(() => created.unmount()).pipe(Effect.orDie)
+type Popup = Readonly<{ visited: ReadonlyArray<string>; closed: () => boolean }>;
+
+const installPopup = (closedAfterVisit = false): Popup => {
+  const visited: Array<string> = [];
+  let closed = false;
+
+  const close = (): void => {
+    closed = true;
+  };
+
+  const location = {
+    replace: (url: string): void => {
+      visited.push(url);
+      closed = closedAfterVisit;
+    },
+  };
+
+  vi.spyOn(window, "open").mockReturnValue(
+    new Proxy(window, {
+      get: (_, member): boolean | typeof close | typeof location => {
+        if (member === "closed") return closed;
+
+        return member === "location" ? location : close;
+      },
+      set: (): boolean => true,
+    })
   );
 
-  yield* Effect.tryPromise(() => router.load());
-  yield* reactWork(() =>
-    root.render(
-      createElement(
-        RegistryContext.Provider,
-        { value: registry },
-        createElement(RouterProvider, { router })
-      )
-    )
-  );
+  return { visited, closed: () => closed };
+};
 
-  return container;
+const answerStart = (server: Server, provider: string): void => {
+  server.answer("/web/pairings", pairing);
+  server.answer(`/web/providers/${provider}/start`, { authorizationUrl });
+};
+
+const answerLink = (
+  server: Server,
+  { status, body }: Readonly<{ status: number; body: unknown }>
+): void => {
+  answerStart(server, "google");
+  server.answer("/web/providers/google/status", { status: "verified" });
+  server.answer("/web/providers/google/link", body, status);
+};
+
+beforeEach(() => {
+  holdTime();
+  onScreen(390);
 });
 
-const scenario = (body: Effect.Effect<void, Cause.UnknownError, Scope.Scope>): Promise<void> =>
-  body.pipe(Effect.scoped, Effect.runPromise);
+afterEach(closePages);
 
-it("prompts a User without a ProviderCredential to link on first web access, and not one who has one", () =>
-  scenario(
+it("prompts only a User without a ProviderCredential, until «Ahora no» for the browser session", () => {
+  expect(openPrompt("established").page.textContent).toBe("Tablero");
+  closePages();
+  onScreen(390);
+
+  const { page } = openPrompt();
+  const note = find('[role="note"]');
+  expect(document.getElementById(note.getAttribute("aria-labelledby") ?? "")?.textContent).toBe(
+    offer
+  );
+  expect(page.querySelector('[role="alert"]')).toBeNull();
+  press(notNow);
+  expect(page.textContent).toBe("Tablero");
+  expect(document.activeElement).toBe(find("h1"));
+
+  expect(openPrompt().page.textContent).toBe("Tablero");
+  sessionStorage.clear();
+  expect(openPrompt().page.textContent).toContain(offer);
+});
+
+it("offers both providers from a header control on a desktop", () =>
+  Effect.runPromise(
     Effect.gen(function* () {
-      expect((yield* renderPrompt("missing")).textContent).toContain(prompt);
-      expect((yield* renderPrompt("established")).textContent).not.toContain(prompt);
+      onScreen(1280);
+      const { page } = openPrompt();
+      expect(page.querySelector('[role="note"]')).toBeNull();
+      expect(() => control("Vincular con Google")).toThrow("Missing");
+      press(offer);
+      yield* shown(() => control("Vincular con Google"));
+      expect(control("Vincular con Microsoft")).toBeDefined();
     })
   ));
 
-it("offers linking as a named note instead of an assertive announcement", () =>
-  scenario(
+it("keeps focus on the unavailable provider while the User signs in, then offers to retry after «Cancelar»", () =>
+  Effect.runPromise(
     Effect.gen(function* () {
-      const container = yield* renderPrompt("missing");
-      const offer = container.querySelector(`[role="note"][aria-labelledby]`);
-      const label = offer?.getAttribute("aria-labelledby");
+      const popup = installPopup();
+      const { server } = openPrompt();
+      answerStart(server, "google");
+      press("Vincular con Google");
+      yield* shown(() => expect(server.sent).toHaveLength(3));
 
-      expect(container.querySelector('[role="alert"]')).toBeNull();
-      expect(document.getElementById(`${label}`)?.textContent).toBe(prompt);
-    })
-  ));
+      expect(document.activeElement).toBe(control("Vincular con Google"));
+      expect(control("Vincular con Google").getAttribute("aria-disabled")).toBe("true");
+      expect(find('[role="status"]').textContent).toContain("Completa el inicio de sesión");
+      expect(popup.closed()).toBe(false);
 
-it("keeps the desktop layout in place and offers linking from a header control", () =>
-  scenario(
-    Effect.gen(function* () {
-      viewport(true);
-      const container = yield* renderPrompt("missing");
-
-      expect(container.querySelector('[role="note"]')).toBeNull();
-      yield* click(container, prompt);
-
-      yield* reactAssertion(() => expect(document.body.textContent).toContain(prompt));
-      expect(
-        Array.from(document.querySelectorAll("button")).map((button) =>
-          button.getAttribute("aria-label")
-        )
-      ).toEqual(expect.arrayContaining(["Vincular con Google", "Vincular con Microsoft"]));
-    })
-  ));
-
-it("hides the prompt for the mounted page and moves focus to the page heading when the User chooses Ahora no", () =>
-  scenario(
-    Effect.gen(function* () {
-      const container = yield* renderPrompt("missing");
-
-      yield* click(container, "Ahora no");
-
-      expect(container.textContent).not.toContain(prompt);
-      expect(focusedText()).toBe(pageHeading);
-    })
-  ));
-
-it("keeps the prompt hidden after Ahora no for the browser session, and offers it again in a new one", () =>
-  scenario(
-    Effect.gen(function* () {
-      yield* click(yield* renderPrompt("missing"), "Ahora no");
-      document.body.replaceChildren();
-
-      expect((yield* renderPrompt("missing")).textContent).not.toContain(prompt);
-
-      sessionStorage.clear();
-      document.body.replaceChildren();
-
-      expect((yield* renderPrompt("missing")).textContent).toContain(prompt);
-    })
-  ));
-
-it("keeps the chosen provider focusable but unavailable while the User completes sign-in", () =>
-  scenario(
-    Effect.gen(function* () {
-      const container = yield* renderPrompt("missing", {
-        ...verifiedLink,
-        verification: ["pending"],
-      });
-
-      yield* click(container, "Vincular con Google");
-      yield* reactAssertion(() => expect(container.textContent).toContain("Esperando"));
-
-      expect(focusedText()).toBe("Vincular con Google");
-      expect(document.activeElement?.getAttribute("aria-disabled")).toBe("true");
-    })
-  ));
-
-it("links once the provider verifies even when the popup looks closed after leaving Fidy", () =>
-  scenario(
-    Effect.gen(function* () {
-      const pendingAnswered = yield* Deferred.make<void>();
-      const nextCheck = yield* Latch.make();
-
-      const container = yield* renderPrompt("missing", {
-        ...verifiedLink,
-        verification: ["pending", "verified"],
-        onPending: () => Deferred.doneUnsafe(pendingAnswered, Effect.void),
-        makePoll: checksAfterFirstAwait(nextCheck),
-      });
-
-      vi.spyOn(window, "open").mockReturnValue(severedPopup());
-
-      yield* click(container, "Vincular con Google");
-      yield* Deferred.await(pendingAnswered);
-      expect(container.textContent).not.toContain(recoveryCode);
-      announceReturn();
-      yield* nextCheck.open;
-      yield* reactAssertion(() => expect(container.textContent).toContain(recoveryCode));
-      expect(container.textContent).not.toContain("Cancelaste la vinculación");
-    })
-  ));
-
-it("reports the User's cancellation after Cancelar", () =>
-  scenario(
-    Effect.gen(function* () {
-      const container = yield* renderPrompt("missing", {
-        ...verifiedLink,
-        verification: ["pending"],
-      });
-
-      yield* click(container, "Vincular con Google");
-      yield* reactAssertion(() => expect(container.textContent).toContain("Cancelar"));
-      yield* click(container, "Cancelar");
-
-      yield* reactAssertion(() =>
-        expect(container.textContent).toContain("Cancelaste la vinculación")
+      press("Cancelar");
+      expect(find('[role="alert"]').textContent).toContain("Cancelaste la vinculación");
+      expect(find('[role="alert"]').textContent).toContain(
+        "código de recuperación nuevo en Cuenta"
       );
-      expect(container.textContent).toContain("código de recuperación nuevo en Cuenta");
-      expect(focusedText()).toContain("Ahora no");
+      expect(document.activeElement).toBe(control(notNow));
+      expect(control("Vincular con Google").getAttribute("aria-disabled")).not.toBe("true");
+      expect(popup.closed()).toBe(true);
+      expect(server.unanswered()).toBe(0);
     })
   ));
 
-it("focuses the BackupRecoveryCode shown once after linking, then the page heading once it is saved", () =>
-  scenario(
+it("links after the provider returns although the popup looks closed, and discloses the BackupRecoveryCode once", () =>
+  Effect.runPromise(
     Effect.gen(function* () {
-      const container = yield* renderPrompt("missing");
+      const listeners: Array<{ onmessage: (event: { data: string }) => void }> = [];
 
-      yield* click(container, "Vincular con Google");
-      yield* reactAssertion(() => expect(container.textContent).toContain(recoveryCode));
-      expect(focusedText()).toContain(recoveryCode);
-      yield* click(container, "Ya lo guardé");
+      vi.stubGlobal(
+        "BroadcastChannel",
+        class {
+          onmessage = (): void => undefined;
 
-      expect(container.textContent).not.toContain(recoveryCode);
-      expect(container.textContent).not.toContain(prompt);
-      expect(focusedText()).toBe(pageHeading);
-    })
-  ));
+          constructor() {
+            listeners.push(this);
+          }
 
-it("copies the BackupRecoveryCode shown once after linking", () =>
-  scenario(
-    Effect.gen(function* () {
-      const clipboard = { text: "" };
+          close = (): void => undefined;
+        }
+      );
+      const popup = installPopup(true);
+      const clipboard = installClipboard();
+      const { server, page } = openPrompt();
+      answerStart(server, "microsoft");
+      press("Vincular con Microsoft");
+      yield* shown(() => expect(server.sent).toHaveLength(3));
+      expect(popup.visited).toEqual([authorizationUrl]);
 
-      Object.defineProperty(navigator, "clipboard", {
-        configurable: true,
-        value: {
-          readText: () => Promise.resolve(clipboard.text),
-          writeText: (value: string) => {
-            clipboard.text = value;
-
-            return Promise.resolve();
-          },
-        },
+      server.answer("/web/providers/microsoft/status", { status: "pending" });
+      server.answer("/web/providers/microsoft/status", { status: "verified" });
+      server.answer("/web/providers/microsoft/link", {
+        status: "linked",
+        backupRecoveryCode: recoveryCode,
       });
-      const container = yield* renderPrompt("missing");
 
-      yield* click(container, "Vincular con Google");
-      yield* reactAssertion(() => expect(container.textContent).toContain(recoveryCode));
-      yield* click(container, "Copiar código");
-      yield* reactAssertion(() => expect(container.textContent).toContain("Copiado"));
+      for (const listener of listeners) listener.onmessage({ data: "returned" });
 
-      expect(clipboard.text).toBe(recoveryCode);
+      expect(yield* focusReaches('[role="note"]')).toContain(recoveryCode);
+      expect(page.textContent).not.toContain("Cancelaste");
+      expect(server.sent).toEqual([
+        { path: "/web/pairings", body: undefined },
+        { path: "/web/providers/microsoft/start", body: { ...proof, intent: "link" } },
+        { path: "/web/providers/microsoft/status", body: proof },
+        { path: "/web/providers/microsoft/status", body: proof },
+        { path: "/web/providers/microsoft/link", body: proof },
+      ]);
+
+      press("Copiar código");
+      yield* shown(() => control("Copiado"));
+      expect(clipboard.text()).toBe(recoveryCode);
+      press("Ya lo guardé");
+      expect(page.textContent).toBe("Tablero");
+      expect(document.activeElement).toBe(find("h1"));
     })
   ));
 
 it.each([
   [409, "owned", "Esa cuenta ya pertenece a otro usuario de Fidy."],
   [403, "stale", "Por seguridad, inicia sesión de nuevo antes de vincular tu cuenta."],
-])(
-  "announces a %s %s link refusal and keeps focus on the chosen provider, without disclosing a code",
-  (status, refusal, message) =>
-    scenario(
-      Effect.gen(function* () {
-        const container = yield* renderPrompt("missing", {
-          ...verifiedLink,
-          link: { status, body: { status: refusal } },
-        });
+])("announces a %i %s refusal while focus stays on the chosen provider", (status, refusal, told) =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      installPopup();
+      const { server, page } = openPrompt();
+      answerLink(server, { status, body: { status: refusal } });
+      press("Vincular con Google");
 
-        yield* click(container, "Vincular con Google");
-        yield* reactAssertion(() =>
-          expect(container.querySelector('[role="alert"]')?.textContent).toContain(message)
-        );
-
-        expect(focusedText()).toBe("Vincular con Google");
-        expect(container.textContent).not.toContain(recoveryCode);
-      })
-    )
+      const alert = yield* shown(() => find('[role="alert"]'));
+      expect(alert.textContent).toContain(told);
+      expect(document.activeElement).toBe(control("Vincular con Google"));
+      expect(page.querySelector("code")).toBeNull();
+    })
+  )
 );
 
-it("focuses an already linked explanation, then the page heading once the User acknowledges it", () =>
-  scenario(
+it("tells a User whose account already has a ProviderCredential and retires the prompt", () =>
+  Effect.runPromise(
     Effect.gen(function* () {
-      const container = yield* renderPrompt("missing", {
-        ...verifiedLink,
-        link: { status: 409, body: { status: "linked" } },
-      });
+      installPopup();
+      const { server, page } = openPrompt();
+      answerLink(server, { status: 409, body: { status: "linked" } });
+      press("Vincular con Google");
 
-      yield* click(container, "Vincular con Google");
-      yield* reactAssertion(() =>
-        expect(focusedText()).toContain("Tu cuenta de Fidy ya tiene Google o Microsoft vinculado.")
+      expect(yield* focusReaches('[role="note"]')).toContain(
+        "Tu cuenta de Fidy ya tiene Google o Microsoft vinculado."
       );
-      yield* click(container, "Entendido");
-
-      expect(container.textContent).not.toContain(prompt);
-      expect(focusedText()).toBe(pageHeading);
+      press("Entendido");
+      expect(page.textContent).toBe("Tablero");
+      expect(document.activeElement).toBe(find("h1"));
     })
   ));

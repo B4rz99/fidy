@@ -518,17 +518,13 @@ const manifests = Effect.fnUntraced(function* (module: string) {
 });
 
 type NativeFixture =
-  | "lost-read"
-  | "clock"
   | "addressed-read"
-  | "custody"
   | "erasure"
   | "capacity"
   | "connection"
   | "health"
   | "fleet"
   | "hosted"
-  | "browser-alarm"
   | "user"
   | "billing"
   | "browser"
@@ -619,17 +615,13 @@ const connectionPlatformOptions = Effect.fnUntraced(function* (enabled: boolean)
 });
 
 const fixtureModules: Partial<Record<NativeFixture, string>> = {
-  "lost-read": "./core-http/lost-read.test-fixture.ts",
   hosted: "./agent/hosted-alarm.test-fixture.ts",
-  "browser-alarm": "./agent/hosted-alarm.test-fixture.ts",
   health: "./maintenance/native-monitor.test-fixture.ts",
   fleet: "./maintenance/native-fleet.test-fixture.ts",
   "addressed-read": "./transactions/addressed-read.test-fixture.ts",
-  clock: "./test-support/user-clock.test-fixture.ts",
   capacity: "./test-support/capacity-worker.test-fixture.ts",
   billing: "./erasure-store/case-alarm.test-fixture.ts",
   erasure: "./test-support/erasure-worker.test-fixture.ts",
-  custody: "./test-support/erasure-worker.test-fixture.ts",
   login: "./test-support/login-email-worker.test-fixture.ts",
   connection: "./test-support/connection-worker.test-fixture.ts",
 };
@@ -658,8 +650,8 @@ type FixtureWorkers = Readonly<{
 }>;
 
 const fixtureWorkers = (mode: NativeFixture): FixtureWorkers => {
-  const withBilling = ["billing", "erasure", "custody"].includes(mode);
-  const withOidc = ["browser", "browser-alarm", "login", "custody"].includes(mode);
+  const withBilling = ["billing", "erasure"].includes(mode);
+  const withOidc = ["browser", "login"].includes(mode);
 
   return {
     withBilling,
@@ -920,25 +912,17 @@ const createUserPlatform = Effect.fnUntraced(function* (mode: NativeFixture) {
   ): Effect.Effect<Miniflare, never, Scope.Scope> => lease({ ceiling, logs, deployment });
 });
 
-export const nativeCustodyPlatform = createUserPlatform("custody");
-
 export const nativePurgePlatform = createUserPlatform("erasure");
 
 export const nativeLoginPlatform = createUserPlatform("login");
 
 export const nativeBrowserPlatform = createUserPlatform("browser");
 
-export const nativeBrowserAlarmPlatform = createUserPlatform("browser-alarm");
-
 export const nativeConnectionPlatform = createUserPlatform("connection");
 
 export const nativeCapacityPlatform = createUserPlatform("capacity");
 
-export const nativeLostReadPlatform = createUserPlatform("lost-read");
-
 export const nativeTransactionReadPlatform = createUserPlatform("addressed-read");
-
-export const nativeClockPlatform = createUserPlatform("clock");
 
 export const nativeUserPlatform = createUserPlatform("user");
 

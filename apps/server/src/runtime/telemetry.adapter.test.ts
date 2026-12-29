@@ -1,16 +1,22 @@
 import { it } from "@effect/vitest";
+import { type Cause, Data, Deferred, Effect, Exit, Fiber, Option, Schema } from "effect";
+import { TestClock } from "effect/testing";
+import { expect, vi } from "vitest";
 import {
   type ClassifiedFailure,
-  type DurableTraceContext,
+  type DeclaredOutcome,
+  DurableTraceContext,
+  NoSpanMetadata,
   type SpanDescriptor,
   TelemetryAttempt,
   TelemetryCount,
-  TelemetryWorkRecord,
+  TelemetryGitRevision,
+  type TelemetryService,
+  TelemetrySpanId,
+  TelemetryTraceId,
+  type TelemetryWorkRecord,
 } from "~/observability/declarations";
-import { Array as Arr, Clock, Data, Deferred, Effect, Exit, Fiber, Option, Schema } from "effect";
-import { WorkerTelemetryEvent } from "~/runtime/telemetry/telemetry-contract";
-import { TestClock } from "effect/testing";
-import { expect, vi } from "vitest";
+import { makeSpanDescriptor } from "~/observability/span-descriptor.test-fixture";
 import {
   cloudflareWorkerTelemetry,
   makeWorkerTelemetry,
@@ -23,670 +29,531 @@ import {
   workTraceHeaders,
   workerRelease,
 } from "~/runtime/telemetry/telemetry";
+import type { WorkerTelemetryEvent } from "~/runtime/telemetry/telemetry-contract";
+
+const release = TelemetryGitRevision.make("0123456789abcdef0123456789abcdef01234567");
+
+const environment = { RELEASE_GIT_SHA: release };
+
+type Collecting = Readonly<{
+  telemetry: TelemetryService;
+  records: Array<TelemetryWorkRecord>;
+  events: Array<WorkerTelemetryEvent>;
+}>;
+
+const collecting = (): Collecting => {
+  const records: Array<TelemetryWorkRecord> = [];
+  const events: Array<WorkerTelemetryEvent> = [];
+
+  return {
+    records,
+    events,
+    telemetry: makeWorkerTelemetry({
+      exportWork: (record) => records.push(record),
+      exportEvent: (event) => events.push(event),
+    }),
+  };
+};
+
+type ConsoleExports = Readonly<{
+  errors: () => ReadonlyArray<ReadonlyArray<unknown>>;
+  logs: () => ReadonlyArray<unknown>;
+}>;
+
+const capturingConsole = (): ConsoleExports => {
+  const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+
+  const exported: ReadonlyArray<ReadonlyArray<unknown>> = log.mock.calls;
+
+  return {
+    errors: (): ReadonlyArray<ReadonlyArray<unknown>> => error.mock.calls,
+    logs: () => exported.flatMap((call) => call.slice(1)),
+  };
+};
+
+const rejection = <Value>(work: Promise<Value>): Effect.Effect<unknown, Cause.UnknownError> =>
+  Effect.tryPromise(() =>
+    work.then(
+      () => "The work resolved",
+      (cause: unknown) => cause
+    )
+  );
+
+const succeeded: DeclaredOutcome = { outcome: "succeeded", error: Option.none(), retryable: false };
 
 const SpanMetadata = Data.taggedEnum<SpanDescriptor["metadata"]>();
 
-const ClassifiedFailureCase = Data.taggedEnum<ClassifiedFailure>();
+const modelSpan: SpanDescriptor = {
+  release,
+  component: "agent",
+  operation: "model.openAi",
+  trigger: "api",
+  spanOperation: "agent.model",
+  workKind: "model_call",
+  metadata: SpanMetadata.Model({ model: "openai" }),
+};
 
-it.effect("reports a durable attempt without replacing its rejection or exporting its cause", () =>
+it.effect("rejects with the original error and exports one failed record without its message", () =>
   Effect.gen(function* () {
-    const captured: unknown[] = [];
+    const { errors, logs } = capturingConsole();
+    const failure = new Error("private-failure-text");
 
-    const log = vi
-      .spyOn(console, "error")
-      .mockImplementation((...values: ReadonlyArray<unknown>) => {
-        captured.push(...values);
-      });
+    const thrown = yield* rejection(
+      observeWorkerPromise(() => Promise.reject(failure), {
+        environment,
+        telemetry: cloudflareWorkerTelemetry,
+        operation: "workflow.billingCollection",
+      })
+    );
 
-    yield* Effect.addFinalizer(() => Effect.sync(() => log.mockRestore()));
-    const failure = new Error("private-financial-payload");
-
-    const result = observeWorkerPromise(() => Promise.reject(failure), {
-      environment: { RELEASE_GIT_SHA: "0123456789abcdef0123456789abcdef01234567" },
-      telemetry: cloudflareWorkerTelemetry,
-      operation: "workflow.billingCollection",
-    });
-
-    yield* Effect.tryPromise(() => expect(result).rejects.toBe(failure));
-    const records = captured.filter(Schema.is(TelemetryWorkRecord));
-    expect(records).toHaveLength(1);
-    expect(records[0]).toMatchObject({
-      operation: "workflow.billingCollection",
-      outcome: "failed",
-      message: "fidy.work operation=workflow.billingCollection outcome=failed statusClass=none",
-    });
-    expect(
-      yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(captured)
-    ).not.toContain(failure.message);
-  })
-);
-
-it.effect("projects release smoke telemetry without proof, probe ID, or User data", () =>
-  Effect.gen(function* () {
-    const records: TelemetryWorkRecord[] = [];
-    const environment = { RELEASE_GIT_SHA: "a".repeat(40), SMOKE_PROOF: "proof-canary" };
-
-    const result = observeWorkerPromise(() => Promise.resolve("probe-canary"), {
-      environment,
-      telemetry: makeWorkerTelemetry((record) => {
-        records.push(record);
-      }),
-      operation: "workflow.releaseSmoke",
-    });
-
-    expect(yield* Effect.tryPromise(() => result)).toBe("probe-canary");
-    expect(records).toMatchObject([
-      { operation: "workflow.releaseSmoke", outcome: "succeeded", release: "a".repeat(40) },
+    expect(thrown).toBe(failure);
+    expect(errors()).toEqual([
+      [
+        expect.stringContaining("ERROR"),
+        expect.objectContaining({
+          operation: "workflow.billingCollection",
+          outcome: "failed",
+          release,
+          message: "fidy.work operation=workflow.billingCollection outcome=failed statusClass=none",
+        }),
+      ],
     ]);
-    const projected = records.flatMap((record) => Object.values(record)).join(" ");
-    expect(projected).not.toContain("proof-canary");
-    expect(projected).not.toContain("probe-canary");
+    expect(Bun.inspect([...errors(), ...logs()])).not.toContain("private-failure-text");
   })
 );
 
-it("extracts only a valid release from an environment containing secrets", () => {
-  expect(
-    workerRelease({ RELEASE_GIT_SHA: "a".repeat(40), RESEND_API_KEY: "secret-canary" })
-  ).toEqual({ RELEASE_GIT_SHA: "a".repeat(40) });
-});
+it.effect("resolves with the value and exports one succeeded record with only the release", () =>
+  Effect.gen(function* () {
+    const { records, events, telemetry } = collecting();
+    const observed = workerRelease({ ...environment, API_KEY: "private-environment" });
+    expect(observed).toStrictEqual({ RELEASE_GIT_SHA: release });
+    const value = { secret: "private-value" };
 
-it.effect(
-  "reports unavailable coordinator responses as failures without changing the response",
-  () =>
-    Effect.gen(function* () {
-      const records: TelemetryWorkRecord[] = [];
-      const unavailable = new Response(null, { status: 503 });
-
-      const response = yield* Effect.tryPromise(() =>
-        observeWorkerResponse(() => Promise.resolve(unavailable), {
-          environment: { RELEASE_GIT_SHA: "invalid" },
-          telemetry: makeWorkerTelemetry((record) => {
-            records.push(record);
-          }),
-          operation: "worker.core.coordinator",
+    const run = (bindings: typeof observed): Effect.Effect<typeof value, Cause.UnknownError> =>
+      Effect.tryPromise(() =>
+        observeWorkerPromise(() => Promise.resolve(value), {
+          environment: bindings,
+          telemetry,
+          operation: "workflow.billingRefund",
         })
       );
 
-      expect(response).toBe(unavailable);
-      expect(records).toMatchObject([
-        { operation: "worker.core.coordinator", outcome: "failed", statusClass: "5xx" },
-      ]);
-    })
-);
-
-it.effect("preserves an interrupted Effect exit and projects one interrupted record", () =>
-  Effect.gen(function* () {
-    const runExit = Effect.runPromiseExitWith(yield* Effect.context<never>());
-    const records: TelemetryWorkRecord[] = [];
-
-    const exit = yield* Effect.tryPromise(() =>
-      Effect.interrupt.pipe(
-        observeWorkerExecution({
-          environment: { RELEASE_GIT_SHA: "invalid" },
-          telemetry: makeWorkerTelemetry((record) => {
-            records.push(record);
-          }),
-          operation: "worker.email.receive",
-        }),
-        runExit
-      )
-    );
-
-    expect(Exit.isFailure(exit)).toBe(true);
-    expect(records).toMatchObject([{ operation: "worker.email.receive", outcome: "interrupted" }]);
-  })
-);
-
-it.effect("reports model response status without exporting its prompt or response", () =>
-  Effect.gen(function* () {
-    const records: TelemetryWorkRecord[] = [];
-    const response = Response.json({ privateResponse: "financial-canary" });
-
-    const actual = yield* Effect.tryPromise(() =>
-      observeModelRun(() => Promise.resolve(response), {
-        environment: { RELEASE_GIT_SHA: "invalid" },
-        telemetry: makeWorkerTelemetry((record) => {
-          records.push(record);
-        }),
-      })
-    );
-
-    expect(actual).toBe(response);
+    expect(yield* run(observed)).toBe(value);
     expect(records).toMatchObject([
-      {
-        operation: "model.openAi",
-        provider: "openai",
-        release: "unknown",
-        statusClass: "2xx",
-        outcome: "succeeded",
-      },
+      { release, operation: "workflow.billingRefund", outcome: "succeeded" },
     ]);
-    expect(Object.values(records[0] ?? {}).join(" ")).not.toContain("financial-canary");
+    expect(Bun.inspect([records, events], { depth: 9 })).not.toContain("private-");
+    yield* run({ RELEASE_GIT_SHA: release.toUpperCase() });
+    yield* run(workerRelease({}));
+    expect(records.slice(1).map((record) => record.release)).toEqual(["unknown", "unknown"]);
   })
 );
 
-it.effect("reports only a provider status class, not the response body", () =>
+it.effect("returns the same Response and records a 503 as a failed 5xx", () =>
   Effect.gen(function* () {
-    const records: TelemetryWorkRecord[] = [];
-    const response = Response.json({ secret: "card-canary" }, { status: 502 });
+    const { records, telemetry } = collecting();
+    const response = new Response("private-body", { status: 503 });
 
-    const fetcher = observeProviderFetch(
-      Object.assign(() => Promise.resolve(response), { preconnect: () => {} }),
-      {
-        provider: "wompi",
-        environment: { RELEASE_GIT_SHA: "invalid" },
-        telemetry: makeWorkerTelemetry((record) => {
-          records.push(record);
-        }),
-      }
-    );
-
-    expect(
-      yield* Effect.tryPromise(() => fetcher("https://provider.example/secret?card=card-canary"))
-    ).toBe(response);
-    expect(records).toMatchObject([
-      { operation: "provider.request", provider: "wompi", outcome: "failed", statusClass: "5xx" },
-    ]);
-    expect(Object.values(records[0] ?? {}).join(" ")).not.toContain("card-canary");
-  })
-);
-
-it.effect("reports provider transport failure without exporting its destination or request", () =>
-  Effect.gen(function* () {
-    const records: TelemetryWorkRecord[] = [];
-    const failure = new Error("https://secret.example/path?token=private-canary");
-
-    const fetcher = observeProviderFetch(
-      Object.assign(() => Promise.reject<Response>(failure), { preconnect: () => {} }),
-      {
-        provider: "wompi",
-        environment: { RELEASE_GIT_SHA: "invalid" },
-        telemetry: makeWorkerTelemetry((record) => {
-          records.push(record);
-        }),
-      }
-    );
-
-    yield* Effect.tryPromise(() =>
-      expect(fetcher("https://secret.example/path?token=private-canary")).rejects.toBe(failure)
-    );
-    expect(records).toMatchObject([
-      { operation: "provider.request", provider: "wompi", outcome: "failed" },
-    ]);
-    expect(Object.values(records[0] ?? {}).join(" ")).not.toContain("private-canary");
-  })
-);
-
-it.effect("does not change durable Work outcomes when the exporter throws", () =>
-  Effect.gen(function* () {
-    const log = vi.spyOn(console, "log").mockImplementation(() => {
-      throw new Error("export unavailable");
-    });
-
-    yield* Effect.addFinalizer(() => Effect.sync(() => log.mockRestore()));
-
-    const errors = vi.spyOn(console, "error").mockImplementation(() => {
-      throw new Error("failure export unavailable");
-    });
-
-    yield* Effect.addFinalizer(() => Effect.sync(() => errors.mockRestore()));
-
-    const result = observeWorkerPromise(() => Promise.resolve("unchanged"), {
-      environment: { RELEASE_GIT_SHA: "bad-release" },
-      telemetry: cloudflareWorkerTelemetry,
-      operation: "workflow.billingCollection",
-    });
-
-    expect(yield* Effect.tryPromise(() => result)).toBe("unchanged");
-    const failure = new Error("original private failure");
-    yield* Effect.tryPromise(() =>
-      expect(
-        observeWorkerPromise(() => Promise.reject(failure), {
-          environment: { RELEASE_GIT_SHA: "bad-release" },
-          telemetry: cloudflareWorkerTelemetry,
-          operation: "workflow.billingCollection",
-        })
-      ).rejects.toBe(failure)
-    );
-  })
-);
-
-it.effect("connects root, child and Work exports using server-generated metadata", () =>
-  Effect.gen(function* () {
-    const events: WorkerTelemetryEvent[] = [];
-    const records: TelemetryWorkRecord[] = [];
-
-    const telemetry = makeWorkerTelemetry({
-      exportWork: (record) => records.push(record),
-      exportEvent: (event) => events.push(event),
-    });
-
-    const environment = { RELEASE_GIT_SHA: "a".repeat(40), SECRET: "environment-canary" };
-    yield* observeWorkerExecution(
-      telemetry.span(
-        {
-          component: "agent",
-          operation: "agent.hostedTurn",
-          workKind: "hosted_turn",
-          trigger: "queue",
-          spanOperation: "agent.turn",
-          metadata: SpanMetadata.None(),
-        },
-        Effect.void
-      ),
-      {
+    const observed = yield* Effect.tryPromise(() =>
+      observeWorkerResponse(() => Promise.resolve(response), {
         environment,
         telemetry,
-        operation: "worker.core.queue",
-      }
+        operation: "worker.core.coordinator",
+      })
     );
 
-    const child = events.find(
-      (event) => event.event === "span" && event.data["fidy.operation"] === "agent.hostedTurn"
+    expect(observed).toBe(response);
+    expect(observed.bodyUsed).toBe(false);
+    expect(records).toMatchObject([
+      { operation: "worker.core.coordinator", outcome: "failed", statusClass: "5xx" },
+    ]);
+  })
+);
+
+it.effect("keeps an interrupted execution interrupted and records it once", () =>
+  Effect.gen(function* () {
+    const { records, telemetry } = collecting();
+    const started = yield* Deferred.make<void>();
+
+    const fiber = yield* Deferred.succeed(started, undefined).pipe(
+      Effect.andThen(Effect.never),
+      observeWorkerExecution({ environment, telemetry, operation: "worker.core.queue" }),
+      Effect.forkChild
     );
 
-    const root = events.find(
-      (event) => event.event === "span" && event.data["fidy.operation"] === "worker.core.queue"
-    );
+    yield* Deferred.await(started);
+    yield* Fiber.interrupt(fiber);
+    expect(Exit.hasInterrupts(yield* Fiber.await(fiber))).toBe(true);
+    expect(records).toMatchObject([{ operation: "worker.core.queue", outcome: "interrupted" }]);
+  })
+);
 
-    if (child?.event !== "span" || root?.event !== "span") throw new Error("missing spans");
-    expect(child.traceId).toBe(root.traceId);
-    expect(child.parentSpanId).toBe(root.spanId);
-    expect(child.release).toBe("a".repeat(40));
-    expect(records[0]).toMatchObject({ traceId: root.traceId, spanId: root.spanId });
+it.effect("records model and provider calls without their body, URL or query", () =>
+  Effect.gen(function* () {
+    const { records, events, telemetry } = collecting();
+    const answer = new Response("private-completion", { status: 200 });
+
     expect(
-      yield* Schema.encodeEffect(WorkerTelemetryEvent.pipe(Schema.Array, Schema.fromJsonString))(
-        events
+      yield* Effect.tryPromise(() =>
+        observeModelRun(() => Promise.resolve(answer), { environment, telemetry })
       )
-    ).not.toContain("environment-canary");
+    ).toBe(answer);
+
+    const refused = new Response("private-refusal", { status: 502 });
+    const offline = new Error("private-offline");
+    const replies = [Promise.resolve(refused), Promise.reject(offline)];
+    const received: Array<unknown> = [];
+
+    const provider = Object.assign(
+      (...input: Parameters<typeof globalThis.fetch>) => {
+        received.push(input);
+
+        return replies.shift() ?? Promise.resolve(answer);
+      },
+      { preconnect: globalThis.fetch.preconnect }
+    );
+
+    const fetcher = observeProviderFetch(provider, { environment, telemetry, provider: "wompi" });
+    const url = "https://private-host.invalid/private-path?private-query=1";
+    const init = { method: "POST", body: "private-request" };
+    expect(yield* Effect.tryPromise(() => fetcher(url, init))).toBe(refused);
+    expect(yield* rejection(fetcher(url, init))).toBe(offline);
+    expect(received).toEqual([
+      [url, init],
+      [url, init],
+    ]);
+    expect(records).toMatchObject([
+      { operation: "model.openAi", provider: "openai", statusClass: "2xx", outcome: "succeeded" },
+      { operation: "provider.request", provider: "wompi", statusClass: "5xx", outcome: "failed" },
+      { operation: "provider.request", provider: "wompi", outcome: "failed" },
+    ]);
+    expect(records[2]).not.toHaveProperty("statusClass");
+    expect(Bun.inspect([records, events], { depth: 9 })).not.toContain("private-");
   })
 );
 
-it.effect("retains bounded breadcrumbs and model usage while excluding raw failure content", () =>
+it.effect("keeps both outcomes when the console exporter throws", () =>
   Effect.gen(function* () {
-    const captured: unknown[] = [];
+    let attempts = 0;
 
-    const log = vi.spyOn(console, "log").mockImplementation((...values: ReadonlyArray<unknown>) => {
-      captured.push(...values);
-    });
+    const refuse = (): never => {
+      attempts += 1;
+      throw new Error("Console unavailable");
+    };
 
-    yield* Effect.addFinalizer(() => Effect.sync(() => log.mockRestore()));
-    const telemetry = cloudflareWorkerTelemetry;
-    yield* telemetry.rootSpan(
-      {
-        component: "agent",
-        operation: "model.openAi",
-        workKind: "model_call",
-        trigger: "api",
-        spanOperation: "agent.model",
-        metadata: SpanMetadata.Model({ model: "openai" }),
-      },
-      Effect.gen(function* () {
-        yield* Effect.forEach(
-          Arr.range(1, 40),
-          (attempt) =>
-            telemetry.addBreadcrumb({
-              category: "agent",
-              action: "model_started",
-              component: "agent",
-              outcome: Option.none(),
-              error: Option.none(),
-              attempt: Option.some(TelemetryAttempt.make(attempt)),
-              durationMilliseconds: Option.none(),
-            }),
-          { discard: true }
-        );
+    vi.spyOn(console, "error").mockImplementation(refuse);
+    vi.spyOn(console, "log").mockImplementation(refuse);
 
-        yield* telemetry.recordModelUsage({
-          attempt: TelemetryAttempt.make(2),
-          inputTokens: TelemetryCount.make(123),
-          outputTokens: TelemetryCount.make(45),
-        });
-        yield* telemetry.recordOutcome({
-          outcome: "failed",
-          error: Option.some("model_response_rejected"),
-          retryable: false,
-        });
-        yield* telemetry.captureFailure(
-          ClassifiedFailureCase.ExhaustedOperationalFailure({
-            component: "agent",
-            operation: "model.openAi",
-            error: "model_response_rejected",
-            provider: Option.some("openai"),
-            retryable: false,
-            cause: {
-              prompt: "prompt-canary",
-              credential: "token-canary",
-              url: "https://secret.invalid",
-            },
-          })
-        );
-      })
-    );
-    const events = captured.filter(Schema.is(WorkerTelemetryEvent));
-    const span = events.find((event) => event.event === "span");
-
-    if (span?.event !== "span") throw new Error("missing model span");
-    expect(span.breadcrumbs).toHaveLength(16);
-    expect(span.data).toMatchObject({
-      "fidy.outcome": "failed",
-      "gen_ai.usage.input_tokens": 123,
-      "gen_ai.usage.output_tokens": 45,
-      "fidy.attempt": 2,
-    });
-    expect(span.error).toBe("model_response_rejected");
-    expect(events).toContainEqual(
-      expect.objectContaining({
-        event: "failure",
-        traceId: span.traceId,
-        spanId: span.spanId,
-        message:
-          "fidy.failure component=agent operation=model.openAi error=model_response_rejected classification=ExhaustedOperationalFailure",
-      })
-    );
-    expect(yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(captured)).not.toMatch(
-      /prompt-canary|token-canary|secret.invalid/u
-    );
-  })
-);
-
-it.effect("contains span sink failures while cleaning up active trace state", () =>
-  Effect.gen(function* () {
-    const telemetry = makeWorkerTelemetry({
-      exportWork: () => {
-        throw new Error("work sink");
-      },
-      exportEvent: () => {
-        throw new Error("event sink");
-      },
-    });
-
-    const descriptor = {
-      component: "api",
-      operation: "worker.core.fetch",
-      trigger: "api",
-      spanOperation: "fidy.operation",
-      workKind: "canonical_operation",
-      metadata: SpanMetadata.None(),
+    const observation = {
+      environment,
+      telemetry: cloudflareWorkerTelemetry,
+      operation: "workflow.releaseSmoke",
     } as const;
 
-    const context = yield* telemetry.rootSpan(descriptor, telemetry.captureDurableContext);
-    const result = yield* telemetry.rootSpan(descriptor, Effect.succeed("preserved"));
-    expect(result).toBe("preserved");
-    expect(yield* telemetry.captureDurableContext).toEqual(Option.none());
-    expect(yield* telemetry.isActiveSpan(Option.getOrThrow(context), "worker.core.fetch")).toBe(
-      false
+    const failure = new Error("Original");
+    expect(
+      yield* Effect.tryPromise(() => observeWorkerPromise(() => Promise.resolve(7), observation))
+    ).toBe(7);
+    expect(yield* rejection(observeWorkerPromise(() => Promise.reject(failure), observation))).toBe(
+      failure
     );
-    const failed = yield* Effect.exit(telemetry.rootSpan(descriptor, Effect.fail("authoritative")));
-    expect(Exit.findErrorOption(failed)).toEqual(Option.some("authoritative"));
+    expect(attempts).toBe(4);
   })
 );
 
-it.effect("does not revive stale or malformed durable trace authority into private headers", () =>
+it.effect("exports a child span inside its Worker execution's trace and release", () =>
   Effect.gen(function* () {
-    const context = {
-      version: 1,
-      traceId: "1".repeat(32),
-      parentSpanId: "2".repeat(16),
-      sampled: true,
-      capturedAtUnixMilliseconds: 0,
-    };
+    const { records, events, telemetry } = collecting();
+    const bindings = { ...environment, API_KEY: "private-environment" };
 
-    yield* TestClock.adjust("25 hours");
-    expect(yield* workTraceHeaders({ traceContext: context })).toEqual({});
-    const now = yield* Clock.currentTimeMillis;
-    expect(
-      yield* workTraceHeaders({
-        traceContext: {
-          ...context,
-          capturedAtUnixMilliseconds: now,
-          credential: "credential-canary",
-        },
+    yield* telemetry.span(makeSpanDescriptor(), Effect.void).pipe(
+      observeWorkerExecution({
+        environment: bindings,
+        telemetry,
+        operation: "worker.core.maintenance",
       })
-    ).toEqual({});
-    expect(
-      yield* workTraceHeaders({
-        traceContext: { ...context, capturedAtUnixMilliseconds: now, traceId: "0".repeat(32) },
-      })
-    ).toEqual({});
-    expect(
-      yield* workTraceHeaders({ traceContext: { ...context, capturedAtUnixMilliseconds: now } })
-    ).toEqual({ "x-fidy-traceparent": `00-${context.traceId}-${context.parentSpanId}-01` });
+    );
+
+    const [child, root] = events;
+    expect(events).toHaveLength(2);
+    expect(root).toMatchObject({ release, data: { "fidy.operation": "worker.core.maintenance" } });
+    expect(root).not.toHaveProperty("parentSpanId");
+    expect(child).toMatchObject({
+      release,
+      traceId: root?.traceId,
+      parentSpanId: root?.spanId,
+      data: { "fidy.operation": "agent.hostedTurn" },
+    });
+    expect(child?.spanId).not.toBe(root?.spanId);
+    expect(records).toMatchObject([{ traceId: root?.traceId, spanId: root?.spanId }]);
+    expect(Bun.inspect([records, events], { depth: 9 })).not.toContain("private-");
   })
 );
 
-it.effect("runs authoritative work when hostile span metadata prevents startup", () =>
-  Effect.gen(function* () {
-    const events: WorkerTelemetryEvent[] = [];
+const coordinatesOf = Schema.decodeUnknownSync(
+  Schema.Struct({ traceId: TelemetryTraceId, spanId: TelemetrySpanId })
+);
 
-    const telemetry = makeWorkerTelemetry({
-      exportWork: () => undefined,
-      exportEvent: (event) => events.push(event),
+const ClassifiedFailureCase = Data.taggedEnum<ClassifiedFailure>();
+
+it.effect("exports a bounded model span and its failure event without the private cause", () =>
+  Effect.gen(function* () {
+    const { logs } = capturingConsole();
+    const telemetry = cloudflareWorkerTelemetry;
+
+    const exit = yield* telemetry
+      .span(
+        modelSpan,
+        Effect.gen(function* () {
+          yield* Effect.forEach(
+            Array.from({ length: 18 }, (_, index) => TelemetryAttempt.make(index + 1)),
+            (attempt) =>
+              telemetry.addBreadcrumb({
+                category: "agent",
+                action: "retry_started",
+                component: "agent",
+                outcome: Option.none(),
+                error: Option.none(),
+                attempt: Option.some(attempt),
+                durationMilliseconds: Option.none(),
+              })
+          );
+          yield* telemetry.recordModelUsage({
+            attempt: TelemetryAttempt.make(2),
+            inputTokens: TelemetryCount.make(31),
+            outputTokens: TelemetryCount.make(17),
+          });
+          yield* telemetry.recordOutcome({
+            outcome: "failed",
+            error: Option.some("model_response_rejected"),
+            retryable: true,
+          });
+          yield* telemetry.captureFailure(
+            ClassifiedFailureCase.ExhaustedOperationalFailure({
+              component: "agent",
+              operation: "model.openAi",
+              error: "model_response_rejected",
+              provider: Option.some("openai"),
+              retryable: true,
+              cause: new Error("private-prompt private-credential https://private.invalid"),
+            })
+          );
+
+          return yield* Effect.fail("private-failure");
+        })
+      )
+      .pipe(Effect.exit);
+
+    expect(exit).toStrictEqual(Exit.fail("private-failure"));
+    const exported = logs();
+    expect(exported).toHaveLength(2);
+    const [failure, span] = exported;
+    expect(span).toMatchObject({
+      event: "span",
+      release,
+      error: "model_response_rejected",
+      breadcrumbs: Array.from({ length: 16 }, (_, index) => ({
+        attempt: Option.some(index + 3),
+      })),
+      data: {
+        "gen_ai.request.model": "openai",
+        "fidy.attempt": 2,
+        "gen_ai.usage.input_tokens": 31,
+        "gen_ai.usage.output_tokens": 17,
+        "fidy.outcome": "failed",
+        "fidy.retryable": true,
+      },
+    });
+    expect(span).toHaveProperty("breadcrumbs.length", 16);
+    expect(failure).toMatchObject({
+      event: "failure",
+      release,
+      provider: "openai",
+      retryable: true,
+      message:
+        "fidy.failure component=agent operation=model.openAi error=model_response_rejected classification=ExhaustedOperationalFailure",
     });
 
-    const descriptor: SpanDescriptor = {
-      component: "api",
-      operation: "worker.core.fetch",
-      trigger: "api",
-      spanOperation: "fidy.operation",
-      workKind: "canonical_operation",
-      get metadata(): Data.TaggedEnum.Value<SpanDescriptor["metadata"], "None"> {
-        throw new Error("private-startup-sentinel");
+    expect(coordinatesOf(failure)).toEqual(coordinatesOf(span));
+    expect(Bun.inspect(exported, { depth: 9 })).not.toContain("private");
+  })
+);
+
+it.effect("leaves results unchanged and no span active when every sink throws", () =>
+  Effect.gen(function* () {
+    const refuse = (): never => {
+      throw new Error("Sink unavailable");
+    };
+
+    const telemetry = makeWorkerTelemetry({ exportWork: refuse, exportEvent: refuse });
+    const descriptor = makeSpanDescriptor();
+
+    const active = yield* telemetry.span(
+      descriptor,
+      Effect.gen(function* () {
+        const context = Option.getOrThrow(yield* telemetry.captureDurableContext);
+        expect(yield* telemetry.isActiveSpan(context, descriptor.operation)).toBe(true);
+
+        return context;
+      })
+    );
+
+    expect(yield* telemetry.isActiveSpan(active, descriptor.operation)).toBe(false);
+    expect(yield* telemetry.captureDurableContext).toEqual(Option.none());
+    const failed = telemetry.span(descriptor, Effect.fail("application-failure"));
+    expect(yield* Effect.exit(failed)).toStrictEqual(Exit.fail("application-failure"));
+  })
+);
+
+const day = 86_400_000;
+
+const now = 2 * day;
+
+const context = DurableTraceContext.make({
+  version: 1,
+  traceId: TelemetryTraceId.make("0123456789abcdef0123456789abcdef"),
+  parentSpanId: TelemetrySpanId.make("0123456789abcdef"),
+  sampled: true,
+  capturedAtUnixMilliseconds: now,
+});
+
+const zeroTrace = { ...context, traceId: "0".repeat(32) };
+
+it.effect.each([
+  ["captured now", context, true],
+  ["exactly a day old", { ...context, capturedAtUnixMilliseconds: now - day }, true],
+  ["older than a day", { ...context, capturedAtUnixMilliseconds: now - day - 1 }, false],
+  ["from the future", { ...context, capturedAtUnixMilliseconds: now + 1 }, false],
+  ["with an extra field", { ...context, baggage: "private" }, false],
+  ["with a zero trace id", zeroTrace, false],
+  ["that is not an object", "00-private", false],
+] as const)("continues only a valid fresh trace context: %s", ([_name, traceContext, valid]) =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(now);
+    const work = { id: "work", nested: { kept: true }, traceContext };
+    const expected = { id: "work", nested: { kept: true } };
+
+    expect(yield* workTraceHeaders(work)).toStrictEqual(
+      valid
+        ? { "x-fidy-traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01" }
+        : {}
+    );
+    expect(yield* sanitizeWorkTrace(work)).toStrictEqual(
+      valid ? { ...expected, traceContext } : expected
+    );
+    expect(work).toHaveProperty("traceContext", traceContext);
+  })
+);
+
+it.effect("runs the work and exports nothing when the span metadata cannot be read", () =>
+  Effect.gen(function* () {
+    const { events, telemetry } = collecting();
+
+    const hostile: SpanDescriptor = {
+      ...makeSpanDescriptor(),
+      workKind: "hosted_turn",
+      get metadata(): typeof NoSpanMetadata.Type {
+        throw new Error("Metadata unavailable");
       },
     };
 
-    expect(yield* telemetry.rootSpan(descriptor, Effect.succeed("authoritative"))).toBe(
-      "authoritative"
-    );
+    expect(yield* telemetry.span(hostile, Effect.succeed("completed"))).toBe("completed");
     expect(events).toEqual([]);
   })
 );
 
-it.effect("bounds simultaneous active spans and releases capacity after completion", () =>
+it.effect("traces at most 1,024 spans at once and regains capacity after completion", () =>
   Effect.gen(function* () {
-    const events: WorkerTelemetryEvent[] = [];
+    const { events, telemetry } = collecting();
+    const gate = yield* Deferred.make<void>();
+    const descriptor = makeSpanDescriptor();
+    const probe = telemetry.span(descriptor, telemetry.captureDurableContext);
 
-    const telemetry = makeWorkerTelemetry({
-      exportWork: () => undefined,
-      exportEvent: (event) => events.push(event),
-    });
+    const held = yield* Effect.forEach(Array.from({ length: 1023 }), () =>
+      telemetry
+        .span(descriptor, Deferred.await(gate))
+        .pipe(Effect.forkChild({ startImmediately: true }))
+    );
 
-    const descriptor = {
-      component: "api",
-      operation: "worker.core.fetch",
-      trigger: "api",
-      spanOperation: "fidy.operation",
-      workKind: "canonical_operation",
-      metadata: SpanMetadata.None(),
-    } as const;
+    expect(Option.isSome(yield* probe)).toBe(true);
 
-    const ready = yield* Deferred.make<void>();
-    const release = yield* Deferred.make<void>();
-    let started = 0;
-    const contexts: Array<Option.Option<DurableTraceContext>> = [];
+    const last = yield* telemetry
+      .span(descriptor, Deferred.await(gate))
+      .pipe(Effect.forkChild({ startImmediately: true }));
 
-    const fiber = yield* Effect.all(
-      Array.from({ length: 1025 }, () =>
-        telemetry.rootSpan(
-          descriptor,
-          Effect.gen(function* () {
-            contexts.push(yield* telemetry.captureDurableContext);
-            started++;
-
-            if (started === 1025) yield* Deferred.succeed(ready, undefined);
-            yield* Deferred.await(release);
-          })
-        )
-      ),
-      { concurrency: "unbounded", discard: true }
-    ).pipe(Effect.forkChild);
-
-    yield* Deferred.await(ready);
-    expect(contexts.filter(Option.isSome)).toHaveLength(1024);
-    expect(contexts.filter(Option.isNone)).toHaveLength(1);
-    yield* Deferred.succeed(release, undefined);
-    yield* Fiber.join(fiber);
-    expect(events).toHaveLength(1024);
-    expect(
-      Option.isSome(yield* telemetry.rootSpan(descriptor, telemetry.captureDurableContext))
-    ).toBe(true);
+    expect(yield* probe).toEqual(Option.none());
+    expect(events).toHaveLength(1);
+    yield* Deferred.succeed(gate, undefined);
+    yield* Effect.forEach([...held, last], Fiber.join, { discard: true });
+    expect(events).toHaveLength(1025);
+    expect(Option.isSome(yield* probe)).toBe(true);
   })
 );
 
-it.effect(
-  "preserves safe typed-failure classifications while overriding misleading success on defects",
-  () =>
-    Effect.gen(function* () {
-      const events: WorkerTelemetryEvent[] = [];
-
-      const telemetry = makeWorkerTelemetry({
-        exportWork: () => undefined,
-        exportEvent: (event) => events.push(event),
-      });
-
-      const descriptor = {
-        component: "agent",
-        operation: "agent.modelRound",
-        trigger: "api",
-        spanOperation: "agent.model",
-        workKind: "model_round",
-        metadata: SpanMetadata.None(),
-      } as const;
-
-      const rejected = yield* Effect.exit(
-        telemetry.span(
-          descriptor,
-          telemetry
-            .recordOutcome({
-              outcome: "rejected",
-              error: Option.some("model_response_rejected"),
-              retryable: false,
-            })
-            .pipe(Effect.andThen(Effect.fail("payload-canary")))
-        )
-      );
-
-      expect(Exit.findErrorOption(rejected)).toEqual(Option.some("payload-canary"));
-      expect(
-        events.find((event) => event.event === "span" && event.error === "model_response_rejected")
-      ).toMatchObject({
-        event: "span",
-        error: "model_response_rejected",
-        data: { "fidy.outcome": "rejected" },
-      });
-      yield* Effect.exit(
-        telemetry.span(
-          descriptor,
-          telemetry
-            .recordOutcome({ outcome: "succeeded", error: Option.none(), retryable: false })
-            .pipe(Effect.andThen(Effect.die("defect-canary")))
-        )
-      );
-      expect(
-        events.find((event) => event.event === "span" && event.error === "unexpected_defect")
-      ).toMatchObject({
-        event: "span",
-        error: "unexpected_defect",
-        data: { "fidy.outcome": "failed" },
-      });
-    })
-);
-
-it.effect("exports bounded hosted round usage only from an approved model span", () =>
+it.effect("keeps a declared rejection on a typed failure but exports a defect as failed", () =>
   Effect.gen(function* () {
-    const events: WorkerTelemetryEvent[] = [];
+    const { events, telemetry } = collecting();
+    const descriptor = makeSpanDescriptor();
 
-    const telemetry = makeWorkerTelemetry({
-      exportWork: () => undefined,
-      exportEvent: (event) => events.push(event),
-    });
+    const declaring = (
+      outcome: DeclaredOutcome,
+      end: Effect.Effect<never, string>
+    ): Effect.Effect<never, string> =>
+      telemetry.span(descriptor, Effect.andThen(telemetry.recordOutcome(outcome), end));
 
-    const usage = {
-      attempt: TelemetryAttempt.make(2),
-      inputTokens: TelemetryCount.make(12),
-      outputTokens: TelemetryCount.make(3),
+    const rejected: DeclaredOutcome = {
+      outcome: "rejected",
+      error: Option.some("model_response_rejected"),
+      retryable: false,
     };
 
-    yield* telemetry.span(
-      {
-        component: "agent",
-        operation: "agent.modelRound",
-        trigger: "api",
-        spanOperation: "agent.model",
-        workKind: "model_round",
-        metadata: SpanMetadata.None(),
-      },
-      telemetry.recordModelUsage(usage)
-    );
-    yield* telemetry.span(
-      {
-        component: "api",
-        operation: "worker.core.fetch",
-        trigger: "api",
-        spanOperation: "fidy.operation",
-        workKind: "canonical_operation",
-        metadata: SpanMetadata.None(),
-      },
-      telemetry.recordModelUsage(usage)
-    );
-
-    const model = events.find(
-      (event) => event.event === "span" && event.data["fidy.operation"] === "agent.modelRound"
-    );
-
-    const ordinary = events.find(
-      (event) => event.event === "span" && event.data["fidy.operation"] === "worker.core.fetch"
-    );
-
-    expect(model).toMatchObject({
-      data: {
-        "gen_ai.request.model": "hosted_inference",
-        "gen_ai.usage.input_tokens": 12,
-        "gen_ai.usage.output_tokens": 3,
-        "fidy.attempt": 2,
-      },
-    });
-
-    if (ordinary?.event !== "span") throw new Error("missing ordinary span");
-    expect(ordinary.data).not.toHaveProperty("gen_ai.usage.input_tokens");
+    yield* Effect.exit(declaring(rejected, Effect.fail("typed")));
+    yield* Effect.exit(declaring(succeeded, Effect.die("defect")));
+    yield* Effect.exit(declaring(rejected, Effect.die("defect")));
+    yield* Effect.exit(declaring(succeeded, Effect.fail("typed")));
+    expect(events).toMatchObject([
+      { error: "model_response_rejected", data: { "fidy.outcome": "rejected" } },
+      { error: "unexpected_defect", data: { "fidy.outcome": "failed" } },
+      { error: "unexpected_defect", data: { "fidy.outcome": "failed" } },
+      { error: "operational_failure", data: { "fidy.outcome": "failed" } },
+    ]);
   })
 );
 
-it.effect(
-  "removes malformed durable diagnostics while preserving the decoded domain envelope",
-  () =>
-    Effect.gen(function* () {
-      yield* TestClock.adjust("25 hours");
-      const now = yield* Clock.currentTimeMillis;
+it.effect("exports model usage from a model round and drops it from an ordinary operation", () =>
+  Effect.gen(function* () {
+    const { events, telemetry } = collecting();
 
-      const context = {
-        version: 1,
-        traceId: "1".repeat(32),
-        parentSpanId: "2".repeat(16),
-        sampled: true,
-        capturedAtUnixMilliseconds: now,
-      };
+    const usage = telemetry.recordModelUsage({
+      attempt: TelemetryAttempt.make(3),
+      inputTokens: TelemetryCount.make(41),
+      outputTokens: TelemetryCount.make(5),
+    });
 
-      const work = { version: 1, operation: "durable-domain-work", identity: "owned-work" };
+    const metadata = NoSpanMetadata.make({});
+    const base = { ...makeSpanDescriptor(), metadata };
+    yield* telemetry.span({ ...base, workKind: "model_round" }, usage);
+    yield* telemetry.span({ ...base, workKind: "canonical_operation" }, usage);
 
-      yield* Effect.forEach(
-        [
-          "bearer-canary",
-          { ...context, payload: "private-canary" },
-          { ...context, capturedAtUnixMilliseconds: 0 },
-          { ...context, capturedAtUnixMilliseconds: now + 1 },
-          { ...context, traceId: "0".repeat(32) },
-        ],
-        Effect.fnUntraced(function* (traceContext) {
-          expect(yield* sanitizeWorkTrace({ ...work, traceContext })).toEqual(work);
-        }),
-        { discard: true }
-      );
+    const common = {
+      "fidy.component": "agent",
+      "fidy.operation": "agent.hostedTurn",
+      "fidy.trigger": "api",
+      "fidy.outcome": "succeeded",
+      "fidy.retryable": false,
+    };
 
-      expect(yield* sanitizeWorkTrace({ ...work, traceContext: context })).toEqual({
-        ...work,
-        traceContext: context,
-      });
-      expect(yield* sanitizeWorkTrace(work)).toEqual(work);
-    })
+    expect(events.map((event) => event.event === "span" && event.data)).toEqual([
+      {
+        ...common,
+        "fidy.work_kind": "model_round",
+        "gen_ai.request.model": "hosted_inference",
+        "gen_ai.usage.input_tokens": 41,
+        "gen_ai.usage.output_tokens": 5,
+        "fidy.attempt": 3,
+      },
+      { ...common, "fidy.work_kind": "canonical_operation" },
+    ]);
+  })
 );

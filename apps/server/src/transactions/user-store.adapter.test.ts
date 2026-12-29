@@ -1,1477 +1,1004 @@
-import { admitPurge, caseDriver } from "~/test-support/erasure-purge.test-fixture";
-import { NodeFileSystem } from "@effect/platform-node";
-import * as fc from "fast-check";
-import { DateTime, Effect, Option, Predicate, Schema } from "effect";
 import { it } from "@effect/vitest";
-import { assert, expect } from "vitest";
-import type { Miniflare } from "miniflare";
-import { browserOrigins, productionTopology } from "~/runtime/runtime-contract";
+import { DateTime, Effect, Schema } from "effect";
+import { afterEach, beforeEach, expect, vi } from "vitest";
 import {
-  native,
-  nativeBillingPlatform,
-  nativeCapacityPlatform,
-  nativeClockPlatform,
-  nativeUserPlatform,
-} from "~/test-support/user-store.test-fixture";
-
-import {
-  alice,
-  bob,
-  category,
-  history,
+  type Call,
+  type LocalUser,
+  type Reply,
+  type StoredRow,
+  createdId,
+  groceries,
   instant,
-  nativeIngress,
-  receivedStatus,
-  second,
-  seed,
-  transaction,
-} from "~/test-support/financial-user-store.test-fixture";
+  openCore,
+  otherCategory,
+  requestOf,
+  transactionId,
+} from "./local-core.test-fixture";
 
-const jsonBody = (response: Pick<Response, "json">): Effect.Effect<unknown> =>
-  native(() => response.json());
+const shared = openCore().pipe(Effect.cached, Effect.runSync);
 
-const userStoreBytes = Effect.fn(function* (runtime: Miniflare, userId: string) {
-  const users = yield* native(() => runtime.getDurableObjectNamespace("USER_STORE", "core"));
+const opened = Effect.gen(function* () {
+  const core = yield* shared;
+  const user = yield* core.user();
 
-  const response = yield* native(() =>
-    users.getByName(userId).fetch("https://fixture.invalid/database-size")
-  );
-
-  expect(response.status).toBe(200);
-
-  return yield* Schema.decodeUnknownEffect(Schema.Int)(yield* native(() => response.json()));
+  return { core, user, agent: yield* core.agent(user, "read", "write") };
 });
 
-const capturePayload = {
-  money: { amount: "31.77", currency: "USD" },
-  direction: "outflow",
-  occurredAt: "2023-11-16T00:00:00.000Z",
+const proves = (
+  behavior: string,
+  journey: (scene: Effect.Success<typeof opened>) => Effect.fn.Return<void>
+): void => {
+  it.live(behavior, () => opened.pipe(Effect.flatMap(Effect.fnUntraced(journey))));
 };
 
-const patCapture = (
-  runtime: Miniflare,
-  bearer: string,
-  call: string | Readonly<{ key: string; payload: typeof capturePayload }>
-): ReturnType<typeof history> =>
-  native(() =>
-    nativeIngress(runtime)(`https://${productionTopology.ingress.hostname}/transactions`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        authorization: "Bearer " + bearer,
-        "Fidy-Retry-Key": Predicate.isString(call) ? call : call.key,
-        "CF-Connecting-IP": "192.0.2.1",
-      },
-      body: JSON.stringify(Predicate.isString(call) ? capturePayload : call.payload),
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"], now: instant });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+const minuteMs = 60_000;
+
+const hourMs = 3_600_000;
+
+const dayMs = 86_400_000;
+
+const iso = (milliseconds: number): string => DateTime.formatIso(DateTime.makeUnsafe(milliseconds));
+
+type Facts = Readonly<Record<string, Schema.Json>>;
+
+const movement = {
+  money: { amount: "45000.25", currency: "COP" },
+  counterparty: "Cafetería",
+  direction: "outflow",
+  categoryId: groceries,
+  occurredAt: iso(instant - hourMs),
+} satisfies Facts;
+
+const capture = (retryKey: string, facts: Facts = {}): Call => ({
+  path: "/transactions",
+  method: "POST",
+  retryKey,
+  body: { ...movement, ...facts },
+});
+
+type Pair = readonly [string, string];
+
+const reconcile = (action: "link" | "unlink", pair: Pair, retryKey: string = action): Call => ({
+  path: `/transactions/${action}`,
+  method: "POST",
+  retryKey,
+  body: { firstTransactionId: pair[0], secondTransactionId: pair[1] },
+});
+
+const correct = (id: string, changes: Facts, retryKey = "correct"): Call => ({
+  path: `/transactions/${id}`,
+  method: "PUT",
+  retryKey,
+  body: { expectedRevision: 0, changes },
+});
+
+const list = { path: "/transactions" };
+
+const query = (parameters: Readonly<Record<string, string>>): Call => ({
+  path: `/transactions?${new URLSearchParams(parameters).toString()}`,
+});
+
+type Answer = Pick<Reply, "status" | "body">;
+
+const refused = (status: number, error: Facts): Answer => ({ status, body: { error, next: [] } });
+
+const invalid = (message: string): Answer =>
+  refused(400, { code: "validation_failed", message, fields: [] });
+
+const unavailable = refused(503, {
+  code: "unavailable",
+  message: "The operation is unavailable. Retry later.",
+});
+
+const unauthenticated = refused(401, {
+  code: "unauthenticated",
+  message: "Present a currently authorized credential and retry.",
+});
+
+const answered = (status: number, data: Schema.Json, next: Schema.Json = []): Answer => ({
+  status,
+  body: { data, next },
+});
+
+const alreadyBound = invalid("The retry key is already bound to different operation inputs.");
+
+const answerOf = ({ status, body }: Reply): Answer => ({ status, body });
+
+const statusOf = ({ status }: Reply): number => status;
+
+const wireOf = ({ status, text }: Reply): Pick<Reply, "status" | "text"> => ({ status, text });
+
+const times = <A>(count: number, value: A): ReadonlyArray<A> =>
+  Array.from({ length: count }, () => value);
+
+const allowanceOf = ({ headers }: Reply): ReadonlyArray<string> =>
+  ["allowance", "limit", "remaining"].map(
+    (name) => headers.get(`fidy-canonical-${name}`) ?? "absent"
+  );
+
+const free = (remaining: number): ReadonlyArray<string> => ["canonical_call", "50", `${remaining}`];
+
+const uncapped = ["canonical_call", "uncapped", "uncapped"];
+
+const noAllowance = times(3, "absent");
+
+const Listed = Schema.Struct({ data: Schema.Array(Schema.Struct({ id: Schema.String })) });
+
+const idsOf = ({ body }: Reply): ReadonlyArray<string> =>
+  Schema.decodeUnknownSync(Listed)(body).data.map(({ id }) => id);
+
+type StoredRows = ReadonlyArray<StoredRow>;
+
+const ledger = (user: LocalUser): StoredRows =>
+  user.rows(`SELECT (SELECT count(*) FROM transactions) AS transactions,
+    (SELECT count(*) FROM source_attestations) AS attestations,
+    (SELECT count(*) FROM commercial_allowance_consumptions) AS charges,
+    (SELECT count(*) FROM canonical_request_receipts) AS receipts`);
+
+const captured = (count: number, others: StoredRow = {}): StoredRows => [
+  { transactions: count, attestations: count, charges: count, receipts: count, ...others },
+];
+
+const buckets = (user: LocalUser): StoredRows =>
+  user.rows("SELECT subject FROM canonical_request_buckets");
+
+const called = (operation: string, outcome: string, recordType = "credential_call"): StoredRow => ({
+  record_type: recordType,
+  operation: `transactions.${operation}`,
+  outcome,
+});
+
+const between = <A>(
+  before: () => void,
+  work: Effect.Effect<A>,
+  after: () => void
+): Effect.Effect<A> =>
+  Effect.sync(before).pipe(Effect.andThen(work), Effect.ensuring(Effect.sync(after)));
+
+const aborts = (write: string): string => `${write} BEGIN SELECT RAISE(ABORT,'fault'); END`;
+
+const skips = (write: string): string => `${write} BEGIN SELECT RAISE(IGNORE); END`;
+
+const withFault = <A>(user: LocalUser, fault: string, work: Effect.Effect<A>): Effect.Effect<A> =>
+  between(
+    () => {
+      user.rows(`CREATE TRIGGER fault BEFORE ${fault}`);
+    },
+    work,
+    () => {
+      user.rows("DROP TRIGGER fault");
+    }
+  );
+
+type Intercept = Effect.Success<typeof shared>["interceptDirectory"];
+
+const duringOutage = <A>(intercept: Intercept, work: Effect.Effect<A>): Effect.Effect<A> =>
+  between(
+    () => intercept(() => Promise.resolve(new Response(null, { status: 503 }))),
+    work,
+    () => intercept((request, forward) => forward(request))
+  );
+
+const recordConsent = (user: LocalUser, decision: "withdrawal" | "renewal"): void => {
+  user.rows(
+    "INSERT INTO consent_history(id,user_id,record_type,withdrawal_id,occurred_at_ms) VALUES(?1,?2,'processing_'||?1,'withdrawal',?3)",
+    decision,
+    user.id,
+    instant
+  );
+};
+
+proves("answers 503 while the registry or the Directory is away", function* ({ core }) {
+  const [alice, bob] = [yield* core.user(), yield* core.user()];
+  const registry = core.maintenance.getByName("core-maintenance-v1").storage.sql;
+
+  const registered = (): StoredRows =>
+    registry
+      .exec(
+        "SELECT user_id FROM lifetime_registry WHERE user_id IN (?,?) ORDER BY user_id",
+        alice.id,
+        bob.id
+      )
+      .toArray();
+
+  const unconfirmed = yield* withFault(
+    alice,
+    aborts("UPDATE OF lifetime_registered ON users"),
+    alice.call(list)
+  );
+
+  expect(answerOf(unconfirmed)).toStrictEqual(unavailable);
+  expect(registered()).toStrictEqual([{ user_id: alice.id }]);
+  expect(alice.audits()).toStrictEqual([]);
+  expect((yield* alice.call(list)).status).toBe(200);
+
+  const agent = yield* core.agent(bob, "read");
+  const reads = Effect.all([alice.call(list), bob.call(list), agent.call(list)]);
+
+  const outages = [
+    ...(yield* duringOutage(core.interceptMaintenance, reads)),
+    ...(yield* duringOutage(core.interceptDirectory, reads)),
+  ];
+
+  expect(outages.map(answerOf)).toStrictEqual(times(6, unavailable));
+  expect([alice.audits().length, bob.audits().length]).toStrictEqual([1, 0]);
+  expect((yield* reads).map(statusOf)).toStrictEqual([200, 200, 200]);
+  expect(registered()).toStrictEqual([{ user_id: alice.id }, { user_id: bob.id }]);
+});
+
+proves("replays a completed mutation without a second effect", function* ({ user, agent }) {
+  const captures = [capture("first"), capture("second", { notes: "Second record" })] as const;
+  const first = yield* agent.call(captures[0]);
+  vi.setSystemTime(instant + 1);
+  const second = yield* agent.call(captures[1]);
+  const pair = [createdId(first), createdId(second)] as const;
+
+  const changes = [
+    reconcile("link", pair),
+    reconcile("unlink", pair),
+    correct(pair[0], { notes: "Corrected" }),
+  ];
+
+  const originals = [first, second, ...(yield* Effect.forEach(changes, agent.call))];
+  const record = { id: pair[0], ...movement, createdAt: iso(instant), revision: 0 };
+  const other = { ...record, id: pair[1], notes: "Second record", createdAt: iso(instant + 1) };
+
+  const presentation = { kind: "independent" };
+  const [low, high] = record.id < other.id ? [record, other] : [other, record];
+
+  expect(originals.map(answerOf)).toStrictEqual([
+    answered(201, record),
+    answered(201, other),
+    answered(200, { ...record, notes: other.notes, presentation: { kind: "visible-member" } }),
+    answered(200, {
+      firstTransaction: { ...low, presentation },
+      secondTransaction: { ...high, presentation },
+    }),
+    answered(200, { ...record, notes: "Corrected", revision: 1 }),
+  ]);
+  expect(originals.map(allowanceOf)).toStrictEqual([49, 48, 47, 46, 45].map(free));
+
+  const before = user.state("audit_entries", "pats");
+  vi.setSystemTime(instant + minuteMs);
+  const replays = yield* Effect.forEach([...captures, ...changes], agent.call);
+
+  expect(replays.map(wireOf)).toStrictEqual(originals.map(wireOf));
+  expect(replays.map(allowanceOf)).toStrictEqual(times(5, free(45)));
+  expect(user.state("audit_entries", "pats")).toStrictEqual(before);
+  expect(user.audits().slice(5)).toStrictEqual(user.audits().slice(0, 5));
+  expect(user.audits()).toHaveLength(10);
+});
+
+proves("binds a retry key to one User, operation and input", function* ({ core, user, agent }) {
+  const bob = yield* core.user();
+  const other = yield* core.agent(bob, "write");
+  const first = yield* agent.call(capture("shared"));
+  const pair = [createdId(first), createdId(yield* agent.call(capture("second")))] as const;
+  const foreign = yield* other.call(capture("shared", { notes: "Bob" }));
+  yield* agent.call(reconcile("link", pair, "pair"));
+  const before = user.state("audit_entries");
+
+  const conflicts = yield* Effect.forEach(
+    [
+      capture("shared", { money: { amount: "45000.26", currency: "COP" } }),
+      capture("shared", { notes: "Bob" }),
+      correct(pair[0], { notes: "Bob" }, "shared"),
+      reconcile("unlink", pair, "pair"),
+    ],
+    agent.call
+  );
+
+  expect(conflicts.map(answerOf)).toStrictEqual(times(4, alreadyBound));
+  expect(user.state("audit_entries")).toStrictEqual(before);
+  expect(user.audits().slice(3)).toStrictEqual([
+    called("createTransaction", "rejected"),
+    called("createTransaction", "rejected"),
+    called("updateTransaction", "rejected"),
+    called("unlinkTransactions", "rejected"),
+  ]);
+
+  const reordered = yield* agent.call({
+    ...capture("shared"),
+    body: Object.fromEntries(Object.entries(movement).toReversed()),
+  });
+
+  expect(wireOf(reordered)).toStrictEqual(wireOf(first));
+  expect(foreign.status).toBe(201);
+  expect(createdId(foreign)).not.toBe(createdId(first));
+  expect(ledger(user)).toStrictEqual(captured(2, { charges: 3, receipts: 3 }));
+  expect(ledger(bob)).toStrictEqual(captured(1));
+});
+
+proves("binds each key of a call sequence to its first outcome", function* ({ user, agent }) {
+  const inputs: ReadonlyArray<Facts> = [
+    {},
+    { notes: "Other input" },
+    { occurredAt: iso(instant + dayMs) },
+  ];
+
+  const steps = [1, 2, 3].flatMap((seed) =>
+    Array.from({ length: 10 }, (_, index) => {
+      const roll = (seed * 7 + index * index * 11) % 97;
+
+      return { key: `sequence-${seed}-${roll % 3}`, input: Math.floor(roll / 3) % 3 };
     })
   );
 
-const provisionPAT = Effect.fn(function* (
-  owner: Effect.Success<ReturnType<typeof seed>>,
-  subject: typeof alice,
-  { id, shortId }: Readonly<{ id: string; shortId: string }>
-) {
-  const bearer = "fin_" + shortId + "_" + "x".repeat(43);
-
-  const digest = yield* native(() =>
-    crypto.subtle.digest("SHA-256", new TextEncoder().encode(bearer))
+  const replies = yield* Effect.forEach(steps, ({ key, input }) =>
+    agent.call(capture(key, inputs[input]))
   );
 
-  yield* owner.exec(
-    "INSERT INTO pats(id,user_id,short_id,bearer_digest,recipient_label,scopes_json,lifetime_days,created_at_ms,issued_at_ms,expires_at_ms,request_id) VALUES (?,?,?,?,'agent',?,7,?,?,?,?)",
-    id,
-    subject.user,
-    shortId,
-    digest,
-    '["write"]',
-    owner.now,
-    owner.now,
-    owner.now + 604800000,
-    id
-  );
-  yield* native(() =>
-    owner.directory.exec(
-      "INSERT INTO pat_routes VALUES (?,?,?,?,?)",
-      shortId,
-      subject.user,
-      id,
-      id,
-      owner.now + 604800000
-    )
-  );
+  const answers = replies.map(answerOf);
+  const firsts = steps.map(({ key }) => steps.findIndex((step) => step.key === key));
 
-  return bearer;
+  const expected = steps.map(({ input }, index) => {
+    const first = firsts[index] ?? index;
+
+    if (first === index) return { ...answers[index], status: input === 2 ? 400 : 201 };
+
+    return steps[first]?.input === input ? answers[first] : alreadyBound;
+  });
+
+  const bound = steps.filter((_, index) => firsts[index] === index);
+  const retained = bound.filter(({ input }) => input !== 2).length;
+
+  expect(answers).toStrictEqual(expected);
+  expect(ledger(user)).toStrictEqual(
+    captured(retained, { charges: bound.length, receipts: bound.length })
+  );
 });
 
-const compareHistory = Effect.fnUntraced(function* (
-  runtime: Miniflare,
-  owner: Effect.Success<ReturnType<typeof seed>>
-) {
-  const bearer = yield* provisionPAT(owner, alice, {
-    id: "20000000-0000-4000-8000-000000000001",
-    shortId: "abcdefgh",
-  });
+proves("replays a stored body until 24 hours or revocation", function* ({ user, agent }) {
+  const first = yield* agent.call(capture("daily"));
+  user.evict();
+  vi.setSystemTime(instant + dayMs - 1);
+  const replayed = yield* agent.call(capture("daily"));
 
-  yield* owner.exec("UPDATE pats SET scopes_json=?", '["read"]');
+  expect(wireOf(replayed)).toStrictEqual(wireOf(first));
+  expect([first, replayed].map(allowanceOf)).toStrictEqual([free(49), free(49)]);
+  expect(ledger(user)).toStrictEqual(captured(1));
+  expect(user.audits()).toStrictEqual(times(2, called("createTransaction", "accepted")));
 
-  const compare = Effect.fnUntraced(function* (suffix: string) {
-    const browser = yield* history(runtime, alice, suffix);
+  vi.setSystemTime(instant + dayMs);
+  const renewed = yield* agent.call(capture("daily"));
 
-    const credential = yield* native(() =>
-      nativeIngress(runtime)(
-        "https://" + productionTopology.ingress.hostname + "/transactions" + suffix,
-        {
-          headers: { authorization: "Bearer " + bearer, "CF-Connecting-IP": "192.0.2.1" },
-        }
-      )
-    );
+  expect(renewed.status).toBe(201);
+  expect(createdId(renewed)).not.toBe(createdId(first));
+  expect(ledger(user)).toStrictEqual(captured(2, { receipts: 1 }));
+  expect(user.rows("SELECT accepted_at_ms FROM canonical_request_receipts")).toStrictEqual([
+    { accepted_at_ms: instant + dayMs },
+  ]);
 
-    expect(browser.status).toBe(200);
-    expect(credential.status).toBe(200);
-    const expected = yield* jsonBody(browser);
+  expect(() =>
+    user.rows("UPDATE canonical_request_receipts SET operation='pats.createManualPAT'")
+  ).toThrow(/CHECK constraint failed/u);
+  user.rows("UPDATE canonical_request_receipts SET body=NULL");
+  const before = user.state("audit_entries");
 
-    expect(yield* jsonBody(credential)).toEqual(expected);
-
-    return expected;
-  });
-
-  const list = yield* compare("?currency=USD&direction=outflow");
-
-  expect(list).toMatchObject({ data: [{ id: transaction, counterparty: "corrected" }] });
-  expect(yield* compare("/search?q=corrected")).toEqual(list);
-  expect(yield* compare("?direction=inflow")).toEqual({ data: [], next: [] });
+  expect(answerOf(yield* agent.call(capture("daily")))).toStrictEqual(
+    invalid("This completed operation cannot replay its one-time result.")
+  );
+  expect(user.state("audit_entries")).toStrictEqual(before);
+  user.rows("UPDATE pats SET revoked_at_ms=?", instant);
+  const revoked = { ...capture("daily"), headers: { "cf-connecting-ip": "192.0.2.90" } };
+  expect(answerOf(yield* agent.call(revoked))).toStrictEqual(unauthenticated);
+  expect(user.audits()).toHaveLength(4);
 });
 
-const checkReceipt = (
-  seen: Map<string, { offset: number; body: string }>,
-  { key, offset }: { key: string; offset: number },
-  { status, body }: { status: number; body: string }
-): void => {
-  const prior = seen.get(key);
-  const conflict = prior !== undefined && prior.offset !== offset;
-  const expected = offset === 0 ? "31.77" : "cannot occur in the future";
-
-  expect(status).toBe(!conflict && offset === 0 ? 201 : 400);
-  expect(body).toContain(conflict ? "already bound" : expected);
-
-  if (prior === undefined) seen.set(key, { offset, body });
-  else if (!conflict) assert.equal(body, prior.body);
-};
-
-const generatedCaptures = Effect.fn(function* (
-  runtime: Miniflare,
-  owner: Effect.Success<ReturnType<typeof seed>>,
-  bearer: string
-) {
-  const commands = yield* native(() =>
-    fc.sample(
-      fc.record({
-        key: fc.constantFrom("now", "future", "another"),
-        offset: fc.constantFrom(0, 1),
-      }),
-      { seed: 2740, numRuns: 8 }
-    )
+proves("charges an admitted refusal but no invalid call", function* ({ core, user, agent }) {
+  const keyed = yield* Effect.forEach(["", "two words", "k.1", "k".repeat(129)], (key) =>
+    agent.call(capture(key))
   );
 
-  const seen = new Map<string, { offset: number; body: string }>();
+  const priced = yield* Effect.forEach(["1e4", "0", "-5", "1.234"], (amount) =>
+    agent.call(capture("valid-key", { money: { amount, currency: "COP" } }))
+  );
 
-  const check = Effect.fnUntraced(function* ({ key, offset }: { key: string; offset: number }) {
-    const occurredAt = DateTime.formatIso(DateTime.makeUnsafe(owner.now + offset));
+  expect(keyed.map(answerOf)).toStrictEqual(times(4, invalid("Invalid canonical retry key.")));
+  expect(priced.map(answerOf)).toStrictEqual(
+    times(4, invalid("Invalid canonical operation input."))
+  );
+  expect([...keyed, ...priced].map(allowanceOf)).toStrictEqual(times(8, free(50)));
+  expect(ledger(user)).toStrictEqual(captured(0));
 
-    const response = yield* patCapture(runtime, bearer, {
-      key,
-      payload: { ...capturePayload, occurredAt },
-    });
+  const other = yield* core.agent(user, "write");
+  const future = capture("k".repeat(128), { occurredAt: iso(instant + 1) });
+  const replies = [yield* agent.call(future), yield* other.call(future)];
 
-    const body = yield* native(() => response.text());
-    checkReceipt(seen, { key, offset }, { status: response.status, body });
+  expect(replies.map(answerOf)).toStrictEqual(
+    times(2, invalid("A Transaction cannot occur in the future."))
+  );
+  expect(replies.map(allowanceOf)).toStrictEqual(times(2, free(49)));
+  expect(ledger(user)).toStrictEqual(captured(0, { charges: 1, receipts: 1 }));
+  expect(user.audits()).toStrictEqual(times(10, called("createTransaction", "rejected")));
 
-    const successes = [...seen.values()].filter((entry) => entry.offset === 0).length;
-    expect(
-      yield* owner.exec(
-        "SELECT (SELECT count(*) FROM source_attestations) AS sources,(SELECT sum(units) FROM commercial_allowance_consumptions) AS spent,(SELECT count(*) FROM canonical_request_receipts) AS receipts"
-      )
-    ).toEqual([{ sources: successes, spent: seen.size, receipts: seen.size }]);
-  });
+  const present = yield* agent.call(capture("present", { occurredAt: iso(instant) }));
+  expect(present.status).toBe(201);
+});
+
+proves("stops new calls at the Free allowance, not replays", function* ({ user, agent }) {
+  const march = Date.parse("2026-03-01T05:00:00.000Z");
+  const february = Date.parse("2026-02-01T05:00:00.000Z");
+
+  user.rows(
+    `INSERT INTO commercial_allowance_consumptions(user_id,allowance,identity,period_start_ms,accepted_at_ms,units)
+    WITH RECURSIVE used(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM used WHERE n<100)
+    SELECT ?,CASE n WHEN 100 THEN 'hosted_history_turn' ELSE 'canonical_call' END,'used-'||n,
+      CASE WHEN n BETWEEN 50 AND 99 THEN ? ELSE ? END,?,1 FROM used`,
+    user.id,
+    february,
+    march,
+    march
+  );
+
+  const last = yield* agent.call(capture("last"));
+  expect([last.status, allowanceOf(last)]).toStrictEqual([201, free(0)]);
+  const before = user.state("audit_entries");
+
+  expect(answerOf(yield* agent.call(capture("over")))).toStrictEqual(
+    refused(429, {
+      code: "quota_exhausted",
+      message: "Your Free canonical-call allowance is exhausted.",
+      allowance: "canonical_call",
+      resetsAt: "2026-04-01T05:00:00.000Z",
+    })
+  );
+  expect(user.state("audit_entries")).toStrictEqual(before);
+
+  const replayed = yield* agent.call(capture("last"));
+  expect(wireOf(replayed)).toStrictEqual(wireOf(last));
+  expect(allowanceOf(replayed)).toStrictEqual(free(0));
+
+  user.rows(
+    "INSERT INTO pro_grant_events(user_id,action,operator,occurred_at_ms) VALUES(?,'grant','support',?)",
+    user.id,
+    instant
+  );
+
+  const pro = yield* agent.call(capture("over"));
+  expect([pro.status, allowanceOf(pro)]).toStrictEqual([201, uncapped]);
+  expect(
+    user.rows(
+      "SELECT allowance,period_start_ms,units FROM commercial_allowance_consumptions WHERE accepted_at_ms=? ORDER BY units",
+      instant
+    )
+  ).toStrictEqual(
+    [0, 1].map((units) => ({ allowance: "canonical_call", period_start_ms: march, units }))
+  );
+});
+
+proves("rechecks scope and Consent before replaying a receipt", function* ({ user, agent }) {
+  const first = yield* agent.call(capture("authority"));
+  const before = ledger(user);
+  user.rows(`UPDATE pats SET scopes_json='["read"]'`);
+
+  expect(answerOf(yield* agent.call(capture("authority")))).toStrictEqual(
+    refused(403, {
+      code: "scope_missing",
+      message: "This credential lacks the required operation scope.",
+    })
+  );
+
+  user.rows(`UPDATE pats SET scopes_json='["read","write"]'`);
+  recordConsent(user, "withdrawal");
+  const withdrawn = yield* agent.call(capture("authority"));
+
+  expect(answerOf(withdrawn)).toStrictEqual(
+    refused(403, {
+      code: "user_action_required",
+      message: "Return to Fidy to review your withdrawn Consent.",
+    })
+  );
+  expect(allowanceOf(withdrawn)).toStrictEqual(noAllowance);
+  expect(ledger(user)).toStrictEqual(before);
+  expect(user.audits()).toStrictEqual([
+    called("createTransaction", "accepted"),
+    called("createTransaction", "rejected"),
+  ]);
+
+  recordConsent(user, "renewal");
+  vi.setSystemTime(instant + dayMs);
+  const renewed = yield* agent.call(capture("authority"));
+
+  expect(renewed.status).toBe(201);
+  expect(createdId(renewed)).not.toBe(createdId(first));
+  expect(ledger(user)).toStrictEqual(captured(2, { receipts: 1 }));
+});
+
+proves("meters no browser call and no User in a TrialPeriod", function* ({ core }) {
+  const [trial, other] = [yield* core.user(), yield* core.user()];
+  trial.rows(
+    "UPDATE users SET trial_started_at_ms=?,trial_ends_at_ms=?",
+    instant,
+    instant + 7 * dayMs
+  );
+
+  const replies = yield* Effect.forEach([trial, other], (user) =>
+    Effect.forEach([capture("browser"), list], user.call)
+  );
+
+  expect(replies.map((each) => each.map(statusOf))).toStrictEqual(times(2, [201, 200]));
+  expect(replies.map((each) => each.map(allowanceOf))).toStrictEqual([
+    [uncapped, uncapped],
+    [free(50), free(50)],
+  ]);
+  expect([trial, other].map(ledger)).toStrictEqual(
+    times(2, captured(1, { charges: 0, receipts: 0 }))
+  );
+});
+
+proves("leaves nothing of a mutation when any of its writes is lost", function* ({ user, agent }) {
+  const pair = [transactionId(1), transactionId(2)] as const;
+  user.retain({ id: pair[0] }, { id: pair[1] });
+  yield* user.call(list);
+  const audited = "INSERT ON audit_entries WHEN NEW.record_type='credential_call'";
+
+  const writes = [
+    "INSERT ON transactions",
+    "INSERT ON transaction_projection_leaf",
+    "INSERT ON transaction_projection_bucket",
+    "INSERT ON transaction_projection_digit",
+    "INSERT ON source_attestations",
+    "INSERT ON commercial_allowance_consumptions",
+    "INSERT ON audit_entries WHEN NEW.record_type='request_admission'",
+    audited,
+    "UPDATE ON pats",
+    "INSERT ON canonical_request_receipts",
+  ];
+
+  const future = capture("future", { occurredAt: iso(instant + 1) });
+
+  const cases = [
+    ...writes.map((write) => ({
+      fault: aborts(write),
+      call: capture(write.replace(/\W/gu, "-")),
+      status: 201,
+    })),
+    { fault: skips(audited), call: reconcile("link", pair), status: 200 },
+    { fault: skips("INSERT ON canonical_request_receipts"), call: future, status: 400 },
+  ];
 
   yield* Effect.forEach(
-    [{ key: "now", offset: 0 }, { key: "future", offset: 1 }, ...commands],
-    check,
-    { discard: true }
+    cases,
+    Effect.fnUntraced(function* ({ fault, call, status }) {
+      const before = user.state();
+      const failed = yield* withFault(user, fault, agent.call(call));
+
+      expect([fault, answerOf(failed), allowanceOf(failed)]).toStrictEqual([
+        fault,
+        unavailable,
+        noAllowance,
+      ]);
+      expect(user.state()).toStrictEqual(before);
+      expect(buckets(user)).toStrictEqual([]);
+      expect((yield* agent.call(call)).status).toBe(status);
+    })
   );
+
+  expect(ledger(user)).toStrictEqual([
+    { transactions: 12, attestations: 10, charges: 12, receipts: 12 },
+  ]);
 });
 
-it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
-  test.effect(
-    "requires observable lifetime registration and recovery admission before local work",
-    () =>
-      Effect.gen(function* () {
-        const create = yield* nativeUserPlatform;
-        const runtime = yield* create();
-        const owner = yield* seed(runtime, alice);
-        yield* owner.exec(
-          "CREATE TRIGGER lose_ack BEFORE UPDATE OF lifetime_registered ON users BEGIN SELECT RAISE(ABORT,'lost'); END"
-        );
-        expect(yield* receivedStatus(history(runtime))).toBe(503);
-        expect(yield* owner.exec("SELECT count(*) AS calls FROM audit_entries")).toEqual([
-          { calls: 0 },
-        ]);
+proves("answers a read only with readable Money and a stored Audit", function* ({ user }) {
+  user.retain({ id: transactionId(1) });
 
-        const registry = yield* native(() =>
-          runtime.unsafeGetDurableObjectStorage("core", "Maintenance", {
-            name: "core-maintenance-v1",
-          })
-        );
+  const failed = yield* Effect.forEach([aborts, skips], (fault) =>
+    withFault(user, fault("INSERT ON audit_entries"), user.call(list)).pipe(
+      Effect.map((reply) => [answerOf(reply), user.audits(), buckets(user)])
+    )
+  );
 
-        const entries = native(() =>
-          registry.exec("SELECT user_id FROM lifetime_registry ORDER BY user_id")
-        );
+  expect(failed).toStrictEqual(times(2, [unavailable, [], []]));
+  user.evict();
+  const recovered = yield* user.call(list);
+  expect([recovered.status, idsOf(recovered)]).toStrictEqual([200, [transactionId(1)]]);
 
-        expect(yield* entries).toEqual([{ user_id: alice.user }]);
-        yield* owner.exec("DROP TRIGGER lose_ack");
-        expect(yield* receivedStatus(history(runtime))).toBe(200);
-        const waiting = yield* seed(runtime, bob);
-        yield* native(() => registry.exec("ALTER TABLE lifetime_registry RENAME TO offline"));
-        expect(yield* receivedStatus(history(runtime))).toBe(503);
-        expect(yield* receivedStatus(history(runtime, bob))).toBe(503);
-        expect(yield* waiting.exec("SELECT count(*) AS calls FROM audit_entries")).toEqual([
-          { calls: 0 },
-        ]);
-        yield* native(() => registry.exec("ALTER TABLE offline RENAME TO lifetime_registry"));
-        expect(yield* receivedStatus(history(runtime, bob))).toBe(200);
-        expect(yield* entries).toEqual([{ user_id: alice.user }, { user_id: bob.user }]);
+  user.rows("UPDATE transaction_projection_leaf SET amount='unreadable'");
+  expect(answerOf(yield* user.call(list))).toStrictEqual(unavailable);
+  expect(user.audits()).toHaveLength(1);
+});
+
+proves("prefers a mounted session, throttles unknown bearers", function* ({ core, user, agent }) {
+  const stranger = yield* core.user();
+  const authorization = `Bearer ${agent.token}`;
+  const binding = { "fidy-session-binding": stranger.session };
+  const misbound = { ...capture("mixed"), headers: { authorization, ...binding } };
+
+  expect(answerOf(yield* user.call(misbound))).toStrictEqual(unauthenticated);
+  expect(user.audits()).toStrictEqual([]);
+
+  const mixed = yield* user.call({ ...capture("mixed"), headers: { authorization } });
+  expect(mixed.status).toBe(201);
+  expect(user.audits()).toStrictEqual([called("createTransaction", "success", "session_call")]);
+  expect(ledger(user)).toStrictEqual(captured(1, { charges: 0, receipts: 0 }));
+
+  const unknown = (source: string): Effect.Effect<Reply> =>
+    core.send(
+      requestOf({
+        ...list,
+        credentials: { authorization: "Bearer opaque", "cf-connecting-ip": source },
       })
-  );
-
-  test.effect(
-    "rolls back a refused link commit, then replays completed changes under the same PAT without charging twice",
-    () =>
-      Effect.gen(function* () {
-        const create = yield* nativeUserPlatform;
-        const runtime = yield* create();
-        const owner = yield* seed(runtime, alice);
-
-        const token = yield* provisionPAT(owner, alice, {
-          id: "10000000-0000-4000-8000-000000000091",
-          shortId: "abcd1234",
-        });
-
-        yield* owner.exec(
-          "INSERT INTO transactions(id,user_id,amount,currency,direction,category_id,occurred_at_ms,created_at_ms) SELECT ?,user_id,amount,currency,direction,category_id,occurred_at_ms,created_at_ms+1 FROM transactions WHERE id=?",
-          second,
-          transaction
-        );
-        const pair = { firstTransactionId: transaction, secondTransactionId: second };
-
-        const send = (path: string, key: string, body: unknown): ReturnType<typeof history> =>
-          native(() =>
-            nativeIngress(runtime)(
-              `https://${productionTopology.ingress.hostname}/transactions/${path}`,
-              {
-                method: path === transaction ? "PUT" : "POST",
-                headers: {
-                  "content-type": "application/json",
-                  authorization: "Bearer " + token,
-                  "CF-Connecting-IP": "192.0.2.1",
-                  "Fidy-Retry-Key": key,
-                },
-                body: JSON.stringify(body),
-              }
-            )
-          );
-
-        yield* owner.exec(
-          "CREATE TRIGGER fail_link BEFORE INSERT ON audit_entries WHEN NEW.record_type='credential_call' BEGIN SELECT RAISE(IGNORE); END"
-        );
-        expect((yield* send("link", "lost-link", pair)).status).toBe(503);
-        expect(
-          yield* owner.exec(
-            "SELECT (SELECT count(*) FROM transaction_reconciliation_decisions) AS decisions,(SELECT count(*) FROM audit_entries) AS audits,(SELECT count(*) FROM canonical_request_receipts) AS receipts,(SELECT count(*) FROM commercial_allowance_consumptions) AS charges"
-          )
-        ).toEqual([{ decisions: 0, audits: 0, receipts: 0, charges: 0 }]);
-        yield* owner.exec("DROP TRIGGER fail_link");
-        const linked = yield* send("link", "lost-link", pair);
-        expect(linked.status).toBe(200);
-        const committed = yield* jsonBody(linked);
-        const incompatible = yield* patCapture(runtime, token, "lost-link");
-
-        expect(incompatible.status).toBe(400);
-        expect(yield* native(() => incompatible.text())).toContain("already bound");
-
-        const correction = {
-          expectedRevision: 0,
-          changes: { money: { amount: "9999999999999999.13", currency: "COP" }, notes: "exact" },
-        };
-
-        const concurrent = yield* Effect.all(
-          [
-            send(transaction, "lost-correction", correction),
-            send(transaction, "lost-correction", correction),
-          ],
-          { concurrency: 2 }
-        );
-
-        expect(concurrent.map((response) => response.status)).toEqual([200, 200]);
-        expect(yield* jsonBody(concurrent[0])).toEqual(yield* jsonBody(concurrent[1]));
-        const restored = yield* send("unlink", "lost-unlink", pair);
-        expect(restored.status).toBe(200);
-        expect(yield* jsonBody(yield* send("link", "lost-link", pair))).toEqual(committed);
-        expect(yield* jsonBody(yield* send("unlink", "lost-unlink", pair))).toEqual(
-          yield* jsonBody(restored)
-        );
-        expect(yield* jsonBody(yield* history(runtime))).toMatchObject({
-          data: [
-            { id: second, money: { amount: "9007199254740993.15", currency: "USD" } },
-            { id: transaction, revision: 1, money: correction.changes.money },
-          ],
-        });
-        expect(
-          yield* owner.exec(
-            "SELECT (SELECT count(*) FROM transaction_corrections) AS corrections,(SELECT count(*) FROM canonical_request_receipts) AS receipts,(SELECT count(*) FROM commercial_allowance_consumptions) AS charges"
-          )
-        ).toEqual([{ corrections: 1, receipts: 3, charges: 3 }]);
-      })
-  );
-  test.effect("corrects, links, inspects and unlinks retained User transactions", () =>
-    Effect.gen(function* () {
-      const create = yield* nativeClockPlatform;
-      const runtime = yield* create();
-      const owner = yield* seed(runtime, alice);
-      yield* seed(runtime, bob);
-      yield* owner.exec("CREATE TABLE fixture_clock (instant INTEGER NOT NULL)");
-      yield* owner.exec("INSERT INTO fixture_clock VALUES (?)", owner.now);
-
-      const call = (path: string, method: string, body?: unknown): ReturnType<typeof history> =>
-        native(() =>
-          nativeIngress(runtime)(
-            `https://${productionTopology.ingress.hostname}/transactions/${path}`,
-            {
-              method,
-              headers: {
-                origin: browserOrigins.production,
-                "Fidy-Session-Binding": alice.session,
-                cookie: `__Host-fidy_session=${alice.bearer}`,
-                "content-type": "application/json",
-              },
-              ...Option.match(Option.fromUndefinedOr(body), {
-                onNone: () => ({}),
-                onSome: (body) => ({ body: JSON.stringify(body) }),
-              }),
-            }
-          )
-        );
-
-      const money = { amount: "9007199254740993.15", currency: "USD" };
-      const correction = { expectedRevision: 0, changes: { counterparty: "corrected" } };
-      const corrected = yield* call(transaction, "PUT", correction);
-      expect(corrected.status).toBe(200);
-      expect(yield* jsonBody(corrected)).toMatchObject({
-        data: { revision: 1, money, counterparty: "corrected" },
-      });
-      expect((yield* call(transaction, "PUT", correction)).status).toBe(400);
-      yield* owner.exec(
-        "INSERT INTO transactions(id,user_id,amount,currency,direction,category_id,occurred_at_ms,created_at_ms) VALUES (?,?,'9007199254740993.15','USD','outflow',?,?,?)",
-        second,
-        alice.user,
-        category,
-        instant + 1000,
-        instant + 1000
-      );
-      yield* owner.exec(
-        "INSERT INTO source_attestations(id,user_id,transaction_id,kind,service_market,locale,time_zone,interpretation_revision,created_at_ms) VALUES ('evidence',?,?,'statement-line','CO','es-CO','America/Bogota','statement-v1',?)",
-        alice.user,
-        second,
-        instant
-      );
-      const pair = { firstTransactionId: second, secondTransactionId: transaction };
-      expect(
-        (yield* native(() =>
-          nativeIngress(runtime)(
-            `https://${productionTopology.ingress.hostname}/transactions/link`,
-            {
-              method: "POST",
-              headers: {
-                origin: browserOrigins.production,
-                "Fidy-Session-Binding": bob.session,
-                cookie: `__Host-fidy_session=${bob.bearer}`,
-                "content-type": "application/json",
-              },
-              body: JSON.stringify(pair),
-            }
-          )
-        )).status
-      ).toBe(404);
-      const linked = yield* call("link", "POST", pair);
-      expect(linked.status).toBe(200);
-      expect(yield* jsonBody(linked)).toMatchObject({
-        data: { id: transaction, money, presentation: { kind: "visible-member" } },
-      });
-      expect(yield* jsonBody(yield* history(runtime))).toMatchObject({
-        data: [{ id: transaction, counterparty: "corrected", money }],
-      });
-      yield* owner.exec("UPDATE fixture_clock SET instant=instant+1000");
-      yield* compareHistory(runtime, owner);
-      yield* owner.exec("UPDATE fixture_clock SET instant=instant+1000");
-      expect(yield* jsonBody(yield* call(second, "GET"))).toMatchObject({
-        data: {
-          id: transaction,
-          presentation: { kind: "suppressed-member", requestedId: second },
-          reconciliation: {
-            kind: "linked",
-            firstTransaction: { id: transaction },
-            secondTransaction: { id: second },
-          },
-        },
-      });
-      expect((yield* call("unlink", "POST", pair)).status).toBe(200);
-      expect(yield* jsonBody(yield* history(runtime))).toMatchObject({
-        data: [
-          { id: second, money },
-          { id: transaction, money },
-        ],
-      });
-      expect(yield* owner.exec("SELECT fact_revision FROM transaction_projection_state")).toEqual([
-        { fact_revision: 6 },
-      ]);
-      expect(
-        yield* owner.exec("SELECT id,kind,interpretation_revision FROM source_attestations")
-      ).toEqual([
-        { id: "evidence", kind: "statement-line", interpretation_revision: "statement-v1" },
-      ]);
-    })
-  );
-  test.effect("keeps the time zone in which the earliest Transaction was first attested", () =>
-    Effect.gen(function* () {
-      const create = yield* nativeUserPlatform;
-      const runtime = yield* create();
-      const { exec } = yield* seed(runtime, alice, false);
-
-      const capture = (id: string, createdAt: number): ReturnType<typeof exec> =>
-        exec(
-          "INSERT INTO transactions(id,user_id,amount,currency,direction,category_id,occurred_at_ms,created_at_ms) VALUES (?,?,'25','COP','outflow',?,?,?)",
-          id,
-          alice.user,
-          category,
-          instant,
-          createdAt
-        );
-
-      const zoneAfterAttesting = Effect.fnUntraced(function* (id: string, zone: string) {
-        yield* exec(
-          "INSERT INTO source_attestations(id,user_id,transaction_id,kind,service_market,locale,time_zone,interpretation_revision,created_at_ms) VALUES (?,?,?,'manual','CO','es-CO',?,'manual-v1',?)",
-          id + zone,
-          alice.user,
-          id,
-          zone,
-          instant
-        );
-
-        return yield* exec("SELECT time_zone AS zone FROM transaction_projection_state");
-      });
-
-      yield* capture("m", instant);
-      expect(yield* zoneAfterAttesting("m", "America/Lima")).toEqual([{ zone: "America/Lima" }]);
-      expect(yield* zoneAfterAttesting("m", "Europe/Madrid")).toEqual([{ zone: "America/Lima" }]);
-      yield* capture("a", instant + 1);
-      expect(yield* zoneAfterAttesting("a", "Asia/Tokyo")).toEqual([{ zone: "America/Lima" }]);
-      yield* capture("n", instant);
-      expect(yield* zoneAfterAttesting("n", "Asia/Tokyo")).toEqual([{ zone: "America/Lima" }]);
-      yield* capture("l", instant);
-      expect(yield* zoneAfterAttesting("l", "America/Quito")).toEqual([{ zone: "America/Quito" }]);
-      yield* capture("z", instant - 1);
-      expect(yield* zoneAfterAttesting("z", "America/Caracas")).toEqual([
-        { zone: "America/Caracas" },
-      ]);
-      yield* exec("UPDATE transactions SET deleted_at_ms=? WHERE id='z'", instant);
-      yield* capture("b", instant);
-      expect(yield* zoneAfterAttesting("b", "Asia/Tokyo")).toEqual([{ zone: "America/Caracas" }]);
-    })
-  );
-  test.effect(
-    "binds one of two competing payloads and recovers only its result after a lost reply",
-    () =>
-      Effect.gen(function* () {
-        const create = yield* nativeUserPlatform;
-        const runtime = yield* create();
-        const owner = yield* seed(runtime, alice);
-
-        const bearer = yield* provisionPAT(owner, alice, {
-          id: "20000000-0000-4000-8000-000000000001",
-          shortId: "abcdefgh",
-        });
-
-        const key = "competing";
-        const first = { key, payload: capturePayload };
-
-        const secondCall = {
-          key,
-          payload: { ...capturePayload, money: { amount: "42.17", currency: "USD" } },
-        };
-
-        const [left, right] = yield* Effect.all(
-          [patCapture(runtime, bearer, first), patCapture(runtime, bearer, secondCall)],
-          { concurrency: 2 }
-        );
-
-        expect([left.status, right.status].sort((one, two) => one - two)).toEqual([201, 400]);
-        const winner = left.status === 201 ? first : secondCall;
-        const loser = left.status === 201 ? secondCall : first;
-
-        const evidence = owner.exec("SELECT * FROM source_attestations");
-        const original = yield* evidence;
-
-        expect(original).toHaveLength(1);
-        expect((yield* patCapture(runtime, bearer, loser)).status).toBe(400);
-        const retry = yield* patCapture(runtime, bearer, winner);
-
-        expect(retry.status).toBe(201);
-        expect(yield* jsonBody(retry)).toMatchObject({ data: { money: winner.payload.money } });
-        expect(yield* evidence).toEqual(original);
-        expect(
-          yield* owner.exec(
-            "SELECT (SELECT count(*) FROM transactions) AS retained,(SELECT count(*) FROM transaction_projection_leaf) AS projected,(SELECT sum(units) FROM commercial_allowance_consumptions) AS spent,(SELECT count(*) FROM canonical_request_receipts) AS receipts"
-          )
-        ).toEqual([{ retained: 2, projected: 2, spent: 1, receipts: 1 }]);
-      })
-  );
-  test.effect(
-    "binds admitted future refusals and successful captures to independent retry keys",
-    () =>
-      Effect.gen(function* () {
-        const create = yield* nativeClockPlatform;
-        const runtime = yield* create();
-        const owner = yield* seed(runtime, alice);
-
-        const bearer = yield* provisionPAT(owner, alice, {
-          id: "20000000-0000-4000-8000-000000000001",
-          shortId: "abcdefgh",
-        });
-
-        yield* owner.exec("CREATE TABLE fixture_clock (instant INTEGER NOT NULL)");
-        yield* owner.exec("INSERT INTO fixture_clock VALUES (?)", owner.now);
-
-        yield* generatedCaptures(runtime, owner, bearer);
-      })
-  );
-  test.effect(
-    "replays one millisecond before expiry and treats the exact deadline as a new capture",
-    () =>
-      Effect.gen(function* () {
-        const create = yield* nativeClockPlatform;
-        const runtime = yield* create();
-        const owner = yield* seed(runtime, alice);
-
-        const bearer = yield* provisionPAT(owner, alice, {
-          id: "20000000-0000-4000-8000-000000000001",
-          shortId: "abcdefgh",
-        });
-
-        const deadline = owner.now + 86400000;
-
-        yield* owner.exec("CREATE TABLE fixture_clock (instant INTEGER NOT NULL)");
-        yield* owner.exec("INSERT INTO fixture_clock VALUES (?)", owner.now);
-        const first = yield* patCapture(runtime, bearer, "boundary");
-
-        expect(first.status).toBe(201);
-        const original = yield* jsonBody(first);
-
-        yield* owner.exec("UPDATE fixture_clock SET instant=?", deadline - 1);
-        const live = yield* patCapture(runtime, bearer, "boundary");
-
-        expect(live.status).toBe(201);
-        expect(yield* jsonBody(live)).toEqual(original);
-        yield* owner.exec("UPDATE fixture_clock SET instant=?", deadline);
-        const fresh = yield* patCapture(runtime, bearer, "boundary");
-
-        expect(fresh.status).toBe(201);
-        expect(yield* jsonBody(fresh)).not.toEqual(original);
-        expect(
-          yield* owner.exec(
-            "SELECT (SELECT count(*) FROM source_attestations) AS sources,(SELECT sum(units) FROM commercial_allowance_consumptions) AS spent,(SELECT count(*) FROM canonical_request_receipts) AS receipts"
-          )
-        ).toEqual([{ sources: 2, spent: 2, receipts: 1 }]);
-      })
-  );
-  test.effect(
-    "serializes overlapping exact retries to a single retained capture, source and charge",
-    () =>
-      Effect.gen(function* () {
-        const create = yield* nativeUserPlatform;
-        const runtime = yield* create();
-        const owner = yield* seed(runtime, alice);
-
-        const bearer = yield* provisionPAT(owner, alice, {
-          id: "20000000-0000-4000-8000-000000000001",
-          shortId: "abcdefgh",
-        });
-
-        const [first, second] = yield* Effect.all(
-          [patCapture(runtime, bearer, "overlap"), patCapture(runtime, bearer, "overlap")],
-          { concurrency: 2 }
-        );
-
-        expect(first.status).toBe(201);
-        expect(second.status).toBe(201);
-        expect(yield* native(() => first.text())).toBe(yield* native(() => second.text()));
-        expect(
-          yield* owner.exec(
-            "SELECT (SELECT count(*) FROM source_attestations) AS sources,(SELECT sum(units) FROM commercial_allowance_consumptions) AS spent,(SELECT count(*) FROM canonical_request_receipts) AS completed"
-          )
-        ).toEqual([{ sources: 1, spent: 1, completed: 1 }]);
-      })
-  );
-  test.effect(
-    "recovers an existing receipt under capacity pressure, while new growth rolls back its admission",
-    () =>
-      Effect.gen(function* () {
-        const ceiling = 4 * 1024 * 1024;
-        const create = yield* nativeCapacityPlatform;
-        const runtime = yield* create(String(ceiling));
-        const owner = yield* seed(runtime, alice);
-
-        const bearer = yield* provisionPAT(owner, alice, {
-          id: "20000000-0000-4000-8000-000000000001",
-          shortId: "abcdefgh",
-        });
-
-        const initialBytes = yield* userStoreBytes(runtime, alice.user);
-        expect(initialBytes).toBeLessThan(ceiling * 0.7);
-        expect((yield* patCapture(runtime, bearer, "existing")).status).toBe(201);
-        yield* owner.exec("CREATE TABLE storage_pressure (padding BLOB)");
-        const healthyBytes = yield* userStoreBytes(runtime, alice.user);
-        expect(healthyBytes).toBeLessThan(ceiling * 0.7);
-        const target = Math.ceil(ceiling * 0.85);
-        const chunk = 256 * 1024;
-
-        const pressure = target - healthyBytes;
-
-        yield* Effect.forEach(
-          Array.from({ length: Math.max(0, Math.ceil(pressure / chunk)) }, (_, index) =>
-            Math.min(chunk, pressure - index * chunk)
-          ),
-          (size) => owner.exec("INSERT INTO storage_pressure VALUES(zeroblob(?))", size),
-          { discard: true }
-        );
-
-        const pressureBytes = yield* userStoreBytes(runtime, alice.user);
-        expect(pressureBytes).toBeGreaterThanOrEqual(ceiling * 0.8);
-        expect(pressureBytes).toBeLessThan(ceiling);
-
-        const measured = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Json))({
-          initialBytes,
-          healthyBytes,
-          pressureBytes,
-          ceilingBytes: ceiling,
-        });
-
-        process.stdout.write(`TRANSACTION_CAPACITY ${measured}\n`);
-        expect((yield* patCapture(runtime, bearer, "existing")).status).toBe(201);
-        expect((yield* patCapture(runtime, bearer, "new")).status).toBe(503);
-        expect(
-          yield* owner.exec("SELECT count(*) AS charged FROM commercial_allowance_consumptions")
-        ).toEqual([{ charged: 1 }]);
-        expect(
-          yield* owner.exec("SELECT count(*) AS receipts FROM canonical_request_receipts")
-        ).toEqual([{ receipts: 1 }]);
-      })
-  );
-  test.effect(
-    "preserves browser credential precedence and throttles unresolved opaque proofs",
-    () =>
-      Effect.gen(function* () {
-        const create = yield* nativeUserPlatform;
-        const runtime = yield* create();
-        const owner = yield* seed(runtime, alice);
-
-        const bearer = yield* provisionPAT(owner, alice, {
-          id: "20000000-0000-4000-8000-000000000001",
-          shortId: "abcdefgh",
-        });
-
-        const mixed = (binding: string): ReturnType<typeof history> =>
-          native(() =>
-            nativeIngress(runtime)(`https://${productionTopology.ingress.hostname}/transactions`, {
-              method: "POST",
-              headers: {
-                "content-type": "application/json",
-                authorization: "Bearer " + bearer,
-                origin: browserOrigins.production,
-                "Fidy-Session-Binding": binding,
-                cookie: `__Host-fidy_session=${alice.bearer}`,
-                "CF-Connecting-IP": "192.0.2.1",
-              },
-              body: JSON.stringify(capturePayload),
-            })
-          );
-
-        expect(yield* receivedStatus(mixed(bob.session))).toBe(401);
-        expect(yield* receivedStatus(mixed(alice.session))).toBe(201);
-        expect(yield* receivedStatus(patCapture(runtime, "invalid", "key"))).toBe(401);
-        yield* native(() =>
-          owner.directory.exec(
-            "UPDATE unresolved_source_buckets SET virtual_at_ms=?",
-            owner.now + 600000
-          )
-        );
-        expect(yield* receivedStatus(patCapture(runtime, "invalid", "key"))).toBe(429);
-        expect(
-          yield* owner.exec("SELECT count(*) AS calls FROM commercial_allowance_consumptions")
-        ).toEqual([{ calls: 0 }]);
-        expect(
-          yield* owner.exec(
-            "SELECT count(*) AS calls FROM audit_entries WHERE record_type='session_call'"
-          )
-        ).toEqual([{ calls: 1 }]);
-      })
-  );
-  test.effect(
-    "keeps an accountable read available under User storage pressure and isolates an uncommittable Audit",
-    () =>
-      Effect.gen(function* () {
-        const create = yield* nativeUserPlatform;
-        const runtime = yield* create("500000");
-        const pressured = yield* seed(runtime, alice);
-        const independent = yield* seed(runtime, bob);
-        yield* pressured.exec(
-          `WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<180)
-      INSERT INTO transactions(id,user_id,amount,currency,direction,category_id,occurred_at_ms,created_at_ms,notes)
-      SELECT printf('31000000-0000-4000-8000-%012d',i),?,'500','COP','outflow',?,i,i,printf('%0500d',i) FROM n`,
-          alice.user,
-          category
-        );
-        expect((yield* history(runtime, alice, "?limit=1")).status).toBe(200);
-        expect(yield* pressured.exec("SELECT count(*) AS total FROM audit_entries")).toEqual([
-          { total: 1 },
-        ]);
-        yield* pressured.exec(
-          "CREATE TRIGGER full_audit BEFORE INSERT ON audit_entries BEGIN SELECT RAISE(ABORT,'capacity'); END"
-        );
-        expect((yield* history(runtime, alice, "?limit=1")).status).toBe(503);
-        expect(yield* pressured.exec("SELECT count(*) AS total FROM audit_entries")).toEqual([
-          { total: 1 },
-        ]);
-        expect((yield* history(runtime, bob, "?limit=1")).status).toBe(200);
-        expect(yield* independent.exec("SELECT count(*) AS total FROM audit_entries")).toEqual([
-          { total: 1 },
-        ]);
-      })
-  );
-  test.effect(
-    "retains metadata alone for one-time operations, and a completion never authorizes disclosure",
-    () =>
-      Effect.gen(function* () {
-        const create = yield* nativeUserPlatform;
-        const runtime = yield* create();
-        const owner = yield* seed(runtime, alice);
-        const pat = "20000000-0000-4000-8000-000000000001";
-        const bearer = yield* provisionPAT(owner, alice, { id: pat, shortId: "abcdefgh" });
-        expect((yield* patCapture(runtime, bearer, "safe-result")).status).toBe(201);
-
-        const storage = yield* native(() =>
-          runtime.unsafeGetDurableObjectStorage("core", "UserStore", { name: alice.user })
-        );
-
-        const secretBody = '{"bearer":"one-time-fixture"}';
-
-        const invalid = yield* Effect.result(
-          Effect.tryPromise(() =>
-            storage.exec(
-              "UPDATE canonical_request_receipts SET operation='pats.createManualPAT',body=?",
-              secretBody
-            )
-          )
-        );
-
-        expect(invalid._tag).toBe("Failure");
-        yield* owner.exec(
-          "UPDATE canonical_request_receipts SET operation='pats.createManualPAT',body=NULL"
-        );
-        const mismatch = yield* patCapture(runtime, bearer, "safe-result");
-        expect(mismatch.status).toBe(400);
-        expect(yield* native(() => mismatch.text())).not.toContain("one-time-fixture");
-        yield* owner.exec(
-          "UPDATE canonical_request_receipts SET operation='transactions.createTransaction',body=NULL"
-        );
-        const unavailable = yield* patCapture(runtime, bearer, "safe-result");
-        expect(unavailable.status).toBe(400);
-        expect(yield* native(() => unavailable.text())).toContain("cannot replay");
-        expect(yield* owner.exec("SELECT count(*) AS effects FROM source_attestations")).toEqual([
-          { effects: 1 },
-        ]);
-        expect(
-          yield* owner.exec("SELECT sum(units) AS spent FROM commercial_allowance_consumptions")
-        ).toEqual([{ spent: 1 }]);
-      })
-  );
-  test.effect(
-    "rejects invalid input before charging, checks live Free exhaustion and records zero-unit Pro work",
-    () =>
-      Effect.gen(function* () {
-        const create = yield* nativeUserPlatform;
-        const runtime = yield* create();
-        const owner = yield* seed(runtime, alice);
-
-        const bearer = yield* provisionPAT(owner, alice, {
-          id: "20000000-0000-4000-8000-000000000001",
-          shortId: "abcdefgh",
-        });
-
-        expect((yield* patCapture(runtime, bearer, "bad key")).status).toBe(400);
-        expect(
-          (yield* patCapture(runtime, bearer, {
-            key: "bad-input",
-            payload: {
-              ...capturePayload,
-              money: { amount: "invalid", currency: "USD" },
-            },
-          })).status
-        ).toBe(400);
-        expect(
-          yield* owner.exec("SELECT count(*) AS spent FROM commercial_allowance_consumptions")
-        ).toEqual([{ spent: 0 }]);
-        expect((yield* patCapture(runtime, bearer, "first")).status).toBe(201);
-        yield* owner.exec(
-          "WITH RECURSIVE n(v) AS(VALUES(1) UNION ALL SELECT v+1 FROM n WHERE v<49) INSERT INTO commercial_allowance_consumptions SELECT c.user_id,c.allowance,'used-'||n.v,c.period_start_ms,c.accepted_at_ms,1 FROM commercial_allowance_consumptions c CROSS JOIN n WHERE c.allowance='canonical_call'"
-        );
-        const exhausted = yield* patCapture(runtime, bearer, "after-limit");
-        expect(exhausted.status).toBe(429);
-        expect(yield* native(() => exhausted.text())).toContain("quota_exhausted");
-        const retry = yield* patCapture(runtime, bearer, "first");
-        expect(retry.status).toBe(201);
-        expect(retry.headers.get("fidy-canonical-remaining")).toBe("0");
-        yield* owner.exec(
-          "UPDATE users SET trial_started_at_ms=?,trial_ends_at_ms=? WHERE id=?",
-          owner.now,
-          owner.now + 604800000,
-          alice.user
-        );
-        const pro = yield* patCapture(runtime, bearer, "after-limit");
-        expect(pro.status).toBe(201);
-        expect(pro.headers.get("fidy-canonical-remaining")).toBe("uncapped");
-        expect(
-          yield* owner.exec(
-            "SELECT count(*) AS zero FROM commercial_allowance_consumptions WHERE units=0"
-          )
-        ).toEqual([{ zero: 1 }]);
-      })
-  );
-  test.effect(
-    "rolls back capture, source, projection, accounting and Audit when completion fails before commit",
-    () =>
-      Effect.gen(function* () {
-        const create = yield* nativeUserPlatform;
-        const runtime = yield* create();
-        const owner = yield* seed(runtime, alice);
-
-        const bearer = yield* provisionPAT(owner, alice, {
-          id: "20000000-0000-4000-8000-000000000001",
-          shortId: "abcdefgh",
-        });
-
-        yield* Effect.forEach(
-          [
-            "transactions",
-            "transaction_projection_leaf",
-            "transaction_projection_bucket",
-            "transaction_projection_digit",
-            "source_attestations",
-            "commercial_allowance_consumptions",
-            "audit_entries",
-            "canonical_request_receipts",
-          ],
-          Effect.fnUntraced(function* (table) {
-            yield* owner.exec(
-              `CREATE TRIGGER fail_capture BEFORE INSERT ON ${table} BEGIN SELECT RAISE(ABORT,'fixture'); END`
-            );
-            const interrupted = yield* patCapture(runtime, bearer, "before-commit");
-            expect(interrupted.status).toBe(503);
-            expect(interrupted.headers.get("fidy-canonical-remaining")).toBeNull();
-            expect(
-              yield* owner.exec(
-                "SELECT (SELECT count(*) FROM transactions) AS movements,(SELECT count(*) FROM transaction_projection_leaf) AS projected,(SELECT count(*) FROM source_attestations) AS sources,(SELECT count(*) FROM commercial_allowance_consumptions) AS spent,(SELECT count(*) FROM audit_entries) AS audited,(SELECT count(*) FROM canonical_request_receipts) AS completed,(SELECT last_used_at_ms FROM pats) AS used"
-              )
-            ).toEqual([
-              {
-                movements: 1,
-                projected: 1,
-                sources: 0,
-                spent: 0,
-                audited: 0,
-                completed: 0,
-                used: null,
-              },
-            ]);
-            yield* owner.exec("DROP TRIGGER fail_capture");
-          }),
-          { discard: true }
-        );
-
-        expect((yield* patCapture(runtime, bearer, "before-commit")).status).toBe(201);
-        expect(
-          yield* owner.exec("SELECT count(*) AS projected FROM transaction_projection_leaf")
-        ).toEqual([{ projected: 2 }]);
-      })
-  );
-  test.effect(
-    "charges admitted refusals once, revalidates capability and Consent, and replaces only an expired receipt",
-    () =>
-      Effect.gen(function* () {
-        const create = yield* nativeUserPlatform;
-        const runtime = yield* create();
-        const owner = yield* seed(runtime, alice);
-        const pat = "20000000-0000-4000-8000-000000000001";
-        const bearer = yield* provisionPAT(owner, alice, { id: pat, shortId: "abcdefgh" });
-
-        const other = yield* provisionPAT(owner, alice, {
-          id: "20000000-0000-4000-8000-000000000002",
-          shortId: "ijklmno1",
-        });
-
-        const future = { ...capturePayload, occurredAt: "2099-12-31T00:00:00.000Z" };
-        const key = "admitted-refusal";
-        yield* owner.exec(
-          "CREATE TRIGGER fail_refusal BEFORE INSERT ON canonical_request_receipts BEGIN SELECT RAISE(ABORT,'fixture'); END"
-        );
-        expect(yield* receivedStatus(patCapture(runtime, bearer, { key, payload: future }))).toBe(
-          503
-        );
-        expect(
-          yield* owner.exec(
-            "SELECT (SELECT count(*) FROM commercial_allowance_consumptions) AS spent,(SELECT count(*) FROM audit_entries) AS audited,(SELECT count(*) FROM canonical_request_receipts) AS receipts"
-          )
-        ).toEqual([{ spent: 0, audited: 0, receipts: 0 }]);
-        yield* owner.exec("DROP TRIGGER fail_refusal");
-
-        const refusal = yield* patCapture(runtime, bearer, { key, payload: future });
-        expect(refusal.status).toBe(400);
-        const body = yield* native(() => refusal.text());
-        expect(body).toContain("cannot occur in the future");
-        const recovered = yield* patCapture(runtime, other, { key, payload: future });
-        expect(yield* native(() => recovered.text())).toBe(body);
-        const changed = yield* patCapture(runtime, other, key);
-        expect(changed.status).toBe(400);
-        expect(yield* native(() => changed.text())).toContain("already bound");
-        expect(
-          yield* owner.exec("SELECT sum(units) AS spent FROM commercial_allowance_consumptions")
-        ).toEqual([{ spent: 1 }]);
-        yield* owner.exec("UPDATE pats SET scopes_json=? WHERE id=?", '["read"]', pat);
-        const denied = yield* patCapture(runtime, bearer, { key, payload: future });
-        expect(denied.status).toBe(403);
-        expect(yield* native(() => denied.text())).toContain("scope_missing");
-        yield* owner.exec(
-          "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms) VALUES('withdrawn',?,'processing_withdrawal',?)",
-          alice.user,
-          owner.now
-        );
-        const withdrawn = yield* patCapture(runtime, other, { key, payload: future });
-        expect(withdrawn.status).toBe(403);
-        expect(yield* native(() => withdrawn.text())).toContain("user_action_required");
-        expect(withdrawn.headers.get("fidy-canonical-remaining")).toBeNull();
-        yield* owner.exec(
-          "INSERT INTO consent_history(id,user_id,withdrawal_id,record_type,occurred_at_ms) VALUES('renewed',?,'withdrawn','processing_renewal',?)",
-          alice.user,
-          owner.now
-        );
-        yield* owner.exec(
-          "UPDATE canonical_request_receipts SET accepted_at_ms=accepted_at_ms-86400000"
-        );
-        const fresh = yield* patCapture(runtime, other, key);
-        expect(fresh.status).toBe(201);
-        expect(
-          yield* owner.exec("SELECT sum(units) AS spent FROM commercial_allowance_consumptions")
-        ).toEqual([{ spent: 2 }]);
-        expect(
-          yield* owner.exec("SELECT count(*) AS receipts FROM canonical_request_receipts")
-        ).toEqual([{ receipts: 1 }]);
-      })
-  );
-  test.effect(
-    "cannot replay a retained capture after local purge or disturb the other User with the same key",
-    () =>
-      Effect.gen(function* () {
-        const runtime = yield* (yield* nativeBillingPlatform)();
-        const old = yield* seed(runtime, alice);
-        const other = yield* seed(runtime, bob);
-
-        const bearer = yield* provisionPAT(old, alice, {
-          id: "20000000-0000-4000-8000-000000000001",
-          shortId: "abcdefgh",
-        });
-
-        const neighbor = yield* provisionPAT(other, bob, {
-          id: "20000000-0000-4000-8000-000000000002",
-          shortId: "ijklmno1",
-        });
-
-        const key = "same-key";
-        const first = yield* patCapture(runtime, bearer, key);
-        const secondCall = yield* patCapture(runtime, neighbor, key);
-
-        expect(first.status).toBe(201);
-        expect(secondCall.status).toBe(201);
-        const body = yield* jsonBody(secondCall);
-        expect(yield* jsonBody(first)).not.toEqual(body);
-
-        const snapshot = other.exec(
-          "SELECT t.*,s.* FROM transactions t JOIN source_attestations s ON t.id=s.transaction_id AND t.user_id=s.user_id"
-        );
-
-        const retained = yield* snapshot;
-
-        expect(retained).toHaveLength(1);
-        expect(yield* old.exec("SELECT count(*) AS n FROM canonical_request_receipts")).toEqual([
-          { n: 1 },
-        ]);
-        expect((yield* admitPurge(runtime)).status).toBe(202);
-        const driver = yield* caseDriver(runtime);
-
-        expect(
-          yield* driver
-            .step()
-            .pipe(Effect.repeat({ until: (phase) => phase === "ExternalPending", times: 12 }))
-        ).toBe("ExternalPending");
-        yield* native(() =>
-          runtime.unsafeEvictDurableObject("core", "UserStore", { name: alice.user })
-        );
-        const rejected = yield* patCapture(runtime, bearer, key);
-
-        expect(rejected.status).toBe(401);
-        expect(
-          yield* old.exec(
-            "SELECT name FROM sqlite_schema WHERE name IN ('transactions','source_attestations','canonical_request_receipts','transaction_projection_leaf')"
-          )
-        ).toEqual([]);
-        const replay = yield* patCapture(runtime, neighbor, key);
-
-        expect(replay.status).toBe(201);
-        expect(yield* jsonBody(replay)).toEqual(body);
-        expect(yield* snapshot).toEqual(retained);
-      })
-  );
-  test.effect(
-    "rejects stale PAT routes and foreign credentials, and isolates identical retry keys across Users",
-    () =>
-      Effect.gen(function* () {
-        const create = yield* nativeUserPlatform;
-        const runtime = yield* create();
-        const first = yield* seed(runtime, alice);
-        const second = yield* seed(runtime, bob);
-
-        const patId = "20000000-0000-4000-8000-000000000001",
-          otherId = "20000000-0000-4000-8000-000000000002";
-
-        const credential = yield* provisionPAT(first, alice, { id: patId, shortId: "abcdefgh" });
-        const foreign = yield* provisionPAT(second, bob, { id: otherId, shortId: "bcdefghi" });
-        const key = "shared-key";
-        const original = yield* patCapture(runtime, credential, key);
-        const separate = yield* patCapture(runtime, foreign, key);
-        expect(original.status).toBe(201);
-        expect(separate.status).toBe(201);
-        expect(yield* native(() => separate.text())).not.toBe(yield* native(() => original.text()));
-        yield* native(() =>
-          first.directory.exec(
-            "UPDATE pat_routes SET user_id=?,pat_id=? WHERE short_id=?",
-            bob.user,
-            otherId,
-            "abcdefgh"
-          )
-        );
-        const stale = yield* patCapture(runtime, credential, key);
-        expect(stale.status).toBe(401);
-        expect(stale.headers.get("fidy-canonical-remaining")).toBeNull();
-        const bad = yield* patCapture(runtime, foreign.slice(0, -1) + "z", key);
-        expect(bad.status).toBe(401);
-
-        yield* Effect.forEach(
-          [first, second],
-          Effect.fnUntraced(function* (owner) {
-            expect(
-              yield* owner.exec("SELECT count(*) AS charged FROM commercial_allowance_consumptions")
-            ).toEqual([{ charged: 1 }]);
-            expect(
-              yield* owner.exec("SELECT count(*) AS receipts FROM canonical_request_receipts")
-            ).toEqual([{ receipts: 1 }]);
-          }),
-          { discard: true }
-        );
-      })
-  );
-  test.effect(
-    "retries a lost PAT capture response exactly once across shutdown under current local authority",
-    () =>
-      Effect.gen(function* () {
-        const create = yield* nativeUserPlatform;
-        const pat = "20000000-0000-4000-8000-000000000001";
-        const key = "capture-lost";
-
-        const retained = yield* Effect.scoped(
-          Effect.gen(function* () {
-            const runtime = yield* create();
-            const owner = yield* seed(runtime, alice);
-            const bearer = yield* provisionPAT(owner, alice, { id: pat, shortId: "abcdefgh" });
-            const capture = yield* patCapture(runtime, bearer, key);
-            expect(capture.status).toBe(201);
-            const standing = capture.headers.get("fidy-canonical-remaining");
-
-            const receipt = yield* owner.exec(
-              "SELECT body,accepted_at_ms FROM canonical_request_receipts"
-            );
-
-            expect(receipt).toHaveLength(1);
-
-            return { bearer, standing, receipt };
-          })
-        );
-
-        const runtime = yield* create();
-        const replay = yield* patCapture(runtime, retained.bearer, key);
-        expect(replay.status).toBe(201);
-        expect(replay.headers.get("fidy-canonical-remaining")).toBe(retained.standing);
-        expect(yield* native(() => replay.text())).toBe(retained.receipt[0]?.body);
-
-        const local = yield* native(() =>
-          runtime.unsafeGetDurableObjectStorage("core", "UserStore", { name: alice.user })
-        );
-
-        expect(
-          yield* native(() =>
-            local.exec("SELECT body,accepted_at_ms FROM canonical_request_receipts")
-          )
-        ).toEqual(retained.receipt);
-        expect(
-          yield* native(() => local.exec("SELECT count(*) AS movements FROM source_attestations"))
-        ).toEqual([{ movements: 1 }]);
-        expect(
-          yield* native(() =>
-            local.exec("SELECT sum(units) AS spent FROM commercial_allowance_consumptions")
-          )
-        ).toEqual([{ spent: 1 }]);
-        expect(
-          yield* native(() =>
-            local.exec(
-              "SELECT count(*) AS calls FROM audit_entries WHERE record_type='credential_call' AND outcome='accepted'"
-            )
-          )
-        ).toEqual([{ calls: 2 }]);
-        yield* native(() =>
-          local.exec("UPDATE pats SET revoked_at_ms=created_at_ms WHERE id=?", pat)
-        );
-        expect((yield* patCapture(runtime, retained.bearer, key)).status).toBe(401);
-      })
-  );
-  test.effect(
-    "publishes a browser capture and its manual source atomically in the fresh User history",
-    () =>
-      Effect.gen(function* () {
-        const create = yield* nativeUserPlatform;
-        const runtime = yield* create();
-        const { exec } = yield* seed(runtime, alice);
-
-        const capture = yield* native(() =>
-          nativeIngress(runtime)(`https://${productionTopology.ingress.hostname}/transactions`, {
-            method: "POST",
-            headers: {
-              origin: browserOrigins.production,
-              "Fidy-Session-Binding": alice.session,
-              cookie: `__Host-fidy_session=${alice.bearer}`,
-              "content-type": "application/json",
-            },
-            body: JSON.stringify({
-              money: { amount: "31.77", currency: "USD" },
-              direction: "outflow",
-              occurredAt: "2023-11-16T00:00:00.000Z",
-            }),
-          })
-        );
-
-        expect(capture.status).toBe(201);
-        const body = yield* native(() => capture.json());
-        expect(body).toMatchObject({
-          data: { money: { amount: "31.77", currency: "USD" } },
-          next: [],
-        });
-        const page = yield* history(runtime);
-        expect(yield* native(() => page.json())).toMatchObject({
-          data: [{ money: { amount: "31.77", currency: "USD" } }, { id: transaction }],
-        });
-        expect(yield* exec("SELECT kind,interpretation_revision FROM source_attestations")).toEqual(
-          [{ kind: "manual", interpretation_revision: "manual-v1" }]
-        );
-        expect(
-          yield* exec("SELECT count(*) AS spent FROM commercial_allowance_consumptions")
-        ).toEqual([{ spent: 0 }]);
-      })
-  );
-  test.effect(
-    "commits a complete, ordered browser history page with current standing and Audit",
-    () =>
-      Effect.gen(function* () {
-        const create = yield* nativeUserPlatform;
-        const runtime = yield* create();
-        const { exec } = yield* seed(runtime, alice);
-        yield* exec(
-          "INSERT INTO transactions(id,user_id,amount,currency,direction,category_id,occurred_at_ms,created_at_ms) VALUES (?,?,'25','COP','inflow',?,?,?)",
-          second,
-          alice.user,
-          category,
-          instant + 1000,
-          instant
-        );
-        const first = yield* history(runtime, alice, "?limit=1");
-        expect(first.status).toBe(200);
-        expect(first.headers.get("fidy-canonical-allowance")).toBe("canonical_call");
-        const page = yield* native(() => first.json());
-        expect(page).toMatchObject({
-          data: [{ id: second, money: { amount: "25", currency: "COP" } }],
-          next: [{ tool: "transactions.listTransactions" }],
-        });
-
-        const cursor = encodeURIComponent(
-          "2023-11-14T22:13:21.000Z|2023-11-14T22:13:20.000Z|" + second + "|2"
-        );
-
-        const next = yield* history(runtime, alice, "?limit=1&cursor=" + cursor);
-        expect(yield* native(() => next.json())).toMatchObject({
-          data: [{ id: transaction, money: { amount: "9007199254740993.15", currency: "USD" } }],
-          next: [],
-        });
-        const filtered = yield* history(runtime, alice, "?currency=USD&direction=inflow");
-        expect(yield* native(() => filtered.json())).toEqual({ data: [], next: [] });
-        expect(yield* exec("SELECT user_id,session_id,outcome FROM audit_entries")).toEqual(
-          Array.from({ length: 3 }, () => ({
-            user_id: alice.user,
-            session_id: alice.session,
-            outcome: "success",
-          }))
-        );
-        expect(
-          yield* exec("SELECT COUNT(*) AS spent FROM commercial_allowance_consumptions")
-        ).toEqual([{ spent: 0 }]);
-      })
-  );
-
-  test.effect(
-    "refuses stale routes, foreign mounted sessions and revoked local authority without partial accountability",
-    () =>
-      Effect.gen(function* () {
-        const create = yield* nativeUserPlatform;
-        const runtime = yield* create();
-        const aliceStore = yield* seed(runtime, alice);
-        const bobStore = yield* seed(runtime, bob);
-        expect((yield* history(runtime, { ...alice, session: bob.session })).status).toBe(401);
-        yield* native(() =>
-          aliceStore.directory.exec(
-            "UPDATE session_routes SET user_id=? WHERE token_digest=?",
-            bob.user,
-            aliceStore.digest
-          )
-        );
-        expect((yield* history(runtime, alice)).status).toBe(401);
-        yield* native(() =>
-          aliceStore.directory.exec(
-            "UPDATE session_routes SET user_id=? WHERE token_digest=?",
-            alice.user,
-            aliceStore.digest
-          )
-        );
-        yield* aliceStore.exec(
-          "UPDATE web_sessions SET revoked_at_ms=? WHERE id=?",
-          aliceStore.now,
-          alice.session
-        );
-        expect((yield* history(runtime, alice)).status).toBe(401);
-        yield* bobStore.exec(
-          "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms) VALUES ('withdrawn',?,'processing_withdrawal',?)",
-          bob.user,
-          bobStore.now
-        );
-        expect((yield* history(runtime, bob)).status).toBe(401);
-
-        yield* Effect.forEach(
-          [aliceStore, bobStore],
-          Effect.fnUntraced(function* (owner) {
-            expect(yield* owner.exec("SELECT COUNT(*) AS count FROM audit_entries")).toEqual([
-              { count: 0 },
-            ]);
-            expect(
-              yield* owner.exec("SELECT COUNT(*) AS count FROM canonical_request_buckets")
-            ).toEqual([{ count: 0 }]);
-          }),
-          { discard: true }
-        );
-      })
-  );
-
-  test.effect(
-    "rolls back a failed Audit and reopens the retained User store after process reconstruction",
-    () =>
-      Effect.gen(function* () {
-        const create = yield* nativeUserPlatform;
-        yield* Effect.scoped(
-          Effect.gen(function* () {
-            const runtime = yield* create();
-            const { exec } = yield* seed(runtime, alice);
-            yield* exec(
-              "CREATE TRIGGER fail_read_audit BEFORE INSERT ON audit_entries BEGIN SELECT RAISE(ABORT,'fixture'); END"
-            );
-            const failure = yield* history(runtime, alice);
-            expect(failure.status).toBe(503);
-            expect(yield* jsonBody(failure)).toMatchObject({
-              error: { code: "unavailable" },
-              next: [],
-            });
-            expect(yield* exec("SELECT COUNT(*) AS count FROM audit_entries")).toEqual([
-              { count: 0 },
-            ]);
-            expect(yield* exec("SELECT COUNT(*) AS count FROM canonical_request_buckets")).toEqual([
-              { count: 0 },
-            ]);
-            yield* exec("DROP TRIGGER fail_read_audit");
-          })
-        );
-        const runtime = yield* create();
-        const fresh = yield* history(runtime, alice);
-        expect(fresh.status).toBe(200);
-        expect(yield* native(() => fresh.json())).toMatchObject({
-          data: [{ id: transaction }],
-        });
-      })
-  );
-
-  test.effect(
-    "reports an unavailable directory without disclosing records or treating the credential as invalid",
-    () =>
-      Effect.gen(function* () {
-        const create = yield* nativeUserPlatform;
-        const runtime = yield* create();
-        const { directory, exec } = yield* seed(runtime, alice);
-        yield* native(() =>
-          directory.exec("ALTER TABLE session_routes RENAME TO unavailable_routes")
-        );
-        const response = yield* history(runtime);
-        expect(response.status).toBe(503);
-        expect(yield* jsonBody(response)).toMatchObject({
-          error: { code: "unavailable" },
-          next: [],
-        });
-        expect(yield* exec("SELECT count(*) AS count FROM audit_entries")).toEqual([{ count: 0 }]);
-      })
-  );
-
-  test.effect("isolates billing standing and enforces the native burst limit", () =>
-    Effect.gen(function* () {
-      const create = yield* nativeUserPlatform;
-      const runtime = yield* create();
-      const active = yield* seed(runtime, bob);
-      const ordinary = yield* seed(runtime, alice);
-      yield* active.exec(
-        "UPDATE users SET trial_started_at_ms=?,trial_ends_at_ms=? WHERE id=?",
-        active.now,
-        active.now + 604800000,
-        bob.user
-      );
-      expect((yield* history(runtime, bob)).headers.get("fidy-canonical-limit")).toBe("uncapped");
-      expect((yield* history(runtime, alice)).headers.get("fidy-canonical-limit")).not.toBe(
-        "uncapped"
-      );
-      yield* ordinary.exec(
-        "UPDATE canonical_request_buckets SET virtual_at_ms=?",
-        ordinary.now + 60000
-      );
-      const limited = yield* history(runtime, alice);
-      expect(limited.status).toBe(429);
-      expect(limited.headers.get("retry-after")).toBe("1");
-      expect(yield* ordinary.exec("SELECT count(*) AS total FROM audit_entries")).toEqual([
-        { total: 1 },
-      ]);
-      yield* ordinary.exec("UPDATE web_sessions SET idle_expires_at_ms=created_at_ms");
-      expect((yield* history(runtime, alice)).status).toBe(401);
-    })
-  );
-
-  const projectionReadiness = ["ready", "rebuilding", "absent"];
-
-  const testProjectionReadiness = (readiness: (typeof projectionReadiness)[number]): void => {
-    test.effect(`reads complete effective facts with a ${readiness} projection`, () =>
-      Effect.gen(function* () {
-        const create = yield* nativeUserPlatform;
-        const runtime = yield* create();
-        const { exec, now } = yield* seed(runtime, alice);
-        yield* exec(
-          "INSERT INTO transaction_corrections(id,user_id,transaction_id,previous_revision,changed_fields,before_facts,after_facts,corrected_at_ms) VALUES ('fixture',?,?,0,'[]','{}','{}',?)",
-          alice.user,
-          transaction,
-          now
-        );
-        yield* exec("UPDATE transactions SET counterparty='shop',notes='corrected',revision=1");
-        yield* exec(
-          "INSERT INTO transactions(id,user_id,amount,currency,direction,category_id,occurred_at_ms,created_at_ms) VALUES (?,?,'9007199254740993.15','USD','outflow',?,?,?)",
-          second,
-          alice.user,
-          category,
-          instant,
-          instant + 1
-        );
-        yield* exec(
-          "INSERT INTO transaction_reconciliation_decisions VALUES (?,?,?,'linked',?,?)",
-          alice.user,
-          transaction,
-          second,
-          transaction,
-          now
-        );
-        yield* exec(
-          "UPDATE transactions SET reconciliation_first_id=?,reconciliation_second_id=? WHERE user_id=?",
-          transaction,
-          second,
-          alice.user
-        );
-        yield* exec("DELETE FROM transaction_projection_leaf WHERE user_id=?", alice.user);
-        yield* exec(
-          "INSERT INTO transaction_projection_leaf(user_id,id,amount,currency,direction,category_id,counterparty,notes,occurred_at_ms,created_at_ms,revision) SELECT user_id,id,amount,currency,direction,category_id,counterparty,notes,occurred_at_ms,created_at_ms,revision FROM transaction_effective_source"
-        );
-
-        if (readiness === "absent") {
-          yield* exec("DELETE FROM transaction_projection_state WHERE user_id=?", alice.user);
-        } else {
-          yield* exec(
-            "UPDATE transaction_projection_state SET readiness=? WHERE user_id=?",
-            readiness,
-            alice.user
-          );
-        }
-
-        const query =
-          "?currency=USD&direction=outflow&counterparty=shop&from=2023-01-01T00:00:00Z&to=2024-01-01T00:00:00Z&limit=100";
-
-        const matched = yield* history(runtime, alice, query);
-        expect(matched.status).toBe(200);
-        expect(yield* jsonBody(matched)).toMatchObject({
-          data: [
-            {
-              id: transaction,
-              counterparty: "shop",
-              notes: "corrected",
-              revision: 1,
-              money: { amount: "9007199254740993.15", currency: "USD" },
-            },
-          ],
-          next: [],
-        });
-        expect((yield* history(runtime, alice, "?limit=invalid")).status).toBe(400);
-        expect((yield* history(runtime, alice, "?limit=2&limit=3")).status).toBe(400);
-
-        yield* Effect.gen(function* () {
-          yield* exec("UPDATE transaction_projection_leaf SET amount='invalid-money'");
-          const malformed = yield* history(runtime);
-          expect(malformed.status).toBe(503);
-          expect(yield* exec("SELECT count(*) AS total FROM audit_entries")).toEqual([
-            { total: 3 },
-          ]);
-        }).pipe(Effect.when(Effect.succeed(readiness === "ready")));
-      })
+    );
+
+  const attempts = yield* Effect.replicateEffect(unknown("192.0.2.77"), 11);
+  expect(attempts.map(statusOf)).toStrictEqual([...times(10, 401), 429]);
+  expect(answerOf(yield* unknown("192.0.2.78"))).toStrictEqual(unauthenticated);
+});
+
+proves("refuses a wrong, misrouted or revoked credential", function* ({ core, user, agent }) {
+  const stranger = yield* core.user();
+  const users = [user, stranger];
+  yield* Effect.forEach(users, (each) => each.call(list));
+  stranger.rows("DELETE FROM canonical_request_buckets");
+
+  const route = (owner: string): void => {
+    user.owner.routes("UPDATE pat_routes SET user_id=? WHERE pat_id=?", owner, agent.patId);
+    user.owner.routes(
+      "UPDATE session_routes SET user_id=? WHERE session_id=?",
+      owner,
+      user.session
     );
   };
 
-  projectionReadiness.forEach(testProjectionReadiness);
+  const refuses = Effect.fnUntraced(function* (work: Effect.Effect<Reply>) {
+    const before = users.map((each) => each.state());
+    const reply = yield* work;
+    expect(answerOf(reply)).toStrictEqual(unauthenticated);
+    expect(allowanceOf(reply)).toStrictEqual(noAllowance);
+    expect(users.map((each) => each.state())).toStrictEqual(before);
+    expect(users.map(buckets)).toStrictEqual([[], []]);
+  });
+
+  const authorization = `Bearer ${agent.token.slice(0, -1)}y`;
+  yield* refuses(agent.call({ ...capture("wrong"), headers: { authorization } }));
+  yield* refuses(user.call({ ...list, headers: { "fidy-session-binding": stranger.session } }));
+  route(stranger.id);
+  yield* refuses(agent.call(capture("misrouted")));
+  yield* refuses(user.call(list));
+  route(user.id);
+  recordConsent(user, "withdrawal");
+  yield* refuses(user.call(list));
+  recordConsent(user, "renewal");
+  expect((yield* agent.call(capture("routed"))).status).toBe(201);
+  expect((yield* user.call(list)).status).toBe(200);
+  user.rows("UPDATE web_sessions SET revoked_at_ms=?", instant);
+  yield* refuses(user.call(list));
+});
+
+proves("limits a User's burst and an idle session", function* ({ core, user }) {
+  const read = Effect.suspend(() =>
+    core.send(requestOf({ ...list, credentials: user.credentials }))
+  );
+
+  const burst = yield* Effect.replicateEffect(read, 10);
+  const limited = yield* read;
+
+  expect(burst.map(statusOf)).toStrictEqual(times(10, 200));
+  expect(answerOf(limited)).toStrictEqual(
+    refused(429, {
+      code: "rate_limited",
+      message: "Too many concurrent or recent requests. Retry later.",
+      retryAfterSeconds: 1,
+    })
+  );
+  expect(limited.headers.get("retry-after")).toBe("1");
+  expect(user.audits()).toHaveLength(10);
+  vi.setSystemTime(instant + hourMs - 1);
+  expect((yield* user.call(list)).status).toBe(200);
+  vi.setSystemTime(instant + hourMs);
+  expect(answerOf(yield* user.call(list))).toStrictEqual(unauthenticated);
+});
+
+const retained = (index: number, facts: Facts = {}): Schema.Json => ({
+  id: transactionId(index),
+  money: { amount: "45000", currency: "COP" },
+  direction: "outflow",
+  categoryId: otherCategory,
+  occurredAt: iso(instant - 2 * hourMs),
+  createdAt: iso(instant - hourMs),
+  revision: 0,
+  ...facts,
+});
+
+proves("pages the browser history newest first", function* ({ user }) {
+  const occurredAt = instant - 5 * hourMs;
+  const createdAt = instant - 3 * hourMs;
+  const amount = "9007199254740993.15";
+  user.retain(
+    { id: transactionId(3), occurredAt, createdAt },
+    { id: transactionId(1), occurredAt: occurredAt - 1, createdAt: createdAt + 5 },
+    { id: transactionId(9), occurredAt, createdAt: createdAt - 1 },
+    { id: transactionId(2), occurredAt: occurredAt + 1, createdAt: createdAt - 9, amount },
+    { id: transactionId(5), occurredAt, createdAt }
+  );
+
+  const record = (index: number, occurred: number, created: number): Schema.Json =>
+    retained(index, {
+      occurredAt: iso(occurredAt + occurred),
+      createdAt: iso(createdAt + created),
+      money: { amount: index === 2 ? amount : "45000", currency: "COP" },
+    });
+
+  const cursors = [
+    `${iso(occurredAt)}|${iso(createdAt)}|${transactionId(5)}|5`,
+    `${iso(occurredAt)}|${iso(createdAt - 1)}|${transactionId(9)}|5`,
+  ];
+
+  const pages = yield* Effect.forEach([{}, ...cursors.map((cursor) => ({ cursor }))], (position) =>
+    user.call(query({ limit: "2", ...position }))
+  );
+
+  const [second, third] = cursors.map((cursor) => [
+    {
+      tool: "transactions.listTransactions",
+      hint: "Continue browsing the next page of your FinancialRecord.",
+      args: { query: { limit: "2", cursor } },
+    },
+  ]);
+
+  expect(pages.map(answerOf)).toStrictEqual([
+    answered(200, [record(2, 1, -9), record(5, 0, 0)], second),
+    answered(200, [record(3, 0, 0), record(9, 0, -1)], third),
+    answered(200, [record(1, -1, 5)]),
+  ]);
+
+  const complete = yield* user.call(query({ limit: "5" }));
+  expect(idsOf(complete)).toStrictEqual([2, 5, 3, 9, 1].map(transactionId));
+  expect(complete.body).toHaveProperty("next", []);
+  const unmatched = yield* user.call(query({ currency: "USD" }));
+  expect(answerOf(unmatched)).toStrictEqual(answered(200, []));
+  expect(
+    user.rows("SELECT record_type,user_id,session_id,operation,outcome FROM audit_entries")
+  ).toStrictEqual(
+    times(5, {
+      ...called("listTransactions", "success", "session_call"),
+      user_id: user.id,
+      session_id: user.session,
+    })
+  );
+});
+
+proves("answers a browser and a read PAT with the same pages", function* ({ user, agent }) {
+  const matching = { direction: "inflow", counterparty: "Café Luz" } as const;
+  user.retain(
+    { id: transactionId(1), ...matching },
+    { id: transactionId(2), ...matching, direction: "outflow" },
+    { id: transactionId(3), ...matching, occurredAt: instant - hourMs },
+    { id: transactionId(4), ...matching, currency: "USD" }
+  );
+
+  const replies = yield* Effect.forEach(
+    ["/transactions?", "/transactions/search?q=cafe&"],
+    (path) => {
+      const call = { path: `${path}direction=inflow&currency=COP&limit=1` };
+
+      return Effect.all([user.call(call), agent.call(call)]);
+    }
+  );
+
+  expect(replies.map(([, pat]) => wireOf(pat))).toStrictEqual(
+    replies.map(([browser]) => wireOf(browser))
+  );
+  expect(replies.map(([browser]) => idsOf(browser))).toStrictEqual(times(2, [transactionId(3)]));
+  expect(replies.map(([, pat]) => pat.body)).toMatchObject([
+    { next: [{ tool: "transactions.listTransactions" }] },
+    { next: [{ tool: "transactions.searchTransactions" }] },
+  ]);
+});
+
+proves("filters a linked pair whatever the projection's state", function* ({ user }) {
+  const occurredAt = instant - 4 * hourMs;
+  const createdAt = instant - 2 * hourMs;
+  user.retain(
+    { id: transactionId(1), createdAt },
+    { id: transactionId(2) },
+    { id: transactionId(3) }
+  );
+  yield* user.call(reconcile("link", [transactionId(1), transactionId(2)]));
+
+  const facts = {
+    money: { amount: "12.5", currency: "USD" },
+    direction: "inflow",
+    counterparty: "Éxito",
+    occurredAt: iso(occurredAt),
+  };
+
+  yield* user.call(correct(transactionId(2), facts));
+
+  const filters = {
+    currency: "USD",
+    direction: "inflow",
+    counterparty: "Éxito",
+    from: iso(occurredAt),
+    to: iso(occurredAt + 1),
+    limit: "1",
+  };
+
+  const variants = [
+    {},
+    { currency: "COP" },
+    { direction: "outflow" },
+    { counterparty: "Exito" },
+    { from: iso(occurredAt + 1), to: iso(occurredAt + 2) },
+    { from: iso(occurredAt - 1), to: iso(occurredAt) },
+  ];
+
+  const pages = yield* Effect.forEach(
+    [
+      "SELECT 1",
+      "UPDATE transaction_projection_state SET readiness='rebuilding'",
+      "DELETE FROM transaction_projection_leaf",
+      "DELETE FROM transaction_projection_state",
+    ],
+    (statement) => {
+      user.rows(statement);
+
+      return Effect.forEach(variants, (variant) => user.call(query({ ...filters, ...variant })));
+    }
+  );
+
+  const effective = retained(1, { ...facts, createdAt: iso(createdAt) });
+
+  expect(pages.map((page) => page.map(answerOf))).toStrictEqual(
+    times(4, [answered(200, [effective]), ...times(5, answered(200, []))])
+  );
+
+  const limits = ["0", "101", "1.5", "one", "1&limit=1"];
+
+  const refusals = yield* Effect.forEach(limits, (limit) =>
+    user.call({ path: `/transactions?limit=${limit}` })
+  );
+
+  expect(refusals.map(answerOf)).toStrictEqual(times(5, invalid("Transaction unavailable.")));
+});
+
+proves("steps the fact revision and keeps imported evidence", function* ({ core, user }) {
+  const stranger = yield* core.user();
+  const pair = [transactionId(1), transactionId(2)] as const;
+
+  const revision = (): number =>
+    Number(
+      user.rows("SELECT fact_revision FROM transaction_projection_state")[0]?.["fact_revision"]
+    );
+
+  user.retain({ id: pair[0] }, { id: pair[1] });
+  expect(revision()).toBe(2);
+  user.rows(
+    `INSERT INTO source_attestations(id,user_id,transaction_id,kind,service_market,locale,time_zone,interpretation_revision,created_at_ms)
+    VALUES('imported',?,?,'statement-line','CO','es-CO','America/Bogota','statement-v7',?)`,
+    user.id,
+    pair[1],
+    instant
+  );
+  const evidence = user.rows("SELECT * FROM source_attestations");
+  const before = revision();
+
+  expect(answerOf(yield* stranger.call(reconcile("link", pair)))).toStrictEqual(
+    refused(404, { code: "not_found", message: "Transaction unavailable." })
+  );
+
+  const steps = yield* Effect.forEach(
+    [reconcile("link", pair), correct(pair[0], { notes: "Corrected" }), reconcile("unlink", pair)],
+    (call) => user.call(call).pipe(Effect.map(({ status }) => [status, revision()]))
+  );
+
+  expect(steps).toStrictEqual([1, 2, 3].map((step) => [200, before + step]));
+  expect(user.rows("SELECT * FROM source_attestations")).toStrictEqual(evidence);
+  yield* user.call(capture("captured"));
+  expect(revision()).toBeGreaterThan(before + 3);
+});
+
+proves("keeps the first attested time zone of the earliest capture", function* ({ user }) {
+  const zone = (): StoredRow[string] =>
+    user.rows("SELECT time_zone FROM transaction_projection_state")[0]?.["time_zone"] ?? "absent";
+
+  const attest = (index: number, created: number, timeZone: string): StoredRow[string] => {
+    user.retain({ id: transactionId(index), createdAt: instant - hourMs + created });
+    user.attest({ transaction: transactionId(index), timeZone });
+
+    return zone();
+  };
+
+  expect(attest(4, 0, "America/Lima")).toBe("America/Lima");
+  user.attest({ transaction: transactionId(4), timeZone: "America/Quito" });
+  expect(zone()).toBe("America/Lima");
+  expect(attest(2, 1, "America/Caracas")).toBe("America/Lima");
+  expect(attest(6, 0, "America/La_Paz")).toBe("America/Lima");
+  expect(attest(3, 0, "America/Santiago")).toBe("America/Santiago");
+  expect(attest(8, -1, "America/Montevideo")).toBe("America/Montevideo");
+
+  const path = `/transactions/${transactionId(8)}`;
+  expect((yield* user.call({ path, method: "DELETE" })).status).toBe(200);
+  expect(zone()).toBe("America/Montevideo");
+});
+
+const privacy = (cursor: Schema.Json = null): Call => ({
+  path: "/web/privacy/transactions",
+  method: "POST",
+  body: { cursor },
+});
+
+proves("pages the privacy history of a User without Consent", function* ({ core, user }) {
+  const stranger = yield* core.user();
+  stranger.retain({ id: transactionId(900) });
+  user.retain(...Array.from({ length: 102 }, (_, index) => ({ id: transactionId(index + 1) })));
+  recordConsent(user, "withdrawal");
+
+  const cursor = {
+    revision: "102",
+    occurredAt: iso(instant - 2 * hourMs),
+    createdAt: iso(instant - hourMs),
+    id: transactionId(3),
+  };
+
+  const foreign = { ...cursor, revision: "1", id: transactionId(900) };
+
+  const replies = yield* Effect.forEach([null, cursor, foreign], (position) =>
+    user.call(privacy(position))
+  );
+
+  const newest = Array.from({ length: 100 }, (_, index) => retained(102 - index));
+
+  const audits = user.rows(
+    "SELECT id,record_type,session_id,operation,outcome FROM audit_entries ORDER BY rowid"
+  );
+
+  expect(replies.map(statusOf)).toStrictEqual([200, 200, 200]);
+  expect(replies.map(({ body }) => body)).toMatchObject([
+    { reference: audits[0]?.["id"], scope: "transactions", data: newest, next: cursor },
+    { reference: audits[1]?.["id"], data: [retained(2), retained(1)], next: null },
+    { reference: audits[2]?.["id"], data: newest, next: cursor, restarted: true },
+  ]);
+  expect(replies.slice(0, 2).some(({ text }) => text.includes("restarted"))).toBe(false);
+  expect(audits).toHaveLength(3);
+  expect(audits).toStrictEqual(
+    audits.map(({ id }) => ({
+      id,
+      record_type: "session_call",
+      session_id: user.session,
+      operation: "privacy.transactions",
+      outcome: "success",
+    }))
+  );
+});
+
+proves("answers privacy pages only to the User's fresh session", function* ({ core, user }) {
+  const stranger = yield* core.user();
+  yield* user.call(list);
+  const before = user.state();
+  const store = core.stores.getByName(user.id);
+
+  const direct = (headers: Readonly<Record<string, string>>): Effect.Effect<number> =>
+    Effect.tryPromise(() =>
+      store.fetch(requestOf({ ...privacy(), headers, credentials: user.credentials }))
+    ).pipe(
+      Effect.map(({ status }) => status),
+      Effect.orDie
+    );
+
+  const refusals: ReadonlyArray<Readonly<Record<string, string>>> = [
+    { "fidy-session-binding": stranger.session },
+    { origin: "https://foreign.example" },
+    { authorization: `Bearer ${"s".repeat(43)}` },
+  ];
+
+  expect(yield* Effect.forEach(refusals, direct)).toStrictEqual([401, 403, 401]);
+
+  const unaudited = yield* withFault(user, aborts("INSERT ON audit_entries"), user.call(privacy()));
+
+  expect(answerOf(unaudited)).toStrictEqual(unavailable);
+  expect(user.state()).toStrictEqual(before);
+  vi.setSystemTime(instant + 10 * minuteMs - 1);
+  expect((yield* user.call(privacy())).status).toBe(200);
+  vi.setSystemTime(instant + 10 * minuteMs);
+  expect(answerOf(yield* user.call(privacy()))).toStrictEqual(unauthenticated);
 });

@@ -1,223 +1,264 @@
-import type { Miniflare } from "miniflare";
-import { NodeFileSystem } from "@effect/platform-node";
 import { it } from "@effect/vitest";
-import { Clock, Effect, Schema } from "effect";
-import { Hex } from "effect/encoding";
+import { Clock, DateTime, Effect, Schema } from "effect";
 import { expect } from "vitest";
-import { alice, bob, seed } from "~/test-support/financial-user-store.test-fixture";
+import { inProcessPlatform } from "~/test-support/in-process-platform.test-fixture";
+import { signedWebhook } from "~/test-support/signed-whatsapp.test-fixture";
+import { native } from "~/test-support/user-store.test-fixture";
+import { appFixtureUsers, prepareFixtureUser } from "~/web-session/app-login.test-fixture";
+import { browserSessionAs, sendAs } from "~/web-session/browser-session.test-fixture";
+import coreWorker from "~/workers/core-worker";
 import {
-  native,
-  nativeBillingPlatform,
-  settledRows,
-  userStoreOf,
-} from "~/test-support/user-store.test-fixture";
-import { browserOrigins, productionTopology } from "~/runtime/runtime-contract";
-import { claimDeliveryUrl, replyDeliveryUrl, reserveDeliveryUrl } from "./whatsapp-contract";
+  type DeliverySend,
+  type SendReply,
+  claimDeliveryUrl,
+  replyDeliveryUrl,
+  reserveDeliveryUrl,
+} from "./whatsapp-contract";
 
-const portfolio = "123456789012345",
-  endpoint = "8444555566667",
-  bsuid = "CO.13491208655302741918",
-  token = "22430000-0000-4000-8000-000000000008",
-  operationId = "22430000-0000-4000-8000-000000000007";
+const { alice, bob } = appFixtureUsers;
 
-const message = "wamid.verified-callback";
+const endpoint = "123456789012345";
 
-const notifier = (
-  runtime: Miniflare,
-  key: CryptoKey
-): ((
-  recipient: string,
-  valid: boolean,
-  occurredAt: number
-) => Effect.Effect<Awaited<ReturnType<Miniflare["dispatchFetch"]>>, Schema.SchemaError>) =>
-  Effect.fn(function* (recipient: string, valid: boolean, occurredAt: number) {
+const correlationOf = (operation: number): string =>
+  `71000000-0000-4000-8000-${String(operation).padStart(12, "0")}`;
+
+type Delivery = typeof DeliverySend.Encoded;
+
+const sendOf = (operation: number, user: typeof alice = alice): Delivery => ({
+  userId: user.userId,
+  family: "insight",
+  operationId: "insight-" + operation,
+  correlation: correlationOf(operation),
+  portfolio: "portfolio",
+  bsuid: user.caller,
+  endpoint,
+  sandboxPhone: null,
+  deadline: null,
+  contentDigest: "a".repeat(64),
+});
+
+type CoreBindings = Parameters<typeof coreWorker.queue>[1];
+
+const queueOf = (
+  environment: CoreBindings,
+  timestamp: Date
+): CoreBindings["HOSTED_WHATSAPP_QUEUE"] => ({
+  metrics: () => Promise.resolve({ backlogCount: 0, backlogBytes: 0 }),
+  send: (body: unknown): Promise<QueueSendResponse> => {
+    const message: Message = {
+      id: "m",
+      timestamp,
+      body,
+      attempts: 1,
+      ack: () => undefined,
+      retry: () => undefined,
+    };
+
+    const batch: MessageBatch = {
+      queue: "hosted-whatsapp",
+      messages: [message],
+      metadata: { metrics: { backlogCount: 0, backlogBytes: 0 } },
+      ackAll: () => undefined,
+      retryAll: () => undefined,
+    };
+
+    return coreWorker.queue(batch, environment).then(
+      () => ({ metadata: { metrics: { backlogCount: 0, backlogBytes: 0 } } }),
+      () => ({ metadata: { metrics: { backlogCount: 0, backlogBytes: 0 } } })
+    );
+  },
+});
+
+const DeliveryRow = Schema.Struct({
+  state: Schema.String,
+  message: Schema.NullOr(Schema.String),
+  delivered: Schema.NullOr(Schema.Finite),
+});
+
+const signed = { recipient: alice.caller, secret: "test-kapso-secret" };
+
+const setup = Effect.gen(function* () {
+  const { runtime, objects } = yield* inProcessPlatform;
+  yield* prepareFixtureUser(runtime, alice);
+  yield* prepareFixtureUser(runtime, bob);
+  const environment = yield* native(() => runtime.getBindings<CoreBindings>("core"));
+  const timestamp = DateTime.toDateUtc(yield* DateTime.now);
+  Object.assign(environment, { HOSTED_WHATSAPP_QUEUE: queueOf(environment, timestamp) });
+
+  const store = (user: typeof alice): ReturnType<typeof objects.UserStore.getByName> =>
+    objects.UserStore.getByName(user.userId);
+
+  const directory = objects.Directory.getByName("directory-v1").storage.sql;
+
+  const post = Effect.fn(function* (
+    url: string,
+    body: Delivery | typeof SendReply.Encoded,
+    user: typeof alice = alice
+  ) {
+    const response = yield* native(() =>
+      store(user).fetch(url, { method: "POST", body: JSON.stringify(body) })
+    );
+
+    yield* native(() => response.arrayBuffer());
+
+    return response.status;
+  });
+
+  const delivery = Effect.fn(function* (operation: number) {
+    return yield* Schema.decodeUnknownEffect(DeliveryRow)(
+      store(alice)
+        .storage.sql.exec(
+          "SELECT state,provider_message_id AS message,delivered_at_ms AS delivered FROM whatsapp_deliveries WHERE operation_id=?",
+          "insight-" + operation
+        )
+        .one()
+    );
+  });
+
+  const statuses = (user: typeof alice): number =>
+    Number(
+      store(user).storage.sql.exec("SELECT count(*) AS n FROM whatsapp_delivery_status").one().n
+    );
+
+  const started = Effect.fn(function* (operation: number) {
+    expect(yield* post(reserveDeliveryUrl, sendOf(operation))).toBe(204);
+    expect(yield* post(claimDeliveryUrl, sendOf(operation))).toBe(201);
+
+    return yield* Clock.currentTimeMillis;
+  });
+
+  const callback = Effect.fn(function* (
+    operation: number,
+    occurredMs: number,
+    { recipient, secret }: Readonly<{ recipient: string; secret: string }> = signed
+  ) {
+    const id = `wamid.out-${operation}`;
+
     const body = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({
-      phone_number_id: endpoint,
       message: {
-        id: message,
+        id,
         kapso: {
-          direction: "outbound",
-          status: "delivered",
           statuses: [
             {
-              id: message,
+              id,
               status: "delivered",
-              timestamp: String(Math.floor(occurredAt / 1000)),
+              timestamp: String(Math.floor(occurredMs / 1000)),
+              biz_opaque_callback_data: correlationOf(operation),
               recipient_user_id: recipient,
-              biz_opaque_callback_data: token,
             },
           ],
         },
       },
+      phone_number_id: endpoint,
     });
 
-    const signed = Hex.encode(
-      new Uint8Array(
-        yield* native(() => crypto.subtle.sign("HMAC", key, new TextEncoder().encode(body)))
-      )
-    );
+    const response = yield* signedWebhook(runtime, new TextEncoder().encode(body), {
+      secret,
+      event: "whatsapp.message.delivered",
+    });
 
-    return yield* native(() =>
-      runtime.dispatchFetch(
-        `https://${productionTopology.ingress.hostname}/providers/kapso/callback`,
-        {
-          method: "POST",
-          headers: {
-            "x-webhook-signature": valid ? signed : "0".repeat(64),
-            "x-webhook-event": "whatsapp.message.delivered",
-            "x-idempotency-key": "fixture-delivery",
-          },
-          body,
-        }
-      )
-    );
+    yield* native(() => response.arrayBuffer());
+
+    return response.status;
   });
 
-it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
-  test.effect.each([false, true])(
-    "retains exact signed delivery evidence across a lost send reply with erasure requested=%s",
-    (erase) =>
-      Effect.gen(function* () {
-        const create = yield* nativeBillingPlatform;
-        const runtime = yield* create();
-        const owner = yield* seed(runtime, alice);
-        const other = yield* seed(runtime, bob);
-        yield* owner.exec(
-          "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms) VALUES('grant',?,'processing_grant',?)",
-          alice.user,
-          owner.now
-        );
-        yield* owner.exec(
-          "UPDATE users SET whatsapp_portfolio_id=?,whatsapp_bsuid=?,whatsapp_verified_at_ms=? WHERE id=?",
-          portfolio,
-          bsuid,
-          owner.now,
-          alice.user
-        );
-        const owners = yield* native(() => runtime.getDurableObjectNamespace("USER_STORE", "core"));
-
-        const privateCall = (
-          url: string,
-          body: unknown,
-          id = alice.user
-        ): Effect.Effect<Awaited<ReturnType<ReturnType<typeof owners.getByName>["fetch"]>>> =>
-          native(() =>
-            owners.getByName(id).fetch(url, { method: "POST", body: JSON.stringify(body) })
-          );
-
-        const now = yield* Clock.currentTimeMillis;
-
-        const claim = {
-          userId: alice.user,
-          family: "hosted",
-          operationId,
-          correlation: token,
-          endpoint,
-          portfolio,
-          bsuid,
-          sandboxPhone: null,
-          deadline: now + 120000,
-          contentDigest: "c".repeat(64),
-        };
-
-        expect((yield* privateCall(claimDeliveryUrl, claim, bob.user)).status).toBe(409);
-        expect((yield* privateCall(claimDeliveryUrl, claim)).status).toBe(409);
-        expect((yield* privateCall(reserveDeliveryUrl, claim)).status).toBe(204);
-        expect((yield* privateCall(claimDeliveryUrl, claim)).status).toBe(201);
-        expect((yield* privateCall(claimDeliveryUrl, claim)).status).toBe(409);
-
-        const requestErasure = (): ReturnType<typeof runtime.dispatchFetch> =>
-          runtime.dispatchFetch(
-            `https://${productionTopology.ingress.hostname}/web/privacy/erasure`,
-            {
-              method: "POST",
-              headers: {
-                origin: browserOrigins.production,
-                "content-type": "application/json",
-                "Fidy-Session-Binding": alice.session,
-                cookie: "__Host-fidy_session=" + alice.bearer,
-              },
-              body: JSON.stringify({ confirm: true }),
-            }
-          );
-
-        const eraseAndConfirm = Effect.gen(function* () {
-          const accepted = yield* native(requestErasure);
-
-          expect(accepted.status).toBe(202);
-          expect(
-            (yield* privateCall(replyDeliveryUrl, { ...claim, state: "ambiguous", message: null }))
-              .status
-          ).toBe(204);
-          expect(yield* owner.exec("SELECT state FROM whatsapp_deliveries")).toEqual([
-            { state: "ambiguous" },
-          ]);
-          expect((yield* privateCall(claimDeliveryUrl, claim)).status).toBe(409);
-        });
-
-        yield* erase ? eraseAndConfirm : Effect.void;
-
-        const deliveredAt = yield* Clock.currentTimeMillis;
-
-        const key = yield* native(() =>
-          crypto.subtle.importKey(
-            "raw",
-            new TextEncoder().encode("callback-fixture-secret"),
-            { name: "HMAC", hash: "SHA-256" },
-            false,
-            ["sign"]
-          )
-        );
-
-        const notify = notifier(runtime, key);
-        yield* native(() =>
-          owner.directory.exec("ALTER TABLE external_event_routes RENAME TO offline")
-        );
-        expect((yield* notify(bsuid, true, deliveredAt)).status).toBe(200);
-        expect(yield* owner.exec("SELECT state FROM whatsapp_deliveries")).toEqual([
-          { state: erase ? "ambiguous" : "sending" },
-        ]);
-        yield* native(() =>
-          owner.directory.exec("ALTER TABLE offline RENAME TO external_event_routes")
-        );
-        expect((yield* notify(bsuid, false, deliveredAt)).status).toBe(401);
-        expect((yield* notify("CO.13491208655302741919", true, deliveredAt)).status).toBe(200);
-        expect((yield* notify(bsuid, true, deliveredAt - 60000)).status).toBe(200);
-        expect((yield* notify(bsuid, true, deliveredAt)).status).toBe(200);
-
-        const proof = owner.exec(
-          "SELECT provider_message_id,state,delivered_at_ms IS NOT NULL AS confirmed FROM whatsapp_deliveries"
-        );
-
-        yield* settledRows(
-          yield* userStoreOf(runtime)(alice.user),
-          "SELECT 1 FROM whatsapp_deliveries WHERE state='delivered'"
-        );
-        expect((yield* notify(bsuid, true, deliveredAt)).status).toBe(200);
-        expect(
-          (yield* privateCall(replyDeliveryUrl, { ...claim, state: "ambiguous", message: null }))
-            .status
-        ).toBe(204);
-        expect(yield* proof).toEqual([
-          { provider_message_id: message, state: "delivered", confirmed: 1 },
-        ]);
-        expect(yield* owner.exec("SELECT count(*) AS n FROM whatsapp_delivery_status")).toEqual([
-          { n: 1 },
-        ]);
-        expect(yield* other.exec("SELECT count(*) AS n FROM whatsapp_delivery_status")).toEqual([
-          { n: 0 },
-        ]);
-        yield* owner.exec(
-          "UPDATE users SET whatsapp_bsuid='CO.13491208655302741919' WHERE id=?",
-          alice.user
-        );
-        expect(
-          (yield* privateCall(claimDeliveryUrl, {
-            ...claim,
-            operationId: "other",
-            correlation: "22430000-0000-4000-8000-000000000009",
-          })).status
-        ).toBe(409);
-      })
-  );
+  return { runtime, store, directory, post, delivery, statuses, started, callback };
 });
+
+const deliveredAt = (occurredMs: number): typeof DeliveryRow.Type => ({
+  state: "delivered",
+  message: "wamid.out-1",
+  delivered: Math.floor(occurredMs / 1000) * 1000,
+});
+
+it.live("claims a delivery only for its own User, after its reservation and once", () =>
+  Effect.gen(function* () {
+    const { post } = yield* setup;
+    expect(yield* post(claimDeliveryUrl, sendOf(1))).toBe(409);
+    expect(yield* post(reserveDeliveryUrl, sendOf(1))).toBe(204);
+    expect(yield* post(claimDeliveryUrl, sendOf(1), bob)).toBe(409);
+    expect(yield* post(claimDeliveryUrl, sendOf(1))).toBe(201);
+    expect(yield* post(claimDeliveryUrl, sendOf(1))).toBe(409);
+  })
+);
+
+it.live(
+  "marks a claimed delivery delivered once from signed evidence and ignores a late ambiguous reply",
+  () =>
+    Effect.gen(function* () {
+      const { post, delivery, statuses, started, callback } = yield* setup;
+      yield* started(1);
+      const occurredMs = yield* Clock.currentTimeMillis;
+      expect(yield* callback(1, occurredMs)).toBe(200);
+      expect(yield* delivery(1)).toEqual(deliveredAt(occurredMs));
+      expect([statuses(alice), statuses(bob)]).toEqual([1, 0]);
+      expect(yield* callback(1, occurredMs)).toBe(200);
+
+      const reply = {
+        ...sendOf(1),
+        state: "ambiguous",
+        message: "wamid.out-1",
+      };
+
+      expect(yield* post(replyDeliveryUrl, reply)).toBe(204);
+      expect(yield* delivery(1)).toEqual(deliveredAt(occurredMs));
+      expect(statuses(alice)).toBe(1);
+    })
+);
+
+it.live(
+  "ignores callbacks that are unroutable, wrongly signed, for another recipient or older than the claim",
+  () =>
+    Effect.gen(function* () {
+      const { directory, delivery, started, callback } = yield* setup;
+      const claimedAt = yield* started(1);
+      const sending = { state: "sending", message: null, delivered: null };
+      directory.exec("ALTER TABLE external_event_routes RENAME TO hidden_event_routes");
+      expect(yield* callback(1, claimedAt + 1000)).toBe(200);
+      expect(yield* delivery(1)).toEqual(sending);
+      directory.exec("ALTER TABLE hidden_event_routes RENAME TO external_event_routes");
+      expect(yield* callback(1, claimedAt + 1000, { ...signed, secret: "wrong-secret" })).toBe(401);
+      expect(yield* callback(1, claimedAt + 1000, { ...signed, recipient: bob.caller })).toBe(200);
+      expect(yield* callback(1, claimedAt - 5000)).toBe(200);
+      expect(yield* delivery(1)).toEqual(sending);
+      const occurredMs = yield* Clock.currentTimeMillis;
+      expect(yield* callback(1, occurredMs)).toBe(200);
+      expect(yield* delivery(1)).toEqual(deliveredAt(occurredMs));
+    })
+);
+
+it.live(
+  "records the reply of a lost send and its signed delivery after an ErasureRequest but refuses new claims",
+  () =>
+    Effect.gen(function* () {
+      const { runtime, post, delivery, started, callback } = yield* setup;
+      const session = yield* browserSessionAs(runtime, alice);
+      yield* started(1);
+      expect(yield* post(reserveDeliveryUrl, sendOf(2))).toBe(204);
+
+      const erasure = yield* sendAs(runtime, "/web/privacy/erasure", {
+        method: "POST",
+        headers: session.headers,
+        body: { confirm: true },
+      });
+
+      expect(erasure.status).toBe(202);
+      expect(
+        yield* post(replyDeliveryUrl, { ...sendOf(1), state: "ambiguous", message: null })
+      ).toBe(204);
+      expect(yield* delivery(1)).toEqual({ state: "ambiguous", message: null, delivered: null });
+      expect(yield* post(claimDeliveryUrl, sendOf(2))).toBe(409);
+      const occurredMs = yield* Clock.currentTimeMillis;
+      expect(yield* callback(1, occurredMs)).toBe(200);
+      expect(yield* delivery(1)).toEqual(deliveredAt(occurredMs));
+    })
+);
+
+it.live("refuses a claim for a BSUID the User no longer has", () =>
+  Effect.gen(function* () {
+    const { store, post } = yield* setup;
+    expect(yield* post(reserveDeliveryUrl, sendOf(1))).toBe(204);
+    store(alice).storage.sql.exec("UPDATE users SET whatsapp_bsuid='CO.Replacement'");
+    expect(yield* post(claimDeliveryUrl, sendOf(1))).toBe(409);
+  })
+);

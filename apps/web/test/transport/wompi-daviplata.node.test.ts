@@ -1,687 +1,463 @@
-import { it as effectIt } from "@effect/vitest";
-import { Clock, Effect, Exit, Fiber, Redacted } from "effect";
+import {
+  DaviplataAuthorizationFailed,
+  type DaviplataProviderChallenge,
+  type DaviplataProviderOutcome,
+  startDaviplataWithWompi,
+} from "@/transport/wompi-daviplata";
+import { it } from "@effect/vitest";
+import { Effect, Exit, Fiber, Redacted, Result, type Scope } from "effect";
 import { TestClock } from "effect/testing";
-import { afterEach, expect, it, vi } from "vitest";
-import { startDaviplataWithWompi } from "@/transport/wompi-daviplata";
+import { type Mock, afterEach, expect, vi } from "vitest";
 
-const approvedUrl = "https://sandbox.wompi.co/synthetic/send";
+type Answer = (signal: AbortSignal) => Promise<Response>;
 
-const mountedSignal = (): AbortSignal => new AbortController().signal;
+type Request = Readonly<{ url: string; bearer: string; init: RequestInit }>;
 
-afterEach(() => vi.restoreAllMocks());
+const tokenId = "daviplata_test_token1";
 
-const policy = { sendUrl: approvedUrl, confirmUrl: "https://sandbox.wompi.co/synthetic/confirm" };
+const foreignTokenId = "daviplata_test_token2";
 
-const tokenId = "daviplata_devtest_synthetic";
+const sendUrl = "https://sandbox.wompi.co/v1/daviplata/otp/send";
 
-const initialResponse = (sendUrl = policy.sendUrl): Response =>
-  Response.json({
+const confirmUrl = "https://sandbox.wompi.co/v1/daviplata/otp/confirm";
+
+const sandboxService = "https://api-sandbox.wompi.co/v1/webhook_events/daviplata_response/sandbox";
+
+const sandboxPolicy = { sendUrl: sandboxService, confirmUrl: sandboxService };
+
+const sandboxSendUrl = `${sandboxService}?token=${tokenId}&operation=RESEND_OTP`;
+
+const sandboxConfirmUrl = `${sandboxService}?token=${tokenId}&operation=VALIDATE_OTP_API`;
+
+const sandboxUrls = { sendUrl: sandboxSendUrl, confirmUrl: sandboxConfirmUrl };
+
+const failed = (
+  status: DaviplataAuthorizationFailed["status"]
+): Exit.Exit<never, DaviplataAuthorizationFailed> =>
+  Exit.fail(new DaviplataAuthorizationFailed({ status }));
+
+const unsettled = <A>(): Promise<A> => Promise.withResolvers<A>().promise;
+
+const isWiped = (secret: Redacted.Redacted<string>): boolean =>
+  Result.isFailure(Result.try(() => Redacted.value(secret)));
+
+const disclosed = (
+  outcome: DaviplataProviderOutcome
+): Readonly<{ status: string }> | Readonly<{ status: string; token: string }> =>
+  "token" in outcome ? { ...outcome, token: Redacted.value(outcome.token) } : outcome;
+
+const startText = ({
+  id = tokenId,
+  send = sendUrl,
+  confirm = confirmUrl,
+}: Partial<Readonly<{ id: string; send: string; confirm: string }>> = {}): string =>
+  JSON.stringify({
     data: {
-      id: tokenId,
+      id,
       status: "PENDING",
-      url_services: {
-        token: "synthetic-initial-bearer",
-        code_otp_send: sendUrl,
-        code_otp_validate: policy.confirmUrl,
-      },
+      url_services: { token: "start-bearer", code_otp_send: send, code_otp_validate: confirm },
     },
   });
 
-const otpResponse = (
-  status: "PENDING" | "APPROVED" | "DECLINED",
-  bearer: string,
-  pk = tokenId
-): Response =>
-  Response.json({
-    data: {
-      subscription: { PK: pk, status },
-      authorization: { access_token: bearer },
-      attempts: {
-        currentSendCode: 1,
-        limitSendCode: 2,
-        currentValidateCode: 0,
-        limitValidateCode: 2,
-      },
+const started =
+  (fields: Parameters<typeof startText>[0] = {}): Answer =>
+  () =>
+    Promise.resolve(new Response(startText(fields)));
+
+const attempts = {
+  currentSendCode: 0,
+  limitSendCode: 9,
+  currentValidateCode: 0,
+  limitValidateCode: 9,
+};
+
+const otpReply =
+  (status: "PENDING" | "APPROVED" | "DECLINED", bearer: string, id = tokenId): Answer =>
+  () => {
+    const subscription = { PK: id, status };
+    const authorization = { access_token: bearer };
+
+    return Promise.resolve(Response.json({ data: { subscription, authorization, attempts } }));
+  };
+
+const lost: Answer = () => Promise.reject(new Error("connection lost"));
+
+const sent = [started(), otpReply("PENDING", "send-bearer")];
+
+type NativeBody = Readonly<{
+  answer: Answer;
+  cancel: Mock<() => Promise<void>>;
+  reading: Promise<void>;
+}>;
+
+const nativeBody = (text = "", headers: HeadersInit = {}): NativeBody => {
+  const reading = Promise.withResolvers<void>();
+  const cancel = vi.fn(unsettled<void>);
+
+  const pull = (controller: ReadableStreamDefaultController<Uint8Array>): Promise<void> => {
+    if (text !== "") controller.enqueue(new TextEncoder().encode(text));
+    reading.resolve();
+
+    return unsettled();
+  };
+
+  const stream = new ReadableStream<Uint8Array>({ pull, cancel }, { highWaterMark: 0 });
+  const answer: Answer = () => Promise.resolve(new Response(stream, { headers }));
+
+  return { answer, cancel, reading: reading.promise };
+};
+
+type Authorization = Readonly<{
+  requests: Array<Request>;
+  bearers: () => ReadonlyArray<string>;
+  aborted: () => ReadonlyArray<boolean>;
+  numbersWiped: () => boolean;
+  start: Effect.Effect<DaviplataProviderChallenge, DaviplataAuthorizationFailed, Scope.Scope>;
+}>;
+
+const daviplata = (
+  answers: ReadonlyArray<Answer>,
+  { policy = { sendUrl, confirmUrl }, expiresAt = 60_000 } = {}
+): Authorization => {
+  const requests: Array<Request> = [];
+  const signals: Array<AbortSignal> = [];
+
+  const documentNumber = Redacted.make("1020304050");
+  const productNumber = Redacted.make("3001234567");
+
+  const start = startDaviplataWithWompi({
+    publicKey: "pub_test_key",
+    policy,
+    fields: { documentNumber, productNumber },
+    signal: new AbortController().signal,
+    expiresAt,
+    fetchImplementation: (url, { signal, headers, ...init } = {}): Promise<Response> => {
+      const current = signal ?? new AbortController().signal;
+      const { authorization = "", ...others } = Object.fromEntries(new Headers(headers));
+      signals.push(current);
+
+      const count = requests.push({
+        url: String(url),
+        bearer: authorization.replace("Bearer ", ""),
+        init: { ...init, headers: others },
+      });
+
+      return (answers[count - 1] ?? lost)(current);
     },
   });
 
-it("rotates one-use OTP authority and keeps approved authorization inside the provider challenge", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const provider = vi
-        .fn((_url: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
-          Promise.resolve(initialResponse())
-        )
-        .mockResolvedValueOnce(initialResponse())
-        .mockResolvedValueOnce(otpResponse("PENDING", "synthetic-send-bearer"))
-        .mockResolvedValueOnce(otpResponse("APPROVED", "synthetic-confirm-bearer"));
+  return {
+    requests,
+    bearers: () => requests.map(({ bearer }) => bearer),
+    aborted: () => signals.map(({ aborted }) => aborted),
+    numbersWiped: () => isWiped(documentNumber) && isWiped(productNumber),
+    start: Effect.acquireRelease(start, (challenge) => Effect.sync(challenge.dispose)),
+  };
+};
 
-      const documentNumber = Redacted.make("1122233");
-      const productNumber = Redacted.make("3991111111");
+const code = (): Redacted.Redacted<string> => Redacted.make("123456");
 
-      const challenge = yield* startDaviplataWithWompi({
-        publicKey: "pub_test_synthetic",
-        policy,
-        fields: { documentNumber, productNumber },
-        fetchImplementation: provider,
-        signal: mountedSignal(),
-        expiresAt: (yield* Clock.currentTimeMillis) + 60_000,
-      });
+const confirming = (
+  challenge: DaviplataProviderChallenge,
+  otp = code()
+): Effect.Effect<ReturnType<typeof disclosed>> => Effect.map(challenge.confirm(otp), disclosed);
 
-      const otp = Redacted.make("574829");
-      const result = yield* challenge.confirm(otp);
-      expect(result.status).toBe("approved");
-      expect(provider.mock.calls.map((call) => call[0])).toEqual([
-        "https://sandbox.wompi.co/v1/tokens/daviplata",
-        policy.sendUrl,
-        policy.confirmUrl,
-      ]);
+const statuses = (
+  actions: ReadonlyArray<Effect.Effect<Readonly<{ status: string }>>>
+): Effect.Effect<ReadonlyArray<string>> =>
+  Effect.forEach(actions, (action) => Effect.map(action, ({ status }) => status));
 
-      for (const call of provider.mock.calls) {
-        expect(call[1]).toMatchObject({
-          method: "POST",
-          credentials: "omit",
-          redirect: "error",
-          cache: "no-store",
-          referrerPolicy: "no-referrer",
-        });
-        expect(call[1]?.signal).toBeInstanceOf(AbortSignal);
-      }
-
-      expect(provider.mock.calls[1]?.[1]?.body).toBeUndefined();
-      expect(provider.mock.calls[2]?.[1]?.headers).toEqual({
-        authorization: "Bearer synthetic-send-bearer",
-        "content-type": "application/json",
-      });
-      expect(() => Redacted.value(documentNumber)).toThrow();
-      expect(() => Redacted.value(productNumber)).toThrow();
-      expect(() => Redacted.value(otp)).toThrow();
-      challenge.dispose();
-    })
-  ));
-
-const start = (
-  provider: (url: RequestInfo | URL, init?: RequestInit) => Promise<Response>,
-  signal = new AbortController().signal
-): ReturnType<typeof startDaviplataWithWompi> =>
+const expectRevoked = (challenge: DaviplataProviderChallenge): Effect.Effect<void> =>
   Effect.gen(function* () {
-    return yield* startDaviplataWithWompi({
-      publicKey: "pub_test_synthetic",
-      policy,
-      fields: {
-        documentNumber: Redacted.make("1122233"),
-        productNumber: Redacted.make("3991111111"),
-      },
-      fetchImplementation: provider,
-      signal,
-      expiresAt: (yield* Clock.currentTimeMillis) + 60_000,
-    });
+    const otp = code();
+
+    expect(challenge.signal.aborted).toBe(true);
+    const later = [confirming(challenge, otp), challenge.resend(), challenge.retrySubmission()];
+
+    expect(yield* statuses(later)).toStrictEqual(["refused", "refused", "refused"]);
+    expect(isWiped(otp)).toBe(true);
   });
 
-it("separates approved-submission recovery from OTP actions and refuses recovery after disposal", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const provider = vi
-        .fn((_url: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
-          Promise.resolve(otpResponse("APPROVED", "synthetic-approval-bearer"))
-        )
-        .mockResolvedValueOnce(initialResponse())
-        .mockResolvedValueOnce(otpResponse("PENDING", "synthetic-send-bearer"));
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
-      const challenge = yield* start(provider);
-      expect((yield* challenge.retrySubmission()).status).toBe("refused");
-      const approval = yield* challenge.confirm(Redacted.make("574829"));
-      expect(approval.status).toBe("approved");
-      const recovery = yield* challenge.retrySubmission();
-      expect(recovery.status).toBe("approved");
-      const extraOtp = Redacted.make("574829");
-      expect((yield* challenge.confirm(extraOtp)).status).toBe("refused");
-      expect((yield* challenge.resend()).status).toBe("refused");
-      expect(() => Redacted.value(extraOtp)).toThrow();
-      expect(provider).toHaveBeenCalledTimes(3);
-      challenge.dispose();
-      expect((yield* challenge.retrySubmission()).status).toBe("refused");
+const usualPolicy = { sendUrl, confirmUrl };
 
-      expect(() =>
-        Redacted.value(approval.status === "approved" ? approval.token : Redacted.make("absent"))
-      ).toThrow();
-    })
-  ));
-
-it("does not accept authorization approval from an OTP-send response", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const provider = vi
-        .fn((_url: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
-          Promise.resolve(otpResponse("APPROVED", "synthetic-unexpected-approval"))
-        )
-        .mockResolvedValueOnce(initialResponse());
-
-      const failed = yield* Effect.exit(start(provider));
-      expect(Exit.isFailure(failed)).toBe(true);
-      expect(provider).toHaveBeenCalledTimes(2);
-    })
-  ));
-
-it.each([
-  ["SEND", "PENDING"],
-  ["SEND", "APPROVED"],
-  ["CONFIRM", "PENDING"],
-  ["CONFIRM", "APPROVED"],
-] as const)(
-  "revokes authority on %s when a %s response substitutes another same-environment PK",
-  (stage, status) =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        const foreignBearer = "synthetic-foreign-bearer";
-        const foreignPk = "daviplata_devtest_other_synthetic";
-
-        const provider = vi
-          .fn((_url: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
-            Promise.resolve(otpResponse("APPROVED", "synthetic-later-approval"))
-          )
-          .mockResolvedValueOnce(initialResponse());
-
-        if (stage === "CONFIRM") {
-          provider.mockResolvedValueOnce(otpResponse("PENDING", "synthetic-send-bearer"));
-        }
-
-        provider.mockResolvedValueOnce(otpResponse(status, foreignBearer, foreignPk));
-        const started = yield* Effect.exit(start(provider));
-
-        expect(Exit.isFailure(started)).toBe(stage === "SEND");
-        yield* Exit.match(started, {
-          onFailure: () => Effect.void,
-          onSuccess: Effect.fnUntraced(function* (challenge) {
-            const otp = Redacted.make("574829");
-            expect(yield* challenge.confirm(otp)).toEqual({ status: "uncertain" });
-            expect(() => Redacted.value(otp)).toThrow();
-            const subsequentOtp = Redacted.make("111111");
-            expect(yield* challenge.confirm(subsequentOtp)).toEqual({ status: "refused" });
-            expect(yield* challenge.resend()).toEqual({ status: "refused" });
-            expect(yield* challenge.retrySubmission()).toEqual({ status: "refused" });
-            expect(() => Redacted.value(subsequentOtp)).toThrow();
-          }),
-        });
-
-        yield* Effect.yieldNow;
-        expect(provider).toHaveBeenCalledTimes(stage === "SEND" ? 2 : 3);
-
-        for (const [, init] of provider.mock.calls) expect(init?.signal?.aborted).toBe(true);
-        expect(provider.mock.calls.map(([, init]) => init?.headers)).not.toContainEqual(
-          expect.objectContaining({ authorization: `Bearer ${foreignBearer}` })
-        );
-      })
-    )
-);
-
-it("fingerprints one-use authority with SHA-256, clears borrowed digest buffers, and exposes only redacted approval", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const digest = vi.spyOn(globalThis.crypto.subtle, "digest");
-
-      const provider = vi
-        .fn((_url: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
-          Promise.resolve(otpResponse("APPROVED", "synthetic-terminal-bearer"))
-        )
-        .mockResolvedValueOnce(initialResponse())
-        .mockResolvedValueOnce(otpResponse("PENDING", "synthetic-send-bearer"));
-
-      const challenge = yield* start(provider);
-      const approval = yield* challenge.confirm(Redacted.make("574829"));
-      expect(digest).toHaveBeenCalledTimes(3);
-
-      for (const [algorithm, bytes] of digest.mock.calls) {
-        expect(algorithm).toBe("SHA-256");
-        expect(
-          ArrayBuffer.isView(bytes) &&
-            new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength).every(
-              (byte) => byte === 0
-            )
-        ).toBe(true);
-      }
-
-      expect(Object.keys(approval).sort()).toEqual(["status", "token"]);
-
-      if (approval.status !== "approved") throw new Error("Expected synthetic approval");
-      expect(Redacted.isRedacted(approval.token)).toBe(true);
-      expect(Redacted.value(approval.token)).toBe(tokenId);
-      challenge.dispose();
-      expect(() => Redacted.value(approval.token)).toThrow();
-    })
-  ));
-
-it("cancels a pending digest on disposal without posting borrowed one-use authority", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const provider = vi
-        .fn(() => Promise.resolve(otpResponse("APPROVED", "synthetic-terminal-bearer")))
-        .mockResolvedValueOnce(initialResponse())
-        .mockResolvedValueOnce(otpResponse("PENDING", "synthetic-send-bearer"));
-
-      const challenge = yield* start(provider);
-      const pending = Promise.withResolvers<ArrayBuffer>();
-      const hashing = Promise.withResolvers<void>();
-      vi.spyOn(globalThis.crypto.subtle, "digest").mockImplementation(() => {
-        hashing.resolve();
-
-        return pending.promise;
-      });
-      const otp = Redacted.make("574829");
-      const fiber = yield* Effect.forkChild(challenge.confirm(otp), { startImmediately: true });
-      yield* Effect.tryPromise(() => hashing.promise);
-      challenge.dispose();
-      expect((yield* Fiber.join(fiber)).status).toBe("uncertain");
-      expect(() => Redacted.value(otp)).toThrow();
-      pending.resolve(new ArrayBuffer(32));
-      yield* Effect.tryPromise(() => pending.promise);
-      expect(provider).toHaveBeenCalledTimes(2);
-    })
-  ));
-
-it("fails closed before OTP POST if SHA-256 fingerprinting is unavailable", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      vi.spyOn(globalThis.crypto.subtle, "digest").mockRejectedValue(
-        new Error("Synthetic crypto failure")
-      );
-      const provider = vi.fn(() => Promise.resolve(initialResponse()));
-      const result = yield* Effect.exit(start(provider));
-      expect(Exit.isFailure(result)).toBe(true);
-      expect(provider).toHaveBeenCalledTimes(1);
-    })
-  ));
-
-it.each([
-  "https://other.invalid/send",
-  `${policy.sendUrl}?synthetic=1`,
-  `http://sandbox.wompi.co/synthetic/send`,
-])("rejects an invalid prepared OTP policy before tokenization: %s", (sendUrl) =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const provider = vi.fn(() => Promise.resolve(initialResponse()));
-      const documentNumber = Redacted.make("1122233");
-      const productNumber = Redacted.make("3991111111");
-
-      const result = yield* Effect.exit(
-        startDaviplataWithWompi({
-          publicKey: "pub_test_synthetic",
-          policy: { ...policy, sendUrl },
-          fields: { documentNumber, productNumber },
-          fetchImplementation: provider,
-          signal: mountedSignal(),
-          expiresAt: (yield* Clock.currentTimeMillis) + 60_000,
-        })
-      );
-
-      expect(Exit.isFailure(result)).toBe(true);
-      expect(provider).not.toHaveBeenCalled();
-      expect(() => Redacted.value(documentNumber)).toThrow();
-      expect(() => Redacted.value(productNumber)).toThrow();
-    })
-  )
-);
-
-it.each([
-  "https://other.invalid/send",
-  `${policy.sendUrl}/extra`,
-  `${policy.sendUrl}?secret=synthetic`,
-])("rejects a provider destination mismatch before OTP egress", (sendUrl) =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const provider = vi.fn(() => Promise.resolve(initialResponse(sendUrl)));
-      const result = yield* Effect.exit(start(provider));
-      expect(Exit.isFailure(result)).toBe(true);
-      expect(provider).toHaveBeenCalledTimes(1);
-    })
-  )
-);
-
-it("serializes competing OTP actions without consuming the next one-use bearer", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const pending = Promise.withResolvers<Response>();
-      const started = Promise.withResolvers<void>();
-
-      const provider = vi
-        .fn((_url: RequestInfo | URL, _init?: RequestInit): Promise<Response> => {
-          started.resolve();
-
-          return pending.promise;
-        })
-        .mockResolvedValueOnce(initialResponse())
-        .mockResolvedValueOnce(otpResponse("PENDING", "synthetic-send-bearer"));
-
-      const challenge = yield* start(provider);
-
-      const first = yield* Effect.forkChild(challenge.confirm(Redacted.make("574829")), {
-        startImmediately: true,
-      });
-
-      yield* Effect.tryPromise(() => started.promise);
-      expect((yield* challenge.resend()).status).toBe("busy");
-      const competingOtp = Redacted.make("574829");
-      expect((yield* challenge.confirm(competingOtp)).status).toBe("busy");
-      expect(() => Redacted.value(competingOtp)).toThrow();
-      expect(provider).toHaveBeenCalledTimes(3);
-      pending.resolve(otpResponse("PENDING", "synthetic-rotated-bearer"));
-      yield* Fiber.join(first);
-      challenge.dispose();
-    })
-  ));
-
-it("permits an explicit incorrect-code retry with rotated authority but caps sends and validation", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      let rotation = 0;
-
-      const provider = vi
-        .fn((_url: RequestInfo | URL, _init?: RequestInit) =>
-          Promise.resolve(otpResponse("PENDING", `synthetic-rotation-${++rotation}`))
-        )
-        .mockResolvedValueOnce(initialResponse())
-        .mockResolvedValueOnce(otpResponse("PENDING", "synthetic-send-bearer"));
-
-      const challenge = yield* start(provider);
-      expect((yield* challenge.resend()).status).toBe("retry-allowed");
-      expect((yield* challenge.resend()).status).toBe("refused");
-      expect((yield* challenge.confirm(Redacted.make("111111"))).status).toBe("retry-allowed");
-      expect((yield* challenge.confirm(Redacted.make("222222"))).status).toBe("retry-allowed");
-      expect((yield* challenge.confirm(Redacted.make("333333"))).status).toBe("refused");
-      expect(provider).toHaveBeenCalledTimes(5);
-      expect(provider.mock.calls[3]?.[1]?.headers).toEqual({
-        authorization: "Bearer synthetic-rotation-1",
-        "content-type": "application/json",
-      });
-      challenge.dispose();
-    })
-  ));
-
-it("stops permanently after ambiguous validation without automatically retrying an OTP", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const provider = vi
-        .fn((): Promise<Response> => Promise.reject(new Error("synthetic-hostile-error")))
-        .mockResolvedValueOnce(initialResponse())
-        .mockResolvedValueOnce(otpResponse("PENDING", "synthetic-send-bearer"));
-
-      const challenge = yield* start(provider);
-      const result = yield* challenge.confirm(Redacted.make("111111"));
-      expect(result).toEqual({ status: "uncertain" });
-      expect((yield* challenge.confirm(Redacted.make("222222"))).status).toBe("refused");
-      expect((yield* challenge.resend()).status).toBe("refused");
-      expect(provider).toHaveBeenCalledTimes(3);
-    })
-  ));
-
-it("cancels a pending reader and wipes authority when the mounted challenge is disposed", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const reading = Promise.withResolvers<void>();
-      let cancelled = false;
-
-      const provider = vi
-        .fn((_url: RequestInfo | URL, _init?: RequestInit) =>
-          Promise.resolve(
-            new Response(
-              new ReadableStream<Uint8Array>({
-                pull: (): void => {
-                  reading.resolve();
-                },
-                cancel: (): void => {
-                  cancelled = true;
-                },
-              })
-            )
-          )
-        )
-        .mockResolvedValueOnce(initialResponse())
-        .mockResolvedValueOnce(otpResponse("PENDING", "synthetic-send-bearer"));
-
-      const challenge = yield* start(provider);
-      const otp = Redacted.make("111111");
-      const fiber = yield* Effect.forkChild(challenge.confirm(otp), { startImmediately: true });
-      yield* Effect.tryPromise(() => reading.promise);
-      challenge.dispose();
-      expect((yield* Fiber.join(fiber)).status).toBe("uncertain");
-      expect(cancelled).toBe(true);
-      expect(() => Redacted.value(otp)).toThrow();
-      expect((yield* challenge.resend()).status).toBe("refused");
-    })
-  ));
-
-effectIt.effect("expires authorization absolutely even while the provider body is pending", () =>
+it.effect.each([
+  { service: "the OTP service", policy: usualPolicy, urls: usualPolicy },
+  { service: "the Sandbox service endpoint", policy: sandboxPolicy, urls: sandboxUrls },
+])("authorizes through $service in three requests with one-use bearers", ({ policy, urls }) =>
   Effect.gen(function* () {
-    const reading = Promise.withResolvers<void>();
-    let cancelled = false;
+    const digest = vi.spyOn(globalThis.crypto.subtle, "digest");
 
-    const provider = vi
-      .fn(() =>
-        Promise.resolve(
-          new Response(
-            new ReadableStream<Uint8Array>({
-              pull: (): void => {
-                reading.resolve();
-              },
-              cancel: (): void => {
-                cancelled = true;
-              },
-            })
-          )
-        )
-      )
-      .mockResolvedValueOnce(initialResponse())
-      .mockResolvedValueOnce(otpResponse("PENDING", "synthetic-send-bearer"));
+    const { requests, start, numbersWiped } = daviplata(
+      [
+        started({ send: urls.sendUrl, confirm: urls.confirmUrl }),
+        otpReply("PENDING", "send-bearer"),
+        otpReply("APPROVED", "confirm-bearer"),
+      ],
+      { policy }
+    );
 
-    const challenge = yield* start(provider);
+    const challenge = yield* start;
+    const otp = code();
 
-    const fiber = yield* Effect.forkChild(challenge.confirm(Redacted.make("111111")), {
-      startImmediately: true,
-    });
+    expect(yield* confirming(challenge, otp)).toStrictEqual({ status: "approved", token: tokenId });
 
-    yield* Effect.tryPromise(() => reading.promise);
-    yield* TestClock.adjust("61 seconds");
-    expect((yield* Fiber.join(fiber)).status).toBe("uncertain");
-    expect(cancelled).toBe(true);
-    expect((yield* challenge.resend()).status).toBe("refused");
+    const init = {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      credentials: "omit",
+      redirect: "error",
+      cache: "no-store",
+      referrerPolicy: "no-referrer",
+    };
+
+    expect(requests).toStrictEqual([
+      {
+        url: "https://sandbox.wompi.co/v1/tokens/daviplata",
+        bearer: "pub_test_key",
+        init: {
+          ...init,
+          body: `{"type_document":"CC","number_document":"1020304050","product_number":"3001234567"}`,
+        },
+      },
+      { url: urls.sendUrl, bearer: "start-bearer", init },
+      { url: urls.confirmUrl, bearer: "send-bearer", init: { ...init, body: `{"code":"123456"}` } },
+    ]);
+    expect([numbersWiped(), isWiped(otp)]).toStrictEqual([true, true]);
+
+    const hashed = digest.mock.calls.map(([algorithm, bytes]) => [
+      algorithm,
+      new Uint8Array(ArrayBuffer.isView(bytes) ? bytes.buffer : bytes).some((byte) => byte !== 0),
+    ]);
+
+    expect(hashed).toStrictEqual(Array.from({ length: 3 }, () => ["SHA-256", false]));
   })
 );
 
-it("rejects dishonest streamed response sizes before parsing and cancels the body", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      let cancelled = false;
+it.effect("offers only the approved token again until it is disposed", () =>
+  Effect.gen(function* () {
+    const authorization = daviplata([...sent, otpReply("APPROVED", "confirm-bearer")]);
+    const challenge = yield* authorization.start;
 
-      const provider = vi.fn(() =>
-        Promise.resolve(
-          new Response(
-            new ReadableStream<Uint8Array>({
-              start: (controller): void => {
-                controller.enqueue(new Uint8Array(16_385));
-              },
-              cancel: (): void => {
-                cancelled = true;
-              },
-            }),
-            { headers: { "content-length": "1" } }
-          )
-        )
-      );
+    expect(yield* challenge.retrySubmission()).toStrictEqual({ status: "refused" });
 
-      const result = yield* Effect.exit(start(provider));
-      expect(Exit.isFailure(result)).toBe(true);
-      expect(cancelled).toBe(true);
-      expect(provider).toHaveBeenCalledTimes(1);
-    })
-  ));
+    const approved = yield* challenge.confirm(code());
+    const otp = code();
 
-it("refuses reused OTP bearers rather than sending a one-use credential twice", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const provider = vi
-        .fn(() => Promise.resolve(otpResponse("PENDING", "synthetic-send-bearer")))
-        .mockResolvedValueOnce(initialResponse())
-        .mockResolvedValueOnce(otpResponse("PENDING", "synthetic-send-bearer"));
+    const later = [confirming(challenge, otp), challenge.resend()];
 
-      const challenge = yield* start(provider);
-      expect((yield* challenge.confirm(Redacted.make("111111"))).status).toBe("uncertain");
-      expect((yield* challenge.confirm(Redacted.make("222222"))).status).toBe("refused");
-      expect(provider).toHaveBeenCalledTimes(3);
-    })
-  ));
+    expect(yield* statuses(later)).toStrictEqual(["refused", "refused"]);
+    expect(isWiped(otp)).toBe(true);
+    expect(disclosed(yield* challenge.retrySubmission())).toStrictEqual({
+      status: "approved",
+      token: tokenId,
+    });
+    expect(authorization.requests).toHaveLength(3);
 
-it("completes the actual Sandbox OTP service protocol without following provider URLs", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const endpoint = "https://api-sandbox.wompi.co/v1/webhook_events/daviplata_response/sandbox";
-      const observedTokenId = "daviplata_test_synthetic";
-      const send = endpoint + "?token=daviplata_test_synthetic&operation=RESEND_OTP";
-      const confirm = endpoint + "?token=daviplata_test_synthetic&operation=VALIDATE_OTP_API";
+    challenge.dispose();
 
-      const provider = vi
-        .fn((_url: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
-          Promise.resolve(Response.json({}))
-        )
-        .mockResolvedValueOnce(
-          Response.json({
-            data: {
-              id: observedTokenId,
-              status: "PENDING",
-              url_services: {
-                token: "synthetic-initial-bearer",
-                code_otp_send: send,
-                code_otp_validate: confirm,
-              },
-            },
-          })
-        )
-        .mockResolvedValueOnce(otpResponse("PENDING", "synthetic-send-bearer", observedTokenId))
-        .mockResolvedValueOnce(
-          otpResponse("APPROVED", "synthetic-confirm-bearer", observedTokenId)
-        );
-
-      const challenge = yield* startDaviplataWithWompi({
-        publicKey: "pub_test_synthetic",
-        policy: { sendUrl: endpoint, confirmUrl: endpoint },
-        fields: {
-          documentNumber: Redacted.make("1122233"),
-          productNumber: Redacted.make("3991111111"),
-        },
-        fetchImplementation: provider,
-        signal: mountedSignal(),
-        expiresAt: (yield* Clock.currentTimeMillis) + 60_000,
-      });
-
-      const result = yield* challenge.confirm(Redacted.make("574829"));
-      expect(result.status).toBe("approved");
-      expect(provider.mock.calls.map((call) => call[0])).toEqual([
-        "https://sandbox.wompi.co/v1/tokens/daviplata",
-        send,
-        confirm,
-      ]);
-      challenge.dispose();
-    })
-  ));
-
-it.each([
-  "https://api-sandbox.wompi.co.evil.example/v1/webhook_events/daviplata_response/sandbox?token=daviplata_devtest_synthetic&operation=RESEND_OTP",
-  "https://api-sandbox.wompi.co/v1/webhook_events/daviplata_response/other?token=daviplata_devtest_synthetic&operation=RESEND_OTP",
-  "https://api-sandbox.wompi.co/v1/webhook_events/daviplata_response/sandbox?token=daviplata_devtest_foreign&operation=RESEND_OTP",
-  "https://api-sandbox.wompi.co/v1/webhook_events/daviplata_response/sandbox?token=daviplata_devtest_synthetic&operation=VALIDATE_OTP_API",
-  "https://api-sandbox.wompi.co/v1/webhook_events/daviplata_response/sandbox?token=daviplata_devtest_synthetic&operation=RESEND_OTP&token=daviplata_devtest_foreign",
-  "https://api-sandbox.wompi.co/v1/webhook_events/daviplata_response/sandbox?token=daviplata_devtest_synthetic&operation=RESEND_OTP#fragment",
-  "https://user:password@api-sandbox.wompi.co/v1/webhook_events/daviplata_response/sandbox?token=daviplata_devtest_synthetic&operation=RESEND_OTP",
-])("rejects substituted real Sandbox service authority before OTP egress: %s", (sendUrl) =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const endpoint = "https://api-sandbox.wompi.co/v1/webhook_events/daviplata_response/sandbox";
-
-      const provider = vi.fn(() =>
-        Promise.resolve(
-          Response.json({
-            data: {
-              id: tokenId,
-              status: "PENDING",
-              url_services: {
-                token: "synthetic-initial-bearer",
-                code_otp_send: sendUrl,
-                code_otp_validate:
-                  endpoint + "?token=daviplata_devtest_synthetic&operation=VALIDATE_OTP_API",
-              },
-            },
-          })
-        )
-      );
-
-      const result = yield* Effect.exit(
-        startDaviplataWithWompi({
-          publicKey: "pub_test_synthetic",
-          policy: { sendUrl: endpoint, confirmUrl: endpoint },
-          fields: {
-            documentNumber: Redacted.make("1122233"),
-            productNumber: Redacted.make("3991111111"),
-          },
-          fetchImplementation: provider,
-          signal: mountedSignal(),
-          expiresAt: (yield* Clock.currentTimeMillis) + 60_000,
-        })
-      );
-
-      expect(Exit.isFailure(result)).toBe(true);
-      expect(provider).toHaveBeenCalledTimes(1);
-    })
-  )
+    expect("token" in approved && isWiped(approved.token)).toBe(true);
+    yield* expectRevoked(challenge);
+  })
 );
 
-it.each(["expired", "lost-mutation"] as const)(
-  "classifies initial setup with evidence for %s and wipes transferred fields",
-  (scenario) =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        const provider = vi.fn((): Promise<Response> =>
-          Promise.reject(new Error("Synthetic lost mutation"))
-        );
+it.effect.each([
+  { reply: "PENDING for another token", answer: otpReply("PENDING", "foreign", foreignTokenId) },
+  { reply: "APPROVED for another token", answer: otpReply("APPROVED", "foreign", foreignTokenId) },
+  { reply: "the bearer of the first reply", answer: otpReply("PENDING", "start-bearer") },
+  { reply: "the bearer it just used", answer: otpReply("PENDING", "send-bearer") },
+  { reply: "a lost connection", answer: lost },
+])("revokes the authorization when a confirm is answered with $reply", ({ answer }) =>
+  Effect.gen(function* () {
+    const authorization = daviplata([...sent, answer]);
+    const challenge = yield* authorization.start;
+    const otp = code();
 
-        const documentNumber = Redacted.make("1122233");
-        const productNumber = Redacted.make("3991111111");
-
-        const result = yield* startDaviplataWithWompi({
-          publicKey: "pub_test_synthetic",
-          policy,
-          fields: { documentNumber, productNumber },
-          fetchImplementation: provider,
-          signal: mountedSignal(),
-          expiresAt: (yield* Clock.currentTimeMillis) + (scenario === "expired" ? -1 : 60_000),
-        }).pipe(
-          Effect.match({
-            onSuccess: () => "unexpected-success",
-            onFailure: (error) => error.status,
-          })
-        );
-
-        expect(result).toBe(scenario === "expired" ? "refused" : "uncertain");
-        expect(provider).toHaveBeenCalledTimes(scenario === "expired" ? 0 : 1);
-        expect(() => Redacted.value(documentNumber)).toThrow();
-        expect(() => Redacted.value(productNumber)).toThrow();
-      })
-    )
+    expect(yield* confirming(challenge, otp)).toStrictEqual({ status: "uncertain" });
+    expect(isWiped(otp)).toBe(true);
+    yield* expectRevoked(challenge);
+    expect(authorization.bearers()).toStrictEqual(["pub_test_key", "start-bearer", "send-bearer"]);
+    expect(authorization.aborted()).toStrictEqual([true, true, true]);
+  })
 );
 
-it("retains conclusive initial OTP refusal separately from setup mutation loss", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const provider = vi
-        .fn(() => Promise.resolve(otpResponse("DECLINED", "synthetic-declined")))
-        .mockResolvedValueOnce(initialResponse());
+const sendAnswered = (
+  status: Parameters<typeof otpReply>[0],
+  id = tokenId
+): ReadonlyArray<Answer> => [started(), otpReply(status, "foreign", id)];
 
-      const status = yield* start(provider).pipe(
-        Effect.match({
-          onSuccess: () => "unexpected-success",
-          onFailure: (error) => error.status,
-        })
-      );
+type Status = DaviplataAuthorizationFailed["status"];
 
-      expect(status).toBe("refused");
-      expect(provider).toHaveBeenCalledTimes(2);
-    })
-  ));
+type Options = Parameters<typeof daviplata>[1];
+
+type FailedStart = readonly [string, Status, number, ReadonlyArray<Answer>, Options];
+
+const sendingTo = (url: string): Options => ({ policy: { sendUrl: url, confirmUrl } });
+
+const sandboxLinks: ReadonlyArray<FailedStart> = [
+  ["a look-alike host", sandboxSendUrl.replace("wompi.co", "wompi.co.example")] as const,
+  ["another path", sandboxSendUrl.replace("/sandbox?", "/sandbox/other?")] as const,
+  ["another token", sandboxSendUrl.replace(tokenId, foreignTokenId)] as const,
+  ["the other operation", sandboxConfirmUrl] as const,
+  ["a second token", `${sandboxSendUrl}&token=${foreignTokenId}`] as const,
+  ["a fragment", `${sandboxSendUrl}#otp`] as const,
+  ["credentials", sandboxSendUrl.replace("https://", "https://user:secret@")] as const,
+].map(([link, send]) => {
+  const answers = [started({ send, confirm: sandboxConfirmUrl })];
+
+  return [`a Sandbox link with ${link}`, "uncertain", 1, answers, { policy: sandboxPolicy }];
+});
+
+it.effect.each<FailedStart>([
+  ["a policy on another origin", "refused", 0, sent, sendingTo("https://otp.wompi.co/v1/otp")],
+  ["a policy with a query", "refused", 0, sent, sendingTo(`${sendUrl}?step=1`)],
+  ["a policy without TLS", "refused", 0, sent, sendingTo("http://sandbox.wompi.co/v1/otp")],
+  ["an expiry already reached", "refused", 0, sent, { expiresAt: 0 }],
+  ["a lost first request", "uncertain", 1, [lost], {}],
+  ["a production token", "uncertain", 1, [started({ id: "daviplata_prod_token1" })], {}],
+  ["a link to another origin", "uncertain", 1, [started({ send: "https://otp.wompi.co/v1" })], {}],
+  ["a link with a longer path", "uncertain", 1, [started({ send: `${sendUrl}/again` })], {}],
+  ["a link with a query", "uncertain", 1, [started({ send: `${sendUrl}?step=1` })], {}],
+  ...sandboxLinks,
+  ["an OTP send already APPROVED", "uncertain", 2, sendAnswered("APPROVED"), {}],
+  ["an OTP send DECLINED", "refused", 2, sendAnswered("DECLINED"), {}],
+  ["a foreign PENDING token", "uncertain", 2, sendAnswered("PENDING", foreignTokenId), {}],
+  ["a foreign APPROVED token", "uncertain", 2, sendAnswered("APPROVED", foreignTokenId), {}],
+])("does not start with %s, which ends %s", ([, status, requests, answers, options]) =>
+  Effect.gen(function* () {
+    const authorization = daviplata(answers, options);
+
+    expect(yield* Effect.exit(authorization.start)).toStrictEqual(failed(status));
+    expect(authorization.bearers()).toHaveLength(requests);
+    expect(authorization.aborted()).toStrictEqual(Array.from({ length: requests }, () => true));
+    expect(authorization.numbersWiped()).toBe(true);
+  })
+);
+
+it.effect("cancels a first reply over 16,384 bytes that declares less", () =>
+  Effect.gen(function* () {
+    const body = nativeBody(startText().padEnd(16_385, " "), { "content-length": "2" });
+    const authorization = daviplata([body.answer, otpReply("PENDING", "send-bearer")]);
+
+    expect(yield* Effect.exit(authorization.start)).toStrictEqual(failed("uncertain"));
+    expect(authorization.requests).toHaveLength(1);
+    expect(body.cancel).toHaveBeenCalledTimes(1);
+  })
+);
+
+it.effect("sends nothing more when a bearer cannot be hashed or it is disposed meanwhile", () =>
+  Effect.gen(function* () {
+    const authorization = daviplata([...sent, otpReply("APPROVED", "confirm-bearer")]);
+    const challenge = yield* authorization.start;
+    const hashing = Promise.withResolvers<void>();
+    vi.spyOn(globalThis.crypto.subtle, "digest").mockImplementation(() => {
+      hashing.resolve();
+
+      return unsettled();
+    });
+    const otp = code();
+    const confirm = yield* Effect.forkChild(confirming(challenge, otp));
+    yield* Effect.tryPromise(() => hashing.promise);
+    challenge.dispose();
+
+    expect(yield* Fiber.join(confirm)).toStrictEqual({ status: "uncertain" });
+    expect(isWiped(otp)).toBe(true);
+    expect(authorization.requests).toHaveLength(2);
+
+    vi.stubGlobal("crypto", {});
+    const unhashed = daviplata(sent);
+
+    expect(yield* Effect.exit(unhashed.start)).toStrictEqual(failed("uncertain"));
+    expect(unhashed.requests).toHaveLength(1);
+  })
+);
+
+it.effect("is busy for a resend and another confirm while a confirm is in flight", () =>
+  Effect.gen(function* () {
+    const asked = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<Response>();
+
+    const authorization = daviplata([
+      ...sent,
+      (): Promise<Response> => {
+        asked.resolve();
+
+        return reply.promise;
+      },
+    ]);
+
+    const challenge = yield* authorization.start;
+    const confirm = yield* Effect.forkChild(confirming(challenge));
+    yield* Effect.tryPromise(() => asked.promise);
+    const second = code();
+
+    const overlapping = [challenge.resend(), confirming(challenge, second)];
+
+    expect(yield* statuses(overlapping)).toStrictEqual(["busy", "busy"]);
+    expect(isWiped(second)).toBe(true);
+
+    reply.resolve(yield* Effect.tryPromise(otpReply("APPROVED", "confirm-bearer")));
+
+    expect(yield* Fiber.join(confirm)).toStrictEqual({ status: "approved", token: tokenId });
+    expect(authorization.requests).toHaveLength(3);
+  })
+);
+
+it.effect("rotates the bearer through one resend and two confirms and refuses more", () =>
+  Effect.gen(function* () {
+    const authorization = daviplata([
+      ...sent,
+      otpReply("PENDING", "confirm-bearer"),
+      otpReply("PENDING", "resend-bearer"),
+      otpReply("PENDING", "last-bearer"),
+    ]);
+
+    const challenge = yield* authorization.start;
+
+    const outcomes = yield* statuses([
+      confirming(challenge),
+      challenge.resend(),
+      challenge.resend(),
+      confirming(challenge),
+      confirming(challenge),
+    ]);
+
+    const [allowed, refused] = ["retry-allowed", "refused"];
+    const rotated = ["send-bearer", "confirm-bearer", "resend-bearer"];
+
+    expect(outcomes).toStrictEqual([allowed, allowed, refused, allowed, refused]);
+    expect(authorization.bearers().slice(2)).toStrictEqual(rotated);
+  })
+);
+
+it.effect.each([
+  { end: "it is disposed", disposed: true },
+  { end: "its own expiry", disposed: false },
+])("cancels a confirm's body read when $end ends it", ({ disposed }) =>
+  Effect.gen(function* () {
+    const body = nativeBody();
+    const authorization = daviplata([...sent, body.answer]);
+    const challenge = yield* authorization.start;
+    yield* TestClock.adjust("50 seconds");
+    const otp = code();
+    const confirm = yield* Effect.forkChild(confirming(challenge, otp));
+    yield* Effect.tryPromise(() => body.reading);
+    yield* TestClock.adjust("9999 millis");
+
+    expect(confirm.pollUnsafe()).toBeUndefined();
+    expect(body.cancel).not.toHaveBeenCalled();
+
+    if (disposed) challenge.dispose();
+    else yield* TestClock.adjust("1 millis");
+
+    expect(yield* Fiber.join(confirm)).toStrictEqual({ status: "uncertain" });
+    expect(body.cancel).toHaveBeenCalledTimes(1);
+    expect(isWiped(otp)).toBe(true);
+    yield* expectRevoked(challenge);
+    expect(authorization.requests).toHaveLength(3);
+  })
+);

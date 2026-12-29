@@ -8,6 +8,10 @@ const statusUnavailable = 503;
 
 const statusNoContent = 204;
 
+const liveNow = Date.now;
+
+let clockedRuns = 0;
+
 export { default } from "~/test-support/settled-worker.test-fixture";
 
 export * from "~/test-support/settled-worker.test-fixture";
@@ -112,11 +116,13 @@ export class UserStore extends NativeUserStore {
     return settled;
   }
   private clocked<Value>(instant: number, run: () => Promise<Value>): Promise<Value> {
-    const clock = Date.now;
+    clockedRuns += 1;
     Date.now = (): number => instant;
 
     return run().finally(() => {
-      Date.now = clock;
+      clockedRuns -= 1;
+
+      if (clockedRuns === 0) Date.now = liveNow;
     });
   }
   private clockRequest(request: Request): Option.Option<Promise<Response>> {

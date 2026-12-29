@@ -1,99 +1,68 @@
-import { expect, it } from "@effect/vitest";
-import assert from "node:assert/strict";
-import { Data, Effect, Exit } from "effect";
+import { it } from "@effect/vitest";
+import { Effect, Exit } from "effect";
+import { expect, vi } from "vitest";
 import { leaseNativeReader } from "./native-reader";
 
-class FixtureRefusal extends Data.TaggedError("FixtureRefusal")<{}> {}
+const leased = Effect.sync(() => {
+  const cancelling = Promise.withResolvers<void>();
+  const settled = Promise.withResolvers<void>();
 
-it.effect("releases the SDK reader and resident lease once after normal completion", () =>
+  const cancelStream = vi.fn(() => {
+    cancelling.resolve();
+
+    return settled.promise;
+  });
+
+  const releaseLease = vi.fn();
+  const stream = new ReadableStream({ cancel: cancelStream });
+  const lease = leaseNativeReader({ reader: stream.getReader(), releaseLease });
+
+  return { stream, lease, cancelStream, cancelling: cancelling.promise, settled, releaseLease };
+});
+
+it.effect("releases a finished reader once, whatever is called after it", () =>
   Effect.gen(function* () {
-    const body = new ReadableStream<Uint8Array>({
-      start: (controller): void => controller.close(),
-    });
-
-    const reader = body.getReader();
-    let leasesReleased = 0;
-
-    const lifetime = leaseNativeReader({
-      reader,
-      releaseLease: (): void => {
-        leasesReleased += 1;
-      },
-    });
-
-    expect((yield* Effect.tryPromise(() => reader.read())).done).toBe(true);
-    lifetime.finish();
-    lifetime.finish();
-    yield* Effect.tryPromise(() => lifetime.cancel());
-    expect(body.locked).toBe(false);
-    expect(leasesReleased).toBe(1);
+    const { stream, lease, releaseLease } = yield* leased;
+    lease.finish();
+    expect(stream.locked).toBe(false);
+    lease.finish();
+    yield* Effect.tryPromise(() => lease.cancel());
+    expect(releaseLease).toHaveBeenCalledOnce();
   })
 );
 
-it.effect("keeps SDK ownership until shared cancellation settles, then unlocks the reader", () =>
+it.effect("holds the lease through one shared cancellation", () =>
   Effect.gen(function* () {
-    const { promise: cancelled, resolve: completeCancellation } = Promise.withResolvers<void>();
-    let cancellations = 0;
-
-    const body = new ReadableStream<Uint8Array>({
-      cancel: (): Promise<void> => {
-        cancellations += 1;
-
-        return cancelled;
-      },
-    });
-
-    let leasesReleased = 0;
-
-    const lifetime = leaseNativeReader({
-      reader: body.getReader(),
-      releaseLease: (): void => {
-        leasesReleased += 1;
-      },
-    });
-
-    const pending = lifetime.cancel();
-    expect(lifetime.cancel()).toBe(pending);
-    yield* Effect.tryPromise(() => Promise.resolve());
-    lifetime.finish();
-    expect(body.locked).toBe(true);
-    expect(leasesReleased).toBe(0);
-    completeCancellation();
-    yield* Effect.tryPromise(() => pending);
-    expect(body.locked).toBe(false);
-    expect(leasesReleased).toBe(1);
-    expect(cancellations).toBe(1);
+    const { stream, lease, cancelStream, cancelling, settled, releaseLease } = yield* leased;
+    const cancellation = lease.cancel();
+    expect(lease.cancel()).toBe(cancellation);
+    yield* Effect.tryPromise(() => cancelling);
+    lease.finish();
+    expect(stream.locked).toBe(true);
+    expect(releaseLease).not.toHaveBeenCalled();
+    settled.resolve();
+    yield* Effect.tryPromise(() => cancellation);
+    expect(lease.cancel()).toBe(cancellation);
+    expect(stream.locked).toBe(false);
+    expect(cancelStream).toHaveBeenCalledOnce();
+    expect(releaseLease).toHaveBeenCalledOnce();
   })
 );
 
-it.effect("releases the reader when SDK cancellation rejects, preserving the refusal", () =>
+it.effect("reports a rejected cancellation and still releases the reader once", () =>
   Effect.gen(function* () {
-    const refusal = new FixtureRefusal();
+    const { stream, lease, settled, releaseLease } = yield* leased;
+    const failure = new Error("cancel refused");
+    settled.reject(failure);
 
-    const body = new ReadableStream<Uint8Array>({
-      cancel: (): Promise<void> => Promise.reject(refusal),
-    });
-
-    let leasesReleased = 0;
-
-    const lifetime = leaseNativeReader({
-      reader: body.getReader(),
-      releaseLease: (): void => {
-        leasesReleased += 1;
-      },
-    });
-
-    const result = yield* Effect.tryPromise({
-      try: () => lifetime.cancel(),
-      catch: (error) => {
-        assert.strictEqual(error, refusal);
-
-        return refusal;
-      },
+    const exit = yield* Effect.tryPromise({
+      try: () => lease.cancel(),
+      catch: (cause) => ({ same: cause === failure }),
     }).pipe(Effect.exit);
 
-    assert.deepStrictEqual(result, Exit.fail(refusal));
-    expect(body.locked).toBe(false);
-    expect(leasesReleased).toBe(1);
+    lease.finish();
+    expect(exit).toStrictEqual(Exit.fail({ same: true }));
+    expect(stream.locked).toBe(false);
+    expect(releaseLease).toHaveBeenCalledOnce();
   })
 );

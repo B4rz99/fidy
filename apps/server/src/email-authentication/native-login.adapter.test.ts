@@ -1,416 +1,447 @@
-import { NodeFileSystem } from "@effect/platform-node";
 import { it } from "@effect/vitest";
-import { Effect, Schema } from "effect";
+import { Effect, Option } from "effect";
 import { expect } from "vitest";
-import { native, workflowReaches } from "~/test-support/user-store.test-fixture";
-import { alice, bob, seed } from "~/test-support/financial-user-store.test-fixture";
+import { BrowserLoginPrivateVerifier } from "~/browser-login/model.pure";
+import {
+  capturedLogs,
+  loginWorld,
+  printed,
+  secondLoginUser,
+  withWrongSecret,
+} from "./native-login.test-fixture";
 
-import { NativeLoginEmailWork } from "./email-authentication-contract";
-import { loginMailbox as setup } from "./native-login.test-fixture";
+const hour = 3_600_000;
 
-const interruptClaim = Effect.fn(function* (
-  owner: Effect.Success<ReturnType<typeof setup>>["owner"],
-  outcome: string
-) {
-  if (outcome === "settlement") {
-    yield* owner.exec(
-      "CREATE TRIGGER interrupt_settlement BEFORE UPDATE ON login_email_proofs WHEN OLD.state='sending' AND NEW.state='awaiting_proof' BEGIN SELECT RAISE(ABORT,'fixture'); END"
+const refusing = (event: string, when = "1"): string =>
+  `CREATE TRIGGER fault BEFORE ${event} WHEN ${when} BEGIN SELECT RAISE(IGNORE); END`;
+
+const awaitingProof = { state: "awaiting_proof", attempts: 0, selector: 9, digest: 32 };
+
+const withoutCode = { attempts: 0, selector: null, digest: null };
+
+const wrongVerifier = BrowserLoginPrivateVerifier.make("w".repeat(43));
+
+it.live("answers every pending start alike and charges one inside the cooldown", () =>
+  Effect.gen(function* () {
+    const { user } = yield* loginWorld;
+    const pairing = yield* user.pair;
+    const unknown = yield* user.start(pairing, "nobody@example.test");
+    expect((yield* user.start({ ...pairing, privateVerifier: wrongVerifier })).status).toBe(400);
+    expect([yield* user.proofs, yield* user.windows]).toEqual([0, [0, 0]]);
+
+    const known = yield* user.start(pairing);
+    const again = yield* user.start(pairing);
+    expect((yield* user.start({ ...pairing, privateVerifier: wrongVerifier })).status).toBe(400);
+
+    for (const reply of [unknown, known, again]) {
+      expect(reply.status).toBe(202);
+      expect(reply.body).toEqual({ status: "pending", retryAfterSeconds: 60 });
+      expect(reply.headers.get("cache-control")).toBe("no-store");
+    }
+
+    expect([yield* user.proofs, yield* user.windows]).toEqual([1, [1, 1]]);
+  })
+);
+
+it.live.each([
+  {
+    fault: "the mailbox changes during the shared allowance",
+    directory: "CREATE TABLE revoke_on_allowance AS SELECT user_id FROM verified_email_routes",
+    status: 202,
+    charges: 1,
+    bound: true,
+  },
+  {
+    fault: "the Directory route is stale",
+    directory: "UPDATE verified_email_routes SET revision=2",
+    status: 202,
+    charges: 0,
+    bound: false,
+  },
+  {
+    fault: "the shared allowance reply is lost",
+    directory: "CREATE TABLE lose_next_allowance(x)",
+    status: 503,
+    charges: 1,
+    bound: true,
+  },
+  {
+    fault: "the proof cannot be written",
+    store: refusing("INSERT ON login_email_proofs"),
+    status: 503,
+    charges: 1,
+    bound: true,
+  },
+])("admits nothing when $fault", ({ directory, store, status, charges, bound }) =>
+  Effect.gen(function* () {
+    const { world, user } = yield* loginWorld;
+    const pairing = yield* user.pair;
+    yield* directory === undefined ? user.exec(store) : user.directory(directory);
+    expect((yield* user.start(pairing)).status).toBe(status);
+    yield* world.runDueAlarms;
+    expect([yield* user.proofs, yield* user.windows, world.offers]).toEqual([0, [0, charges], []]);
+    expect(yield* user.codes()).toEqual([]);
+    expect(
+      yield* user.directory("SELECT user_id IS NOT NULL AS bound FROM browser_pairings")
+    ).toEqual([{ bound: Number(bound) }]);
+
+    if (status === 202) return;
+    yield* user.exec("DROP TRIGGER IF EXISTS fault");
+    expect((yield* user.start(pairing)).status).toBe(202);
+    expect(yield* user.windows).toEqual([1, 2]);
+    yield* user.deliver(yield* user.work(pairing));
+    expect(yield* user.codes()).toHaveLength(1);
+  })
+);
+
+it.live("renews an expired window at 1 without moving the other one", () =>
+  Effect.gen(function* () {
+    const { user } = yield* loginWorld;
+    const later = user.now + hour / 2;
+    const read = "SELECT used,reset_at_ms AS reset FROM login_email_window";
+    const inAnHour: unknown = expect.closeTo(user.now + hour, -5);
+
+    yield* Effect.forEach(
+      [
+        [user.exec, 5, user.directory],
+        [user.directory, 1000, user.exec],
+      ] as const,
+      Effect.fnUntraced(function* ([expired, limit, live]) {
+        yield* expired("INSERT OR REPLACE INTO login_email_window VALUES(1,?,?)", user.now, limit);
+        yield* live("INSERT OR REPLACE INTO login_email_window VALUES(1,?,2)", later);
+        yield* user.begin;
+        expect(yield* expired(read)).toEqual([{ used: 1, reset: inAnHour }]);
+        expect(yield* live(read)).toEqual([{ used: 3, reset: later }]);
+      }),
+      { discard: true }
     );
-  }
+  })
+);
 
-  if (outcome === "revoked-after-claim") {
-    yield* owner.exec(
-      "CREATE TRIGGER revoke_after_claim AFTER UPDATE ON login_email_proofs WHEN NEW.state='sending' BEGIN UPDATE verified_email_credentials SET revision=revision+1; END"
+it.live("replaces the code on a resend after the cooldown", () =>
+  Effect.gen(function* () {
+    const { user } = yield* loginWorld;
+    const { pairing, work, code } = yield* user.issue;
+    yield* user.exec("UPDATE login_email_proofs SET requested_at_ms=requested_at_ms-60000");
+    expect((yield* user.start(pairing)).status).toBe(202);
+    const resent = yield* user.work(pairing);
+    expect(resent.id).not.toBe(work.id);
+    expect(yield* user.deliver(work)).toBe(204);
+    expect(yield* user.codes()).toEqual([code]);
+    yield* user.deliver(resent);
+    const [, latest = ""] = yield* user.codes();
+    expect((yield* user.complete(pairing, code)).status).toBe(400);
+    expect((yield* user.complete(pairing, latest)).status).toBe(200);
+  })
+);
+
+it.live("rechecks the mailbox, pairing, proof and erasure before it sends", () =>
+  Effect.gen(function* () {
+    const { user } = yield* loginWorld;
+
+    yield* Effect.forEach(
+      [
+        ["UPDATE browser_handoffs SET state='invalidated'"],
+        ["UPDATE browser_handoffs SET expires_at_ms=1"],
+        ["UPDATE login_email_proofs SET expires_at_ms=1"],
+        [
+          "UPDATE verified_email_credentials SET revision=2",
+          "UPDATE verified_email_credentials SET revision=1",
+        ],
+        [
+          "INSERT INTO erasure_requests(id,user_id,state) SELECT id,id,'pending' FROM users",
+          "SELECT 1",
+        ],
+      ] as const,
+      Effect.fnUntraced(function* ([change, undo]) {
+        const { pairing, work } = yield* user.begin;
+        yield* user.exec(change);
+        expect(yield* user.deliver(work), change).toBe(204);
+        expect(yield* user.codes(), change).toEqual([]);
+        expect(yield* user.proof(pairing), change).toEqual([{ state: "rejected", ...withoutCode }]);
+        yield* user.exec(undo ?? "SELECT 1");
+      }),
+      { discard: true }
     );
-  }
-});
+  })
+);
 
-it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
-  test.effect("a mailbox revoked while awaiting allowance cannot charge the local window", () =>
-    Effect.gen(function* () {
-      const { owner, start, pairing, directory, inbox } = yield* setup(
-        "revoked-during-allowance@example.test"
-      );
+it.live("keeps a usable code only when the provider accepted the mail", () =>
+  Effect.gen(function* () {
+    const { user } = yield* loginWorld;
 
-      yield* directory("CREATE TABLE revoke_on_allowance(user_id TEXT)");
-      yield* directory("INSERT INTO revoke_on_allowance VALUES(?)", alice.user);
-      expect((yield* start(yield* pairing())).status).toBe(202);
-      expect(yield* owner.exec("SELECT revision FROM verified_email_credentials")).toEqual([
-        { revision: 2 },
-      ]);
-      expect(yield* owner.exec("SELECT used FROM login_email_window")).toEqual([]);
-      expect(yield* owner.exec("SELECT state FROM login_email_proofs")).toEqual([]);
-      expect(yield* directory("SELECT used FROM login_email_window")).toEqual([{ used: 1 }]);
-      expect(yield* inbox()).toEqual([]);
-    })
-  );
-  test.effect("only the latest generation can approve its original pairing", () =>
-    Effect.gen(function* () {
-      const { owner, start, pairing, post, deliver, work, inbox, hold } =
-        yield* setup("resend@example.test");
+    yield* Effect.forEach(
+      [
+        ["lost@example.test", { state: "ambiguous", ...withoutCode }, 400],
+        ["limited@example.test", { state: "rejected", ...withoutCode }, 400],
+        [user.address, awaitingProof, 200],
+      ] as const,
+      Effect.fnUntraced(function* ([address, proof, status]) {
+        yield* user.exec("UPDATE verified_email_credentials SET normalized_address=?", address);
+        yield* user.directory("UPDATE verified_email_routes SET normalized_address=?", address);
+        const pairing = yield* user.pair;
+        yield* user.start(pairing, address);
+        yield* user.deliver(yield* user.work(pairing));
+        const [code = "", ...others] = yield* user.codes(address);
+        expect(others).toEqual([]);
+        expect(yield* user.proof(pairing), address).toEqual([proof]);
+        expect(yield* user.handoff(pairing)).toMatchObject([{ state: "pending_approval" }]);
+        expect(yield* user.mailbox).toEqual([{ address, revision: 1 }]);
+        expect((yield* user.complete(pairing, code)).status, address).toBe(status);
+      }),
+      { discard: true }
+    );
+  })
+);
 
-      yield* hold;
-      const proof = yield* pairing();
-      yield* start(proof);
-      const first = yield* work();
-      yield* deliver(first);
-      yield* owner.exec("UPDATE login_email_proofs SET requested_at_ms=requested_at_ms-61000");
-      yield* start(proof);
-      const next = yield* work();
-      expect(first.id).not.toBe(next.id);
-      yield* deliver(first);
-      yield* deliver(next);
-      const messages = yield* inbox();
-      expect(messages).toHaveLength(2);
+it.live("sends once and voids the code when settling fails or the mailbox is revoked", () =>
+  Effect.gen(function* () {
+    const { user } = yield* loginWorld;
 
-      const verify = (letter: string): ReturnType<typeof post> =>
-        post("/web/email/authentication/complete", {
-          ...proof,
-          combinedCode: letter.split("\n\n")[1],
-        });
+    yield* Effect.forEach(
+      [
+        {
+          fault:
+            "CREATE TRIGGER fault BEFORE UPDATE ON login_email_proofs WHEN NEW.state='awaiting_proof' BEGIN SELECT RAISE(ABORT,'fault'); END",
+          status: 503,
+          state: "sending",
+        },
+        {
+          fault:
+            "CREATE TRIGGER fault AFTER UPDATE ON login_email_proofs WHEN NEW.state='sending' BEGIN UPDATE verified_email_credentials SET revision=2; END",
+          status: 204,
+          state: "awaiting_proof",
+        },
+      ].entries(),
+      Effect.fnUntraced(function* ([index, { fault, status, state }]) {
+        const { pairing, work } = yield* user.begin;
+        yield* user.exec(fault);
+        expect(yield* user.deliver(work)).toBe(status);
+        yield* user.exec("DROP TRIGGER fault");
+        yield* user.deliver(work);
+        const codes = yield* user.codes();
+        expect(codes).toHaveLength(index + 1);
+        expect(yield* user.proof(pairing)).toMatchObject([{ state }]);
+        expect((yield* user.complete(pairing, codes.at(-1) ?? "")).status).toBe(400);
+      }),
+      { discard: true }
+    );
+  })
+);
 
-      expect((yield* verify(messages[0] ?? "")).status).toBe(400);
-      expect((yield* verify(messages[1] ?? "")).status).toBe(200);
-    })
-  );
-  test.effect(
-    "a stale Directory mapping cannot bind a browser pairing or spend either window",
-    () =>
-      Effect.gen(function* () {
-        const { owner, start, pairing, directory } = yield* setup("stale@example.test");
-        const proof = yield* pairing();
-        yield* owner.exec("UPDATE verified_email_credentials SET revision=2");
-        expect((yield* start(proof)).status).toBe(202);
-        expect(
-          yield* directory("SELECT user_id FROM browser_pairings WHERE id=?", proof.pairingId)
-        ).toEqual([{ user_id: null }]);
-        expect(yield* directory("SELECT used FROM login_email_window")).toEqual([]);
-      })
-  );
-  test.effect(
-    "a lost shared reply permits no send or local charge; retry spends another allowance",
-    () =>
-      Effect.gen(function* () {
-        const { owner, start, pairing, directory, inbox, delivered } =
-          yield* setup("uncertain@example.test");
+it.live("recovers a lost offer and keeps secrets out of rows, work and logs", () =>
+  Effect.gen(function* () {
+    const logs = capturedLogs();
+    const { world, user, forgetAlarm } = yield* loginWorld;
+    const { pairing, work } = yield* user.begin;
+    yield* forgetAlarm;
+    yield* world.runDueAlarms;
+    expect(world.offers).toEqual([]);
+    expect(yield* user.checkOwner).toBe(204);
+    yield* world.runDueAlarms;
+    expect(world.offers).toMatchObject([work]);
+    yield* user.deliver(work);
+    const [code = "", ...others] = yield* user.codes();
+    expect(others).toEqual([]);
 
-        yield* directory("CREATE TABLE lose_next_allowance(id INTEGER)");
-        const proof = yield* pairing();
-        expect((yield* start(proof)).status).toBe(503);
-        expect(yield* directory("SELECT used FROM login_email_window")).toEqual([{ used: 1 }]);
-        expect(yield* owner.exec("SELECT used FROM login_email_window")).toEqual([]);
-        expect(yield* owner.exec("SELECT state FROM login_email_proofs")).toEqual([]);
-        expect(yield* inbox()).toEqual([]);
-        expect((yield* start(proof)).status).toBe(202);
-        expect(yield* directory("SELECT used FROM login_email_window")).toEqual([{ used: 2 }]);
-        expect(yield* delivered).toHaveLength(1);
-      })
-  );
-  test.effect(
-    "parallel pairings share five local admissions after deletion and a separate Directory deadline",
-    () =>
-      Effect.gen(function* () {
-        const { owner, start, pairing, directory, hold } = yield* setup("limits@example.test");
-        yield* hold;
+    const kept = printed([yield* user.exec("SELECT * FROM login_email_proofs"), world.offers]);
+    expect((yield* user.complete(pairing, code)).status).toBe(200);
+    const logged = printed(logs);
 
-        const proofs = yield* Effect.all(
-          Array.from({ length: 8 }, () => pairing()),
-          { concurrency: 8 }
+    expect(kept).toContain(work.id);
+    expect(logged).toContain("emailAuthentication.processPairingDelivery");
+
+    for (const secret of [code, code.slice(10), pairing.privateVerifier]) {
+      expect(kept).not.toContain(secret);
+      expect(logged).not.toContain(secret);
+    }
+
+    expect(logged).not.toContain(user.address);
+  })
+);
+
+it.live("accepts a code only for its own pairing, verifier and mailbox revision", () =>
+  Effect.gen(function* () {
+    const { world, user } = yield* loginWorld;
+    const other = yield* secondLoginUser(world);
+    const mine = yield* user.issue;
+    const theirs = yield* other.issue;
+    const setRevision = "UPDATE verified_email_credentials SET revision=?";
+    const wrongProof = { ...mine.pairing, privateVerifier: wrongVerifier };
+
+    expect((yield* user.complete(mine.pairing, theirs.code)).status).toBe(400);
+    expect((yield* user.complete(theirs.pairing, mine.code)).status).toBe(400);
+    expect((yield* user.complete(wrongProof, mine.code)).status).toBe(400);
+    yield* user.exec(setRevision, 2);
+    expect((yield* user.complete(mine.pairing, mine.code)).status).toBe(400);
+    expect((yield* user.complete(mine.pairing, withWrongSecret(mine.code))).status).toBe(400);
+    yield* user.exec(setRevision, 1);
+    expect(yield* user.proof(mine.pairing)).toEqual([awaitingProof]);
+    expect(yield* other.proof(theirs.pairing)).toEqual([awaitingProof]);
+    expect((yield* user.complete(mine.pairing, mine.code)).status).toBe(200);
+    expect((yield* user.complete(theirs.pairing, theirs.code)).status).toBe(200);
+  })
+);
+
+it.live("refuses a code whose proof expires while it is hashed", () =>
+  Effect.gen(function* () {
+    const { user } = yield* loginWorld;
+    const { pairing, code } = yield* user.issue;
+    yield* user.exec("UPDATE browser_handoffs SET expires_at_ms=expires_at_ms+?", hour);
+    yield* user.exec("CREATE TABLE hash_deadline(reached)");
+
+    yield* Effect.forEach(
+      [code, withWrongSecret(code)],
+      Effect.fnUntraced(function* (attempt) {
+        expect((yield* user.complete(pairing, attempt)).status).toBe(400);
+      }),
+      { discard: true }
+    );
+
+    expect(yield* user.exec("SELECT reached FROM hash_deadline")).toHaveLength(2);
+    expect(yield* user.proof(pairing)).toEqual([awaitingProof]);
+    expect(yield* user.handoff(pairing)).toMatchObject([{ state: "pending_approval" }]);
+    expect(yield* user.mailbox).toEqual([{ address: user.address, revision: 1 }]);
+    yield* user.exec("DROP TABLE hash_deadline");
+    expect((yield* user.complete(pairing, code)).status).toBe(200);
+  })
+);
+
+it.live("rolls the approval back when the proof cannot be consumed", () =>
+  Effect.gen(function* () {
+    const { user } = yield* loginWorld;
+    const { pairing, code } = yield* user.issue;
+    yield* user.exec(refusing("UPDATE ON login_email_proofs", "NEW.state='approved'"));
+    expect(yield* user.complete(pairing, code)).toMatchObject({
+      status: 503,
+      cookie: Option.none(),
+    });
+    expect(yield* user.proof(pairing)).toEqual([awaitingProof]);
+    expect(yield* user.handoff(pairing)).toMatchObject([{ state: "pending_approval" }]);
+    yield* user.exec("DROP TRIGGER fault");
+    expect((yield* user.complete(pairing, code)).status).toBe(200);
+    expect((yield* user.complete(pairing, code)).status).toBe(400);
+    expect((yield* user.redeem(pairing)).status).toBe(200);
+  })
+);
+
+it.live("closes a pairing after five wrong verifiers, before and after approval", () =>
+  Effect.gen(function* () {
+    const { user } = yield* loginWorld;
+    const unbound = yield* user.pair;
+    const approved = yield* user.approve;
+
+    yield* Effect.forEach(
+      [unbound, approved],
+      Effect.fnUntraced(function* (pairing) {
+        yield* Effect.forEach(
+          [...Array.from({ length: 5 }, () => wrongVerifier), pairing.privateVerifier],
+          Effect.fnUntraced(function* (privateVerifier) {
+            const reply = yield* user.redeem({ ...pairing, privateVerifier });
+            expect(reply).toMatchObject({ status: 400, cookie: Option.none() });
+          }),
+          { discard: true }
         );
+      }),
+      { discard: true }
+    );
 
-        const requests = yield* Effect.forEach(proofs, (proof) => start(proof), { concurrency: 8 });
-        expect(requests.every((reply) => reply.status === 202)).toBe(true);
-        expect(yield* owner.exec("SELECT used FROM login_email_window")).toEqual([{ used: 5 }]);
-        expect(yield* owner.exec("SELECT count(*) AS count FROM login_email_proofs")).toEqual([
-          { count: 5 },
-        ]);
-        yield* owner.exec("DELETE FROM browser_handoffs");
-        const reset = owner.now + 100000;
-        yield* directory("UPDATE login_email_window SET reset_at_ms=?,used=999", reset);
-        yield* start(yield* pairing());
-        expect(yield* directory("SELECT used FROM login_email_window")).toEqual([{ used: 999 }]);
-        yield* owner.exec("UPDATE login_email_window SET reset_at_ms=0");
-        const final = yield* Effect.all([pairing(), pairing()], { concurrency: 2 });
-        yield* Effect.forEach(final, (proof) => start(proof), { concurrency: 2 });
-        expect(yield* directory("SELECT reset_at_ms,used FROM login_email_window")).toEqual([
-          { reset_at_ms: reset, used: 1000 },
-        ]);
-        expect(yield* owner.exec("SELECT used FROM login_email_window")).toEqual([{ used: 1 }]);
-        yield* directory("UPDATE login_email_window SET reset_at_ms=0");
-        const local = yield* owner.exec("SELECT reset_at_ms FROM login_email_window");
-        yield* start(yield* pairing());
-        expect(yield* owner.exec("SELECT reset_at_ms FROM login_email_window")).toEqual(local);
-        expect(yield* owner.exec("SELECT used FROM login_email_window")).toEqual([{ used: 2 }]);
-        expect(yield* directory("SELECT used FROM login_email_window")).toEqual([{ used: 1 }]);
-      })
-  );
-  test.effect(
-    "a refused intent rolls back the User charge and retains the spent shared allowance",
-    () =>
-      Effect.gen(function* () {
-        const { owner, start, pairing, directory } = yield* setup("rollback@example.test");
-        yield* owner.exec(
-          "CREATE TRIGGER refuse_work BEFORE INSERT ON login_email_proofs BEGIN SELECT RAISE(IGNORE); END"
-        );
-        expect((yield* start(yield* pairing())).status).toBe(503);
-        expect(yield* owner.exec("SELECT used FROM login_email_window")).toEqual([]);
-        expect(yield* directory("SELECT used FROM login_email_window")).toEqual([{ used: 1 }]);
-      })
-  );
+    expect(
+      yield* user.directory(
+        "SELECT wrong_attempts AS attempts,user_id AS user FROM browser_pairings WHERE id=?",
+        unbound.pairingId
+      )
+    ).toEqual([{ attempts: 5, user: null }]);
+    expect(yield* user.handoff(approved)).toMatchObject([{ state: "invalidated", attempts: 5 }]);
+    expect(yield* user.exec("SELECT id FROM web_sessions")).toEqual([{ id: user.subject.session }]);
+  })
+);
 
-  test.effect.each(["mailbox", "pairing", "expiry", "work deadline", "erase"] as const)(
-    "rechecks %s immediately before the one-shot claim",
-    (change) =>
-      Effect.gen(function* () {
-        const { owner, start, pairing, work, deliver, inbox, hold } =
-          yield* setup("revoked@example.test");
+it.live("slows eager polling down until the code is accepted", () =>
+  Effect.gen(function* () {
+    const { user } = yield* loginWorld;
+    const { pairing, code } = yield* user.issue;
+    expect((yield* user.redeem(pairing)).status).toBe(202);
+    const eager = yield* user.redeem(pairing);
+    expect(eager.status).toBe(429);
+    expect(Number(eager.headers.get("retry-after"))).toBeGreaterThan(5);
+    expect((yield* user.complete(pairing, code)).status).toBe(200);
+    expect((yield* user.redeem(pairing)).status).toBe(200);
+  })
+);
 
-        yield* hold;
-        yield* start(yield* pairing());
-        const identity = yield* work();
+const anyDigest: unknown = expect.stringMatching(/^[0-9A-F]{64}$/u);
 
-        const mutations = {
-          mailbox: "UPDATE verified_email_credentials SET revision=revision+1",
-          pairing: "UPDATE browser_handoffs SET state='invalidated'",
-          expiry: "UPDATE browser_handoffs SET expires_at_ms=0",
-          "work deadline": "UPDATE login_email_proofs SET expires_at_ms=0",
-          erase:
-            "INSERT INTO erasure_requests(id,user_id,state) SELECT 'erase',id,'pending' FROM users",
-        };
+const rival = {
+  digest: anyDigest,
+  user: "rival",
+  session: "rival",
+  reservation: "rival",
+  expires: 4_102_444_800_000,
+  carrier: "browser",
+};
 
-        yield* owner.exec(mutations[change]);
-        expect(yield* deliver(identity)).toBe(204);
-        expect(yield* deliver(identity)).toBe(204);
-        expect(yield* inbox()).toEqual([]);
+it.live.each([
+  { fault: "the session insert is ignored", store: refusing("INSERT ON web_sessions") },
+  {
+    fault: "the session insert aborts",
+    store:
+      "CREATE TRIGGER fault BEFORE INSERT ON web_sessions BEGIN SELECT RAISE(ABORT,'fault'); END",
+  },
+  {
+    fault: "the registration reply is lost",
+    directory: "CREATE TABLE lose_registration_ack(x)",
+  },
+  {
+    fault: "another User holds the session route",
+    directory:
+      "CREATE TRIGGER fault BEFORE INSERT ON session_routes WHEN NEW.reservation_id<>'rival' BEGIN INSERT INTO session_routes(token_digest,user_id,session_id,reservation_id,hard_expires_at_ms) VALUES(NEW.token_digest,'rival','rival','rival',4102444800000); END",
+    rivals: [rival],
+  },
+])("leaves the pairing ready when $fault", ({ store, directory, rivals = [] }) =>
+  Effect.gen(function* () {
+    const { user } = yield* loginWorld;
+    const pairing = yield* user.approve;
+    yield* directory === undefined ? user.exec(store) : user.directory(directory);
+    expect(yield* user.redeem(pairing)).toMatchObject({ status: 503, cookie: Option.none() });
+    expect(yield* user.handoff(pairing)).toEqual([{ state: "ready", attempts: 0, claim: null }]);
+    expect(yield* user.exec("SELECT id FROM web_sessions")).toEqual([{ id: user.subject.session }]);
 
-        const expired = change === "expiry" || change === "work deadline";
+    const routes = user.directory(
+      "SELECT hex(token_digest) AS digest,user_id AS user,session_id AS session,reservation_id AS reservation,hard_expires_at_ms AS expires,carrier FROM session_routes ORDER BY session_id"
+    );
 
-        expect(
-          yield* owner.exec(
-            expired
-              ? "SELECT count(*) AS usable FROM login_email_proofs WHERE state <> 'rejected' OR selector IS NOT NULL OR digest IS NOT NULL"
-              : "SELECT state FROM login_email_proofs"
-          )
-        ).toEqual(expired ? [{ usable: 0 }] : [{ state: "rejected" }]);
-      })
-  );
+    const [own, ...others] = yield* routes;
+    expect(own).toMatchObject({ user: user.subject.user, session: user.subject.session });
+    expect(others).toEqual(rivals);
+    yield* user.exec("DROP TRIGGER IF EXISTS fault");
+    yield* user.directory("DROP TRIGGER IF EXISTS fault");
+    const retried = yield* user.redeem(pairing);
+    expect(retried.status).toBe(200);
+    expect(printed(retried.cookie)).toContain("__Host-fidy_session=");
+    expect(yield* routes).toEqual(expect.arrayContaining(others));
+  })
+);
 
-  test.effect.each(["accepted", "lost", "limited", "settlement", "revoked-after-claim"] as const)(
-    "keeps duplicate delivery secret-free and one-shot after %s",
-    (outcome) =>
-      Effect.gen(function* () {
-        const { owner, start, pairing, hold, work, deliver, inbox, logs, post, address } =
-          yield* setup(outcome + "@example.test");
+it.live("keeps one session when its commit acknowledgement is lost", () =>
+  Effect.gen(function* () {
+    const { user } = yield* loginWorld;
+    const pairing = yield* user.approve;
+    yield* user.exec("CREATE TABLE lose_session_commit_ack(x)");
+    expect(yield* user.redeem(pairing)).toMatchObject({ status: 503, cookie: Option.none() });
+    expect(yield* user.redeem(pairing)).toMatchObject({ status: 400, cookie: Option.none() });
 
-        yield* hold;
-        const proof = yield* pairing();
-        yield* start(proof);
-        const identity = yield* work();
-        yield* interruptClaim(owner, outcome);
+    const sessions = yield* user.exec(
+      "SELECT id,hex(token_digest) AS digest FROM web_sessions WHERE id<>?",
+      user.subject.session
+    );
 
-        const claims = yield* Effect.all([deliver(identity), deliver(identity)], {
-          concurrency: 2,
-        });
-
-        expect(claims.filter((status) => status === 503)).toHaveLength(
-          outcome === "settlement" ? 1 : 0
-        );
-        yield* deliver(identity);
-        const messages = yield* inbox();
-        expect(messages).toHaveLength(1);
-
-        const code = yield* Schema.decodeUnknownEffect(Schema.String)(
-          messages[0]?.split("\n\n")[1]
-        );
-
-        const state = {
-          accepted: "awaiting_proof",
-          lost: "ambiguous",
-          limited: "rejected",
-          settlement: "sending",
-          "revoked-after-claim": "awaiting_proof",
-        }[outcome];
-
-        expect(yield* owner.exec("SELECT state FROM login_email_proofs")).toEqual([{ state }]);
-        const keep = ["accepted", "settlement", "revoked-after-claim"].includes(outcome);
-        expect(
-          yield* owner.exec("SELECT selector,length(digest) AS bytes FROM login_email_proofs")
-        ).toEqual([{ selector: keep ? code.slice(0, 9) : null, bytes: keep ? 32 : null }]);
-        expect(
-          yield* owner.exec("SELECT normalized_address FROM verified_email_credentials")
-        ).toEqual([{ normalized_address: address }]);
-        expect(yield* owner.exec("SELECT state FROM browser_handoffs")).toEqual([
-          { state: "pending_approval" },
-        ]);
-        expect(
-          (yield* post("/web/email/authentication/complete", { ...proof, combinedCode: code }))
-            .status
-        ).toBe(outcome === "accepted" ? 200 : 400);
-
-        const retained = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(
-          yield* owner.exec("SELECT *,hex(digest) AS retained FROM login_email_proofs")
-        );
-
-        const encodedIdentity = yield* Schema.encodeEffect(
-          Schema.fromJsonString(NativeLoginEmailWork)
-        )(identity);
-
-        for (const secret of [code, code.slice(10), proof.privateVerifier]) {
-          expect(retained).not.toContain(secret);
-          expect(encodedIdentity).not.toContain(secret);
-          expect(logs.join(" ")).not.toContain(secret);
-        }
-
-        expect(logs.join(" ")).not.toContain(address);
-      })
-  );
-
-  test.effect("the watchdog reoffers an admitted intent after a missed scheduling hint", () =>
-    Effect.gen(function* () {
-      const { owner, start, pairing, hold, checkOwner, delivered } = yield* setup(
-        "rediscovered@example.test"
-      );
-
-      yield* hold;
-      yield* start(yield* pairing());
-      yield* owner.exec("UPDATE login_email_proofs SET offer_at_ms=0");
-      expect(yield* checkOwner).toBe(204);
-      expect(yield* delivered).toHaveLength(1);
-    })
-  );
-  test.effect("distinct Users cannot consume each other's mailbox proof or browser verifier", () =>
-    Effect.gen(function* () {
-      const { runtime, owner, pairing, start, delivered, awaitMail, post } =
-        yield* setup("first@example.test");
-
-      const other = yield* seed(runtime, bob, false);
-      yield* other.exec(
-        "INSERT INTO verified_email_credentials VALUES(?,?,1,?)",
-        bob.user,
-        "second@example.test",
-        owner.now
-      );
-      yield* native(() =>
-        other.directory.exec(
-          "INSERT INTO verified_email_routes VALUES(?,?,?,1)",
-          "second@example.test",
-          bob.user,
-          bob.session
-        )
-      );
-
-      const left = yield* pairing(),
-        right = yield* pairing();
-
-      yield* start(left);
-      yield* start(right, "second@example.test");
-      const first = (yield* delivered)[0]?.split("\n\n")[1];
-      const second = (yield* awaitMail("second@example.test"))[0]?.split("\n\n")[1];
-      expect(
-        (yield* post("/web/email/authentication/complete", { ...left, combinedCode: second }))
-          .status
-      ).toBe(400);
-      expect(
-        (yield* post("/web/email/authentication/complete", { ...right, combinedCode: first }))
-          .status
-      ).toBe(400);
-      expect(yield* owner.exec("SELECT wrong_attempts FROM login_email_proofs")).toEqual([
-        { wrong_attempts: 0 },
-      ]);
-      expect(yield* other.exec("SELECT wrong_attempts FROM login_email_proofs")).toEqual([
-        { wrong_attempts: 0 },
-      ]);
-      expect(
-        (yield* post("/web/email/authentication/complete", { ...left, combinedCode: first })).status
-      ).toBe(200);
-      expect(
-        (yield* post("/web/email/authentication/complete", { ...right, combinedCode: second }))
-          .status
-      ).toBe(200);
-    })
-  );
-  test.effect("consumes one mailbox proof and redeems only its bound browser pairing", () =>
-    Effect.gen(function* () {
-      const { start, pairing, delivered, post, owner } = yield* setup("approved@example.test");
-      const proof = yield* pairing();
-      yield* start(proof);
-
-      const code = yield* Schema.decodeUnknownEffect(Schema.String)(
-        (yield* delivered)[0]?.split("\n\n")[1]
-      );
-
-      const verify = (
-        combinedCode: string,
-        privateVerifier = proof.privateVerifier
-      ): ReturnType<typeof post> =>
-        post("/web/email/authentication/complete", { ...proof, privateVerifier, combinedCode });
-
-      expect((yield* verify(code, "X".repeat(43))).status).toBe(400);
-      yield* owner.exec("UPDATE verified_email_credentials SET revision=2");
-      expect((yield* verify(code)).status).toBe(400);
-      expect((yield* verify(code.slice(0, -1) + (code.endsWith("A") ? "B" : "A"))).status).toBe(
-        400
-      );
-      expect(yield* owner.exec("SELECT wrong_attempts,state FROM login_email_proofs")).toEqual([
-        { wrong_attempts: 0, state: "awaiting_proof" },
-      ]);
-      yield* owner.exec("UPDATE verified_email_credentials SET revision=1");
-      const replies = yield* Effect.all([verify(code), verify(code)], { concurrency: 2 });
-      expect(replies.map((reply) => reply.status).sort((left, right) => left - right)).toEqual([
-        200, 400,
-      ]);
-      const redeemed = yield* post("/web/pairings/redeem", proof);
-      expect(redeemed.status).toBe(200);
-      expect(redeemed.headers.get("set-cookie")).toContain("__Host-fidy_session=");
-    })
-  );
-  test.effect("delivers the admitted generation through the Queue and Workflow", () =>
-    Effect.gen(function* () {
-      const { start, pairing, delivered, work, runtime, inbox } =
-        yield* setup("alice@example.test");
-
-      expect((yield* start(yield* pairing())).status).toBe(202);
-      expect(yield* delivered).toHaveLength(1);
-      const identity = yield* work();
-
-      const bindings = yield* native(() =>
-        runtime.getBindings<{ BROWSER_PAIRING_EMAIL_WORKFLOW: Workflow }>("core")
-      );
-
-      const instance = yield* native(() =>
-        bindings.BROWSER_PAIRING_EMAIL_WORKFLOW.get(identity.id)
-      );
-
-      const completed = workflowReaches(runtime)({
-        binding: "BROWSER_PAIRING_EMAIL_WORKFLOW",
-        id: identity.id,
-        status: "complete",
-      }).pipe(Effect.andThen(native(() => instance.status())));
-
-      const status = yield* completed;
-      expect(status.output ?? null).toBeNull();
-      yield* native(() => instance.restart());
-      expect((yield* completed).output ?? null).toBeNull();
-      expect(yield* inbox()).toHaveLength(1);
-    })
-  );
-  test.effect("admits only pending browser proof for the established mailbox", () =>
-    Effect.gen(function* () {
-      const { owner, start, pairing } = yield* setup("alice@example.test");
-      const proof = yield* pairing();
-      expect((yield* start({ ...proof, privateVerifier: "X".repeat(43) })).status).toBe(400);
-      const unknown = yield* start(proof, "unknown@example.test");
-      expect(unknown.status).toBe(202);
-      expect(yield* owner.exec("SELECT work_id FROM login_email_proofs")).toEqual([]);
-      const known = yield* start(proof);
-      expect(known.status).toBe(unknown.status);
-      expect(known.headers.get("cache-control")).toBe("no-store");
-      expect(yield* native(() => known.text())).toBe(yield* native(() => unknown.text()));
-      expect((yield* start(proof)).status).toBe(202);
-      expect(yield* owner.exec("SELECT used FROM login_email_window")).toEqual([{ used: 1 }]);
-      expect(
-        yield* native(() => owner.directory.exec("SELECT used FROM login_email_window"))
-      ).toEqual([{ used: 1 }]);
-    })
-  );
-});
+    expect(sessions).toHaveLength(1);
+    expect(
+      yield* user.directory(
+        "SELECT session_id AS id,hex(token_digest) AS digest FROM session_routes WHERE session_id<>?",
+        user.subject.session
+      )
+    ).toEqual(sessions);
+  })
+);

@@ -1,326 +1,184 @@
-import { Option } from "effect";
-import { afterEach, expect, it } from "vitest";
+import { BunFileSystem } from "@effect/platform-bun";
+import { layer } from "@effect/vitest";
+import { Effect, FileSystem } from "effect";
+import { expect } from "vitest";
 
-const repositoryRoot = process.cwd();
+const script = Bun.fileURLToPath(new URL("./check-effect-family.ts", import.meta.url));
 
-const checkScript = `${repositoryRoot}/scripts/check-effect-family.ts`;
+type Selections = Readonly<Record<string, string>>;
 
-const temporaryRoots: Array<string> = [];
+type Section = "dependencies" | "devDependencies" | "overrides";
 
-let fixtureSequence = 0;
+type Manifest = Readonly<Partial<Record<Section, Selections>>>;
 
-type CommandResult = Readonly<{
-  exitCode: Bun.SyncSubprocess["exitCode"];
-  stdout: Uint8Array;
-  stderr: Uint8Array;
+type Repository = Readonly<{
+  manifests: Readonly<Record<string, Manifest>>;
+  workspaces: Readonly<Record<string, Manifest>>;
+  packages: Selections;
+  lockedOverrides: Readonly<Record<string, string | Selections>>;
 }>;
 
-const decode = (bytes: Uint8Array): string => new TextDecoder().decode(bytes);
+const repositoryFiles = (repository: Repository): ReadonlyArray<readonly [string, string]> => [
+  ...Object.entries(repository.manifests).map(
+    ([path, manifest]) => [path, JSON.stringify(manifest)] as const
+  ),
+  [
+    "bun.lock",
+    JSON.stringify({
+      workspaces: repository.workspaces,
+      overrides: repository.lockedOverrides,
+      packages: Object.fromEntries(
+        Object.entries(repository.packages).map(([key, resolved]) => [key, [resolved, "", {}]])
+      ),
+    }),
+  ],
+];
 
-const run = (command: ReadonlyArray<string>): CommandResult => {
-  const result = Bun.spawnSync([...command], { stdout: "pipe", stderr: "pipe" });
+const checkFamily = Effect.fn(function* (repository: Repository) {
+  const fs = yield* FileSystem.FileSystem;
+  const root = yield* fs.makeTempDirectoryScoped({ prefix: "fidy-effect-family-" });
+
+  return yield* Effect.tryPromise(() =>
+    Promise.all(
+      repositoryFiles(repository).map(([path, content]) => Bun.write(`${root}/${path}`, content))
+    ).then(() => {
+      const child = Bun.spawn([process.execPath, script, "--root", root], {
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+
+      return Promise.all([
+        child.exited,
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+      ]).then(([exitCode, stdout, stderr]) => ({
+        exitCode,
+        stdout,
+        stderr: stderr.replaceAll(root, "<root>"),
+      }));
+    })
+  );
+});
+
+const agreeing = (version: string): Repository => {
+  const root: Manifest = {
+    dependencies: { effect: version, "@effect/platform-bun": version },
+    devDependencies: { "@effect/vitest": version, "@effect/language-service": "0.60.0" },
+    overrides: { effect: version, "@effect/platform-node-shared": version, vite: "7.1.0" },
+  };
+
+  const server: Manifest = { dependencies: { "@effect/sql-d1": version } };
 
   return {
-    exitCode: result.exitCode,
-    stdout: Option.getOrElse(Option.fromUndefinedOr(result.stdout), () => new Uint8Array()),
-    stderr: Option.getOrElse(Option.fromUndefinedOr(result.stderr), () => new Uint8Array()),
-  };
-};
-
-type EffectFixture = {
-  readonly platformVersion: string;
-  readonly effectVersion: string;
-  readonly transitiveVersion: string;
-  readonly overrideVersion: string;
-  readonly aiVersion: string;
-  readonly sqlVersion: string;
-  readonly vitestVersion: string;
-  readonly atomReactVersion: string;
-  readonly qualifiedEffectVersion: string;
-  readonly includeOverride: boolean;
-  readonly extraOverrides: Readonly<Record<string, string>>;
-  readonly lockedOverrides: Readonly<Record<string, string | Readonly<Record<string, string>>>>;
-  readonly lockedWorkspaceVersion: string;
-};
-
-const qualifiedPackage = (
-  version: Option.Option<string>
-): Readonly<Record<string, ReadonlyArray<string>>> =>
-  Option.match(version, {
-    onNone: () => ({}),
-    onSome: (selected) => ({ [`effect@${selected}`]: [`effect@${selected}`, ""] }),
-  });
-
-const versionOr = (version: Option.Option<string>, fallback: string): string =>
-  Option.getOrElse(version, () => fallback);
-
-const makeFixture = (overrides: Partial<EffectFixture> = {}): string => {
-  fixtureSequence += 1;
-  const root = `${Bun.env.TMPDIR ?? "/tmp"}/fidy-effect-family-${process.pid}-${fixtureSequence}`;
-  const effectVersion = versionOr(Option.fromUndefinedOr(overrides.effectVersion), "4.0.0-beta.98");
-
-  const platformVersion = versionOr(
-    Option.fromUndefinedOr(overrides.platformVersion),
-    effectVersion
-  );
-
-  const transitiveVersion = versionOr(
-    Option.fromUndefinedOr(overrides.transitiveVersion),
-    effectVersion
-  );
-
-  const overrideVersion = versionOr(
-    Option.fromUndefinedOr(overrides.overrideVersion),
-    effectVersion
-  );
-
-  const aiVersion = versionOr(Option.fromUndefinedOr(overrides.aiVersion), effectVersion);
-  const sqlVersion = versionOr(Option.fromUndefinedOr(overrides.sqlVersion), effectVersion);
-  const vitestVersion = versionOr(Option.fromUndefinedOr(overrides.vitestVersion), effectVersion);
-
-  const atomReactVersion = versionOr(
-    Option.fromUndefinedOr(overrides.atomReactVersion),
-    effectVersion
-  );
-
-  const includeOverride = Option.getOrElse(
-    Option.fromUndefinedOr(overrides.includeOverride),
-    () => true
-  );
-
-  const packageJson = {
-    name: "fixture",
-    version: "0.0.0",
-    private: true,
-    dependencies: {
-      effect: effectVersion,
-      "@effect/ai": aiVersion,
-      "@effect/platform-cloudflare": platformVersion,
-      "@effect/sql-sqlite-do": sqlVersion,
-      "@effect/atom-react": atomReactVersion,
-    },
-    devDependencies: { "@effect/vitest": vitestVersion },
-    overrides: includeOverride
-      ? { "@effect/platform-shared": overrideVersion, ...overrides.extraOverrides }
-      : { ...overrides.extraOverrides },
-  };
-
-  const lockfile = {
-    lockfileVersion: 1,
-    configVersion: 1,
-    workspaces: {
-      "": {
-        name: "fixture",
-        dependencies: {
-          ...packageJson.dependencies,
-          effect: overrides.lockedWorkspaceVersion ?? effectVersion,
-        },
-        devDependencies: packageJson.devDependencies,
-      },
-    },
-    overrides: overrides.lockedOverrides ?? packageJson.overrides,
+    manifests: { "package.json": root, "apps/server/package.json": server },
+    workspaces: { "": root, "apps/server": server },
     packages: {
-      effect: [`effect@${effectVersion}`, ""],
-      "@effect/ai": [`@effect/ai@${aiVersion}`, ""],
-      "@effect/platform-cloudflare": [`@effect/platform-cloudflare@${platformVersion}`, ""],
-      "@effect/platform-shared": [`@effect/platform-shared@${transitiveVersion}`, ""],
-      "@effect/sql-sqlite-do": [`@effect/sql-sqlite-do@${sqlVersion}`, ""],
-      "@effect/vitest": [`@effect/vitest@${vitestVersion}`, ""],
-      "@effect/atom-react": [`@effect/atom-react@${atomReactVersion}`, ""],
-      ...qualifiedPackage(Option.fromUndefinedOr(overrides.qualifiedEffectVersion)),
+      effect: `effect@${version}`,
+      "@effect/language-service": "@effect/language-service@0.60.0",
+      "@effect/platform-bun": `@effect/platform-bun@${version}`,
+      "@effect/platform-node-shared": `@effect/platform-node-shared@${version}`,
+      "@effect/sql-d1": `@effect/sql-d1@${version}`,
+    },
+    lockedOverrides: {
+      effect: version,
+      "@effect/sql-sqlite-do@^4.0.0": { ".": version },
+      vite: "7.1.0",
+      "esbuild@^0.25.0": { ".": "0.27.0" },
     },
   };
-
-  run(["mkdir", "-p", root]);
-  run([
-    "sh",
-    "-c",
-    `printf %s "$1" > "$2"`,
-    "write-fixture",
-    JSON.stringify(packageJson),
-    `${root}/package.json`,
-  ]);
-  run([
-    "sh",
-    "-c",
-    `printf %s "$1" > "$2"`,
-    "write-fixture",
-    JSON.stringify(lockfile),
-    `${root}/bun.lock`,
-  ]);
-  temporaryRoots.push(root);
-
-  return root;
 };
 
-const checkFixture = (root: string): CommandResult => run(["bun", checkScript, "--root", root]);
-
-afterEach(() => {
-  for (const root of temporaryRoots.splice(0)) run(["rm", "-rf", root]);
+const selecting = (version: string): Repository => ({
+  ...agreeing("4.2.1"),
+  manifests: {
+    "package.json": { dependencies: { effect: version } },
+    "apps/server/package.json": {},
+  },
 });
 
-it("accepts direct and transitive Effect packages from one selected v4 beta family", () => {
-  const result = checkFixture(makeFixture({}));
+const selected = "4.0.0-rc.2";
 
-  expect(result.exitCode).toBe(0);
-  expect(decode(result.stdout)).toContain("Effect dependency family: 4.0.0-beta.98");
-});
-
-it("accepts direct and transitive Effect packages from one selected v4 RC family", () => {
-  const result = checkFixture(makeFixture({ effectVersion: "4.0.0-rc.3" }));
-
-  expect(result.exitCode).toBe(0);
-  expect(decode(result.stdout)).toContain("Effect dependency family: 4.0.0-rc.3");
-});
-
-it("accepts an exact stable v4 family without changing the installed repository family", () => {
-  const result = checkFixture(makeFixture({ effectVersion: "4.0.0" }));
-
-  expect(result.exitCode).toBe(0);
-  expect(decode(result.stdout)).toContain("Effect dependency family: 4.0.0");
-});
-
-it("reports the manifest location when the selected Effect runtime is not an exact v4 family", () => {
-  const root = makeFixture({ effectVersion: "3.19.4" });
-  const result = checkFixture(root);
-
-  expect(result.exitCode).toBe(1);
-  expect(decode(result.stderr)).toContain(`effect: 3.19.4 (${root}/package.json)`);
-});
-
-it.each(["^4.0.0", "4.0.0-rc.115", "4.0.1", "3.22.2"])(
-  "rejects %s mixed into the selected stable family",
-  (platformVersion) => {
-    const result = checkFixture(makeFixture({ effectVersion: "4.0.0", platformVersion }));
-
-    expect(result.exitCode).toBe(1);
-    expect(decode(result.stderr)).toContain(`@effect/platform-cloudflare: ${platformVersion}`);
-  }
-);
-
-it("reports a stale Effect version in the lockfile workspace declaration", () => {
-  const result = checkFixture(
-    makeFixture({ effectVersion: "4.0.0", lockedWorkspaceVersion: "4.0.0-rc.115" })
-  );
-
-  expect(result.exitCode).toBe(1);
-  expect(decode(result.stderr)).toContain("effect: 4.0.0-rc.115 (bun.lock workspace .)");
-});
-
-it("reports a beta package mixed into the selected RC family", () => {
-  const result = checkFixture(
-    makeFixture({ effectVersion: "4.0.0-rc.3", platformVersion: "4.0.0-beta.98" })
-  );
-
-  expect(result.exitCode).toBe(1);
-  expect(decode(result.stderr)).toContain("@effect/platform-cloudflare: 4.0.0-beta.98");
-});
-
-it("reports an Effect package from a different RC family", () => {
-  const result = checkFixture(
-    makeFixture({ effectVersion: "4.0.0-rc.3", sqlVersion: "4.0.0-rc.4" })
-  );
-
-  expect(result.exitCode).toBe(1);
-  expect(decode(result.stderr)).toContain("@effect/sql-sqlite-do: 4.0.0-rc.4");
-});
-
-it("reports a directly selected Effect package from another release channel", () => {
-  const result = checkFixture(makeFixture({ platformVersion: "3.19.4" }));
-
-  expect(result.exitCode).toBe(1);
-  expect(decode(result.stderr)).toContain("@effect/platform-cloudflare: 3.19.4");
-});
-
-it("reports a directly selected base package from an unrelated release channel", () => {
-  const result = checkFixture(makeFixture({ aiVersion: "0.16.0" }));
-
-  expect(result.exitCode).toBe(1);
-  expect(decode(result.stderr)).toContain("@effect/ai: 0.16.0");
-});
-
-it("reports a version-qualified duplicate Effect runtime", () => {
-  const result = checkFixture(makeFixture({ qualifiedEffectVersion: "3.19.4" }));
-
-  expect(result.exitCode).toBe(1);
-  expect(decode(result.stderr)).toContain("effect: 3.19.4");
-});
-
-it("reports a transitive platform package that advanced beyond the selected beta", () => {
-  const result = checkFixture(makeFixture({ transitiveVersion: "4.0.0-beta.105" }));
-
-  expect(result.exitCode).toBe(1);
-  expect(decode(result.stderr)).toContain("@effect/platform-shared: 4.0.0-beta.105");
-});
-
-it("requires transitive platform overrides to pin the selected beta exactly", () => {
-  const result = checkFixture(makeFixture({ overrideVersion: "^4.0.0-beta.98" }));
-
-  expect(result.exitCode).toBe(1);
-  expect(decode(result.stderr)).toContain("@effect/platform-shared override: ^4.0.0-beta.98");
-});
-
-it.each(["effect", "@effect/sql-sqlite-do", "@effect/sql-sqlite-do@^4.0.0"])(
-  "rejects a conflicting %s override even when resolved packages still agree",
-  (packageName) => {
-    const result = checkFixture(
-      makeFixture({
-        effectVersion: "4.0.0",
-        extraOverrides: { [packageName]: "4.0.0-rc.115" },
-      })
-    );
-
-    expect(result.exitCode).toBe(1);
-    expect(decode(result.stderr)).toContain(`${packageName} override: 4.0.0-rc.115 (`);
-  }
-);
-
-it("accepts Bun's qualified override objects without ignoring a conflicting family selection", () => {
-  const accepted = checkFixture(
-    makeFixture({
-      effectVersion: "4.0.0",
-      lockedOverrides: {
-        "@effect/platform-shared": "4.0.0",
-        "undici@^7": { ".": "7.29.1" },
-        "@effect/sql-sqlite-do@^4.0.0": { ".": "4.0.0" },
+const conflicting: Repository = {
+  manifests: {
+    "package.json": {
+      dependencies: { effect: selected, "@effect/platform-bun": `^${selected}` },
+      devDependencies: { "@effect/vitest": "4.0.0-beta.9" },
+      overrides: {
+        effect: "4.0.0-rc.1",
+        "@effect/platform-node": `^${selected}`,
+        "@effect/platform-node-shared": selected,
+        "@effect/sql-sqlite-do@^4.0.0": "4.0.1",
       },
+    },
+    "apps/server/package.json": {
+      dependencies: {
+        "@effect/sql-d1": "4.0.0-rc.3",
+        "@effect/ai-openai": "4.0.1",
+        "@effect/ai-anthropic": "5.0.0",
+      },
+    },
+  },
+  workspaces: { "": { dependencies: { effect: "4.0.0-rc.1" } }, "apps/server": {} },
+  packages: {
+    effect: `effect@${selected}`,
+    "effect@3.19.0": "effect@3.19.0",
+    "@effect/platform-browser": `@effect/platform-browser@${selected}`,
+    "@effect/platform-node": `@effect/platform-node@${selected}`,
+    "@effect/platform-node-shared": "@effect/platform-node-shared@4.0.0-rc.3",
+    "@effect/sql-sqlite-do": `@effect/sql-sqlite-do@${selected}`,
+  },
+  lockedOverrides: {
+    "@effect/ai-google": "4.0.0",
+    "@effect/sql-pg@^4.0.0": { ".": "4.1.0" },
+  },
+};
+
+layer(BunFileSystem.layer, { concurrent: true })((it) => {
+  it.effect.each(["4.0.0-beta.12", "4.2.1"])("accepts one exact family at %s", (version) =>
+    Effect.gen(function* () {
+      expect(yield* checkFamily(agreeing(version))).toEqual({
+        exitCode: 0,
+        stdout: `Effect dependency family: ${version}; 4 direct and 4 locked packages agree.\n`,
+        stderr: "",
+      });
     })
   );
 
-  expect(accepted.exitCode).toBe(0);
-
-  const rejected = checkFixture(
-    makeFixture({
-      effectVersion: "4.0.0",
-      lockedOverrides: { "@effect/sql-sqlite-do@^4.0.0": { ".": "4.0.0-rc.115" } },
+  it.effect.each(["^4.2.1", "5.0.0"])("refuses to select Effect %s", (version) =>
+    Effect.gen(function* () {
+      expect(yield* checkFamily(selecting(version))).toEqual({
+        exitCode: 1,
+        stdout: "",
+        stderr: `Effect dependency family check failed:\n- effect: ${version} (<root>/package.json)\n`,
+      });
     })
   );
 
-  expect(rejected.exitCode).toBe(1);
-  expect(decode(rejected.stderr)).toContain(
-    "@effect/sql-sqlite-do@^4.0.0 override: 4.0.0-rc.115 (bun.lock overrides)"
-  );
-});
+  it.effect("names every package, lockfile entry and override outside the selected version", () =>
+    Effect.gen(function* () {
+      const { exitCode, stdout, stderr } = yield* checkFamily(conflicting);
 
-it("reports a stale override retained only in the lockfile", () => {
-  const result = checkFixture(
-    makeFixture({
-      effectVersion: "4.0.0",
-      lockedOverrides: { "@effect/platform-shared": "4.0.0-rc.115" },
+      expect({ exitCode, stdout }).toEqual({ exitCode: 1, stdout: "" });
+      expect(stderr.split("\n")).toEqual([
+        "Effect dependency family check failed; selected 4.0.0-rc.2:",
+        "- @effect/platform-bun: ^4.0.0-rc.2 (<root>/package.json)",
+        "- @effect/vitest: 4.0.0-beta.9 (<root>/package.json)",
+        "- @effect/sql-d1: 4.0.0-rc.3 (<root>/apps/server/package.json)",
+        "- @effect/ai-openai: 4.0.1 (<root>/apps/server/package.json)",
+        "- @effect/ai-anthropic: 5.0.0 (<root>/apps/server/package.json)",
+        "- effect: 3.19.0 (bun.lock)",
+        "- @effect/platform-node-shared: 4.0.0-rc.3 (bun.lock)",
+        "- effect: 4.0.0-rc.1 (bun.lock workspace .)",
+        "- effect override: 4.0.0-rc.1 (<root>/package.json)",
+        "- @effect/platform-node override: ^4.0.0-rc.2 (<root>/package.json)",
+        "- @effect/sql-sqlite-do@^4.0.0 override: 4.0.1 (<root>/package.json)",
+        "- @effect/ai-google override: 4.0.0 (bun.lock overrides)",
+        "- @effect/sql-pg@^4.0.0 override: 4.1.0 (bun.lock overrides)",
+        "- @effect/platform-browser override: missing (package.json)",
+        "- @effect/platform-node override: ^4.0.0-rc.2 (package.json)",
+        "",
+      ]);
     })
-  );
-
-  expect(result.exitCode).toBe(1);
-  expect(decode(result.stderr)).toContain(
-    "@effect/platform-shared override: 4.0.0-rc.115 (bun.lock overrides)"
-  );
-});
-
-it("reports a missing transitive platform override with its manifest location", () => {
-  const result = checkFixture(makeFixture({ includeOverride: false }));
-
-  expect(result.exitCode).toBe(1);
-  expect(decode(result.stderr)).toContain(
-    "@effect/platform-shared override: missing (package.json)"
   );
 });

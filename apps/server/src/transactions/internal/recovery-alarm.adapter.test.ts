@@ -1,437 +1,213 @@
-import { Effect, Option } from "effect";
-import { expect, it } from "vitest";
+import { it } from "@effect/vitest";
+import { Data, Effect, Exit, Option, Schema } from "effect";
+import { expect } from "vitest";
 import {
   RecoveryAlarmClear,
   RecoveryAlarmUnavailable,
   makeUserRecoveryAlarm,
 } from "./recovery-alarm";
 
-const fromTestPromise = <A>(run: () => PromiseLike<A>): Effect.Effect<A> =>
-  Effect.tryPromise(() => Promise.resolve(run())).pipe(Effect.orDie);
+type Native = "get" | "set" | "delete";
 
-it("coalesces competing wake-ups at the earliest due time", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      let alarm = Option.none<number>();
-      const writes: Array<number | Date> = [];
+type Held = Readonly<{ reached: Promise<void>; settle: () => void }>;
 
-      const owner = makeUserRecoveryAlarm({
-        getAlarm: (): ReturnType<DurableObjectStorage["getAlarm"]> =>
-          Promise.resolve(Option.getOrNull(alarm)),
-        setAlarm: (due): Promise<void> => {
-          writes.push(due);
-          alarm = Option.some(Number(due));
+type FakeAlarm = Readonly<{
+  alarm: ReturnType<typeof makeUserRecoveryAlarm>;
+  journal: ReadonlyArray<string>;
+  due: () => Option.Option<number>;
+  hold: (native: Native) => Held;
+  refuse: (native: Native) => void;
+}>;
 
-          return Promise.resolve();
-        },
-        deleteAlarm: (): Promise<void> => Promise.resolve(),
-      });
+const openAlarm = (keepsAlarm = false): FakeAlarm => {
+  const journal: Array<string> = [];
+  const gates = new Map<Native, () => Promise<void>>();
+  let due = Option.none<number>();
 
-      yield* fromTestPromise(() =>
-        Promise.all([owner.schedule(10), owner.schedule(30), owner.schedule(20)])
-      );
-      expect(Option.getOrNull(alarm)).toBe(10);
-      expect(writes).toEqual([10]);
-    })
-  ));
+  const run = <A>(native: Native, apply: () => A): Promise<A> => {
+    const gate = gates.get(native) ?? ((): Promise<void> => Promise.resolve());
+    gates.delete(native);
 
-it("joins an in-flight write and fences queued or late callbacks before clearing custody", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      let alarm = Option.none<number>();
-      const entered = Promise.withResolvers<void>();
-      const release = Promise.withResolvers<void>();
+    return gate().then(apply);
+  };
 
-      const owner = makeUserRecoveryAlarm({
-        getAlarm: (): ReturnType<DurableObjectStorage["getAlarm"]> =>
-          Promise.resolve(Option.getOrNull(alarm)),
-        setAlarm: (due): Promise<void> => {
-          entered.resolve();
+  return {
+    alarm: makeUserRecoveryAlarm({
+      getAlarm: () => {
+        journal.push("get");
 
-          return release.promise.then(() => {
-            alarm = Option.some(Number(due));
-          });
-        },
-        deleteAlarm: (): Promise<void> => {
-          alarm = Option.none();
+        return run("get", () => Option.getOrNull(due));
+      },
+      setAlarm: (instant) => {
+        journal.push(`set ${Number(instant)}`);
 
-          return Promise.resolve();
-        },
-      });
-
-      const scheduling = owner.schedule(10);
-      yield* fromTestPromise(() => entered.promise);
-      const queued = owner.schedule(5);
-      const clearing = owner.retireAndClear();
-      release.resolve();
-      yield* fromTestPromise(() => Promise.all([scheduling, queued]));
-      expect(yield* fromTestPromise(() => clearing)).toEqual(RecoveryAlarmClear.AlarmAbsent());
-      yield* fromTestPromise(() => owner.schedule(1));
-      expect(Option.isNone(alarm)).toBe(true);
-    })
-  ));
-
-it("does not poison future alarm work after a rejected native write", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      let alarm = Option.none<number>();
-      let first = true;
-
-      const owner = makeUserRecoveryAlarm({
-        getAlarm: (): ReturnType<DurableObjectStorage["getAlarm"]> =>
-          Promise.resolve(Option.getOrNull(alarm)),
-        setAlarm: (due): Promise<void> => {
-          if (first) {
-            first = false;
-
-            return Promise.reject(new Error("Native write unavailable"));
-          }
-
-          alarm = Option.some(Number(due));
-
-          return Promise.resolve();
-        },
-        deleteAlarm: (): Promise<void> => {
-          alarm = Option.none();
-
-          return Promise.resolve();
-        },
-      });
-
-      yield* fromTestPromise(() =>
-        expect(owner.schedule(10)).rejects.toBeInstanceOf(RecoveryAlarmUnavailable)
-      );
-      yield* fromTestPromise(() => owner.schedule(20));
-      expect(Option.getOrNull(alarm)).toBe(20);
-      expect(yield* fromTestPromise(() => owner.retireAndClear())).toEqual(
-        RecoveryAlarmClear.AlarmAbsent()
-      );
-    })
-  ));
-
-it("moves installed wakes earlier for decreasing deadlines without postponing them", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      let alarm = Option.none<number>();
-      const writes: Array<number | Date> = [];
-
-      const owner = makeUserRecoveryAlarm({
-        getAlarm: (): ReturnType<DurableObjectStorage["getAlarm"]> =>
-          Promise.resolve(Option.getOrNull(alarm)),
-        setAlarm: (due): Promise<void> => {
-          writes.push(due);
-          alarm = Option.some(Number(due));
-
-          return Promise.resolve();
-        },
-        deleteAlarm: (): Promise<void> => Promise.resolve(),
-      });
-
-      yield* fromTestPromise(() => Promise.all([30, 20, 10, 10, 40].map(owner.schedule)));
-      expect(writes).toEqual([30, 20, 10]);
-      expect(Option.getOrNull(alarm)).toBe(10);
-    })
-  ));
-
-it("retires synchronously during a suspended read before any write can enter", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const entered = Promise.withResolvers<void>();
-
-      const release =
-        Promise.withResolvers<Awaited<ReturnType<DurableObjectStorage["getAlarm"]>>>();
-
-      const calls: string[] = [];
-
-      const owner = makeUserRecoveryAlarm({
-        getAlarm: (): ReturnType<DurableObjectStorage["getAlarm"]> => {
-          calls.push("read");
-          entered.resolve();
-
-          return release.promise;
-        },
-        setAlarm: (): Promise<void> => {
-          calls.push("write");
-
-          return Promise.resolve();
-        },
-        deleteAlarm: (): Promise<void> => {
-          calls.push("delete");
-
-          return Promise.resolve();
-        },
-      });
-
-      const scheduling = owner.schedule(10);
-      yield* fromTestPromise(() => entered.promise);
-      const clearing = owner.retireAndClear();
-      const late = owner.schedule(1);
-      release.resolve(null);
-      yield* fromTestPromise(() => Promise.all([scheduling, late]));
-      expect(yield* fromTestPromise(() => clearing)).toEqual(RecoveryAlarmClear.AlarmAbsent());
-      expect(calls).toEqual(["read", "delete", "read"]);
-    })
-  ));
-
-it("reports uncertainty when deletion leaves an alarm and retries without reopening admission", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      let alarm = Option.some(10);
-      let deletions = 0;
-      const writes: Array<number | Date> = [];
-
-      const owner = makeUserRecoveryAlarm({
-        getAlarm: (): ReturnType<DurableObjectStorage["getAlarm"]> =>
-          Promise.resolve(Option.getOrNull(alarm)),
-        setAlarm: (due): Promise<void> => {
-          writes.push(due);
-
-          return Promise.resolve();
-        },
-        deleteAlarm: (): Promise<void> => {
-          deletions += 1;
-
-          if (deletions > 1) alarm = Option.none();
-
-          return Promise.resolve();
-        },
-      });
-
-      expect(yield* fromTestPromise(() => owner.retireAndClear())).toEqual(
-        RecoveryAlarmClear.ClearUnconfirmed()
-      );
-      yield* fromTestPromise(() => owner.schedule(1));
-      expect(yield* fromTestPromise(() => owner.retireAndClear())).toEqual(
-        RecoveryAlarmClear.AlarmAbsent()
-      );
-      expect(deletions).toBe(2);
-      expect(writes).toEqual([]);
-    })
-  ));
-
-it.each(["delete", "verification"] as const)(
-  "rejects failed %s and permits cleanup retry while keeping scheduling retired",
-  (failure) =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        let failed = false;
-        const calls: string[] = [];
-
-        const owner = makeUserRecoveryAlarm({
-          getAlarm: (): ReturnType<DurableObjectStorage["getAlarm"]> => {
-            calls.push("read");
-
-            if (failure === "verification" && !failed) {
-              failed = true;
-
-              return Promise.reject(new Error("Native verification unavailable"));
-            }
-
-            return Promise.resolve(null);
-          },
-          setAlarm: (): Promise<void> => {
-            calls.push("write");
-
-            return Promise.resolve();
-          },
-          deleteAlarm: (): Promise<void> => {
-            calls.push("delete");
-
-            if (failure === "delete" && !failed) {
-              failed = true;
-
-              return Promise.reject(new Error("Native deletion unavailable"));
-            }
-
-            return Promise.resolve();
-          },
+        return run("set", (): void => {
+          due = Option.some(Number(instant));
+          journal.push(`stored ${Number(instant)}`);
         });
+      },
+      deleteAlarm: () => {
+        journal.push("delete");
 
-        yield* fromTestPromise(() =>
-          expect(owner.retireAndClear()).rejects.toBeInstanceOf(RecoveryAlarmUnavailable)
-        );
-        yield* fromTestPromise(() => owner.schedule(1));
-        expect(yield* fromTestPromise(() => owner.retireAndClear())).toEqual(
-          RecoveryAlarmClear.AlarmAbsent()
-        );
-        expect(calls).toEqual(
-          failure === "delete" ? ["delete", "delete", "read"] : ["delete", "read", "delete", "read"]
-        );
-      })
-    )
+        return run("delete", (): void => {
+          if (!keepsAlarm) due = Option.none();
+        });
+      },
+    }),
+    journal,
+    due: () => due,
+    hold: (native): Held => {
+      const arrival = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      gates.set(native, () => {
+        arrival.resolve();
+
+        return release.promise;
+      });
+
+      return { reached: arrival.promise, settle: release.resolve };
+    },
+    refuse: (native): void => {
+      gates.set(native, () => Promise.reject(new Error("native storage failed")));
+    },
+  };
+};
+
+class UnexpectedRejection extends Data.TaggedError("UnexpectedRejection") {}
+
+const isUnavailable = Schema.is(Schema.instanceOf(RecoveryAlarmUnavailable));
+
+const exitOf = <A>(
+  work: Promise<A>
+): Effect.Effect<Exit.Exit<A, RecoveryAlarmUnavailable | UnexpectedRejection>> =>
+  Effect.tryPromise({
+    try: () => work,
+    catch: (cause) => (isUnavailable(cause) ? cause : new UnexpectedRejection()),
+  }).pipe(Effect.exit);
+
+const settled = <A>(work: Promise<A>): Effect.Effect<A> =>
+  Effect.tryPromise(() => work).pipe(Effect.orDie);
+
+const unavailable = Exit.fail(new RecoveryAlarmUnavailable());
+
+it.live("keeps the earliest due time of concurrent schedules", () =>
+  Effect.gen(function* () {
+    const { alarm, journal, due } = openAlarm();
+
+    yield* settled(Promise.all([300, 100, 200, 100, 99].map((dueAt) => alarm.schedule(dueAt))));
+
+    expect(journal.filter((entry) => entry.startsWith("set"))).toStrictEqual([
+      "set 300",
+      "set 100",
+      "set 99",
+    ]);
+    expect(due()).toStrictEqual(Option.some(99));
+  })
 );
 
-it("serializes repeated retirement attempts while native deletion is pending", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const entered = Promise.withResolvers<void>();
-      const release = Promise.withResolvers<void>();
-      const calls: string[] = [];
+it.live("fails only the schedule whose native write is rejected", () =>
+  Effect.gen(function* () {
+    const { alarm, due, refuse } = openAlarm();
+    refuse("set");
+    const refused = alarm.schedule(100);
+    const next = alarm.schedule(200);
 
-      const owner = makeUserRecoveryAlarm({
-        getAlarm: (): ReturnType<DurableObjectStorage["getAlarm"]> => {
-          calls.push("read");
+    expect(yield* exitOf(refused)).toStrictEqual(unavailable);
+    expect(yield* exitOf(next)).toStrictEqual(Exit.void);
+    expect(due()).toStrictEqual(Option.some(200));
+  })
+);
 
-          return Promise.resolve(null);
-        },
-        setAlarm: (): Promise<void> => {
-          calls.push("write");
+it.live("writes no alarm for a suspended, queued or later schedule once retired", () =>
+  Effect.gen(function* () {
+    const { alarm, journal, due, hold } = openAlarm();
+    const read = hold("get");
+    const suspended = alarm.schedule(100);
+    const queued = alarm.schedule(90);
+    yield* settled(read.reached);
+    const cleared = alarm.retireAndClear();
+    const later = alarm.schedule(80);
+    read.settle();
 
-          return Promise.resolve();
-        },
-        deleteAlarm: (): Promise<void> => {
-          calls.push("delete");
-          entered.resolve();
+    yield* settled(Promise.all([suspended, queued, later]));
+    expect(yield* settled(cleared)).toStrictEqual(RecoveryAlarmClear.AlarmAbsent());
+    expect(journal).toStrictEqual(["get", "delete", "get"]);
+    expect(due()).toStrictEqual(Option.none());
+  })
+);
 
-          return release.promise;
-        },
-      });
+it.live("finishes a write in flight before deleting the alarm", () =>
+  Effect.gen(function* () {
+    const { alarm, journal, due, hold } = openAlarm();
+    const write = hold("set");
+    const scheduled = alarm.schedule(100);
+    yield* settled(write.reached);
+    const cleared = alarm.retireAndClear();
+    write.settle();
 
-      const first = owner.retireAndClear();
-      yield* fromTestPromise(() => entered.promise);
-      const second = owner.retireAndClear();
-      const scheduling = owner.schedule(1);
-      expect(calls).toEqual(["delete"]);
-      release.resolve();
-      expect(yield* fromTestPromise(() => Promise.all([first, second]))).toEqual([
-        RecoveryAlarmClear.AlarmAbsent(),
-        RecoveryAlarmClear.AlarmAbsent(),
-      ]);
-      yield* fromTestPromise(() => scheduling);
-      expect(calls).toEqual(["delete", "read", "delete", "read"]);
-    })
-  ));
+    yield* settled(scheduled);
+    expect(yield* settled(cleared)).toStrictEqual(RecoveryAlarmClear.AlarmAbsent());
+    expect(journal).toStrictEqual(["get", "set 100", "stored 100", "delete", "get"]);
+    expect(due()).toStrictEqual(Option.none());
+  })
+);
 
-it("retires a schedule waiting for its native read before it can write an alarm", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const entered = Promise.withResolvers<void>();
+it.live("reports a clear as unconfirmed when an alarm remains after the deletion", () =>
+  Effect.gen(function* () {
+    const { alarm, journal } = openAlarm(true);
+    yield* settled(alarm.schedule(100));
 
-      const release =
-        Promise.withResolvers<Awaited<ReturnType<DurableObjectStorage["getAlarm"]>>>();
+    expect(yield* settled(alarm.retireAndClear())).toStrictEqual(
+      RecoveryAlarmClear.ClearUnconfirmed()
+    );
+    expect(journal.slice(-2)).toStrictEqual(["delete", "get"]);
+  })
+);
 
-      const effects: string[] = [];
-      let reads = 0;
+it.live("stays retired through a failed deletion and a failed verification", () =>
+  Effect.gen(function* () {
+    const { alarm, journal, due, refuse } = openAlarm();
+    yield* settled(alarm.schedule(100));
+    refuse("delete");
 
-      const owner = makeUserRecoveryAlarm({
-        getAlarm: (): ReturnType<DurableObjectStorage["getAlarm"]> => {
-          reads += 1;
+    expect(yield* exitOf(alarm.retireAndClear())).toStrictEqual(unavailable);
+    yield* settled(alarm.schedule(50));
+    expect(due()).toStrictEqual(Option.some(100));
 
-          if (reads === 1) {
-            entered.resolve();
+    refuse("get");
+    expect(yield* exitOf(alarm.retireAndClear())).toStrictEqual(unavailable);
+    yield* settled(alarm.schedule(50));
 
-            return release.promise;
-          }
+    expect(yield* settled(alarm.retireAndClear())).toStrictEqual(RecoveryAlarmClear.AlarmAbsent());
+    yield* settled(alarm.schedule(50));
+    expect(journal).toStrictEqual([
+      "get",
+      "set 100",
+      "stored 100",
+      "delete",
+      "delete",
+      "get",
+      "delete",
+      "get",
+    ]);
+    expect(due()).toStrictEqual(Option.none());
+  })
+);
 
-          effects.push("verify");
+it.live("runs repeated retirements one after another", () =>
+  Effect.gen(function* () {
+    const { alarm, journal, hold } = openAlarm();
+    const verification = hold("get");
+    const first = alarm.retireAndClear();
+    const second = alarm.retireAndClear();
+    yield* settled(verification.reached);
+    expect(journal).toStrictEqual(["delete", "get"]);
+    verification.settle();
 
-          return Promise.resolve(null);
-        },
-        setAlarm: (): Promise<void> => {
-          effects.push("write");
-
-          return Promise.resolve();
-        },
-        deleteAlarm: (): Promise<void> => {
-          effects.push("delete");
-
-          return Promise.resolve();
-        },
-      });
-
-      const scheduling = owner.schedule(10);
-      yield* fromTestPromise(() => entered.promise);
-      const clearing = owner.retireAndClear();
-      const late = owner.schedule(1);
-      expect(effects).toEqual([]);
-      release.resolve(null);
-      yield* fromTestPromise(() => scheduling);
-      expect(yield* fromTestPromise(() => clearing)).toEqual(RecoveryAlarmClear.AlarmAbsent());
-      yield* fromTestPromise(() => late);
-      expect(yield* fromTestPromise(() => owner.retireAndClear())).toEqual(
-        RecoveryAlarmClear.AlarmAbsent()
-      );
-      yield* fromTestPromise(() => owner.schedule(1));
-      expect(effects).toEqual(["delete", "verify", "delete", "verify"]);
-      expect(reads).toBe(3);
-    })
-  ));
-
-it("distinguishes a remaining alarm from native clearance failure and stays retired on retry", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      let deletes = 0;
-      let writes = 0;
-
-      const owner = makeUserRecoveryAlarm({
-        getAlarm: (): ReturnType<DurableObjectStorage["getAlarm"]> =>
-          Promise.resolve(deletes === 1 ? 10 : null),
-        setAlarm: (): Promise<void> => {
-          writes += 1;
-
-          return Promise.resolve();
-        },
-        deleteAlarm: (): Promise<void> => {
-          deletes += 1;
-
-          return deletes === 2
-            ? Promise.reject(new Error("Native deletion unavailable"))
-            : Promise.resolve();
-        },
-      });
-
-      expect(yield* fromTestPromise(() => owner.retireAndClear())).toEqual(
-        RecoveryAlarmClear.ClearUnconfirmed()
-      );
-      yield* fromTestPromise(() =>
-        expect(owner.retireAndClear()).rejects.toBeInstanceOf(RecoveryAlarmUnavailable)
-      );
-      yield* fromTestPromise(() => owner.schedule(1));
-      expect(yield* fromTestPromise(() => owner.retireAndClear())).toEqual(
-        RecoveryAlarmClear.AlarmAbsent()
-      );
-      yield* fromTestPromise(() => owner.schedule(1));
-      expect(deletes).toBe(3);
-      expect(writes).toBe(0);
-    })
-  ));
-
-it("rejects unavailable absence verification and permits cleanup retry without reopening scheduling", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      let reads = 0;
-      let deletes = 0;
-      let writes = 0;
-
-      const owner = makeUserRecoveryAlarm({
-        getAlarm: (): ReturnType<DurableObjectStorage["getAlarm"]> => {
-          reads += 1;
-
-          return reads === 1
-            ? Promise.reject(new Error("Native verification unavailable"))
-            : Promise.resolve(null);
-        },
-        setAlarm: (): Promise<void> => {
-          writes += 1;
-
-          return Promise.resolve();
-        },
-        deleteAlarm: (): Promise<void> => {
-          deletes += 1;
-
-          return Promise.resolve();
-        },
-      });
-
-      yield* fromTestPromise(() =>
-        expect(owner.retireAndClear()).rejects.toBeInstanceOf(RecoveryAlarmUnavailable)
-      );
-      yield* fromTestPromise(() => owner.schedule(1));
-      expect(yield* fromTestPromise(() => owner.retireAndClear())).toEqual(
-        RecoveryAlarmClear.AlarmAbsent()
-      );
-      expect(reads).toBe(2);
-      expect(deletes).toBe(2);
-      expect(writes).toBe(0);
-    })
-  ));
+    expect(yield* settled(Promise.all([first, second]))).toStrictEqual([
+      RecoveryAlarmClear.AlarmAbsent(),
+      RecoveryAlarmClear.AlarmAbsent(),
+    ]);
+    expect(journal).toStrictEqual(["delete", "get", "delete", "get"]);
+  })
+);

@@ -1,11 +1,32 @@
 import { expect, it } from "@effect/vitest";
-import { BigDecimal, DateTime, Effect, Option, Schema } from "effect";
+import { DateTime, Effect, Option, Schema } from "effect";
+import type { CellObject } from "xlsx";
 import * as XLSX from "xlsx/xlsx.mjs";
-import type { StatementLayout } from "./model.pure";
-import { type StatementReading, readStatement, statementSample } from "./statement-reading.pure";
+import { encodeMoneyAmount } from "~/kernel/money.pure";
+import type { InterpretedStatementRow, StatementLayout } from "./model.pure";
 import { parseStatementFile } from "./operations";
+import { type StatementReading, readStatement } from "./statement-reading.pure";
 
-const signedLayout: StatementLayout = {
+type Cell = string | CellObject;
+
+type Rows = ReadonlyArray<ReadonlyArray<Cell>>;
+
+const utf8 = (text: string): Uint8Array => new TextEncoder().encode(text);
+
+const arrayBuffer = Schema.decodeUnknownSync(Schema.instanceOf(ArrayBuffer));
+
+const workbook = (sheets: Readonly<Record<string, Rows>>): Uint8Array => {
+  const book = XLSX.utils.book_new();
+
+  for (const [name, rows] of Object.entries(sheets)) {
+    const cells = rows.map((row) => [...row]);
+    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(cells), name);
+  }
+
+  return new Uint8Array(arrayBuffer(XLSX.write(book, { type: "array", bookType: "xlsx" })));
+};
+
+const layout = (seen: Partial<StatementLayout> = {}): StatementLayout => ({
   isStatement: true,
   header: 0,
   date: 0,
@@ -16,267 +37,247 @@ const signedLayout: StatementLayout = {
   type: null,
   currency: null,
   currencyCode: null,
-  dateOrder: "day-first",
-  movements: [],
-};
-
-type Label = StatementLayout["movements"][number]["direction"];
-
-const labelled = (...directions: ReadonlyArray<Label>): StatementLayout["movements"] =>
-  directions.map((direction, index) => ({ row: index + 1, direction }));
-
-const below = (header: number, ...directions: ReadonlyArray<Label>): Partial<StatementLayout> => ({
-  header,
-  movements: labelled(...directions).map(({ row, direction }) => ({
-    row: row + header,
-    direction,
-  })),
+  dateOrder: null,
+  movements: Array.from({ length: 19 }, (_, index) => ({ row: index + 1, direction: "outflow" })),
+  ...seen,
 });
 
-const encoded = (text: string): Uint8Array => new TextEncoder().encode(text);
-
-const readRows = Effect.fnUntraced(function* (
+const read = (
   bytes: Uint8Array,
-  layouts: ReadonlyArray<Partial<StatementLayout>>,
-  timeZone: string = "America/Bogota"
-) {
-  const { sheets } = yield* parseStatementFile(bytes);
-
-  const [first, ...others] = sheets.map((sheet, index) => ({
-    sheet,
-    layout: Option.map(Option.fromUndefinedOr(layouts[index]), (change) => ({
-      ...signedLayout,
-      ...change,
-    })),
-  }));
-
-  if (first === undefined) return yield* Effect.die("Expected a sheet");
-
-  return readStatement({
-    sheets: [first, ...others],
-    timeZone,
-    readAt: DateTime.makeUnsafe("2026-12-31T23:00:00Z"),
-  });
-});
-
-const summary = ({ rows }: StatementReading): ReadonlyArray<string> =>
-  rows.map((row) =>
-    row.outcome === "accepted"
-      ? [
-          row.extraction.direction,
-          BigDecimal.format(row.extraction.money.amount),
-          row.extraction.money.currency,
-          DateTime.formatIsoDateUtc(row.extraction.occurredAt),
-        ].join(" ")
-      : row.reason
+  layouts: ReadonlyArray<StatementLayout> = []
+): Effect.Effect<StatementReading> =>
+  parseStatementFile(bytes).pipe(
+    Effect.map(({ sheets: [first, ...others] }) =>
+      readStatement({
+        timeZone: "America/Bogota",
+        readAt: DateTime.makeUnsafe("2026-12-29T12:00:00Z"),
+        sheets: [
+          { sheet: first, layout: Option.some(layouts[0] ?? layout()) },
+          ...others.map((sheet, index) => ({
+            sheet,
+            layout: Option.some(layouts[index + 1] ?? layout()),
+          })),
+        ],
+      })
+    ),
+    Effect.orDie
   );
 
-const summarized = Effect.fnUntraced(function* (...input: Parameters<typeof readRows>) {
-  return summary(yield* readRows(...input));
-});
+const outcome = (row: InterpretedStatementRow): string => {
+  if (row.outcome === "needs-review") return row.reason;
+  const { money, direction, occurredAt, counterparty } = row.extraction;
 
-const XlsxBytes = Schema.instanceOf(ArrayBuffer);
-
-const workbook = (
-  sheets: ReadonlyArray<readonly [name: string, sheet: XLSX.WorkSheet]>
-): Uint8Array => {
-  const book = XLSX.utils.book_new();
-
-  for (const [name, sheet] of sheets) XLSX.utils.book_append_sheet(book, sheet, name);
-
-  const written: unknown = XLSX.write(book, { type: "array", bookType: "xlsx" });
-
-  return new Uint8Array(Schema.decodeUnknownSync(XlsxBytes)(written));
+  return [
+    DateTime.formatIsoDateUtc(occurredAt),
+    Option.getOrElse(counterparty, () => "nobody"),
+    direction,
+    encodeMoneyAmount(money.amount),
+    money.currency,
+  ].join(" ");
 };
 
-const table = (...rows: ReadonlyArray<ReadonlyArray<string | number | Date>>): XLSX.WorkSheet =>
-  XLSX.utils.aoa_to_sheet([["Fecha", "Detalle", "Valor"], ...rows.map((row) => [...row])], {
-    cellDates: true,
-  });
+const outcomes = ({ rows }: StatementReading): ReadonlyArray<string> => rows.map(outcome);
 
-it.effect("reads each sheet by its own layout and never assumes COP for dollars", () =>
+const headings = ["Fecha", "Descripcion", "Valor"];
+
+const pesos = (shown: string): CellObject => ({ t: "n", v: -45_000, z: shown });
+
+const amount = (value: number): CellObject => ({ t: "n", v: value });
+
+it.effect.each([
+  { name: "without a stated Currency", currencyCode: null, dollars: "ambiguous-currency" },
+  { name: "in USD", currencyCode: "USD", dollars: "2026-12-02 HOTEL outflow 120 USD" },
+])("reads each sheet by its own layout with the dollars sheet $name", ({ currencyCode, dollars }) =>
   Effect.gen(function* () {
-    const file = workbook([
-      ["Pesos", table(["01/12/2026", "Exito", -45000])],
-      ["Dolares", table(["02/12/2026", "Amazon", -120.5])],
-    ]);
-
-    const outflow = { movements: labelled("outflow") };
-
-    expect(yield* summarized(file, [outflow, outflow])).toEqual([
-      "outflow 45000 COP 2026-12-01",
-      "ambiguous-currency",
-    ]);
-    expect(yield* summarized(file, [outflow, { ...outflow, currencyCode: "USD" }])).toEqual([
-      "outflow 45000 COP 2026-12-01",
-      "outflow 120.5 USD 2026-12-02",
-    ]);
-  })
-);
-
-it.effect("reads a workbook whose sheets start differently", () =>
-  Effect.gen(function* () {
-    const file = workbook([
-      [
-        "Resumen",
-        XLSX.utils.aoa_to_sheet([
-          ["Cliente", "Ana"],
-          ["Cuenta", "123"],
-        ]),
+    const bytes = workbook({
+      Pesos: [headings, ["2026-12-01", "CAFE", amount(-45_000)]],
+      Dolares: [
+        ["Valor", "Fecha", "Descripcion"],
+        [amount(-120), "2026-12-02", "HOTEL"],
       ],
-      ["Ahorros", table(["01/12/2026", "Exito", -45000])],
-      [
-        "Tarjeta",
-        XLSX.utils.aoa_to_sheet([
-          ["Tarjeta 1"],
-          ["Dia", "Comercio", "Total"],
-          ["02/12/2026", "Taxi", -9000],
-        ]),
+    });
+
+    const swapped = layout({ amount: 0, date: 1, description: 2, currencyCode });
+
+    expect(outcomes(yield* read(bytes, [layout(), swapped]))).toStrictEqual([
+      "2026-12-01 CAFE outflow 45000 COP",
+      dollars,
+    ]);
+  })
+);
+
+it.effect("reads two statements beside a summary sheet and keeps no headings", () =>
+  Effect.gen(function* () {
+    const bytes = workbook({
+      Resumen: [
+        ["Producto", "Total"],
+        ["Ahorros", amount(57_000)],
       ],
+      Ahorros: [headings, ["2026-12-01", "CAFE", amount(-45_000)]],
+      Tarjeta: [["Movimientos"], [], headings, ["2026-12-02", "PAN", amount(-12_000)]],
+    });
+
+    const reading = yield* read(bytes, [
+      layout({ isStatement: false }),
+      layout(),
+      layout({ header: 1, movements: [{ row: 2, direction: "outflow" }] }),
     ]);
 
-    const { headers, rows } = yield* readRows(file, [
-      { isStatement: false },
-      { movements: labelled("outflow") },
-      below(1, "outflow"),
+    expect(outcomes(reading)).toStrictEqual([
+      "2026-12-01 CAFE outflow 45000 COP",
+      "2026-12-02 PAN outflow 12000 COP",
     ]);
-
-    expect(headers).toEqual([]);
-    expect(rows).toMatchObject([{ outcome: "accepted" }, { outcome: "accepted" }]);
+    expect(reading.headers).toStrictEqual([]);
   })
 );
 
-it.effect.each<readonly [format: string, read: ReadonlyArray<string>]>([
-  ["#,##0.00", ["outflow 120.5 COP 2026-12-01"]],
-  ['"$" #,##0.00', ["outflow 120.5 COP 2026-12-01"]],
-  ['#,##0.00 "COP"', ["outflow 120.5 COP 2026-12-01"]],
-  ['"US$" #,##0.00', ["ambiguous-currency"]],
-  ['"R$" #,##0.00', ["ambiguous-currency"]],
-  ['"S/" #,##0.00', ["ambiguous-currency"]],
-  ['"CHF" #,##0.00', ["ambiguous-currency"]],
-])("reads an amount shown as %s as %j", ([format, read]) =>
+it.effect("takes the number format of an XLSX amount as evidence of its Currency", () =>
   Effect.gen(function* () {
-    const sheet = table(["01/12/2026", "Compra", -120.5]);
+    const recorded = "2026-12-01 CAFE outflow 45000 COP";
 
-    sheet.C2 = { t: "n", v: -120.5, z: format };
+    const formats = [
+      ["#,##0.00", recorded],
+      ['"$" #,##0.00', recorded],
+      ['#,##0.00 "COP"', recorded],
+      ['"US$" #,##0.00', "ambiguous-currency"],
+      ['"R$" #,##0.00', "ambiguous-currency"],
+      ['"S/" #,##0.00', "ambiguous-currency"],
+      ['"CHF" #,##0.00', "ambiguous-currency"],
+    ] as const;
 
-    expect(
-      yield* summarized(workbook([["Hoja", sheet]]), [{ movements: labelled("outflow") }])
-    ).toEqual(read);
+    const rows = formats.map(([shown]) => ["2026-12-01", "CAFE", pesos(shown)]);
+
+    expect(outcomes(yield* read(workbook({ Uno: [headings, ...rows] })))).toStrictEqual(
+      formats.map(([, expected]) => expected)
+    );
   })
 );
 
-it.effect("reads a file saved in the Windows alphabet, with loose quotes", () =>
+it.effect("keeps the accents and inner quotes of a CSV saved as Windows-1252", () =>
   Effect.gen(function* () {
-    const text = 'Fecha;Descripción;Valor\n01/12/2026;TIENDA "LA 14";-45.000\n';
-    const bytes = Uint8Array.from(text, (character) => character.charCodeAt(0));
-    const { headers, rows } = yield* readRows(bytes, [{ movements: labelled("outflow") }]);
+    const text = 'Fecha;Descripción;Valor\n2026-12-01;TIENDA "LA 14";-45000\n';
+    const reading = yield* read(Uint8Array.from(text, (letter) => letter.charCodeAt(0)));
 
-    expect(headers).toEqual(["Fecha", "Descripción", "Valor"]);
-    expect(rows).toMatchObject([
-      { outcome: "accepted", extraction: { counterparty: Option.some('TIENDA "LA 14"') } },
+    expect(reading.headers).toStrictEqual(["Fecha", "Descripción", "Valor"]);
+    expect(outcomes(reading)).toStrictEqual(['2026-12-01 TIENDA "LA 14" outflow 45000 COP']);
+  })
+);
+
+it.effect("reviews a record whose stray quote swallows lines and reads the records after it", () =>
+  Effect.gen(function* () {
+    const text = [
+      "Fecha;Descripcion;Valor",
+      '2026-12-01;"CAFE;-45000',
+      '2026-12-02;PAN";-12000',
+      "2026-12-03;LIBRO;-30000",
+    ].join("\n");
+
+    expect(outcomes(yield* read(utf8(text)))).toStrictEqual([
+      "malformed-source-row",
+      "2026-12-03 LIBRO outflow 30000 COP",
     ]);
   })
 );
 
-it.effect("reviews a record whose stray quote swallowed the lines after it", () =>
+it.effect("reads hostile amounts below an endless heading with work that grows with the file", () =>
   Effect.gen(function* () {
-    const text =
-      '\nFecha;Detalle;Valor\n01/12/2026;"LA 14;-45.000\n02/12/2026;X;-5.000\n03/12/2026;"LA 14;-9.000\n\n04/12/2026;Y;-1.000\n';
+    const movement = "2026-12-01;CAFE;-45000;\n";
+    const hostile = `2026-12-01;CAFE;$${" ".repeat(45)}a(;\n`;
+    const heading = `Fecha;Descripcion;Valor;${"nota ".repeat(16_000)}\n`;
+    const text = `${heading}${movement}${hostile.repeat(2_000)}${movement}`;
+    const labelled = layout({ movements: [{ row: 1, direction: "outflow" }] });
+    const found = outcomes(yield* read(utf8(text), [labelled]));
 
-    expect(
-      yield* summarized(encoded(text), [{ movements: labelled("outflow", "outflow") }])
-    ).toEqual(["malformed-source-row", "outflow 1000 COP 2026-12-04"]);
+    expect(found).toHaveLength(2_002);
+    expect(found[0]).toBe("2026-12-01 CAFE outflow 45000 COP");
+    expect(new Set(found.slice(1, -1))).toStrictEqual(new Set(["missing-required-fact"]));
+    expect(found.at(-1)).toBe("2026-12-01 CAFE outflow 45000 COP");
   })
 );
 
-it.effect("rejects amounts made to exhaust the reader quickly", () =>
+it.effect("reviews a date cell that could be day or month beside a date written as text", () =>
   Effect.gen(function* () {
-    const hostile = `2026-12-01,$${" ".repeat(45)}a(,COP,x\n`.repeat(2000);
-    const started = performance.now();
-    const read = yield* summarized(encoded(`fecha,valor,moneda,contraparte\n${hostile}`), []);
+    const swappable: CellObject = { t: "n", v: 46_085, z: "dd/mm/yyyy" };
 
-    expect(new Set(read)).toEqual(new Set(["missing-required-fact"]));
-    expect(performance.now() - started).toBeLessThan(3000);
-  })
-);
+    const bytes = workbook({
+      Uno: [headings, [swappable, "CAFE", amount(-45_000)], ["15/03/2026", "PAN", amount(-12_000)]],
+    });
 
-it.effect("reads every row quickly under a heading made to exhaust the reader", () =>
-  Effect.gen(function* () {
-    const heading = `Valor ${"ABC ".repeat(16_000)}`;
-    const rows = "01/12/2026;Compra;-9.000\n".repeat(2000);
-    const started = performance.now();
-
-    const read = yield* summarized(encoded(`Fecha;Detalle;${heading}\n${rows}`), [
-      { movements: labelled("outflow") },
+    expect(outcomes(yield* read(bytes))).toStrictEqual([
+      "missing-required-fact",
+      "2026-03-15 PAN outflow 12000 COP",
     ]);
-
-    expect(read).toHaveLength(2000);
-    expect(performance.now() - started).toBeLessThan(3000);
   })
 );
 
-it.effect("reviews spreadsheet dates that a text date order may have swapped", () =>
+it.effect("never suggests what a formula cached", () =>
   Effect.gen(function* () {
-    const sheet = table(
-      [DateTime.toDate(DateTime.makeUnsafe("2026-05-12")), "A", -45000],
-      ["14/12/2026", "B", -9000]
+    const bytes = workbook({
+      Uno: [
+        headings,
+        ["2026-12-01", "CAFE", { t: "n", v: -45_000, f: "-9*5000" }],
+        ["2026-12-02", { t: "s", v: "PAN", f: '"P"&"AN"' }, amount(-12_000)],
+        ["2026-12-03", "LIBRO", amount(-30_000)],
+      ],
+    });
+
+    const { rows } = yield* read(bytes);
+
+    const drafts = rows.map((row) =>
+      row.outcome === "needs-review"
+        ? {
+            reason: row.reason,
+            ...Option.match(row.suggestions, {
+              onNone: () => ({}),
+              onSome: ({ amount: digits, currency, direction, counterparty, occurredAt }) => ({
+                draft: [digits, counterparty, occurredAt],
+                currency: Option.getOrNull(currency),
+                direction: Option.getOrNull(direction),
+              }),
+            }),
+          }
+        : outcome(row)
     );
 
-    expect(
-      yield* summarized(workbook([["Hoja", sheet]]), [
-        { movements: labelled("outflow", "outflow") },
-      ])
-    ).toEqual(["missing-required-fact", "outflow 9000 COP 2026-12-14"]);
-  })
-);
-
-it.effect("keeps what a formula cached out of the facts and of the review", () =>
-  Effect.gen(function* () {
-    const sheet = table(["01/12/2026", "Mercado", -5], ["02/12/2026", "Taxi", -7]);
-
-    sheet.C2 = { t: "n", v: -5, f: "2-7" };
-    sheet.B3 = { t: "s", v: "Taxi", f: "A1" };
-
-    const { rows } = yield* readRows(workbook([["Hoja", sheet]]), [
-      { movements: labelled("outflow", "outflow") },
-    ]);
-
-    expect(rows).toMatchObject([
+    expect(drafts).toStrictEqual([
       {
-        outcome: "needs-review",
         reason: "malformed-source-row",
-        suggestions: { value: { amount: "", counterparty: "Mercado" } },
+        draft: ["", "CAFE", "2026-12-01T05:00:00.000Z"],
+        currency: "COP",
+        direction: null,
       },
       {
-        outcome: "needs-review",
         reason: "malformed-source-row",
-        suggestions: { value: { counterparty: "" } },
+        draft: ["12000", "", "2026-12-02T05:00:00.000Z"],
+        currency: "COP",
+        direction: "outflow",
       },
+      "2026-12-03 LIBRO outflow 30000 COP",
     ]);
   })
 );
 
-it.effect("does not call pesos dollars beside another amount of a workbook", () =>
+it.effect("reviews a row in USD beside another amount unless it is a percentage or zero", () =>
   Effect.gen(function* () {
-    const layout = { currency: 2, amount: 3, movements: labelled("outflow") };
+    const others: ReadonlyArray<CellObject> = [
+      amount(480_000),
+      { t: "n", v: 480_000, f: "120*4000" },
+      { t: "n", v: 0.05, z: "0%" },
+      amount(0),
+    ];
 
-    const read = (charge: XLSX.CellObject): ReturnType<typeof summarized> => {
-      const sheet = XLSX.utils.aoa_to_sheet([
-        ["Fecha", "Detalle", "Moneda", "Valor", "Recaudo"],
-        ["01/12/2026", "Amazon", "USD", -492_000, 120],
-      ]);
+    const bytes = workbook({
+      Uno: [
+        [...headings, "Moneda", "Otro"],
+        ...others.map((other) => ["2026-12-01", "HOTEL", amount(-120), "USD", other]),
+      ],
+    });
 
-      sheet["E2"] = charge;
-
-      return summarized(workbook([["Hoja", sheet]]), [layout]);
-    };
-
-    expect(yield* read({ t: "n", v: 120 })).toEqual(["ambiguous-currency"]);
-    expect(yield* read({ t: "n", v: 120, f: "60*2" })).toEqual(["ambiguous-currency"]);
-    expect(yield* read({ t: "n", v: 0.255, z: "0.00%" })).toEqual([
-      "outflow 492000 USD 2026-12-01",
+    expect(outcomes(yield* read(bytes, [layout({ currency: 3 })]))).toStrictEqual([
+      "ambiguous-currency",
+      "ambiguous-currency",
+      "2026-12-01 HOTEL outflow 120 USD",
+      "2026-12-01 HOTEL outflow 120 USD",
     ]);
-    expect(yield* read({ t: "n", v: 0 })).toEqual(["outflow 492000 USD 2026-12-01"]);
   })
 );

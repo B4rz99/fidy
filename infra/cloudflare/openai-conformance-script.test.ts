@@ -1,167 +1,124 @@
-import { describe } from "vitest";
 import { BunServices } from "@effect/platform-bun";
-import { expect, layer } from "@effect/vitest";
-import { Config, Data, Effect, FileSystem, Match, Option, Schema, Stream } from "effect";
-
+import { layer } from "@effect/vitest";
+import { Context, Effect, FileSystem, Layer, Path, Stream } from "effect";
 import { ChildProcess } from "effect/process";
+import { expect } from "vitest";
 
-class FixtureFailure extends Data.TaggedError("FixtureFailure")<{ cause: unknown }> {}
+const fakeBun = `#!/bin/bash
+printf '%s\\n' "$*" >"$EVIDENCE/prerequisite"
+exit "$PREREQUISITE_STATUS"
+`;
 
-const wait = <A>(run: () => Promise<A>): Effect.Effect<A, FixtureFailure> =>
-  Effect.tryPromise({ try: run, catch: (cause) => new FixtureFailure({ cause }) });
+const fakeWrangler = `#!/bin/bash
+tell() {
+  exec 3<>"/dev/tcp/127.0.0.1/$OPENAI_CONFORMANCE_PORT"
+  printf 'GET /%s HTTP/1.1\\r\\nHost: worker\\r\\nConnection: close\\r\\n\\r\\n' "$1" >&3
+  cat <&3 >/dev/null
+}
+trap 'tell stopping; tell settled; exit 0' TERM
+printf '%s\\n' "$@" >"$EVIDENCE/worker"
+cat "$(dirname "$3")/.dev.vars" >"$EVIDENCE/secrets"
+head -c 100000 /dev/zero >&2
+tell started
+sleep infinity &
+wait
+`;
 
-const conforming = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))({
-  modelApprovalRevision: "openai-gpt-6-luna-v1",
-  outcome: "conforming",
-});
+const recordingCurl = (curl: string): string => `#!/bin/bash
+printf '%s\\n' "$*" >>"$EVIDENCE/curl"
+args=("$@")
+if [[ -n "$STALLED" && "\${!#}" == *"$STALLED" ]]; then
+  ${curl} --silent --output /dev/null "http://127.0.0.1:$OPENAI_CONFORMANCE_PORT/worker-started"
+  for index in "\${!args[@]}"; do
+    if [[ "\${args[index]}" == --max-time ]]; then args[index + 1]=0.2; fi
+  done
+fi
+exec ${curl} "\${args[@]}"
+`;
 
-type Scenario = "readiness-headers" | "post-headers" | "post-body" | "healthy" | "refused";
+class Checkout extends Context.Service<Checkout, Readonly<{ root: string }>>()(
+  "@fidy/cloudflare-infra/openai-conformance-script.test/Checkout"
+) {
+  static readonly layer = Layer.effect(
+    Checkout,
+    Effect.gen(function* () {
+      const files = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* files.makeTempDirectoryScoped();
 
-const strictReport = {
-  category: "InvalidOutput",
-  allowQuotaDeferral: false,
-  deferred: false,
-  revision: "openai-gpt-6-luna-v1",
-  prerequisiteFailure: false,
-  trailingJson: "",
-};
-
-type Report = typeof strictReport;
-
-type ScriptResult = {
-  report: Report;
-  result: number;
-  output: string;
-  diagnostic: string;
-  gets: number;
-  posts: number;
-  directory: string;
-};
-
-const failureDiagnostic = (check: string, report: Report): string => {
-  if (report.revision !== strictReport.revision || report.trailingJson !== "") {
-    return "OpenAI conformance failed: check=internal category=UnexpectedFailure\n";
-  }
-
-  return `OpenAI conformance failed: check=${check} category=${report.category}\n`;
-};
-
-const assertDiagnostic = (scenario: Scenario, result: ScriptResult, check?: string): void => {
-  const { report, diagnostic, output } = result;
-
-  Match.value(scenario).pipe(
-    Match.when("readiness-headers", () =>
-      expect(diagnostic).toContain("readiness request timed out")
-    ),
-    Match.whenOr("post-headers", "post-body", () =>
-      expect(diagnostic).toBe("OpenAI conformance request failed.\n")
-    ),
-    Match.orElse(() => undefined)
-  );
-
-  Option.match(Option.fromUndefinedOr(check), {
-    onNone: () => undefined,
-    onSome: (failed) => {
-      expect(diagnostic).toBe(
-        report.deferred
-          ? `::warning::OpenAI live conformance deferred: check=${failed} category=ProviderQuotaExceeded. Model behavior remains unverified; deterministic checks passed.\n`
-          : failureDiagnostic(failed, report)
+      yield* Effect.forEach(
+        ["infra/cloudflare/scripts/check-openai-conformance.sh", "scripts/cli-release/command.py"],
+        Effect.fnUntraced(function* (file) {
+          yield* files.makeDirectory(path.dirname(path.join(root, file)), { recursive: true });
+          yield* files.copyFile(path.join("../..", file), path.join(root, file));
+        })
       );
-      expect(output + diagnostic).not.toContain("fixture-private-content");
-    },
+      yield* files.makeDirectory(path.join(root, "bin"));
+      yield* Effect.forEach(
+        Object.entries({
+          bun: fakeBun,
+          wrangler: fakeWrangler,
+          curl: recordingCurl(Bun.which("curl") ?? "curl"),
+        }),
+        ([name, content]) =>
+          files.writeFileString(path.join(root, "bin", name), content, { mode: 0o755 })
+      );
+
+      return Checkout.of({ root });
+    })
+  ).pipe(Layer.provideMerge(BunServices.layer));
+}
+
+const revision = "openai-gpt-6-luna-v1";
+
+const conforming = `{"modelApprovalRevision":"${revision}","outcome":"conforming"}`;
+
+const refusal = (fields: Readonly<Record<string, string>>): string =>
+  JSON.stringify({
+    modelApprovalRevision: revision,
+    outcome: "non_conforming",
+    check: "canonical_query",
+    category: "ProviderQuotaExceeded",
+    ...fields,
   });
+
+const neverEnding = (): ReadableStream<string> =>
+  new ReadableStream({ start: (controller) => controller.enqueue("{") });
+
+const noArguments: ReadonlyArray<string> = [];
+
+const answered = {
+  args: noArguments,
+  stalled: "",
+  timeout: "180",
+  prerequisiteStatus: 0,
+  status: 200,
+  report: conforming,
+  partial: false,
 };
 
-const assertPrerequisiteFailure = Effect.fn(function* (result: ScriptResult) {
-  const fs = yield* FileSystem.FileSystem;
-  expect(result.result).toBe(23);
-  expect(result.gets).toBe(0);
-  expect(result.posts).toBe(0);
-  expect(result.output + result.diagnostic).toBe("");
-  expect(yield* fs.exists(`${result.directory}/worker.settled.ready`)).toBe(false);
-});
+type Run = typeof answered;
 
-const assertOutcome = Effect.fn(function* (
-  scenario: Scenario,
-  result: ScriptResult,
-  check?: string
-) {
-  const fs = yield* FileSystem.FileSystem;
-  const { report, directory } = result;
-  expect(yield* fs.readDirectory(`${directory}/tmp`)).toEqual([]);
+const runCheck = Effect.fnUntraced(function* (options: Partial<Run>) {
+  const run: Run = { ...answered, ...options };
+  const { root } = yield* Checkout;
+  const files = yield* FileSystem.FileSystem;
+  const evidence = yield* files.makeTempDirectoryScoped();
+  const temporary = yield* files.makeTempDirectoryScoped();
+  const started = Promise.withResolvers<void>();
+  const requests: Array<string> = [];
 
-  if (report.prerequisiteFailure) return yield* assertPrerequisiteFailure(result);
+  const answer = (method: string, path: string): Promise<Response> => {
+    if (path !== "/worker-started") requests.push(`${method} ${path}`);
 
-  const passed = scenario === "healthy" && check === undefined;
-  expect(result.result).toBe(passed || report.deferred ? 0 : 1);
-  expect(result.gets).toBe(1);
-  expect(result.posts).toBe(scenario === "readiness-headers" ? 0 : 1);
-  expect(result.output.includes("OpenAI model conformance passed.")).toBe(passed);
-  assertDiagnostic(scenario, result, check);
-  expect(yield* fs.exists(`${directory}/worker.settled`)).toBe(true);
-});
+    if (path === run.stalled) {
+      return run.partial ? Promise.resolve(new Response(neverEnding())) : Promise.race([]);
+    }
 
-const exercise = Effect.fn(function* (
-  scenario: Scenario,
-  check?: string,
-  report: Report = strictReport
-) {
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Config.String("PATH");
-
-  const directory = yield* Effect.acquireRelease(
-    fs.makeTempDirectory({ prefix: "fidy-curl-" }),
-    (directory) => fs.remove(directory, { recursive: true, force: true }).pipe(Effect.orDie)
-  );
-
-  yield* fs.makeDirectory(`${directory}/bin`);
-  yield* fs.makeDirectory(`${directory}/tmp`);
-
-  const source = yield* fs.readFileString(
-    new URL("./scripts/check-openai-conformance.sh", import.meta.url).pathname
-  );
-
-  yield* fs.makeDirectory(`${directory}/infra/cloudflare/scripts`, { recursive: true });
-  yield* fs.makeDirectory(`${directory}/scripts/cli-release`, { recursive: true });
-  yield* fs.copyFile(
-    new URL("../../scripts/cli-release/command.py", import.meta.url).pathname,
-    `${directory}/scripts/cli-release/command.py`
-  );
-  yield* fs.writeFileString(`${directory}/infra/cloudflare/scripts/check.sh`, source);
-  yield* fs.writeFileString(
-    `${directory}/bin/bun`,
-    `#!/bin/sh\nexit ${report.prerequisiteFailure ? 23 : 0}\n`
-  );
-  yield* fs.writeFileString(
-    `${directory}/bin/wrangler`,
-    `#!/bin/sh\nexec '${process.execPath}' '${directory}/worker.js'\n`
-  );
-
-  const marker = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.String))(
-    `${directory}/worker.settled`
-  );
-
-  yield* fs.writeFileString(
-    `${directory}/worker.js`,
-    `
-      process.on("SIGTERM", async () => {
-        await Bun.write(${marker}, "settled");
-        process.exit(0);
-      });
-      await fetch("http://127.0.0.1:" + process.env.OPENAI_CONFORMANCE_PORT + "/fixture-worker-ready", { method: "PUT" });
-      setInterval(() => {}, 1000);
-    `
-  );
-  yield* fs.chmod(`${directory}/bin/bun`, 0o700);
-  yield* fs.chmod(`${directory}/bin/wrangler`, 0o700);
-  let gets = 0;
-  let posts = 0;
-  const held = Promise.withResolvers<Response>();
-  const workerReady = Promise.withResolvers<void>();
-
-  const body = new ReadableStream<Uint8Array>({
-    start: (controller): void => controller.enqueue(new TextEncoder().encode(conforming)),
-  });
+    return path === "/conformance"
+      ? Promise.resolve(new Response(run.report, { status: run.status }))
+      : Promise.resolve(new Response());
+  };
 
   const server = yield* Effect.acquireRelease(
     Effect.sync(() =>
@@ -169,246 +126,261 @@ const exercise = Effect.fn(function* (
         hostname: "127.0.0.1",
         port: 0,
         idleTimeout: 0,
-        fetch: (request): Response | Promise<Response> => {
-          if (request.method === "PUT") {
-            workerReady.resolve();
+        fetch: (request) => {
+          const { pathname } = new URL(request.url);
 
-            return new Response(null, { status: 204 });
-          }
+          if (pathname === "/started") started.resolve();
 
-          if (request.method === "GET") {
-            gets += 1;
-
-            return workerReady.promise.then(() =>
-              scenario === "readiness-headers" ? held.promise : new Response(null, { status: 404 })
-            );
-          }
-
-          posts += 1;
-
-          if (scenario === "post-headers") {
-            return held.promise;
-          }
-
-          if (scenario === "post-body") {
-            return new Response(body, {
-              headers: {
-                "content-length": String(new TextEncoder().encode(conforming).byteLength + 1),
-              },
-            });
-          }
-
-          return new Response(
-            check === undefined
-              ? conforming
-              : JSON.stringify({
-                  modelApprovalRevision: report.revision,
-                  outcome: "non_conforming",
-                  check,
-                  category: report.category,
-                  privateContent: "fixture-private-content",
-                }) + report.trailingJson,
-            { status: scenario === "refused" ? 503 : 200 }
-          );
+          return ["/", "/worker-started"].includes(pathname)
+            ? started.promise.then(() => answer(request.method, pathname))
+            : answer(request.method, pathname);
         },
       })
     ),
-    (server) =>
-      Effect.gen(function* () {
-        held.resolve(new Response(null, { status: 503 }));
-        yield* wait(() => server.stop(true));
-      }).pipe(Effect.orDie)
+    (running) => Effect.tryPromise(() => running.stop(true)).pipe(Effect.orDie)
   );
 
-  const owned = yield* Effect.acquireRelease(
-    Effect.sync(() => {
-      const child = Bun.spawn(
-        ["bash", `${directory}/infra/cloudflare/scripts/check.sh`].concat(
-          report.allowQuotaDeferral ? ["--allow-quota-deferral"] : []
-        ),
-        {
-          cwd: directory,
-          env: {
-            PATH: `${directory}/bin:${path}`,
-            TMPDIR: `${directory}/tmp`,
-            HOSTED_AI_MODEL: "fixture-model",
-            OPENAI_API_KEY: "synthetic-fixture-key",
-            OPENAI_CONFORMANCE_TIMEOUT_SECONDS: "1",
-            OPENAI_CONFORMANCE_PORT: String(server.port),
-          },
-          stdout: "pipe",
-          stderr: "pipe",
-        }
-      );
-
-      return {
-        child,
-        stdout: new Response(child.stdout).text(),
-        stderr: new Response(child.stderr).text(),
-      };
-    }),
-    ({ child, stdout, stderr }) =>
-      Effect.gen(function* () {
-        child.kill();
-        held.resolve(new Response(null, { status: 503 }));
-        yield* wait(() => server.stop(true));
-        yield* wait(() => child.exited);
-        yield* wait(() => Promise.all([stdout, stderr]));
-      }).pipe(Effect.orDie)
-  );
-
-  const { child, stdout, stderr } = owned;
-
-  const result = yield* wait(() => child.exited);
-  const output = yield* wait(() => stdout);
-  const diagnostic = yield* wait(() => stderr);
-  yield* assertOutcome(
-    scenario,
+  const script = yield* ChildProcess.make(
+    "bash",
+    ["scripts/check-openai-conformance.sh", ...run.args],
     {
-      report,
-      result,
-      output,
-      diagnostic,
-      gets,
-      posts,
-      directory,
-    },
-    check
+      cwd: `${root}/infra/cloudflare`,
+      extendEnv: true,
+      env: {
+        PATH: `${root}/bin:${Bun.env.PATH}`,
+        TMPDIR: temporary,
+        EVIDENCE: evidence,
+        STALLED: run.stalled,
+        PREREQUISITE_STATUS: String(run.prerequisiteStatus),
+        OPENAI_API_KEY: "conformance-secret",
+        HOSTED_AI_MODEL: "candidate-model",
+        OPENAI_CONFORMANCE_PORT: String(server.port),
+        OPENAI_CONFORMANCE_TIMEOUT_SECONDS: run.timeout,
+      },
+      forceKillAfter: "1 second",
+    }
   );
+
+  const [stdout, stderr, exitCode] = yield* Effect.all(
+    [
+      script.stdout.pipe(Stream.decodeText(), Stream.mkString),
+      script.stderr.pipe(Stream.decodeText(), Stream.mkString),
+      script.exitCode,
+    ],
+    { concurrency: 3 }
+  );
+
+  const recorded = (name: string): Effect.Effect<string> =>
+    files.readFileString(`${evidence}/${name}`).pipe(Effect.orElseSucceed(() => ""));
+
+  return {
+    outcome: { exitCode: Number(exitCode), stdout, stderr },
+    requests: [...requests],
+    leftovers: yield* files.readDirectory(temporary),
+    prerequisite: yield* recorded("prerequisite"),
+    worker: yield* recorded("worker"),
+    secrets: yield* recorded("secrets"),
+    limits: Array.from(
+      (yield* recorded("curl")).matchAll(/--(connect-timeout|max-time|max-filesize) (\S+)/gu),
+      ([, name, value]) => `${name} ${value}`
+    ),
+  };
 }, Effect.scoped);
 
-describe.concurrent("native conformance lifecycle", () => {
-  layer(BunServices.layer, { excludeTestServices: true })((it) => {
-    for (const scenario of [
-      "readiness-headers",
-      "post-headers",
-      "post-body",
-      "healthy",
-      "refused",
-    ] as const) {
-      it.effect(`settles the native conformance script and owned resources for ${scenario}`, () =>
-        exercise(scenario)
+const requested = ["GET /started", "GET /", "POST /conformance", "GET /stopping", "GET /settled"];
+
+const passed = { exitCode: 0, stdout: "OpenAI model conformance passed.\n", stderr: "" };
+
+const failed = (diagnostic: string): typeof passed => ({
+  exitCode: 1,
+  stdout: "",
+  stderr: `OpenAI conformance failed: ${diagnostic}\n`,
+});
+
+const deferred = (check: string): typeof passed => ({
+  exitCode: 0,
+  stdout: "",
+  stderr: `::warning::OpenAI live conformance deferred: check=${check} category=ProviderQuotaExceeded. Model behavior remains unverified; deterministic checks passed.\n`,
+});
+
+const unexpected = failed("check=internal category=UnexpectedFailure");
+
+const quotaFailure = failed("check=canonical_query category=ProviderQuotaExceeded");
+
+const words = (text: string): ReadonlyArray<string> => text.trim().split(/\s+/u);
+
+const liveChecks = words(`
+  canonical_query canonical_mutation canonical_mutation_money canonical_mutation_time
+  canonical_correction canonical_deletion canonical_date_only
+  canonical_recurring_lifecycle canonical_recurring_read invalid_output_recovery
+  structured_es_co conversational_es_co
+`);
+
+const categories = words(`
+  InvalidAuthority CapacityExceeded ActiveRequestCapacityExceeded InvalidOutput
+  ProviderUnavailable ProviderQuotaExceeded StructuredOutputExceeded
+  StructuredOutputTimedOut UnexpectedFailure
+`);
+
+const privateText = "private provider text";
+
+const flag = { args: ["--allow-quota-deferral"], status: 503 };
+
+type Decision = readonly [title: string, options: Partial<Run>, outcome: typeof passed];
+
+const decisions: ReadonlyArray<Decision> = [
+  ["conforming under the flag", { args: flag.args }, passed],
+  ["conforming with a failed status", { status: 500 }, unexpected],
+  ["conforming with other fields", { report: `{"note":"x",${conforming.slice(1)}` }, unexpected],
+  ["conforming with trailing output", { report: `${conforming}"${privateText}"` }, unexpected],
+  ...[...liveChecks, "configuration", "internal"].map((check, index): Decision => {
+    const category = categories[index % categories.length] ?? "";
+
+    return [
+      `failed ${check}`,
+      { status: 503, report: refusal({ check, category, detail: privateText }) },
+      failed(`check=${check} category=${category}`),
+    ];
+  }),
+  ["unknown check", { report: refusal({ check: privateText }) }, unexpected],
+  ["unknown category", { report: refusal({ category: privateText }) }, unexpected],
+  ["another outcome", { report: refusal({ outcome: privateText }) }, unexpected],
+  ["another revision", { report: refusal({ modelApprovalRevision: "v2" }) }, unexpected],
+  ["no report object", { report: `"${privateText}"` }, unexpected],
+  ["trailing refusal", { report: `${refusal({})}${refusal({})}` }, unexpected],
+  ["quota without the flag", { status: 503, report: refusal({}) }, quotaFailure],
+  ...liveChecks.map((check): Decision => [
+    `deferred ${check}`,
+    { ...flag, report: refusal({ check }) },
+    deferred(check),
+  ]),
+  ...["configuration", "internal"].map((check): Decision => [
+    `quota in ${check}`,
+    { ...flag, report: refusal({ check }) },
+    failed(`check=${check} category=ProviderQuotaExceeded`),
+  ]),
+  ["quota with status 500", { ...flag, status: 500, report: refusal({}) }, quotaFailure],
+  [
+    "another category under the flag",
+    { ...flag, report: refusal({ category: "ProviderUnavailable" }) },
+    failed("check=canonical_query category=ProviderUnavailable"),
+  ],
+  [
+    "another revision under the flag",
+    { ...flag, report: refusal({ modelApprovalRevision: "v2" }) },
+    unexpected,
+  ],
+  [
+    "another outcome under the flag",
+    { ...flag, report: refusal({ outcome: "conforming" }) },
+    unexpected,
+  ],
+  ["trailing output under the flag", { ...flag, report: `${refusal({})}{}` }, unexpected],
+];
+
+const decide = Effect.fnUntraced(function* ([title, options]: Decision) {
+  const { outcome, requests, leftovers } = yield* runCheck(options);
+
+  return { title, outcome, requests, leftovers };
+});
+
+const stalls = ["/", "/conformance"].flatMap((stalled) =>
+  [false, true].map((partial) => ({ stalled, partial, timeout: "1" }))
+);
+
+layer(Checkout.layer)("OpenAI conformance script", (it) => {
+  it.effect("runs one bounded conformance request against a Worker it configures and stops", () =>
+    Effect.gen(function* () {
+      const run = yield* runCheck({ timeout: "" });
+
+      expect(run).toMatchObject({
+        outcome: passed,
+        requests: requested,
+        leftovers: [],
+        prerequisite: "run --cwd ../../apps/server test:hosted-inference\n",
+        secrets: 'OPENAI_API_KEY="conformance-secret"\n',
+        limits: [
+          "connect-timeout 2",
+          "max-time 10",
+          "connect-timeout 5",
+          "max-time 180",
+          "max-filesize 1048576",
+        ],
+      });
+      expect(run.worker).toContain("--ip\n127.0.0.1\n");
+      expect(run.worker).toContain("--var\nHOSTED_AI_MODEL:candidate-model\n");
+    })
+  );
+
+  it.effect("decides every report without repeating provider content", () =>
+    Effect.gen(function* () {
+      const results = yield* Effect.forEach(decisions, decide, { concurrency: 4 });
+
+      expect(results).toEqual(
+        decisions.map(([title, , outcome]) => ({
+          title,
+          outcome,
+          requests: requested,
+          leftovers: [],
+        }))
       );
-    }
+    })
+  );
 
-    for (const check of [
-      "canonical_correction",
-      "canonical_deletion",
-      "canonical_date_only",
-      "canonical_recurring_lifecycle",
-      "canonical_recurring_read",
-      "conversational_es_co",
-    ]) {
-      it.effect(`reports the closed ${check} failure without private content`, () =>
-        exercise("refused", check)
+  it.effect("ends a stalled readiness or conformance request at its limit", () =>
+    Effect.gen(function* () {
+      const results = yield* Effect.forEach(stalls, runCheck, { concurrency: 4 });
+
+      const readiness = {
+        outcome: {
+          exitCode: 1,
+          stdout: "",
+          stderr: "OpenAI conformance readiness request timed out.\n",
+        },
+        requests: requested.filter((request) => request !== "POST /conformance"),
+        limits: ["connect-timeout 2", "max-time 10"],
+        leftovers: [],
+      };
+
+      const conformance = {
+        outcome: { exitCode: 1, stdout: "", stderr: "OpenAI conformance request failed.\n" },
+        requests: requested,
+        limits: [...readiness.limits, "connect-timeout 5", "max-time 1", "max-filesize 1048576"],
+        leftovers: [],
+      };
+
+      expect(results).toMatchObject([readiness, readiness, conformance, conformance]);
+    })
+  );
+
+  it.effect("starts no Worker after a failed prerequisite or a refused invocation", () =>
+    Effect.gen(function* () {
+      const refusals = [
+        ...["0", "181", "9999", "1.5", "-1", "soon"].map((timeout) => ({
+          options: { timeout },
+          stderr: "OpenAI conformance timeout must be an integer from 1 to 180 seconds.\n",
+        })),
+        ...[["--allow-quota"], ["--allow-quota-deferral", "extra"]].map((args) => ({
+          options: { args },
+          stderr: "Usage: check-openai-conformance.sh [--allow-quota-deferral]\n",
+        })),
+      ];
+
+      const untouched = { requests: [], leftovers: [], worker: "", limits: [] };
+
+      expect(
+        yield* Effect.forEach(refusals, ({ options }) => runCheck(options), { concurrency: 4 })
+      ).toMatchObject(
+        refusals.map(({ stderr }) => ({
+          ...untouched,
+          outcome: { exitCode: 1, stdout: "", stderr },
+          prerequisite: "",
+        }))
       );
-    }
-
-    it.effect("keeps standalone live verification strict when provider quota is exhausted", () =>
-      exercise("refused", "canonical_query", { ...strictReport, category: "ProviderQuotaExceeded" })
-    );
-
-    for (const check of ["canonical_query", "structured_es_co"]) {
-      it.effect(`allows a release to defer quota-exhausted ${check} verification explicitly`, () =>
-        exercise("refused", check, {
-          ...strictReport,
-          category: "ProviderQuotaExceeded",
-          allowQuotaDeferral: true,
-          deferred: true,
-        })
-      );
-    }
-
-    for (const check of ["configuration", "internal"]) {
-      it.effect(`refuses a quota report from ${check}`, () =>
-        exercise("refused", check, {
-          ...strictReport,
-          category: "ProviderQuotaExceeded",
-          allowQuotaDeferral: true,
-        })
-      );
-    }
-
-    it.effect("refuses quota reports with an unexpected approval revision", () =>
-      exercise("refused", "canonical_query", {
-        ...strictReport,
-        category: "ProviderQuotaExceeded",
-        allowQuotaDeferral: true,
-        revision: "unapproved",
-      })
-    );
-    it.effect("refuses quota reports with an inconsistent HTTP status", () =>
-      exercise("healthy", "canonical_query", {
-        ...strictReport,
-        category: "ProviderQuotaExceeded",
-        allowQuotaDeferral: true,
-      })
-    );
-
-    for (const trailingJson of ["{}", "not-json"]) {
-      it.effect(`refuses a quota report followed by ${trailingJson}`, () =>
-        exercise("refused", "canonical_query", {
-          ...strictReport,
-          category: "ProviderQuotaExceeded",
-          allowQuotaDeferral: true,
-          trailingJson,
-        })
-      );
-    }
-
-    it.effect("does not defer a failed deterministic prerequisite or start live inference", () =>
-      exercise("refused", "canonical_query", {
-        ...strictReport,
-        category: "ProviderQuotaExceeded",
-        allowQuotaDeferral: true,
-        prerequisiteFailure: true,
-      })
-    );
-    it.effect("keeps non-quota provider failures blocking releases", () =>
-      exercise("refused", "canonical_query", {
-        ...strictReport,
-        category: "ProviderUnavailable",
-        allowQuotaDeferral: true,
-      })
-    );
-    it.effect("refuses invalid or raised client deadlines before starting conformance work", () =>
-      Effect.forEach(
-        ["0", "181", "9999", "1.5", "-1", "invalid"],
-        Effect.fnUntraced(function* (timeout) {
-          const child = yield* ChildProcess.make(
-            "bash",
-            [new URL("./scripts/check-openai-conformance.sh", import.meta.url).pathname],
-            {
-              env: {
-                ...Bun.env,
-                HOSTED_AI_MODEL: "fixture-model",
-                OPENAI_API_KEY: "synthetic-fixture-key",
-                OPENAI_CONFORMANCE_TIMEOUT_SECONDS: timeout,
-              },
-              forceKillAfter: "1 second",
-              stdin: "ignore",
-              stdout: "pipe",
-              stderr: "pipe",
-            }
-          );
-
-          const result = yield* Effect.all(
-            {
-              status: child.exitCode,
-              stdout: child.stdout.pipe(Stream.decodeText, Stream.mkString),
-              stderr: child.stderr.pipe(Stream.decodeText, Stream.mkString),
-            },
-            { concurrency: "unbounded" }
-          );
-
-          expect(result.status, timeout).toBe(1);
-          expect(result.stderr).toBe(
-            "OpenAI conformance timeout must be an integer from 1 to 180 seconds.\n"
-          );
-          expect(result.stdout).toBe("");
-        }),
-        { discard: true }
-      ).pipe(Effect.scoped)
-    );
-  });
+      expect(yield* runCheck({ prerequisiteStatus: 7 })).toMatchObject({
+        ...untouched,
+        outcome: { exitCode: 7, stdout: "", stderr: "" },
+      });
+    })
+  );
 });

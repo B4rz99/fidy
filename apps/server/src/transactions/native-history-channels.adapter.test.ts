@@ -1,278 +1,798 @@
 import { NodeFileSystem } from "@effect/platform-node";
 import { it } from "@effect/vitest";
-import { Clock, Effect, Schema } from "effect";
-import { expect } from "vitest";
+import { Clock, DateTime, Effect, Option, Schema, Struct } from "effect";
+import { afterAll, expect } from "vitest";
 import { HostedTurnProcessing, HostedTurnProposal } from "~/agent/declarations";
 import { DisclosureSnapshot } from "~/consent/declarations";
 import { whatsappSignupDisclosure } from "~/consent/operations";
+import { newId } from "~/secret-material/secret-material";
+import { admitPurge, caseDriver } from "~/test-support/erasure-purge.test-fixture";
 import {
-  alice,
-  bob,
+  type NativeSubject,
   category,
+  closeSharedNativeRuntimes,
   makeNativeTransactionJourney,
-  nativeBrowserWrite,
+  makeSharedNativeTransactionJourney,
   seedNativePAT,
 } from "~/test-support/financial-user-store.test-fixture";
-import { native, nativeHostedPlatform, settledRows } from "~/test-support/user-store.test-fixture";
+import { type CreateTransactionInput, type Transaction } from "./model.pure";
+import {
+  type SettledOwner,
+  native,
+  nativeHostedPlatform,
+  nativePurgePlatform,
+  nativeTransactionReadPlatform,
+  settledRows,
+  userStoreOf,
+} from "~/test-support/user-store.test-fixture";
 
-const token = "fin_qqqqqqqq_" + "p".repeat(43);
+afterAll(closeSharedNativeRuntimes);
 
-const own = "70000000-0000-4000-8000-000000000001",
-  foreign = "70000000-0000-4000-8000-000000000002";
+type Database = Effect.Success<ReturnType<typeof makeNativeTransactionJourney>>;
 
-const setup = Effect.fn(function* (corrupt: boolean = false) {
-  const db = yield* makeNativeTransactionJourney(undefined, nativeHostedPlatform);
-  const current = yield* Clock.currentTimeMillis;
+type Call = Readonly<{ path: string }> &
+  Partial<Readonly<{ method: "POST" | "PUT" | "DELETE"; body: Schema.Json; retryKey: string }>>;
 
-  const snapshot = yield* Schema.encodeEffect(Schema.fromJsonString(DisclosureSnapshot))(
+const post = (path: string, body: Schema.Json): Call => ({ path, method: "POST", body });
+
+const Body = Schema.fromJsonString(Schema.Json);
+
+const sendAs =
+  (db: Database, credentials: Readonly<Record<string, string>>) =>
+  (call: Call): Effect.Effect<Reply> =>
+    Effect.gen(function* () {
+      const headers = new Headers({ ...credentials, "content-type": "application/json" });
+
+      if (call.retryKey !== undefined) headers.set("fidy-retry-key", call.retryKey);
+
+      const response = yield* native(() =>
+        db.send(
+          new Request("https://api.fidyapp.com" + call.path, {
+            method: call.method ?? "GET",
+            headers,
+            body: call.body === undefined ? null : JSON.stringify(call.body),
+          })
+        )
+      );
+
+      const text = yield* native(() => response.text());
+
+      return {
+        status: response.status,
+        remaining: Option.fromNullOr(response.headers.get("fidy-canonical-remaining")),
+        body: text === "" ? null : yield* Schema.decodeEffect(Body)(text),
+      };
+    }).pipe(Effect.orDie);
+
+type Reply = Readonly<{ status: number; remaining: Option.Option<string>; body: Schema.Json }>;
+
+const auditSql =
+  "SELECT record_type||' '||operation||' '||outcome AS call FROM audit_entries WHERE record_type<>'request_admission' ORDER BY rowid";
+
+const accepted = "credential_call transactions.createTransaction accepted";
+
+const audited = "session_call transactions.listTransactions success";
+
+const list = { path: "/transactions" };
+
+const unavailable = { status: 503, body: { error: { code: "unavailable" } } };
+
+const userOf = Effect.fnUntraced(function* (db: Database, subject: NativeSubject) {
+  const owner = yield* Effect.sync(() => db.owner(subject.user));
+
+  const rows = Effect.fnUntraced(function* (
+    sql: string,
+    ...bindings: ReadonlyArray<string | number>
+  ) {
+    return yield* native(() => owner.exec(sql, ...bindings));
+  });
+
+  const pat = Effect.fnUntraced(function* (scope: "read" | "write") {
+    const token = `fin_${newId().slice(0, 8)}_${"x".repeat(43)}`;
+    const current = yield* Clock.currentTimeMillis;
+    yield* seedNativePAT({ db, userId: subject.user, token, scopes: [scope], current });
+
+    return sendAs(db, { authorization: "Bearer " + token });
+  });
+
+  return {
+    id: subject.user,
+    rows,
+    pat,
+    audits: rows(auditSql).pipe(Effect.map((calls) => calls.map(({ call }) => call))),
+    evict: native(() =>
+      db.runtime.unsafeEvictDurableObject("core", "UserStore", { name: subject.user })
+    ),
+    browser: sendAs(db, {
+      origin: "https://app.fidyapp.com",
+      cookie: "__Host-fidy_session=" + subject.bearer,
+      "fidy-session-binding": subject.session,
+    }),
+  };
+});
+
+type User = Effect.Success<ReturnType<typeof userOf>>;
+
+const usersOf = Effect.fnUntraced(function* (db: Database) {
+  return {
+    db,
+    alice: yield* userOf(db, db.subjects[0]),
+    bob: yield* userOf(db, db.subjects[1]),
+  };
+});
+
+const hostedUsers = makeSharedNativeTransactionJourney(nativeHostedPlatform).pipe(
+  Effect.flatMap(usersOf)
+);
+
+const ceiling = 16 * 1024 * 1024;
+
+const boundedUsers = makeSharedNativeTransactionJourney(
+  nativeTransactionReadPlatform,
+  String(ceiling)
+).pipe(Effect.flatMap(usersOf));
+
+const transactionId = (index: number): string =>
+  `20000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
+
+const hour = 3_600_000;
+
+const day = 24 * hour;
+
+const base = Date.parse("2026-03-10T15:00:00.000Z");
+
+const occurred = (index: number): string =>
+  DateTime.formatIso(DateTime.makeUnsafe(base - index * hour));
+
+const created = DateTime.formatIso(DateTime.makeUnsafe(base + day));
+
+type Retained = Readonly<{ index: number }> &
+  Partial<Readonly<{ amount: string; counterparty: string; direction: "inflow" | "outflow" }>>;
+
+const record = ({
+  index,
+  amount = "45000",
+  counterparty = "Éxito",
+  direction = "outflow",
+}: Retained): typeof Transaction.Encoded => ({
+  id: transactionId(index),
+  money: { amount, currency: "COP" },
+  direction,
+  counterparty,
+  categoryId: category,
+  occurredAt: occurred(index),
+  createdAt: created,
+  revision: 0,
+});
+
+const retain = Effect.fnUntraced(function* (user: User, ...facts: ReadonlyArray<Retained>) {
+  yield* user.rows(
+    "INSERT INTO transactions(id,user_id,amount,currency,direction,counterparty,category_id,occurred_at_ms,created_at_ms) SELECT value->>'id',?,value->>'$.money.amount',value->>'$.money.currency',value->>'direction',value->>'counterparty',value->>'categoryId',unixepoch(value->>'occurredAt')*1000,unixepoch(value->>'createdAt')*1000 FROM json_each(?)",
+    user.id,
+    yield* Schema.encodeEffect(Body)(facts.map(record))
+  );
+});
+
+const grantProcessing = Effect.fnUntraced(function* (user: User) {
+  const disclosure = yield* Schema.encodeEffect(Schema.fromJsonString(DisclosureSnapshot))(
     whatsappSignupDisclosure()
   );
 
-  yield* native(() =>
-    db.exec(
-      "UPDATE users SET trial_started_at_ms=created_at_ms,trial_ends_at_ms=created_at_ms+604800000"
-    )
+  yield* user.rows(
+    "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms,disclosure_json) VALUES(?,?,'processing_grant',?,?)",
+    newId(),
+    user.id,
+    yield* Clock.currentTimeMillis,
+    disclosure
   );
-  yield* native(() =>
-    db.exec(
-      "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms,disclosure_json) VALUES(?,?,'processing_grant',?,?)",
-      bob.user,
-      alice.user,
-      current,
-      snapshot
-    )
-  );
-  yield* seedNativePAT({ db, userId: alice.user, token, scopes: ["read"], current });
-
-  const insert =
-    "INSERT INTO transactions(id,user_id,amount,currency,direction,category_id,notes,occurred_at_ms,created_at_ms) VALUES(?,?,?,?,'outflow',?,'Pago literal',1736510400000,1736510400000)";
-
-  yield* native(() =>
-    db.exec(insert, corrupt ? "invalid-retained-id" : own, alice.user, "12.34", "USD", category)
-  );
-  yield* native(() => db.owner(bob.user).exec(insert, foreign, bob.user, "99", "COP", category));
-
-  const patRead = (path: string): Effect.Effect<Response> =>
-    native(() =>
-      db.send(
-        new Request("https://api.fidyapp.com" + path, {
-          headers: { authorization: "Bearer " + token },
-        })
-      )
-    );
-
-  return { db, patRead };
 });
 
-const cases = [
-  {
-    op: "listTransactions",
-    args: { query: { direction: "outflow", currency: "USD" } },
-    path: "/transactions?direction=outflow&currency=USD",
-  },
-  {
-    op: "searchTransactions",
-    args: { query: { q: "Pago literal" } },
-    path: "/transactions/search?q=Pago%20literal",
-  },
-  {
-    op: "searchTransactions",
-    args: {
-      query: {
-        q: "Pago literal",
-        currency: "USD",
-        direction: "outflow",
-        amount: "12.340",
-        limit: "1",
-      },
-    },
-    path: "/transactions/search?q=Pago%20literal&currency=USD&direction=outflow&amount=12.340&limit=1",
-  },
-  { op: "getTransaction", args: { params: { id: foreign } }, path: "/transactions/" + foreign },
-] as const;
+const Outcomes = Schema.Array(Schema.Struct({ tag: Schema.String, body: Body }));
 
-const hosted = Effect.fn(function* (
-  db: Effect.Success<ReturnType<typeof setup>>["db"],
-  calls: ReadonlyArray<{ op: string; args: unknown }>,
-  fails: boolean = false
+const hostedTurn = Effect.fnUntraced(function* (
+  { db, user }: Readonly<{ db: Database; user: User }>,
+  tools: ReadonlyArray<Readonly<{ name: string; arguments: Schema.Json }>>
 ) {
-  const ns = yield* native(() =>
-      db.runtime.getDurableObjectNamespace("CONTROL", "hosted-provider")
-    ),
-    provider = ns.getByName("provider");
+  const provider = (yield* native(() =>
+    db.runtime.getDurableObjectNamespace("CONTROL", "hosted-provider")
+  )).getByName("provider");
 
   yield* native(() =>
     provider.fetch("https://fixture.invalid/tools", {
       method: "POST",
       body: JSON.stringify(
-        calls.map((entry) => ({
-          name: "transactions__" + entry.op,
-          arguments: JSON.stringify(entry.args),
-        }))
+        tools.map((tool) => ({ name: tool.name, arguments: JSON.stringify(tool.arguments) }))
       ),
     })
   );
-  const send = nativeBrowserWrite(db);
-
-  const admitted = yield* send(alice, {
-    path: "/web/hosted-turns",
-    method: "POST",
-    body: { text: "Consulta mis movimientos." },
-  });
-
-  expect(admitted.status).toBe(202);
-
-  const { turnId } = yield* Schema.decodeUnknownEffect(HostedTurnProcessing)(
-    yield* native(() => admitted.json())
-  );
-
   yield* native(() => provider.fetch("https://fixture.invalid/release"));
 
-  const user = (yield* native(() =>
-    db.runtime.getDurableObjectNamespace("USER_STORE", "core")
-  )).getByName(alice.user);
+  const admitted = yield* user.browser(
+    post("/web/hosted-turns", { text: "Consulta mis movimientos." })
+  );
+
+  expect(admitted.status).toBe(202);
+  const { turnId } = yield* Schema.decodeUnknownEffect(HostedTurnProcessing)(admitted.body);
 
   yield* settledRows(
-    user,
+    yield* userStoreOf(db.runtime)(user.id),
     "SELECT 1 FROM hosted_turns WHERE id=? AND state NOT IN ('queued','running')",
     turnId
   );
 
-  const reply = yield* send(alice, {
-    path: "/web/hosted-turns/progress",
-    method: "POST",
-    body: { turnId },
-  });
+  const progress = yield* user.browser(post("/web/hosted-turns/progress", { turnId }));
 
-  const body = yield* native(() => reply.json());
-  expect(reply.status === 503).toBe(fails);
-  yield* Effect.sync(() => expect(body).toEqual({ status: "interrupted" })).pipe(
-    Effect.when(Effect.succeed(fails))
+  const outcomes = yield* user.rows(
+    "SELECT json_extract(entry_json,'$.outcome._tag') AS tag,coalesce(json_extract(entry_json,'$.outcome.output'),json_extract(entry_json,'$.outcome.failure')) AS body FROM hosted_transcript WHERE turn_id=? AND json_extract(entry_json,'$._tag')='CanonicalToolResultEntry' ORDER BY sequence",
+    turnId
   );
-  yield* Schema.decodeUnknownEffect(HostedTurnProposal)(body).pipe(
-    Effect.when(Effect.succeed(!fails))
+
+  return { turnId, progress, outcomes: yield* Schema.decodeUnknownEffect(Outcomes)(outcomes) };
+});
+
+const deliver = Effect.fnUntraced(function* (
+  user: User,
+  { turnId, progress }: Readonly<{ turnId: string; progress: Reply }>
+) {
+  const { receipt } = yield* Schema.decodeUnknownEffect(HostedTurnProposal)(progress.body);
+
+  const delivered = yield* user.browser(post("/web/hosted-turns/delivery", { turnId, receipt }));
+
+  expect(delivered.status).toBe(200);
+});
+
+const Names = Schema.Array(Schema.Struct({ name: Schema.String }));
+
+const stored = Effect.fnUntraced(function* (user: User) {
+  const names = yield* user.rows(
+    "SELECT name FROM sqlite_schema WHERE type='table' AND (name GLOB 'transaction*' OR name GLOB 'canonical_*' OR name IN ('source_attestations','commercial_allowance_consumptions','audit_entries','pats'))"
   );
+
+  return yield* Schema.decodeUnknownEffect(Names)(names).pipe(
+    Effect.flatMap(Effect.forEach(({ name }) => user.rows("SELECT * FROM " + name)))
+  );
+});
+
+const patUse = "SELECT last_used_at_ms IS NOT NULL AS used FROM pats";
+
+const effects =
+  "SELECT (SELECT count(*) FROM transactions) AS transactions,(SELECT count(*) FROM source_attestations) AS sources,(SELECT count(*) FROM commercial_allowance_consumptions) AS charges,(SELECT count(*) FROM canonical_request_receipts) AS receipts";
+
+const onceEach = [{ transactions: 1, sources: 1, charges: 1, receipts: 1 }];
+
+const captureInput = (notes: string): typeof CreateTransactionInput.Encoded => ({
+  money: { amount: "45000", currency: "COP" },
+  direction: "outflow",
+  categoryId: category,
+  occurredAt: occurred(0),
+  notes,
+});
+
+const capture = (notes: string): Call => post("/transactions", captureInput(notes));
+
+const keyed = (notes: string, retryKey: string): Call => ({ ...capture(notes), retryKey });
+
+const captureChild = (index: number, notes: string): Schema.Json => ({
+  callId: `30000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
+  operation: "transactions.createTransaction",
+  input: { payload: captureInput(notes) },
+});
+
+const batch = (...calls: ReadonlyArray<Schema.Json>): Call =>
+  post("/operations/atomic-batch", { calls });
+
+const together = Effect.fnUntraced(function* (...calls: ReadonlyArray<Effect.Effect<Reply>>) {
+  const replies = yield* Effect.all(calls, { concurrency: "unbounded" });
+
+  return { replies, statuses: replies.map(({ status }) => status) };
+});
+
+const ascending = (left: number, right: number): number => left - right;
+
+const Listed = Schema.Struct({
+  data: Schema.Array(
+    Schema.Struct({ id: Schema.String, notes: Schema.optionalKey(Schema.String) })
+  ),
+});
+
+const listed = Effect.fnUntraced(function* (user: User) {
+  const { body } = yield* user.browser(list);
+
+  return (yield* Schema.decodeUnknownEffect(Listed)(body)).data;
+});
+
+const listedNotes = Effect.fnUntraced(function* (user: User) {
+  return (yield* listed(user))
+    .map(({ notes }) => notes ?? "")
+    .toSorted((left, right) => left.localeCompare(right));
+});
+
+const observe = Effect.fnUntraced(function* (store: SettledOwner, path: string) {
+  const url = "https://fixture.invalid/" + path;
 
   return yield* native(() =>
-    db.exec(
-      "SELECT json_extract(entry_json,'$.outcome._tag') AS outcome,json_extract(entry_json,'$.outcome.output') AS output FROM hosted_transcript WHERE turn_id=? AND json_extract(entry_json,'$._tag')='CanonicalToolResultEntry' ORDER BY sequence",
-      turnId
-    )
+    store
+      .fetch(url, { method: "POST", body: "" })
+      .then((reply) => reply.text())
+      .then(Number)
   );
 });
 
 it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
-  test.effect(
-    "returns matching exact filtered history through PAT and hosted tools, isolating foreign rows and attributing each call to its actor",
-    Effect.fnUntraced(function* () {
-      const { db, patRead } = yield* setup();
-      const rows = yield* hosted(db, cases);
-      expect(rows).toHaveLength(cases.length);
+  test.effect("answers a PAT and the hosted agent with the same private history", () =>
+    Effect.gen(function* () {
+      const { db, alice, bob } = yield* hostedUsers;
+      yield* grantProcessing(alice);
+
+      const coffee = { index: 1, amount: "12500.5", counterparty: "Café Central" };
+      const canteen = { index: 2, amount: "12500.5", counterparty: "Cafetería Sur" };
+      const refund = { index: 3, counterparty: "Café Central", direction: "inflow" } as const;
+      yield* retain(alice, coffee, canteen, refund, { index: 4, counterparty: "Mercado" });
+      yield* retain(bob, { ...coffee, index: 9 });
+      const agent = yield* alice.pat("read");
+      yield* bob.pat("read");
+
+      const queries = [
+        ["listTransactions", "", { counterparty: "Café Central", direction: "outflow" }],
+        ["searchTransactions", "/search", { q: "cafe" }],
+        [
+          "searchTransactions",
+          "/search",
+          { q: "cafe", currency: "COP", amount: "12500.50", limit: "1" },
+        ],
+      ] as const;
+
+      const replies = yield* Effect.forEach(queries, ([, path, query]) =>
+        agent({ path: `/transactions${path}?${new URLSearchParams(query).toString()}` })
+      );
+
+      const continuation = {
+        tool: "transactions.searchTransactions",
+        args: {
+          query: {
+            q: "cafe",
+            limit: "1",
+            currency: "COP",
+            amount: "12500.5",
+            cursor: `${occurred(1)}|${created}|${transactionId(1)}|4`,
+          },
+        },
+        hint: "Continue browsing the next page of your FinancialRecord.",
+      };
+
+      expect(replies.map(Struct.pick(["status", "body"]))).toStrictEqual([
+        { status: 200, body: { data: [record(coffee)], next: [] } },
+        { status: 200, body: { data: [coffee, canteen, refund].map(record), next: [] } },
+        { status: 200, body: { data: [record(coffee)], next: [continuation] } },
+      ]);
+      expect(yield* alice.audits).toStrictEqual(
+        queries.map(([name]) => `credential_call transactions.${name} accepted`)
+      );
+      expect(yield* alice.rows(patUse)).toStrictEqual([{ used: 1 }]);
+      expect([yield* bob.audits, yield* bob.rows(patUse)]).toStrictEqual([[], [{ used: 0 }]]);
+
+      const turn = yield* hostedTurn(
+        { db, user: alice },
+        queries.map(([name, , query]) => ({ name: "transactions__" + name, arguments: { query } }))
+      );
+
+      expect(turn.outcomes).toStrictEqual(replies.map(({ body }) => ({ tag: "Succeeded", body })));
+    })
+  );
+
+  test.effect("hides foreign and malformed Transaction ids from every channel", () =>
+    Effect.gen(function* () {
+      const { db, alice, bob } = yield* hostedUsers;
+      yield* grantProcessing(alice);
+      yield* retain(bob, { index: 9 });
+      const agent = yield* alice.pat("read");
+
+      const error = { code: "not_found", message: "Transaction unavailable." };
+      const missing = { error, next: [] };
+
+      const foreign = { path: "/transactions/" + transactionId(9) };
+      const malformed = { path: "/transactions/malformed" };
+
+      const replies = [
+        yield* agent(foreign),
+        yield* agent(malformed),
+        yield* alice.browser(malformed),
+      ];
+
+      expect(replies.map(Struct.pick(["status", "body"]))).toStrictEqual(
+        replies.map(() => ({ status: 404, body: missing }))
+      );
+
+      expect(yield* alice.audits).toStrictEqual([
+        "credential_call transactions.getTransaction rejected",
+        "credential_call transactions.getTransaction rejected",
+        "session_call transactions.getTransaction not_found",
+      ]);
+      expect(yield* bob.audits).toStrictEqual([]);
+
+      const turn = yield* hostedTurn({ db, user: alice }, [
+        { name: "transactions__getTransaction", arguments: { params: { id: transactionId(9) } } },
+      ]);
+
+      expect(turn.outcomes).toStrictEqual([{ tag: "CanonicalOperationFailed", body: missing }]);
+    })
+  );
+
+  test.effect("keeps PAT refusals away from the hosted agent and fails its unreadable Turn", () =>
+    Effect.gen(function* () {
+      const { db, alice } = yield* hostedUsers;
+      yield* grantProcessing(alice);
+      yield* retain(alice, { index: 1 });
+      const agent = yield* alice.pat("read");
+      const tool = { name: "transactions__listTransactions", arguments: { query: {} } };
+
+      const read = { tag: "Succeeded", body: { data: [record({ index: 1 })], next: [] } };
+
+      const refused = Effect.fnUntraced(function* (status: number) {
+        expect((yield* agent(list)).status).toBe(status);
+        expect([yield* alice.audits, yield* alice.rows(patUse)]).toStrictEqual([[], [{ used: 0 }]]);
+      });
+
+      yield* alice.rows(
+        "CREATE TRIGGER lose_pat_audit BEFORE INSERT ON audit_entries WHEN NEW.pat_id IS NOT NULL AND NEW.record_type='credential_call' BEGIN SELECT RAISE(ABORT,'lost'); END"
+      );
+      yield* refused(503);
+      const first = yield* hostedTurn({ db, user: alice }, [tool]);
+      expect(first.outcomes).toStrictEqual([read]);
+      yield* deliver(alice, first);
+      yield* alice.rows("DROP TRIGGER lose_pat_audit");
+
+      const retained = yield* alice.rows("SELECT * FROM transactions");
+      const amount = "UPDATE transaction_projection_leaf SET amount=?";
+      yield* alice.rows(amount, "unreadable");
+      yield* refused(503);
+      const failed = yield* hostedTurn({ db, user: alice }, [tool]);
+      expect(failed.outcomes).toStrictEqual([]);
+      expect(failed.progress).toMatchObject({ status: 503, body: { status: "interrupted" } });
+      expect(
+        yield* alice.rows(
+          "SELECT state,answer,receipt_value AS value,receipt_digest AS digest FROM hosted_turns WHERE id=?",
+          failed.turnId
+        )
+      ).toStrictEqual([{ state: "failed", answer: null, value: null, digest: null }]);
+      expect(yield* alice.rows("SELECT * FROM transactions")).toStrictEqual(retained);
+      yield* alice.rows(amount, "45000");
+
+      yield* alice.rows("UPDATE pats SET revoked_at_ms=issued_at_ms");
+      yield* refused(401);
+      expect((yield* hostedTurn({ db, user: alice }, [tool])).outcomes).toStrictEqual([read]);
+    })
+  );
+
+  test.effect("commits every concurrent capture and batch for its own User", () =>
+    Effect.gen(function* () {
+      const { alice, bob } = yield* hostedUsers;
+
+      const { statuses } = yield* together(
+        alice.browser(batch(captureChild(1, "a1"), captureChild(2, "a2"))),
+        alice.browser(capture("a3")),
+        bob.browser(capture("b1")),
+        alice.browser(batch(captureChild(1, "a4"), captureChild(2, "a5"))),
+        alice.browser(capture("a6"))
+      );
+
+      expect(statuses).toStrictEqual([200, 201, 201, 200, 201]);
+      expect(yield* listedNotes(alice)).toStrictEqual(["a1", "a2", "a3", "a4", "a5", "a6"]);
+      expect(yield* listedNotes(bob)).toStrictEqual(["b1"]);
+      expect(yield* alice.rows(effects)).toStrictEqual([
+        { transactions: 6, sources: 6, charges: 0, receipts: 0 },
+      ]);
+    })
+  );
+
+  test.effect("commits one of the concurrent links and one of the concurrent corrections", () =>
+    Effect.gen(function* () {
+      const { alice } = yield* hostedUsers;
+      yield* retain(alice, { index: 1 }, { index: 2 }, { index: 3 }, { index: 4 });
+
+      const pairs = [
+        [transactionId(1), transactionId(2)],
+        [transactionId(2), transactionId(3)],
+        [transactionId(1), transactionId(3)],
+      ] as const;
+
+      const links = yield* together(
+        ...pairs.map(([firstTransactionId, secondTransactionId]) =>
+          alice.browser(post("/transactions/link", { firstTransactionId, secondTransactionId }))
+        )
+      );
+
+      expect(links.statuses.toSorted(ascending)).toStrictEqual([200, 400, 400]);
+      const [visible, hidden] = pairs[links.statuses.indexOf(200)] ?? [];
+      expect(
+        yield* alice.rows(
+          "SELECT first_transaction_id AS first,second_transaction_id AS second,state,visible_transaction_id AS visible FROM transaction_reconciliation_decisions"
+        )
+      ).toStrictEqual([{ first: visible, second: hidden, state: "linked", visible }]);
+      expect((yield* listed(alice)).map(({ id }) => id)).toStrictEqual(
+        [1, 2, 3, 4].flatMap((index) =>
+          transactionId(index) === hidden ? [] : [transactionId(index)]
+        )
+      );
+
+      const path = "/transactions/" + transactionId(4);
+      const notes = ["primera", "segunda"];
+
+      const corrections = yield* together(
+        ...notes.map((note) => {
+          const body = { expectedRevision: 0, changes: { notes: note } };
+
+          return alice.browser({ path, method: "PUT", body });
+        })
+      );
+
+      expect(corrections.statuses.toSorted(ascending)).toStrictEqual([200, 400]);
+      const saved = notes[corrections.statuses.indexOf(200)];
+      expect(
+        yield* alice.rows(
+          "SELECT transaction_id AS id,previous_revision AS revision,json_extract(after_facts,'$.notes') AS notes FROM transaction_corrections"
+        )
+      ).toStrictEqual([{ id: transactionId(4), revision: 0, notes: saved }]);
+      expect((yield* alice.browser({ path })).body).toMatchObject({
+        data: { revision: 1, notes: saved },
+      });
+    })
+  );
+
+  test.effect("binds a retry key to one of two concurrent calls", () =>
+    Effect.gen(function* () {
+      const { alice, bob } = yield* hostedUsers;
+      const agent = yield* alice.pat("write");
+
+      const calls = [keyed("uno", "shared-key"), keyed("dos", "shared-key")];
+
+      const { replies, statuses } = yield* together(...calls.map(agent));
+      expect(statuses.toSorted(ascending)).toStrictEqual([201, 400]);
+      const winner = statuses.indexOf(201);
+      const message = "The retry key is already bound to different operation inputs.";
+      expect(replies[1 - winner]?.body).toMatchObject({
+        error: { code: "validation_failed", message },
+      });
+
+      const later = yield* Effect.forEach(calls, agent);
+      expect(later.map(Struct.pick(["status", "body"]))).toStrictEqual(
+        replies.map(Struct.pick(["status", "body"]))
+      );
+      expect(yield* listedNotes(alice)).toStrictEqual([["uno", "dos"][winner]]);
+      expect(yield* alice.rows(effects)).toStrictEqual(onceEach);
+
+      const other = yield* bob.pat("write");
+      const same = keyed("igual", "shared-key");
+      const [left, right] = (yield* together(other(same), other(same))).replies;
+      expect([left?.status, right?.status]).toStrictEqual([201, 201]);
+      expect(left?.body).toMatchObject({ data: { notes: "igual" } });
+      expect(right?.body).toStrictEqual(left?.body);
+      expect(yield* bob.rows(effects)).toStrictEqual(onceEach);
+    })
+  );
+
+  test.effect("rolls back a whole capture or batch when one of its writes is lost", () =>
+    Effect.gen(function* () {
+      const { alice } = yield* hostedUsers;
+      yield* retain(alice, { index: 1 });
+      const agent = yield* alice.pat("write");
+
+      const correction = {
+        callId: "30000000-0000-4000-8000-000000000002",
+        operation: "transactions.updateTransaction",
+        input: {
+          params: { id: transactionId(1) },
+          payload: { expectedRevision: 0, changes: { notes: "corregida" } },
+        },
+      };
+
+      const cases = [
+        [
+          "audit_entries WHEN NEW.outcome='success' BEGIN SELECT RAISE(IGNORE)",
+          alice.browser(capture("simple")),
+          201,
+        ],
+        [
+          "audit_entries WHEN NEW.outcome='success' AND NEW.operation='transactions.updateTransaction' BEGIN SELECT RAISE(IGNORE)",
+          alice.browser(batch(captureChild(1, "lote"), correction)),
+          200,
+        ],
+        [
+          "source_attestations BEGIN SELECT RAISE(ABORT,'lost')",
+          agent(keyed("agente", "lost-capture")),
+          201,
+        ],
+      ] as const;
 
       yield* Effect.forEach(
-        cases.entries(),
-        Effect.fnUntraced(function* ([index, entry]) {
-          const response = yield* patRead(entry.path);
-
-          const missing = entry.op === "getTransaction";
-          expect(response.status).toBe(missing ? 404 : 200);
-          yield* Effect.sync(() => {
-            expect(rows[index]?.outcome).toBe("CanonicalOperationFailed");
-          }).pipe(Effect.when(Effect.succeed(missing)));
-
-          if (missing) return;
-          const body = yield* native(() => response.json());
-          expect(body).toMatchObject({
-            data: [{ id: own, money: { amount: "12.34", currency: "USD" } }],
-          });
-
-          const output = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Json))(
-            rows[index]?.output
-          );
-
-          expect(output).toEqual(body);
+        cases,
+        Effect.fnUntraced(function* ([target, call, success]) {
+          const before = yield* stored(alice);
+          yield* alice.rows(`CREATE TRIGGER lose_write BEFORE INSERT ON ${target}; END`);
+          const refused = yield* call;
+          expect(refused).toMatchObject(unavailable);
+          expect(yield* stored(alice)).toStrictEqual(before);
+          yield* alice.rows("DROP TRIGGER lose_write");
+          expect((yield* call).status).toBe(success);
         }),
         { discard: true }
       );
-
-      expect(
-        yield* native(() =>
-          db.exec(
-            "SELECT count(*) AS n FROM audit_entries WHERE pat_id IS NOT NULL AND record_type='credential_call'"
-          )
-        )
-      ).toEqual([{ n: 4 }]);
-      expect(
-        yield* native(() =>
-          db.exec("SELECT count(*) AS n FROM pats WHERE last_used_at_ms IS NOT NULL")
-        )
-      ).toEqual([{ n: 1 }]);
-      expect((yield* patRead("/transactions/not-an-id")).status).toBe(404);
-      expect((yield* native(() => db.browser(0, "/transactions/not-an-id"))).status).toBe(404);
-      expect(
-        yield* native(() =>
-          db.exec(
-            "SELECT operation,outcome FROM audit_entries WHERE record_type='session_call' AND operation='transactions.getTransaction'"
-          )
-        )
-      ).toEqual([{ operation: "transactions.getTransaction", outcome: "not_found" }]);
-      expect(
-        yield* native(() => db.owner(bob.user).exec("SELECT count(*) AS n FROM audit_entries"))
-      ).toEqual([{ n: 0 }]);
+      expect(yield* listedNotes(alice)).toStrictEqual(["agente", "corregida", "lote", "simple"]);
+      expect(yield* alice.rows(effects)).toStrictEqual([
+        { transactions: 4, sources: 3, charges: 1, receipts: 1 },
+      ]);
     })
   );
-  test.effect.each(["corrupt", "unavailable", "revoked"] as const)(
-    "preserves the %s history refusal and atomic credential accounting at the native owner",
-    (kind) =>
-      Effect.gen(function* () {
-        const { db, patRead } = yield* setup(kind === "corrupt");
 
-        if (kind === "unavailable") {
-          yield* native(() =>
-            db.exec(
-              "CREATE TRIGGER refuse_history_audit BEFORE INSERT ON audit_entries WHEN NEW.record_type='credential_call' BEGIN SELECT RAISE(ABORT,'fixture unavailable'); END"
-            )
-          );
-        }
+  test.effect("replays receipts and reads retained history after the store is reconstructed", () =>
+    Effect.gen(function* () {
+      const { alice } = yield* hostedUsers;
+      const agent = yield* alice.pat("write");
+      const call = keyed("duradera", "durable-key");
+      const original = yield* agent(call);
+      expect(original).toMatchObject({ status: 201, remaining: Option.some("49") });
+      yield* alice.evict;
+      expect(yield* agent(call)).toStrictEqual(original);
+      expect(yield* alice.rows(effects)).toStrictEqual(onceEach);
 
-        if (kind === "revoked") {
-          yield* native(() => db.exec("UPDATE pats SET revoked_at_ms=created_at_ms+1"));
-        }
+      expect(yield* alice.audits).toStrictEqual([accepted, accepted]);
 
-        const response = yield* patRead(cases[0].path);
-        expect(response.status).toBe(kind === "revoked" ? 401 : 503);
-        expect(
-          yield* native(() =>
-            db.exec("SELECT count(*) AS n FROM audit_entries WHERE record_type='credential_call'")
-          )
-        ).toEqual([{ n: 0 }]);
-        expect(
-          yield* native(() =>
-            db.exec("SELECT count(*) AS n FROM pats WHERE last_used_at_ms IS NOT NULL")
-          )
-        ).toEqual([{ n: 0 }]);
-        const results = yield* hosted(db, [cases[0]], kind === "corrupt");
+      yield* alice.rows("DELETE FROM canonical_request_buckets");
+      const before = yield* stored(alice);
+      yield* alice.rows(
+        "CREATE TRIGGER lose_audit BEFORE INSERT ON audit_entries BEGIN SELECT RAISE(ABORT,'lost'); END"
+      );
+      const refused = yield* alice.browser(list);
+      expect(refused).toMatchObject(unavailable);
+      expect(yield* stored(alice)).toStrictEqual(before);
+      yield* alice.rows("DROP TRIGGER lose_audit");
+      yield* alice.evict;
 
-        expect(results.map((result) => result.outcome)).toEqual(
-          kind === "corrupt" ? [] : ["Succeeded"]
+      const { data } = yield* Schema.decodeUnknownEffect(Schema.Struct({ data: Schema.Json }))(
+        original.body
+      );
+
+      const read = yield* alice.browser(list);
+      expect([read.status, read.body]).toStrictEqual([200, { data: [data], next: [] }]);
+      expect(yield* alice.audits).toStrictEqual([accepted, accepted, audited]);
+    })
+  );
+
+  test.effect("purges one User's receipts and records and leaves the other's intact", () =>
+    Effect.gen(function* () {
+      const { db, alice, bob } = yield* makeNativeTransactionJourney(
+        undefined,
+        nativePurgePlatform
+      ).pipe(Effect.flatMap(usersOf));
+
+      const call = keyed("propia", "same-key");
+      const erased = yield* alice.pat("write");
+      const kept = yield* bob.pat("write");
+      expect((yield* erased(call)).status).toBe(201);
+      const original = yield* kept(call);
+      expect(original.status).toBe(201);
+      const records = "SELECT * FROM transactions";
+      const retained = yield* bob.rows(records);
+      const driver = yield* caseDriver(db.runtime);
+      expect((yield* admitPurge(db.runtime)).status).toBe(202);
+      yield* driver
+        .step()
+        .pipe(Effect.repeat({ until: (phase) => phase === "ExternalPending", times: 12 }));
+      yield* alice.evict;
+
+      expect((yield* erased(call)).status).toBe(401);
+      expect(
+        yield* alice.rows(
+          "SELECT name FROM sqlite_schema WHERE name IN ('users','pats','transactions','source_attestations','canonical_request_receipts','audit_entries')"
+        )
+      ).toStrictEqual([]);
+      expect(yield* kept(call)).toStrictEqual(original);
+      expect(yield* bob.rows(records)).toStrictEqual(retained);
+      expect(yield* bob.rows(effects)).toStrictEqual(onceEach);
+    })
+  );
+
+  test.effect("keeps replays and audited reads working while storage is nearly full", () =>
+    Effect.gen(function* () {
+      const { alice, bob } = yield* boundedUsers;
+      const agent = yield* alice.pat("write");
+      yield* alice.rows("CREATE TABLE padding (bytes BLOB)");
+
+      const pad = Effect.fnUntraced(function* (fraction: number) {
+        yield* alice.rows(
+          "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?) INSERT INTO padding SELECT zeroblob(65536) FROM n",
+          Math.round((ceiling * fraction) / 65_536)
         );
+      });
 
-        const hostedTurns = native(() =>
-          db.exec("SELECT state,answer,receipt_digest FROM hosted_turns")
-        );
+      yield* pad(0.6);
+      const call = keyed("antes", "early-key");
+      const original = yield* agent(call);
+      expect(original.status).toBe(201);
+      yield* pad(0.15);
+      expect(yield* agent(call)).toStrictEqual(original);
+      expect((yield* agent(keyed("tarde", "late-key"))).status).toBe(503);
+      expect(yield* alice.rows(effects)).toStrictEqual(onceEach);
 
-        yield* Effect.gen(function* () {
-          expect(yield* hostedTurns).toEqual([
-            { state: "failed", answer: null, receipt_digest: null },
-          ]);
-        }).pipe(Effect.when(Effect.succeed(kind === "corrupt")));
+      yield* pad(0.2);
+      const read = yield* alice.browser(list);
+      expect(read).toMatchObject({ status: 200, body: { data: [{ notes: "antes" }] } });
+      expect(yield* alice.audits).toStrictEqual([accepted, accepted, audited]);
 
-        expect(yield* native(() => db.exec("SELECT count(*) AS n FROM transactions"))).toEqual([
-          { n: 1 },
-        ]);
-        expect(yield* native(() => db.owner(bob.user).exec("SELECT id FROM transactions"))).toEqual(
-          [{ id: foreign }]
-        );
-      })
+      yield* alice.rows(
+        "CREATE TRIGGER grow_with_audit AFTER INSERT ON audit_entries BEGIN INSERT INTO padding VALUES(zeroblob(262144)); END"
+      );
+      expect((yield* alice.browser(list)).status).toBe(503);
+      expect(yield* alice.audits).toStrictEqual([accepted, accepted, audited]);
+      expect((yield* bob.browser(list)).status).toBe(200);
+      expect(yield* bob.audits).toStrictEqual([audited]);
+    })
+  );
+
+  test.effect("bounds the rows read among 2,000 retained Transactions", () =>
+    Effect.gen(function* () {
+      const { db, alice } = yield* boundedUsers;
+      yield* alice.rows(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<2000) INSERT INTO transactions(id,user_id,amount,currency,direction,counterparty,category_id,occurred_at_ms,created_at_ms) SELECT printf('20000000-0000-4000-8000-%012d',i),?,'45000','COP','outflow','Éxito',?,?-i*3600000,? FROM n",
+        alice.id,
+        category,
+        base,
+        base + day
+      );
+      const store = yield* userStoreOf(db.runtime)(alice.id);
+
+      const readsUnder = Effect.fnUntraced(function* (limit: number, call: Call) {
+        yield* observe(store, "rows-read");
+        expect((yield* alice.browser(call)).status).toBeLessThan(300);
+        const rowsRead = yield* observe(store, "rows-read");
+        expect(rowsRead).toBeGreaterThan(0);
+        expect(rowsRead).toBeLessThan(limit);
+      });
+
+      const pair = {
+        firstTransactionId: transactionId(1501),
+        secondTransactionId: transactionId(1502),
+      };
+
+      yield* readsUnder(250, capture("nueva"));
+      yield* readsUnder(1000, post("/transactions/link", pair));
+      yield* readsUnder(1000, post("/transactions/unlink", pair));
+
+      yield* alice.rows(
+        "INSERT INTO transaction_reconciliation_decisions SELECT f.user_id,f.id,s.id,'linked',f.id,? FROM transactions f JOIN transactions s ON s.rowid=f.rowid+1 WHERE f.rowid%2=1 AND f.rowid<1000",
+        base + day
+      );
+      yield* alice.rows(
+        "UPDATE transactions SET reconciliation_first_id=d.first_transaction_id,reconciliation_second_id=d.second_transaction_id FROM transaction_reconciliation_decisions d WHERE d.state='linked' AND transactions.id IN(d.first_transaction_id,d.second_transaction_id)"
+      );
+      yield* alice.rows(
+        "DELETE FROM transaction_projection_leaf WHERE id IN(SELECT second_transaction_id FROM transaction_reconciliation_decisions WHERE state='linked')"
+      );
+
+      const member = { path: "/transactions/" + transactionId(2) };
+      yield* readsUnder(250, member);
+
+      const visible = record({ index: 1 });
+      const hidden = record({ index: 2 });
+
+      const inspection = {
+        data: {
+          ...visible,
+          presentation: { kind: "suppressed-member", requestedId: transactionId(2) },
+          reconciliation: { kind: "linked", firstTransaction: visible, secondTransaction: hidden },
+          sources: [visible, hidden].map(({ id }) => ({ transactionId: id, kinds: [] })),
+        },
+        next: [],
+      };
+
+      yield* Effect.forEach(
+        ["ready", "dirty", "clearing", "rebuilding"],
+        Effect.fnUntraced(function* (readiness) {
+          yield* alice.rows("UPDATE transaction_projection_state SET readiness=?", readiness);
+          expect((yield* alice.browser(member)).body).toStrictEqual(inspection);
+        }),
+        { discard: true }
+      );
+    })
   );
 });

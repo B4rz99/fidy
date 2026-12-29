@@ -1,432 +1,287 @@
 import { it } from "@effect/vitest";
-import { expect } from "vitest";
-import { Clock, Effect, FileSystem, Option, Schema } from "effect";
-import { NodeFileSystem } from "@effect/platform-node";
+import { Clock, Context, Effect, Layer, Schema } from "effect";
 import type { Miniflare } from "miniflare";
+import { expect } from "vitest";
+import { newId } from "~/secret-material/secret-material";
 import { localMiniflare } from "~/test-support/local-runtime";
-import { compatibleCategoryReleases, currentCategoryRelease } from "./decisions.pure";
-import { CategoryReference, CategoryTaxonomyRelease, categoryIds } from "./model.pure";
-import { native, workerManifest } from "~/test-support/user-store.test-fixture";
+import {
+  native,
+  nativeOwnerBindings,
+  nativeOwners,
+  userStoreOf,
+} from "~/test-support/user-store.test-fixture";
+import shipped from "~/categories/internal/taxonomy-release.json";
+import { categoryIds } from "./model.pure";
 
-const alice = "10000000-0000-4000-8000-000000000051";
+const prueba = "10000000-0000-4000-8000-000000000017";
 
-const bob = "10000000-0000-4000-8000-000000000052";
+const launch = shipped.revisions.flatMap(({ categories }) => categories);
 
-const session = "10000000-0000-4000-8000-000000000061";
-
-const bearer = "1".repeat(43);
-
-const first = "10000000-0000-4000-8000-000000000081";
-
-const second = "10000000-0000-4000-8000-000000000082";
-
-const added = "20000000-0000-4000-8000-000000000017";
-
-const initial = Option.getOrThrow(Option.fromUndefinedOr(currentCategoryRelease.revisions[0]));
-
-const updated = {
-  id: "co-2",
-  categories: [
-    ...initial.categories
-      .toReversed()
-      .map((category) =>
-        category.id === categoryIds.mercado ? { ...category, label: "Alimentos" } : category
-      ),
-    { id: added, label: "Prueba" },
+const release = {
+  write: "co-2",
+  revisions: [
+    ...shipped.revisions,
+    {
+      id: "co-2",
+      categories: [
+        { id: prueba, label: "Prueba" },
+        ...launch
+          .map(({ id, label }) => ({ id, label: label === "Mercado" ? "Alimentos" : label }))
+          .toReversed(),
+      ],
+    },
   ],
 };
 
-const prepared = Schema.decodeSync(CategoryTaxonomyRelease)({
-  write: initial.id,
-  revisions: [initial, updated],
-});
-
-const writing = Schema.decodeSync(CategoryTaxonomyRelease)({ ...prepared, write: updated.id });
-
-const bundle = Effect.fn(function* (release: CategoryTaxonomyRelease) {
-  const build = yield* native(() =>
-    Bun.build({
-      entrypoints: [new URL("./taxonomy.test-fixture.ts", import.meta.url).pathname],
-      target: "browser",
-      external: ["cloudflare:workers", "node:*"],
-      plugins: [
-        {
-          name: "fixture-packaged-taxonomy",
-          setup: (builder): void => {
-            builder.onLoad({ filter: /taxonomy-release\.json$/u }, () => ({
-              loader: "json",
-              contents: JSON.stringify(release),
-            }));
-          },
-        },
-      ],
-    })
-  );
-
-  const artifact = build.outputs[0];
-
-  if (!build.success || artifact === undefined) {
-    return yield* Effect.die(Error("Taxonomy fixture bundle failed"));
-  }
-
-  const contents = yield* native(() => artifact.text());
-
-  return {
-    mainModule: "index.mjs",
-    modules: {
-      "index.mjs": {
-        type: "esm" as const,
-        contents: "export { observerWorker as default, CategoryProbe } from './fixture.mjs'",
-      },
-      "fixture.mjs": { type: "esm" as const, contents },
-    },
-  };
-});
-
-type FixtureManifest = Effect.Success<ReturnType<typeof bundle>>;
-
-const buildManifests = Effect.all(
-  {
-    original: bundle(currentCategoryRelease),
-    reader: bundle(prepared),
-    writer: bundle(writing),
-    registry: workerManifest("./workers/core-worker.ts"),
+const packagedRelease: Bun.BunPlugin = {
+  name: "packaged-release",
+  setup: (build) => {
+    build.onLoad({ filter: /taxonomy-release\.json$/u }, () => ({
+      contents: JSON.stringify(release),
+      loader: "json",
+    }));
   },
-  { concurrency: 4 }
+};
+
+const bundledWorker = native(() =>
+  Bun.build({
+    entrypoints: [
+      new URL("../test-support/settled-worker.test-fixture.ts", import.meta.url).pathname,
+    ],
+    target: "browser",
+    external: ["cloudflare:workers", "node:*"],
+    plugins: [packagedRelease],
+  }).then(({ outputs }) => new Response(outputs[0]).text())
 );
 
-type Manifests = Effect.Success<typeof buildManifests>;
-
-const start = Effect.fn(function* (
-  input: Readonly<{
-    path: string;
-    owner: FixtureManifest;
-    reader: FixtureManifest;
-    registry: Manifests["registry"];
-  }>
-) {
-  const { owner, reader, registry } = input;
-
-  const bindings = {
-    SQLITE_STORE_CAPACITY_BYTES: { type: "text", value: "1000000000" },
-    CF_VERSION_METADATA: { type: "version-metadata" },
-    USER_STORE: { type: "durable-object", worker: "core", exportName: "CategoryProbe" },
-    DIRECTORY: { type: "durable-object", worker: "registry", exportName: "Directory" },
-    PRICING: { type: "durable-object", worker: "registry", exportName: "Pricing" },
-    ERASURE: { type: "durable-object", worker: "registry", exportName: "Erasure" },
-    MAINTENANCE: { type: "durable-object", worker: "registry", exportName: "Maintenance" },
-  } as const;
-
-  const runtime = yield* Effect.acquireRelease(
-    Effect.sync(() =>
-      localMiniflare({
-        unsafeInspectDurableObjects: true,
-        resourcePersistencePath: input.path,
-        workers: [
-          {
-            config: {
-              type: "worker",
-              name: "core",
-              compatibilityDate: "2026-09-08",
-              manifest: owner,
-              exports: { CategoryProbe: { type: "durable-object", storage: "sqlite" } },
-              env: bindings,
-            },
+const startRuntime = Effect.map(bundledWorker, (contents) =>
+  localMiniflare({
+    unsafeInspectDurableObjects: true,
+    workers: [
+      {
+        config: {
+          type: "worker",
+          name: "core",
+          compatibilityDate: "2026-09-08",
+          compatibilityFlags: ["nodejs_compat"],
+          manifest: {
+            mainModule: "index.mjs",
+            modules: { "index.mjs": { type: "esm", contents } },
           },
-          {
-            config: {
-              type: "worker",
-              name: "registry",
-              compatibilityDate: "2026-09-08",
-              compatibilityFlags: ["nodejs_compat"],
-              manifest: registry,
-              exports: {
-                Directory: { type: "durable-object", storage: "sqlite" },
-                Pricing: { type: "durable-object", storage: "sqlite" },
-                Erasure: { type: "durable-object", storage: "sqlite" },
-                Maintenance: { type: "durable-object", storage: "sqlite" },
-              },
-              env: bindings,
-            },
+          exports: nativeOwners,
+          env: {
+            ...nativeOwnerBindings,
+            BROWSER_ORIGIN: { type: "text", value: "https://app.fidyapp.com" },
+            CF_VERSION_METADATA: { type: "version-metadata" },
+            SQLITE_STORE_CAPACITY_BYTES: { type: "text", value: "1000000000" },
           },
-          {
-            config: {
-              type: "worker",
-              name: "overlap-reader",
-              compatibilityDate: "2026-09-08",
-              manifest: reader,
-            },
-          },
-        ],
-      })
-    ),
-    (runtime) => native(() => runtime.dispose())
-  );
-
-  const store = yield* native(() => runtime.getDurableObjectNamespace("USER_STORE", "core"));
-  const observer = yield* native(() => runtime.getWorker("overlap-reader"));
-
-  const capture = (
-    user: string,
-    id: string,
-    caller: Option.Option<string>
-  ): Effect.Effect<Pick<Response, "json" | "status">> =>
-    native(() =>
-      store.getByName(user).fetch("https://probe.invalid/fixture/capture", {
-        method: "POST",
-        body: JSON.stringify({ user, id, caller: Option.getOrNull(caller) }),
-      })
-    );
-
-  const local = (
-    user: string
-  ): Effect.Effect<Awaited<ReturnType<Miniflare["unsafeGetDurableObjectStorage"]>>> =>
-    native(() => runtime.unsafeGetDurableObjectStorage("core", "CategoryProbe", { name: user }));
-
-  const interpret = (
-    reference: CategoryReference
-  ): Effect.Effect<Pick<Response, "json" | "status">> =>
-    native(() =>
-      observer.fetch("https://observer.invalid/read", {
-        method: "POST",
-        body: JSON.stringify(reference),
-      })
-    );
-
-  const history = (): Effect.Effect<Pick<Response, "json" | "status">> =>
-    native(() =>
-      store.getByName(alice).fetch("https://api.fidyapp.com/transactions", {
-        headers: { cookie: "__Host-fidy_session=" + bearer, "Fidy-Session-Binding": session },
-      })
-    );
-
-  const link = (): Effect.Effect<Pick<Response, "json" | "status">> =>
-    native(() =>
-      store.getByName(alice).fetch("https://api.fidyapp.com/transactions/link", {
-        method: "POST",
-        headers: {
-          cookie: "__Host-fidy_session=" + bearer,
-          "Fidy-Session-Binding": session,
-          "content-type": "application/json",
         },
-        body: JSON.stringify({ firstTransactionId: first, secondTransactionId: second }),
-      })
-    );
+      },
+    ],
+  })
+);
 
-  return { capture, local, interpret, observer, history, link };
+class SecondRelease extends Context.Service<SecondRelease, Miniflare>()(
+  "@fidy/server/categories/taxonomy.adapter.test/SecondRelease"
+) {
+  static readonly layer = Layer.effect(
+    SecondRelease,
+    Effect.acquireRelease(startRuntime, (runtime) => native(() => runtime.dispose()))
+  );
+}
+
+const older = "20000000-0000-4000-8000-000000000001";
+
+const corrected = "20000000-0000-4000-8000-000000000002";
+
+const day = 86_400_000;
+
+const Movement = Schema.Struct({ id: Schema.String, categoryId: Schema.String });
+
+const Reply = Schema.Struct({
+  data: Schema.Union([Movement, Schema.Array(Movement)]).pipe(Schema.optionalKey),
 });
 
-const categorizeUnderOriginalRelease = Effect.fn(function* (path: string, manifests: Manifests) {
-  const runtime = yield* start({
-    path,
-    owner: manifests.original,
-    reader: manifests.reader,
-    registry: manifests.registry,
-  });
+const userOfFirstRelease = Effect.gen(function* () {
+  const runtime = yield* SecondRelease;
+  const now = yield* Clock.currentTimeMillis;
+  const [user, session] = [newId(), newId()];
+  const bearer = "s".repeat(43);
 
-  yield* Effect.forEach(
-    [alice, bob],
-    Effect.fnUntraced(function* (user) {
-      const local = yield* runtime.local(user);
-      yield* native(() =>
-        local.exec(
-          "INSERT INTO users(id,service_market,locale,time_zone,created_at_ms) VALUES (?,'CO','es-CO','America/Bogota',1)",
-          user
-        )
-      );
-      yield* native(() =>
-        local.exec("INSERT INTO categories VALUES (?,'Mercado',2)", categoryIds.mercado)
-      );
-    }),
-    { discard: true }
+  const storage = yield* native(() =>
+    runtime.unsafeGetDurableObjectStorage("core", "UserStore", { name: user })
   );
 
-  const local = yield* runtime.local(alice);
-  const now = yield* Clock.currentTimeMillis;
+  const rows = (...query: Parameters<typeof storage.exec>): Effect.Effect<ReadonlyArray<unknown>> =>
+    native(() => storage.exec(...query));
 
   const digest = yield* native(() =>
     crypto.subtle.digest("SHA-256", new TextEncoder().encode(bearer))
   );
 
-  yield* native(() =>
-    local.exec(
-      "INSERT INTO web_sessions(id,pairing_id,user_id,token_digest,created_at_ms,fresh_until_ms,idle_expires_at_ms,hard_expires_at_ms) VALUES (?,?,?,?,?,?,?,?)",
-      session,
-      first,
-      alice,
-      digest,
-      now,
-      now + 600000,
-      now + 3600000,
-      now + 7776000000
-    )
+  yield* rows(
+    "INSERT INTO users(id,service_market,locale,time_zone,created_at_ms) VALUES (?,'CO','es-CO','America/Bogota',?)",
+    user,
+    now
   );
-  yield* native(() =>
-    local.exec(
-      "INSERT INTO keyword_rules(id,user_id,keyword,category_id,category_revision,created_at_ms,updated_at_ms) VALUES (?,?, 'mercado',?,'co-1',1,1)",
-      first,
-      alice,
-      categoryIds.mercado
-    )
+  yield* rows(
+    `INSERT INTO web_sessions SELECT ?,?,id,?,created_at_ms,created_at_ms+600000,created_at_ms+3600000,created_at_ms+${90 * day},NULL FROM users`,
+    session,
+    newId(),
+    digest
   );
-  const matched = yield* runtime.capture(alice, first, Option.none());
-  expect(matched.status).toBe(200);
-  expect(yield* native(() => matched.json())).toEqual({
-    categoryId: categoryIds.mercado,
-    revision: "co-1",
+  yield* rows(`INSERT INTO categories VALUES
+    ('${categoryIds.mercado}','Mercado',0),('${categoryIds.otros}','Otros',1)`);
+  yield* rows(`INSERT INTO transactions(id,user_id,amount,currency,direction,category_id,category_revision,occurred_at_ms,created_at_ms,revision)
+    SELECT column1,id,'100','COP','outflow','${categoryIds.mercado}','co-1',${day},${day},column2
+    FROM users,(VALUES ('${older}',0),('${corrected}',1))`);
+  yield* rows(`INSERT INTO transaction_corrections(id,user_id,transaction_id,previous_revision,changed_fields,before_facts,after_facts,corrected_at_ms,before_category_revision,after_category_revision)
+    SELECT '${corrected}',id,'${corrected}',0,'["categoryId"]','{}','{}',${day},'co-1','co-1' FROM users`);
+  yield* rows(`INSERT INTO keyword_rules
+    SELECT id,id,'central','${categoryIds.mercado}','co-1',1,1 FROM users`);
+  yield* rows(`INSERT INTO budgets(id,user_id,category_id,category_revision,currency,cap,created_at_ms,updated_at_ms)
+    SELECT id,id,'${categoryIds.mercado}','co-1','COP','500',1,1 FROM users`);
+
+  const store = yield* userStoreOf(runtime)(user);
+
+  const send = Effect.fnUntraced(function* (
+    method: string,
+    path: string,
+    ...body: ReadonlyArray<Schema.Json>
+  ) {
+    const response = yield* native(() =>
+      store.fetch(`https://api.fidyapp.com${path}`, {
+        method,
+        headers: {
+          cookie: `__Host-fidy_session=${bearer}`,
+          "Fidy-Session-Binding": session,
+          "content-type": "application/json",
+        },
+        body: body.length === 0 ? null : JSON.stringify(body[0]),
+      })
+    );
+
+    const { data } = yield* Schema.decodeUnknownEffect(Reply)(yield* native(() => response.json()));
+
+    return { status: response.status, data };
   });
-  const unmatched = yield* runtime.capture(bob, first, Option.none());
-  expect(yield* native(() => unmatched.json())).toEqual({
-    categoryId: categoryIds.otros,
-    revision: "co-1",
+
+  const capture = Effect.fnUntraced(function* (facts: Readonly<Record<string, string>>) {
+    const { status, data } = yield* send("POST", "/transactions", {
+      money: { amount: "100", currency: "COP" },
+      direction: "outflow",
+      occurredAt: "1970-01-02T00:00:00.000Z",
+      ...facts,
+    });
+
+    expect(status).toBe(201);
+
+    return yield* Schema.decodeUnknownEffect(Movement)(data);
   });
-  yield* native(() =>
-    local.exec(
-      "INSERT INTO budgets(id,user_id,category_id,category_revision,currency,cap,created_at_ms,updated_at_ms) VALUES (?,?,?,'co-1','COP','1000',1,1)",
-      first,
-      alice,
-      categoryIds.mercado
-    )
-  );
-  yield* native(() =>
-    local.exec(
-      "INSERT INTO transaction_corrections(id,user_id,transaction_id,previous_revision,changed_fields,before_facts,after_facts,corrected_at_ms,before_category_revision,after_category_revision) VALUES (?,?,?,0,'[\"categoryId\"]',?,?,1,'co-1','co-1')",
-      first,
-      alice,
-      first,
-      JSON.stringify({ categoryId: categoryIds.otros }),
-      JSON.stringify({ categoryId: categoryIds.mercado })
-    )
-  );
-  const denied = yield* runtime.capture(alice, second, Option.some(added));
-  expect(denied.status).toBe(409);
-  expect(compatibleCategoryReleases({ serving: currentCategoryRelease, candidate: writing })).toBe(
-    false
-  );
+
+  const history = Effect.map(send("GET", "/transactions"), ({ status, data }) => ({
+    status,
+    categories: Object.fromEntries(
+      [data ?? []].flat().map(({ id, categoryId }) => [id, categoryId])
+    ),
+  }));
+
+  return { user, rows, send, capture, history };
 });
 
-it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
-  test.effect(
-    "categorizes locally and preserves retained choices across overlapping reader-first releases",
-    Effect.fnUntraced(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* fs.makeTempDirectoryScoped({ prefix: "fidy-taxonomy-" });
-      const manifests = yield* buildManifests;
-      yield* Effect.scoped(categorizeUnderOriginalRelease(path, manifests));
+const retained = `SELECT 'rule' AS kind,category_id,category_revision FROM keyword_rules
+  UNION ALL SELECT 'budget',category_id,category_revision FROM budgets
+  UNION ALL SELECT id,category_id,category_revision FROM transactions WHERE id IN ('${older}','${corrected}')
+  UNION ALL SELECT 'correction',before_category_revision,after_category_revision FROM transaction_corrections`;
 
-      const runtime = yield* start({
-        path,
-        owner: manifests.writer,
-        reader: manifests.reader,
-        registry: manifests.registry,
-      });
+it.layer(SecondRelease.layer, { excludeTestServices: true })((test) => {
+  test.effect("writes the new revision and leaves what earlier releases stored as it was", () =>
+    Effect.gen(function* () {
+      const { user, rows, send, capture, history } = yield* userOfFirstRelease;
+      const matched = yield* capture({ counterparty: "Mercado Central" });
+      const fallback = yield* capture({ counterparty: "Uber" });
+      const explicit = yield* capture({ counterparty: "Central", categoryId: prueba });
 
-      const published = yield* native(() =>
-        runtime.observer.fetch("https://observer.invalid/release")
-      );
-
-      const advertised = yield* native(() => published.json()).pipe(
-        Effect.flatMap(Schema.decodeUnknownEffect(CategoryTaxonomyRelease))
-      );
-
-      expect(compatibleCategoryReleases({ serving: advertised, candidate: writing })).toBe(true);
-      const captured = yield* runtime.capture(alice, second, Option.some(added));
-      expect(captured.status).toBe(200);
-
-      const reference = yield* native(() => captured.json()).pipe(
-        Effect.flatMap(Schema.decodeUnknownEffect(CategoryReference))
-      );
-
-      const read = yield* runtime.interpret(reference);
-      expect(yield* native(() => read.json())).toEqual({ id: added, label: "Prueba" });
-      const fresh = yield* runtime.history();
-      expect(fresh.status).toBe(200);
-      expect(yield* native(() => fresh.json())).toMatchObject({
-        data: [
-          { id: second, categoryId: added },
-          { id: first, categoryId: categoryIds.mercado },
-        ],
-      });
-      const local = yield* runtime.local(alice);
-      yield* native(() =>
-        local.exec(
-          "UPDATE transactions SET user_decisions=? WHERE id=?",
-          JSON.stringify({ categoryId: true }),
-          second
-        )
-      );
-      const linked = yield* runtime.link();
-      expect(linked.status).toBe(200);
-      expect(yield* native(() => linked.json())).toMatchObject({
-        data: { id: first, categoryId: categoryIds.mercado },
-      });
-      const effective = yield* runtime.history();
-      expect(yield* native(() => effective.json())).toMatchObject({
-        data: [{ id: first, categoryId: categoryIds.mercado }],
-      });
       expect(
-        yield* native(() =>
-          local.exec(
-            "UPDATE transaction_projection_leaf SET category_revision='co-9' WHERE user_id=? AND id=? RETURNING id",
-            alice,
-            first
-          )
+        yield* rows(
+          `SELECT id,category_id,category_revision FROM transactions WHERE id NOT IN ('${older}','${corrected}') ORDER BY rowid`
         )
-      ).toEqual([{ id: first }]);
-      expect((yield* runtime.history()).status).toBe(503);
-      yield* native(() =>
-        local.exec(
-          "UPDATE transaction_projection_state SET readiness='rebuilding' WHERE user_id=?",
-          alice
-        )
-      );
-      yield* native(() =>
-        local.exec(
-          `INSERT INTO transaction_corrections(id,user_id,transaction_id,previous_revision,changed_fields,before_facts,after_facts,corrected_at_ms,before_category_revision,after_category_revision)
-           VALUES (?,?,?,0,'["categoryId"]',?,?,2,'co-1','co-2')`,
-          second,
-          alice,
-          second,
-          JSON.stringify({ categoryId: categoryIds.mercado }),
-          JSON.stringify({ categoryId: added })
-        )
-      );
-
-      const corrected = yield* runtime.history();
-
-      expect(yield* native(() => corrected.json())).toMatchObject({
-        data: [{ id: first, categoryId: added }],
+      ).toEqual([
+        { id: matched.id, category_id: categoryIds.mercado, category_revision: "co-2" },
+        { id: fallback.id, category_id: categoryIds.otros, category_revision: "co-2" },
+        { id: explicit.id, category_id: prueba, category_revision: "co-2" },
+      ]);
+      expect(yield* rows(`SELECT label FROM categories WHERE id='${prueba}'`)).toEqual([
+        { label: "Prueba" },
+      ]);
+      expect(yield* rows(retained)).toEqual([
+        { kind: "rule", category_id: categoryIds.mercado, category_revision: "co-1" },
+        { kind: "budget", category_id: categoryIds.mercado, category_revision: "co-1" },
+        { kind: older, category_id: categoryIds.mercado, category_revision: "co-1" },
+        { kind: corrected, category_id: categoryIds.mercado, category_revision: "co-1" },
+        { kind: "correction", category_id: "co-1", category_revision: "co-1" },
+      ]);
+      expect(yield* history).toEqual({
+        status: 200,
+        categories: {
+          [older]: categoryIds.mercado,
+          [corrected]: categoryIds.mercado,
+          [matched.id]: categoryIds.mercado,
+          [fallback.id]: categoryIds.otros,
+          [explicit.id]: prueba,
+        },
       });
-      yield* native(() =>
-        local.exec("UPDATE transactions SET category_revision='co-9' WHERE id=?", second)
-      );
-      expect((yield* runtime.history()).status).toBe(503);
 
-      const history = yield* native(() =>
-        local.exec(
-          "SELECT category_id AS categoryId,category_revision AS revision FROM transactions WHERE id=? UNION ALL SELECT category_id,category_revision FROM keyword_rules WHERE user_id=? UNION ALL SELECT category_id,category_revision FROM budgets WHERE user_id=? UNION ALL SELECT json_extract(after_facts,'$.categoryId'),after_category_revision FROM transaction_corrections WHERE user_id=?",
-          first,
-          alice,
-          alice,
-          alice
+      const rule = { keyword: "central", categoryId: prueba };
+      expect((yield* send("PUT", `/category-keyword-rules/${user}`, rule)).status).toBe(200);
+      expect(yield* rows("SELECT category_id,category_revision FROM keyword_rules")).toEqual([
+        { category_id: prueba, category_revision: "co-2" },
+      ]);
+    })
+  );
+
+  test.effect("shows the Category that decides a pair of different revisions, or refuses", () =>
+    Effect.gen(function* () {
+      const { rows, send, capture, history } = yield* userOfFirstRelease;
+      const newer = yield* capture({ categoryId: categoryIds.viajes });
+
+      const shown = (categoryId: string): Effect.Success<typeof history> => ({
+        status: 200,
+        categories: { [older]: categoryId, [corrected]: categoryIds.mercado },
+      });
+
+      const [firstTransactionId, secondTransactionId] = [older, newer.id].toSorted();
+
+      const linked = yield* send("POST", "/transactions/link", {
+        firstTransactionId: firstTransactionId ?? older,
+        secondTransactionId: secondTransactionId ?? newer.id,
+      });
+
+      expect(linked.status).toBe(200);
+      expect(linked.data).toMatchObject({ id: older, categoryId: categoryIds.viajes });
+      expect(yield* history).toEqual(shown(categoryIds.viajes));
+
+      const correction = { expectedRevision: 0, changes: { categoryId: prueba } };
+      expect((yield* send("PUT", `/transactions/${older}`, correction)).status).toBe(200);
+      expect(
+        yield* rows(
+          `SELECT before_category_revision AS was,after_category_revision AS became FROM transaction_corrections WHERE transaction_id='${older}'`
         )
-      );
+      ).toEqual([{ was: "co-1", became: "co-2" }]);
+      expect(yield* history).toEqual(shown(prueba));
 
-      expect(history).toHaveLength(5);
+      const undefinedRevision = (table: string): ReturnType<typeof rows> =>
+        rows(`UPDATE ${table} SET category_revision='co-3' WHERE id='${corrected}'`);
 
-      yield* Effect.forEach(
-        history,
-        Effect.fnUntraced(function* (stored) {
-          const ref = yield* Schema.decodeUnknownEffect(CategoryReference)(stored);
-          const result = yield* runtime.interpret(ref);
-          expect(yield* native(() => result.json())).toEqual(
-            ref.categoryId === added
-              ? { id: added, label: "Prueba" }
-              : { id: categoryIds.mercado, label: "Mercado" }
-          );
-        }),
-        { discard: true }
-      );
+      yield* undefinedRevision("transaction_projection_leaf");
+      expect((yield* history).status).toBe(503);
+
+      yield* rows("UPDATE transaction_projection_state SET readiness='dirty'");
+      yield* rows("DELETE FROM transaction_projection_leaf");
+      expect(yield* history).toEqual(shown(prueba));
+
+      yield* undefinedRevision("transactions");
+      expect((yield* history).status).toBe(503);
     })
   );
 });

@@ -2,78 +2,83 @@ import { expect, it } from "@effect/vitest";
 import { Option } from "effect";
 import { receiptPhotoType } from "./operations";
 
-type Size = Readonly<{ width: number; height: number }>;
+const uint = (value: number, bytes: number): string => value.toString(16).padStart(bytes * 2, "0");
 
-const uint16 = (value: number): ReadonlyArray<number> => [value >> 8, value & 0xff];
+const jpegStart = "ffd8";
 
-const uint32 = (value: number): ReadonlyArray<number> => [
-  ...uint16(Math.floor(value / 0x10000)),
-  ...uint16(value % 0x10000),
-];
+const frame = (width: number, height: number, marker = "c0"): string =>
+  `ff${marker}000b08${uint(height, 2)}${uint(width, 2)}01011100`;
 
-const quantization = [0xff, 0xdb, ...uint16(4), 0xff, 0xc0];
+const segment = (marker: string, payload: number): string =>
+  `ff${marker}${uint(payload + 2, 2)}${"00".repeat(payload)}`;
 
-const huffman = [0xff, 0xc4, ...uint16(9), 8, ...uint16(1), ...uint16(1), 0, 0];
+const jpeg = (width: number, height: number): string =>
+  `${jpegStart}${segment("e0", 14)}${frame(width, height)}`;
 
-const jpeg = ({ width, height }: Size, frame = 0xc0): Uint8Array =>
-  Uint8Array.from([
-    ...[0xff, 0xd8],
-    ...quantization,
-    ...huffman,
-    ...[0xff, frame, ...uint16(11), 8, ...uint16(height), ...uint16(width), 1, 1, 0x11, 0],
+const png = (width: number, height: number): string =>
+  `89504e470d0a1a0a0000000d49484452${uint(width, 4)}${uint(height, 4)}`;
+
+const typeOf = (hex: string): ReturnType<typeof receiptPhotoType> =>
+  receiptPhotoType(Uint8Array.fromHex(hex));
+
+const tables = ["c4", "c8", "cc"].map((marker) => segment(marker, 300)).join("");
+
+const filled = `${jpegStart}ff${segment("e0", 14)}${frame(800, 600)}`;
+
+it.each([
+  ["a baseline JPEG", jpeg(800, 600), "image/jpeg"],
+  ["a progressive JPEG", `${jpegStart}${tables}${frame(800, 600, "c2")}`, "image/jpeg"],
+  ["a JPEG with one fill byte before a segment", filled, "image/jpeg"],
+  ["a PNG", png(800, 600), "image/png"],
+] as const)("recognizes %s by its bytes", (_case, hex, type) => {
+  expect(typeOf(hex)).toStrictEqual(Option.some(type));
+});
+
+it.each([
+  ["text", new TextEncoder().encode("fecha,valor\n2026-09-01,45000\n").toHex()],
+  ["an empty file", ""],
+  ["a JPEG cut before its dimensions end", `${jpegStart}${frame(800, 600).slice(0, 16)}`],
+  ["a PNG cut before its dimensions end", png(800, 600).slice(0, -2)],
+  ["a PNG whose width is small only in its low bytes", png(65_536 + 800, 600)],
+])("refuses %s", (_case, hex) => {
+  expect(typeOf(hex)).toStrictEqual(Option.none());
+});
+
+const largest = [
+  [10_000, 4_000],
+  [4_000, 10_000],
+] as const;
+
+const beyond = [
+  [10_000, 4_001],
+  [4_001, 10_000],
+  [10_001, 1],
+  [1, 10_001],
+  [0, 600],
+  [800, 0],
+] as const;
+
+it.each([
+  ["JPEG", jpeg, "image/jpeg"],
+  ["PNG", png, "image/png"],
+] as const)("limits a %s to 10,000 pixels a side and 40 megapixels", (_case, photo, type) => {
+  expect(largest.map(([width, height]) => typeOf(photo(width, height)))).toStrictEqual([
+    Option.some(type),
+    Option.some(type),
   ]);
-
-const png = ({ width, height }: Size): Uint8Array =>
-  Uint8Array.from([
-    ...[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
-    ...uint32(13),
-    ...[0x49, 0x48, 0x44, 0x52],
-    ...uint32(width),
-    ...uint32(height),
-    ...[8, 2, 0, 0, 0],
-  ]);
-
-it("recognizes baseline and progressive JPEG and PNG by their bytes", () => {
-  const size = { width: 1200, height: 1600 };
-
-  expect(receiptPhotoType(jpeg(size))).toEqual(Option.some("image/jpeg"));
-  expect(receiptPhotoType(jpeg(size, 0xc2))).toEqual(Option.some("image/jpeg"));
-  expect(receiptPhotoType(png(size))).toEqual(Option.some("image/png"));
+  expect(
+    beyond.filter(([width, height]) => Option.isSome(typeOf(photo(width, height))))
+  ).toStrictEqual([]);
 });
 
-it("admits the largest supported photo and refuses one step beyond it", () => {
-  for (const photo of [jpeg, png]) {
-    expect(Option.isSome(receiptPhotoType(photo({ width: 10_000, height: 4000 })))).toBe(true);
-    expect(Option.isSome(receiptPhotoType(photo({ width: 4000, height: 10_000 })))).toBe(true);
-    expect(receiptPhotoType(photo({ width: 10_000, height: 4001 }))).toEqual(Option.none());
-    expect(receiptPhotoType(photo({ width: 10_001, height: 1 }))).toEqual(Option.none());
-    expect(receiptPhotoType(photo({ width: 1, height: 10_001 }))).toEqual(Option.none());
-    expect(receiptPhotoType(photo({ width: 0, height: 100 }))).toEqual(Option.none());
-  }
-});
+it.each([
+  ["a bare FF", "ff", 0xc000],
+  ["a 01 marker", "ff01", 0xffc0],
+  ["a restart marker", "ffd0", 0xffc0],
+  ["an end marker", "ffd9", 0xffc0],
+  ["a segment of length zero", "ffe00000", 20],
+])("refuses a JPEG that hides large dimensions behind %s", (_case, stray, misreadLength) => {
+  const hidden = `${stray}${frame(10_001, 10_001)}`.padEnd((misreadLength + 2) * 2, "0");
 
-it("refuses other formats and photos cut before their dimensions", () => {
-  const text = new TextEncoder().encode("fecha,valor,moneda,contraparte\n2026-12-01,1,COP,Uno");
-
-  expect(receiptPhotoType(new Uint8Array())).toEqual(Option.none());
-  expect(receiptPhotoType(text)).toEqual(Option.none());
-  expect(receiptPhotoType(jpeg({ width: 800, height: 600 }).slice(0, 24))).toEqual(Option.none());
-  expect(receiptPhotoType(png({ width: 800, height: 600 }).slice(0, 23))).toEqual(Option.none());
-});
-
-it("refuses a JPEG that hides its real dimensions behind a smaller frame", () => {
-  const huge = [0xff, 0xc0, ...uint16(11), 8, ...uint16(60_000), ...uint16(60_000), 1, 1, 0x11, 0];
-  const decoy = [...jpeg({ width: 100, height: 100 }).slice(2)];
-  const start = [0xff, 0xd8];
-  const hidden = Array.from({ length: 0xffc0 - huge.length + 1 }, () => 0);
-
-  for (const lead of [[0xff], [0xff, 0x01], [0xff, 0xd0], [0xff, 0xdb, 0, 0]]) {
-    const photo = Uint8Array.from([...start, ...lead, ...huge, ...hidden, ...decoy]);
-
-    expect(receiptPhotoType(photo)).toEqual(Option.none());
-  }
-
-  expect(receiptPhotoType(Uint8Array.from([...start, 0xff, ...decoy]))).toEqual(
-    Option.some("image/jpeg")
-  );
+  expect(typeOf(`${jpegStart}${hidden}${frame(800, 600)}`)).toStrictEqual(Option.none());
 });

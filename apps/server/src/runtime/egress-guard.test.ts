@@ -1,64 +1,49 @@
-import { it } from "@effect/vitest";
-import { Effect, Predicate } from "effect";
-import { FetchHttpClient } from "effect/http";
-import { expect } from "vitest";
+import { afterEach, expect, it } from "vitest";
 import { flushEgressReports, takeLocalRuntimeEscapes } from "~/test-support/egress-guard";
 
-const unreachable = "egress-probe.invalid";
+const { fetch: fetchFromTest } = globalThis;
 
-const childProbe = `fetch("https://${unreachable}/child").then(() => console.log("reached"), () => console.log("refused"))`;
+const escapes = (): Promise<ReadonlyArray<string>> =>
+  flushEgressReports().then(takeLocalRuntimeEscapes);
 
-const messageOf = (error: unknown): string =>
-  Predicate.isError(error) ? error.message : "a rejection without a message";
+const { spawnSync } = process.getBuiltinModule("node:child_process");
 
-const settled = <Value>(attempt: () => Promise<Value>): Effect.Effect<Value> =>
-  Effect.tryPromise({ try: attempt, catch: messageOf }).pipe(Effect.orDie);
+afterEach(escapes);
 
-it.live("refuses a unit test request bound for the internet before it leaves", () =>
-  Effect.gen(function* () {
-    const send = yield* FetchHttpClient.Fetch;
+const request = (host: string): Array<string> => [
+  process.execPath,
+  "-e",
+  `await fetch("https://${host}/path").then(() => process.exit(0), () => process.exit(7))`,
+];
 
-    const refusal = yield* Effect.tryPromise({
-      try: () => send(`https://${unreachable}/unit`),
-      catch: messageOf,
-    }).pipe(Effect.flip, Effect.orDie);
+it("refuses a fetch from a unit test to the internet", () =>
+  expect(fetchFromTest("https://provider.example:8443/path"))
+    .rejects.toThrow("outside the local runtime")
+    .then(escapes)
+    .then((reported) => {
+      expect(reported).toEqual(["The test process addressed https://provider.example:8443"]);
+    }));
 
-    expect(refusal).toContain("outside the local runtime");
-    expect(takeLocalRuntimeEscapes()).toEqual([
-      `The test process addressed https://${unreachable}`,
-    ]);
-  })
-);
+it("refuses a WebSocket from the test process to the internet", () => {
+  expect(() => new WebSocket("wss://provider.example/path")).toThrow("outside the local runtime");
+  expect(takeLocalRuntimeEscapes()).toEqual([
+    "A WebSocket from the test process addressed wss://provider.example",
+  ]);
+});
 
-it.live("refuses a WebSocket from the test process to the internet", () =>
-  Effect.sync(() => {
-    expect(() => new WebSocket(`wss://${unreachable}/socket`)).toThrow("outside the local runtime");
-    expect(takeLocalRuntimeEscapes()).toEqual([
-      `A WebSocket from the test process addressed wss://${unreachable}`,
-    ]);
-  })
-);
+it("keeps child processes off the internet with an inherited and an explicit environment", () =>
+  Bun.spawn(request("inherited.example"))
+    .exited.then((status) => {
+      expect(status).toBe(7);
 
-it.live(
-  "runs child processes behind a proxy that refuses and reports their internet requests",
-  () =>
-    Effect.gen(function* () {
-      const inherited = Bun.spawn([process.execPath, "-e", childProbe], { stdout: "pipe" });
+      const [command = "", ...args] = request("explicit.example");
+      expect(spawnSync(command, args, { env: { NO_PROXY: "*", no_proxy: "*" } }).status).toBe(7);
 
-      expect((yield* settled(() => new Response(inherited.stdout).text())).trim()).toBe("refused");
-
-      const explicit = process
-        .getBuiltinModule("node:child_process")
-        .spawnSync(process.execPath, ["-e", childProbe], {
-          env: { PATH: Bun.env.PATH },
-          encoding: "utf8",
-        });
-
-      expect(explicit.stdout.trim()).toBe("refused");
-      yield* settled(flushEgressReports);
-      expect(takeLocalRuntimeEscapes()).toEqual([
-        `A child process addressed ${unreachable}:443`,
-        `A child process addressed ${unreachable}:443`,
-      ]);
+      return escapes();
     })
-);
+    .then((reported) => {
+      expect(reported).toEqual([
+        "A child process addressed inherited.example:443",
+        "A child process addressed explicit.example:443",
+      ]);
+    }));

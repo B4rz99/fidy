@@ -1,71 +1,70 @@
-import { StartedPATPairing } from "@fidy/server/client";
-import { Effect, Schema } from "effect";
-import { type Credential } from "../../src/credential/contract";
-import { type LoginDependencies } from "../../src/login/contract";
-import { decodeIssuedPAT } from "../support/pat";
+import { IssuedPAT, StartedPATPairing } from "@fidy/server/client";
+import { Clock, Effect, Option, Schema } from "effect";
+import type { Credential } from "../../src/credential/contract";
+import type { LoginDependencies, PairingClient } from "../../src/login/contract";
+import { savedLogin } from "../support/pat";
 
-const secretCharacterCount = 43;
+export const privateProof = "private-device-proof-cccccccccccccccccccccc";
 
-export const privateProof = "p".repeat(secretCharacterCount);
+const credential = savedLogin();
 
-export const rawBearer = `fin_abcd1234_${"s".repeat(secretCharacterCount)}`;
+export const issued = IssuedPAT.make({ bearer: credential.bearer, pat: credential.grant.pat });
 
-export const issued = decodeIssuedPAT({
-  bearer: rawBearer,
-  pat: {
-    id: "01900000-0000-4000-8000-000000000001",
-    shortId: "abcd1234",
-    recipientLabel: "Mi agente",
-    scopes: ["read"],
-    lifetimeDays: 7,
-    lastUsedAt: null,
-    revokedAt: null,
-    createdAt: "1970-01-01T00:00:00.000Z",
-    expiresAt: "1970-01-08T00:00:00.000Z",
-  },
-});
-
-export const started = Schema.decodeSync(Schema.toCodecJson(StartedPATPairing))({
+export const startedFields = {
   pairingId: "01900000-0000-4000-8000-000000000002",
   privateDeviceCode: privateProof,
   publicCode: "BCDF-GHJK",
   expiresAt: "1970-01-01T00:10:00.000Z",
   pollingIntervalSeconds: 5,
-});
+} as const;
+
+const decodeStarted = Schema.decodeSync(Schema.toCodecJson(StartedPATPairing));
+
+export const startedUntil = (expiresAt: string): StartedPATPairing =>
+  decodeStarted({ ...startedFields, expiresAt });
 
 export const request = { recipientLabel: "Mi agente", scopes: ["read"], lifetimeDays: 7 };
 
-export type LoginFixture = Readonly<{
+type Claim = PairingClient["claim"];
+
+type LoginFixture = Readonly<{
   dependencies: LoginDependencies;
   saved: Array<Credential>;
-  claims: Array<number>;
+  claimedAt: Array<number>;
 }>;
 
-export const makeLoginFixture = (): LoginFixture => {
+export const makeLoginFixture = ({
+  claims = [],
+  expiresAt = startedFields.expiresAt,
+}: Partial<
+  Readonly<{ claims: ReadonlyArray<ReturnType<Claim>>; expiresAt: string }>
+> = {}): LoginFixture => {
   const saved: Array<Credential> = [];
-  const claims: Array<number> = [];
+  const claimedAt: Array<number> = [];
+  const replies = [...claims];
 
   return {
     saved,
-    claims,
+    claimedAt,
     dependencies: {
       verifyStorage: Effect.void,
       store: {
-        load: Effect.succeedNone,
-        save: (credential) =>
+        load: Effect.sync(() => Option.fromUndefinedOr(saved.at(-1))),
+        save: (login) =>
           Effect.sync(() => {
-            saved.push(credential);
+            saved.push(login);
           }),
-        clear: Effect.void,
+        clear: Effect.sync(() => {
+          saved.length = 0;
+        }),
       },
       pairing: {
-        start: () => Effect.succeed(started),
+        start: () => Effect.succeed(startedUntil(expiresAt)),
         claim: () =>
-          Effect.sync(() => {
-            claims.push(1);
-
-            return issued;
-          }),
+          Clock.currentTimeMillis.pipe(
+            Effect.tap((now) => Effect.sync(() => claimedAt.push(now))),
+            Effect.andThen(Effect.suspend(() => replies.shift() ?? Effect.succeed(issued)))
+          ),
       },
     },
   };

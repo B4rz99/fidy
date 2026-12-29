@@ -1,273 +1,226 @@
-import { it } from "@effect/vitest";
-import { Effect, Fiber, Option, Predicate, Schema } from "effect";
-import { afterEach, describe, expect, vi } from "vitest";
+import { expect, it } from "@effect/vitest";
+import { Cause, Effect, Fiber, Option, Schema } from "effect";
+import { TestClock } from "effect/testing";
 import { heapUsage, profileWorkerRequest } from "./workerd-inspector";
 
-type SocketData = { readonly proof: true };
+const Command = Schema.fromJsonString(Schema.Struct({ id: Schema.Finite, method: Schema.String }));
 
-const servers: Array<Bun.Server<SocketData>> = [];
-
-const serveInspector = (
-  onMessage: (socket: Bun.ServerWebSocket<SocketData>, message: string) => void,
-  onClose: () => void = () => undefined
-): string => {
-  const server = Bun.serve<SocketData>({
-    port: 0,
-    fetch(request, server) {
-      return server.upgrade(request, { data: { proof: true } })
-        ? undefined
-        : new Response("upgrade required", { status: 426 });
-    },
-    websocket: {
-      message(socket, message) {
-        onMessage(socket, String(message));
-      },
-      close: onClose,
-    },
-  });
-
-  servers.push(server);
-
-  return `ws://127.0.0.1:${server.port}`;
+const profile = {
+  nodes: [
+    { id: 1, callFrame: { functionName: "(idle)" } },
+    { id: 2, callFrame: { functionName: "parse" } },
+  ],
+  samples: [1, 2, 2],
+  timeDeltas: [1000, 2000, 3500],
 };
 
-const Command = Schema.fromJsonString(Schema.Struct({ id: Schema.Finite }));
+const missingProfile: unknown = expect.stringContaining(`["result"]["profile"]`);
 
-const acknowledgeStart = (socket: Bun.ServerWebSocket<SocketData>, message: string): void => {
-  const command = Schema.decodeSync(Command)(message);
+const malformedProfile: unknown = expect.objectContaining({ message: missingProfile });
 
-  if (command.id < 3) socket.send(JSON.stringify({ id: command.id }));
-};
+const profilerReady = { "Profiler.enable": {}, "Profiler.start": {} };
 
-afterEach(() =>
-  Promise.all(servers.splice(0).map((server) => server.stop(true))).then(() => undefined)
-);
+const startInspector = Effect.fnUntraced(function* (
+  results: Readonly<Record<string, Schema.Json>>,
+  closesOn = ""
+) {
+  const silent = Promise.withResolvers<string>();
+  const closed = Promise.withResolvers<void>();
 
-it.each(["heap", "profile"] as const)(
-  "closes a silent %s inspector and bounded associated work without caller abort",
-  (operation) =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const server = yield* Effect.acquireRelease(
+    Effect.sync(() =>
+      Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch: (request, upgrading) =>
+          upgrading.upgrade(request) ? undefined : new Response(null, { status: 400 }),
+        websocket: {
+          message: (socket, message): void => {
+            const { id, method } = Schema.decodeUnknownSync(Command)(message);
 
-        try {
-          const requested = Promise.withResolvers<void>();
-          const disconnected = Promise.withResolvers<void>();
-
-          const debuggerUrl = serveInspector(
-            (socket, message) => {
-              const command = Schema.decodeSync(Command)(message);
-
-              if (operation === "profile" && command.id < 3) acknowledgeStart(socket, message);
-              else requested.resolve();
-            },
-            () => disconnected.resolve()
-          );
-
-          let requestSignal = Option.none<AbortSignal>();
-          let cancelled = false;
-
-          const work =
-            operation === "heap"
-              ? Effect.asVoid(heapUsage({ debuggerUrl, signal: Option.none() }))
-              : Effect.asVoid(
-                  profileWorkerRequest({
-                    debuggerUrl,
-                    signal: Option.none(),
-                    sendRequest: (signal) => {
-                      requestSignal = Option.some(signal);
-
-                      return Promise.resolve(
-                        new Response(
-                          new ReadableStream({
-                            cancel(): Promise<void> {
-                              cancelled = true;
-
-                              return Promise.withResolvers<void>().promise;
-                            },
-                          })
-                        )
-                      );
-                    },
-                  })
-                );
-
-          const outcome = yield* work.pipe(
-            Effect.match({
-              onSuccess: () => "unexpected success",
-              onFailure: (failure) => failure,
-            }),
-            Effect.forkChild
-          );
-
-          yield* Effect.tryPromise(() => requested.promise);
-          yield* Effect.tryPromise(() => vi.advanceTimersByTimeAsync(30_001));
-          const settled = yield* Fiber.join(outcome);
-
-          expect(
-            Predicate.isTagged(settled, "InspectorIoError") &&
-              Predicate.hasProperty(settled, "cause") &&
-              Predicate.isTagged(settled.cause, "TimeoutError")
-          ).toBe(true);
-          yield* Effect.tryPromise(() => disconnected.promise);
-
-          expect(
-            operation !== "profile" || (Option.isSome(requestSignal) && requestSignal.value.aborted)
-          ).toBe(true);
-          expect(operation !== "profile" || cancelled).toBe(true);
-        } finally {
-          vi.useRealTimers();
-        }
-      })
-    )
-);
-
-describe("workerd inspector", () => {
-  it.live(
-    "closes the socket and aborts the in-flight request when profiling is interrupted",
-    () => {
-      const controller = new AbortController();
-
-      return Effect.gen(function* () {
-        let requestSignal = Option.none<AbortSignal>();
-        const disconnected = Promise.withResolvers<void>();
-        const debuggerUrl = serveInspector(acknowledgeStart, () => disconnected.resolve());
-        const requested = Promise.withResolvers<void>();
-        const pending = Promise.withResolvers<Response>();
-
-        const profile = yield* Effect.forkChild(
-          profileWorkerRequest({
-            debuggerUrl,
-            signal: Option.some(controller.signal),
-            sendRequest: (signal) => {
-              requestSignal = Option.some(signal);
-              requested.resolve();
-
-              return pending.promise;
-            },
-          })
-        );
-
-        yield* Effect.tryPromise(() => requested.promise);
-        controller.abort();
-
-        const failure = yield* Fiber.join(profile).pipe(Effect.flip);
-
-        expect(Predicate.isTagged(failure, "InspectorIoError")).toBe(true);
-        expect(Option.isSome(requestSignal) && requestSignal.value.aborted).toBe(true);
-        yield* Effect.tryPromise(() => disconnected.promise);
-      });
-    }
-  );
-
-  it.live("releases a late HTTP response after interruption", () => {
-    const controller = new AbortController();
-
-    return Effect.gen(function* () {
-      const pending = Promise.withResolvers<Response>();
-      const requested = Promise.withResolvers<void>();
-      const debuggerUrl = serveInspector(acknowledgeStart);
-
-      const profile = yield* Effect.forkChild(
-        profileWorkerRequest({
-          debuggerUrl,
-          signal: Option.some(controller.signal),
-          sendRequest: () => {
-            requested.resolve();
-
-            return pending.promise;
+            if (method === closesOn) socket.close();
+            else if (method in results) {
+              socket.send(JSON.stringify({ id, result: results[method] }));
+            } else silent.resolve(method);
           },
-        })
-      );
-
-      yield* Effect.tryPromise(() => requested.promise);
-      controller.abort();
-
-      const failure = yield* Fiber.join(profile).pipe(Effect.flip);
-
-      expect(Predicate.isTagged(failure, "InspectorIoError")).toBe(true);
-      const cancelled = Promise.withResolvers<void>();
-      const body = new ReadableStream({ cancel: (): void => cancelled.resolve() });
-      pending.resolve(new Response(body));
-      yield* Effect.tryPromise(() => cancelled.promise);
-    });
-  });
-
-  it.live("keeps a successful HTTP response readable after closing the inspector", () =>
-    Effect.gen(function* () {
-      let requestSignal = Option.none<AbortSignal>();
-
-      const debuggerUrl = serveInspector((socket, message) => {
-        const command = Schema.decodeSync(Command)(message);
-        socket.send(
-          JSON.stringify(
-            command.id === 3
-              ? {
-                  id: 3,
-                  result: {
-                    profile: {
-                      nodes: [{ id: 1, callFrame: { functionName: "(idle)" } }],
-                      samples: [1],
-                      timeDeltas: [1000],
-                    },
-                  },
-                }
-              : { id: command.id }
-          )
-        );
-      });
-
-      const result = yield* profileWorkerRequest({
-        debuggerUrl,
-        signal: Option.none(),
-        sendRequest: (signal) => {
-          requestSignal = Option.some(signal);
-
-          return Promise.resolve(new Response("Profile content"));
+          close: (): void => closed.resolve(),
         },
-      });
-
-      expect(Option.isSome(requestSignal) && requestSignal.value.aborted).toBe(false);
-      expect(yield* Effect.tryPromise(() => result.response.text())).toBe("Profile content");
-    })
+      })
+    ),
+    (running) => Effect.tryPromise(() => running.stop(true)).pipe(Effect.orDie)
   );
 
-  it.live("releases the HTTP body when the CPU profile is malformed", () =>
-    Effect.gen(function* () {
-      let cancelled = false;
-
-      const debuggerUrl = serveInspector((socket, message) => {
-        const command = Schema.decodeSync(Command)(message);
-        socket.send(JSON.stringify({ id: command.id, result: {} }));
-      });
-
-      const failure = yield* profileWorkerRequest({
-        debuggerUrl,
-        signal: Option.none(),
-        sendRequest: () =>
-          Promise.resolve(
-            new Response(
-              new ReadableStream({
-                cancel: (): void => {
-                  cancelled = true;
-                },
-              })
-            )
-          ),
-      }).pipe(Effect.flip);
-
-      expect(Predicate.isTagged(failure, "InspectorIoError")).toBe(true);
-      expect(cancelled).toBe(true);
-    })
-  );
-
-  it.live("reports disconnects as typed I/O failures", () =>
-    Effect.gen(function* () {
-      const debuggerUrl = serveInspector((socket) => socket.close());
-
-      const failure = yield* heapUsage({ debuggerUrl, signal: Option.none() }).pipe(Effect.flip);
-
-      expect(Predicate.isTagged(failure, "InspectorIoError")).toBe(true);
-    })
-  );
+  return {
+    debuggerUrl: `ws://127.0.0.1:${server.port}/`,
+    silent: Effect.tryPromise(() => silent.promise),
+    closed: Effect.tryPromise(() => closed.promise),
+  };
 });
+
+const newCaller = (): AbortController => new AbortController();
+
+type TrackedResponse = Readonly<{ response: Response; cancelled: () => boolean }>;
+
+const trackedResponse = (): TrackedResponse => {
+  let cancelled = false;
+
+  const response = new Response(
+    new ReadableStream({
+      cancel: (): Promise<void> => {
+        cancelled = true;
+
+        return Promise.withResolvers<void>().promise;
+      },
+    })
+  );
+
+  return { response, cancelled: () => cancelled };
+};
+
+type TrackedRequest = Readonly<{
+  sendRequest: (signal: AbortSignal) => Promise<Response>;
+  sent: Promise<void>;
+  aborted: () => ReadonlyArray<boolean>;
+}>;
+
+const trackedRequest = (response: Promise<Response>): TrackedRequest => {
+  const signals: Array<AbortSignal> = [];
+  const sent = Promise.withResolvers<void>();
+
+  return {
+    sendRequest: (signal): Promise<Response> => {
+      signals.push(signal);
+      sent.resolve();
+
+      return response;
+    },
+    sent: sent.promise,
+    aborted: () => signals.map((signal) => signal.aborted),
+  };
+};
+
+it.effect("gives a silent heap inspection 30 seconds", () =>
+  Effect.gen(function* () {
+    const inspector = yield* startInspector({});
+
+    const failing = yield* heapUsage({
+      debuggerUrl: inspector.debuggerUrl,
+      signal: Option.none(),
+    }).pipe(Effect.flip, Effect.forkChild);
+
+    expect(yield* inspector.silent).toBe("Runtime.getHeapUsage");
+    yield* TestClock.adjust("29999 millis");
+    expect(failing.pollUnsafe()).toBeUndefined();
+    yield* TestClock.adjust("1 millis");
+
+    const failure = yield* Fiber.join(failing);
+    expect(failure._tag).toBe("InspectorIoError");
+    expect(Cause.isTimeoutError(failure.cause)).toBe(true);
+    yield* inspector.closed;
+  })
+);
+
+it.effect("gives a silent profile 30 seconds and releases its request", () =>
+  Effect.gen(function* () {
+    const inspector = yield* startInspector(profilerReady);
+    const { response, cancelled } = trackedResponse();
+    const request = trackedRequest(Promise.resolve(response));
+
+    const failing = yield* profileWorkerRequest({
+      debuggerUrl: inspector.debuggerUrl,
+      sendRequest: request.sendRequest,
+      signal: Option.none(),
+    }).pipe(Effect.flip, Effect.forkChild);
+
+    expect(yield* inspector.silent).toBe("Profiler.stop");
+    yield* TestClock.adjust("29999 millis");
+    expect([request.aborted(), cancelled()]).toEqual([[false], false]);
+    yield* TestClock.adjust("1 millis");
+
+    const failure = yield* Fiber.join(failing);
+    expect(failure._tag).toBe("InspectorIoError");
+    expect(Cause.isTimeoutError(failure.cause)).toBe(true);
+    expect([request.aborted(), cancelled()]).toEqual([[true], true]);
+    yield* inspector.closed;
+  })
+);
+
+it.effect("cancels a response that arrives after the profile was aborted", () =>
+  Effect.gen(function* () {
+    const inspector = yield* startInspector(profilerReady);
+    const late = Promise.withResolvers<Response>();
+    const request = trackedRequest(late.promise);
+    const caller = newCaller();
+
+    const failing = yield* profileWorkerRequest({
+      debuggerUrl: inspector.debuggerUrl,
+      sendRequest: request.sendRequest,
+      signal: Option.some(caller.signal),
+    }).pipe(Effect.flip, Effect.forkChild);
+
+    yield* Effect.tryPromise(() => request.sent);
+    caller.abort();
+
+    expect(yield* Fiber.join(failing)).toMatchObject({
+      name: "InspectorIoError",
+      cause: { cause: new Error("Worker inspector interrupted") },
+    });
+    expect(request.aborted()).toEqual([true]);
+    yield* inspector.closed;
+
+    const { response, cancelled } = trackedResponse();
+    late.resolve(response);
+    yield* Effect.tryPromise(() => late.promise);
+    expect(cancelled()).toBe(true);
+  })
+);
+
+it.effect("returns the active CPU time and a response that can still be read", () =>
+  Effect.gen(function* () {
+    const inspector = yield* startInspector({ ...profilerReady, "Profiler.stop": { profile } });
+    const request = trackedRequest(Promise.resolve(new Response("parsed")));
+
+    const { cpuMilliseconds, response } = yield* profileWorkerRequest({
+      debuggerUrl: inspector.debuggerUrl,
+      sendRequest: request.sendRequest,
+      signal: Option.none(),
+    });
+
+    yield* inspector.closed;
+    expect(cpuMilliseconds).toBe(5.5);
+    expect(request.aborted()).toEqual([false]);
+    expect(yield* Effect.tryPromise(() => response.text())).toBe("parsed");
+  })
+);
+
+it.effect("refuses a malformed CPU profile and cancels the response", () =>
+  Effect.gen(function* () {
+    const inspector = yield* startInspector({ ...profilerReady, "Profiler.stop": {} });
+    const { response, cancelled } = trackedResponse();
+
+    const failure = yield* Effect.flip(
+      profileWorkerRequest({
+        debuggerUrl: inspector.debuggerUrl,
+        sendRequest: () => Promise.resolve(response),
+        signal: Option.none(),
+      })
+    );
+
+    expect(failure).toMatchObject({
+      name: "InspectorIoError",
+      cause: { cause: malformedProfile },
+    });
+    expect(cancelled()).toBe(true);
+  })
+);
+
+it.effect("fails when the inspector closes the socket", () =>
+  Effect.gen(function* () {
+    const { debuggerUrl } = yield* startInspector({}, "Runtime.getHeapUsage");
+
+    expect(yield* Effect.flip(heapUsage({ debuggerUrl, signal: Option.none() }))).toMatchObject({
+      name: "InspectorIoError",
+      cause: { cause: new Error("Worker inspector disconnected") },
+    });
+  })
+);

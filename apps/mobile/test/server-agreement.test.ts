@@ -1,0 +1,284 @@
+import { BunServices } from "@effect/platform-bun";
+import { expect, it } from "@effect/vitest";
+import { Transaction } from "@fidy/server/client";
+import { Array as Arr, Effect, Layer, Option, Redacted, Schema } from "effect";
+import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+import { type AppState, Login, Logout, SensorAnswers } from "@/commands/catalog";
+import { postToFixture } from "@/commands/login-approval.fixture";
+import { SetProtection } from "@/features/app-lock/contract";
+import { MoreTransactions, RefreshDashboard } from "@/features/dashboard/contract";
+import { ConfirmReview, EditReview } from "@/features/needs-review/contract";
+import { type DraftChanges, EditDraft } from "@/features/quick-record/contract";
+import type { FeedRow } from "@/features/transactions/contract";
+import {
+  AnswerQuestion,
+  AskDeletion,
+  ChangeFilters,
+  ClearFilters,
+  OpenCorrection,
+  RetryCorrection,
+  SaveCorrection,
+} from "@/features/transactions/contract";
+import { routeNamed } from "@/navigation/routes";
+import { nativeHttpClient } from "@/runtime";
+import { signedOut } from "@/session/contract";
+import { namesOf } from "./fixtures";
+import { type Observed, userStatus } from "./local-app";
+import { LocalServerProcess, localServer } from "./local-server";
+import { become, goTo } from "./moves";
+import {
+  appliedYetUnavailable,
+  lostAnswer,
+  normally,
+  repeatingTheFirst,
+  unavailable,
+} from "./network";
+import { openServedApp } from "./open-app";
+
+const edits = "POST /ingestion/review-workspace/edits";
+
+const openAsAlice = Effect.fnUntraced(function* (
+  contents: Partial<Readonly<{ ledger: string; reviews: string }>>
+) {
+  const server = yield* localServer;
+  const client = yield* HttpClient.HttpClient;
+
+  yield* postToFixture({
+    client,
+    url: new URL("/seed", server.fixtures),
+    body: { as: "alice", ...contents },
+  });
+
+  const app = yield* openServedApp(server);
+
+  app.network.answerAll("GET /user", repeatingTheFirst());
+  app.network.answerAll("GET /categories", repeatingTheFirst());
+
+  yield* app.run(become("active"));
+  yield* app.run(Login.make({ as: "alice" }));
+
+  const { bearer } = Option.getOrThrow(yield* app.memory.read);
+
+  const asAnotherClient = app.client.pipe(
+    HttpClient.mapRequest(HttpClientRequest.bearerToken(bearer)),
+    HttpClient.filterStatusOk
+  );
+
+  const post = Effect.fnUntraced(function* (path: string, body: unknown) {
+    const { data } = yield* HttpClientRequest.post(new URL(path, server.api)).pipe(
+      HttpClientRequest.bodyJsonUnsafe(body),
+      asAnotherClient.execute,
+      Effect.flatMap(
+        HttpClientResponse.schemaBodyJson(Schema.Struct({ data: Schema.toCodecJson(Transaction) }))
+      )
+    );
+
+    return data;
+  });
+
+  const correct = Effect.fnUntraced(function* (id: FeedRow["id"], changes: DraftChanges) {
+    yield* app.run(OpenCorrection.make({ id }));
+    yield* app.run(EditDraft.make({ changes }));
+
+    return yield* app.run(SaveCorrection.make({}));
+  });
+
+  return { ...app, server, bearer, post, correct };
+});
+
+const rowOf = ({ historyRows }: Pick<AppState, "historyRows">, name: string): FeedRow =>
+  Option.getOrThrow(
+    Arr.findFirst(historyRows, ({ counterparty }) => Option.contains(counterparty, name))
+  );
+
+const idsOf = (rows: ReadonlyArray<FeedRow>): ReadonlySet<string> =>
+  new Set(rows.map(({ id }) => id));
+
+const encodeTransaction = Schema.encodeSync(Transaction);
+
+const savedAs = (
+  { history }: Pick<AppState, "history">,
+  id: string
+): ReadonlyArray<typeof Transaction.Encoded> =>
+  "transactions" in history
+    ? history.transactions
+        .filter((each) => each.id === id)
+        .map((transaction) => encodeTransaction(transaction))
+    : [];
+
+const allSaved = ({ corrections }: Observed): boolean => corrections.sent.length === 0;
+
+const hasFailed = ({ corrections }: Observed): boolean =>
+  corrections.sent.some(({ status }) => status === "Failed");
+
+it.layer(
+  LocalServerProcess.layer.pipe(
+    Layer.provideMerge(Layer.merge(BunServices.layer, nativeHttpClient))
+  ),
+  { excludeTestServices: true }
+)("Fidy with the real local server", (it) => {
+  it.effect("pages a search to the end of its results", () =>
+    Effect.gen(function* () {
+      const { run } = yield* openAsAlice({ ledger: "history" });
+
+      yield* run(goTo("movimientos"));
+
+      const first = yield* run(ChangeFilters.make({ changes: { text: "COMERCIÓ" } }));
+      const second = yield* run(MoreTransactions.make({}));
+      const third = yield* run(MoreTransactions.make({}));
+
+      expect(first.historyRows).toHaveLength(50);
+      expect(second.historyRows).toHaveLength(70);
+      expect(idsOf(second.historyRows).size).toBe(70);
+      expect(third.historyRows).toStrictEqual(second.historyRows);
+    })
+  );
+
+  it.effect("applies once a correction of a searched Transaction whose answer was lost", () =>
+    Effect.gen(function* () {
+      const { run, until, network, correct } = yield* openAsAlice({ ledger: "full" });
+
+      yield* run(goTo("movimientos"));
+
+      const found = yield* run(ChangeFilters.make({ changes: { text: "EXITO" } }));
+
+      expect(namesOf(found.historyRows)).toStrictEqual(["Éxito"]);
+
+      const { id } = rowOf(found, "Éxito");
+
+      yield* run(ClearFilters.make({}));
+
+      network.answerNext(`PUT /transactions/${id}`, lostAnswer);
+      yield* correct(id, {
+        amount: "52000,5",
+        counterparty: "",
+        day: Option.some("2026-01-15"),
+      });
+      yield* until(allSaved);
+
+      const refreshed = yield* run(RefreshDashboard.make({}));
+
+      expect(savedAs(refreshed, id)).toMatchObject([
+        {
+          money: { amount: "52000.5", currency: "COP" },
+          occurredAt: "2026-01-15T05:00:00.000Z",
+          revision: 1,
+        },
+      ]);
+      expect(refreshed.historyRows.at(-1)?.id).toBe(id);
+    })
+  );
+
+  it.effect("corrects the chosen one of two Transactions that another client linked", () =>
+    Effect.gen(function* () {
+      const app = yield* openAsAlice({ ledger: "full" });
+      const { run, until, network, post, correct } = app;
+      const opened = yield* run(goTo("movimientos"));
+      const first = rowOf(opened, "El Corral");
+      const [original] = savedAs(opened, first.id);
+
+      const { id } = yield* post("/transactions", {
+        money: { amount: "48500", currency: "COP" },
+        direction: "outflow",
+        occurredAt: original?.occurredAt,
+        counterparty: "Corral Calle 93",
+      });
+
+      yield* run(RefreshDashboard.make({}));
+
+      const saving = `PUT /transactions/${id}`;
+
+      network.answerNext(saving, appliedYetUnavailable);
+      network.answerAll(saving, unavailable);
+      yield* correct(id, { notes: "Almuerzo con Laura" });
+      yield* until(hasFailed);
+      yield* post("/transactions/link", { firstTransactionId: first.id, secondTransactionId: id });
+      network.answerAll(saving, normally);
+      yield* run(RetryCorrection.make({}));
+
+      const settled = yield* until(allSaved);
+
+      expect(idsOf(settled.historyRows).size).toBe(settled.historyRows.length);
+      expect(network.sent(`PUT /transactions/${first.id}`)).toBe(0);
+      expect(savedAs(settled, id)).toMatchObject([{ notes: "Almuerzo con Laura" }]);
+    })
+  );
+
+  it.effect("counts as deleted what the server deleted without answering", () =>
+    Effect.gen(function* () {
+      const { run, network } = yield* openAsAlice({ ledger: "full" });
+      const { id } = rowOf(yield* run(goTo("movimientos")), "El Corral");
+      const accept = AnswerQuestion.make({ accepted: true });
+
+      const deleting = `DELETE /transactions/${id}`;
+
+      network.answerNext(deleting, appliedYetUnavailable);
+      network.answerAll(deleting, unavailable);
+      yield* run(OpenCorrection.make({ id }));
+      yield* run(AskDeletion.make({}));
+
+      const failed = yield* run(accept);
+
+      expect(failed.corrections.open).toMatchObject({
+        value: { question: Option.some("DeletionFailed") },
+      });
+
+      network.answerAll(deleting, normally);
+
+      const deleted = yield* run(accept);
+
+      expect(deleted.route).toStrictEqual(routeNamed("movimientos"));
+      expect(deleted.corrections.confirmed).toStrictEqual({ outcome: "Deleted", count: 1 });
+
+      const refreshed = yield* run(RefreshDashboard.make({}));
+
+      expect(refreshed.historyRows).toHaveLength(7);
+      expect(idsOf(refreshed.historyRows).has(id)).toBe(false);
+    })
+  );
+
+  it.effect(
+    "counts movements beyond their page and records one once when its answer was lost",
+    () =>
+      Effect.gen(function* () {
+        const { run, until, network } = yield* openAsAlice({ reviews: "many" });
+        const opened = yield* run(goTo("por-revisar"));
+
+        expect(opened.needsReview.pendingCount).toBe(55);
+
+        network.answerNext(edits, lostAnswer);
+        yield* run(EditReview.make({ changes: { direction: Option.some("outflow") } }));
+        yield* run(ConfirmReview.make({}));
+
+        const recorded = yield* until(
+          ({ needsReview, feedRows }) => needsReview.sent.length === 0 && feedRows.length === 1
+        );
+
+        expect(recorded.needsReview.pendingCount).toBe(54);
+      })
+  );
+
+  it.effect("revokes the WebSession when the User logs out from the lock", () =>
+    Effect.gen(function* () {
+      const { run, clock, server, bearer } = yield* openAsAlice({ ledger: "full" });
+
+      yield* run(SetProtection.make({ enabled: true }));
+      yield* run(SensorAnswers.make({ answer: "cancel" }));
+      yield* run(become("background"));
+      yield* clock.pass("5 minutes");
+
+      const locked = yield* run(become("active"));
+
+      expect(locked.lock).toMatchObject({ screen: "Lock", protection: "On" });
+
+      const loggedOut = yield* run(Logout.make({}));
+
+      expect(loggedOut.session).toStrictEqual(signedOut);
+      expect(yield* userStatus(server, Redacted.value(bearer))).toBe(401);
+
+      const loggedIn = yield* run(Login.make({ as: "alice" }));
+
+      expect(loggedIn.lock).toMatchObject({ screen: "Offer", protection: "Off" });
+    })
+  );
+});

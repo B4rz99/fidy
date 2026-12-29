@@ -1,78 +1,52 @@
+import { expect, it } from "@effect/vitest";
+import { Result, Schema } from "effect";
 import {
   TrialPeriod,
   UserContext,
   UserPreferences,
   WhatsAppBusinessPhoneNumberId,
 } from "./model.pure";
-import { expect, it } from "@effect/vitest";
-import { DateTime, Result, Schema } from "effect";
 
-it("accepts only a TrialPeriod lasting exactly 168 hours", () => {
-  const startedAt = "2026-08-01T12:00:00Z";
+const trial = (endsAt: string): Result.Result<TrialPeriod, Schema.SchemaError> =>
+  Schema.decodeResult(TrialPeriod)({ startedAt: "2026-06-01T12:00:00Z", endsAt });
 
-  const exact = Schema.decodeResult(TrialPeriod)({
-    startedAt,
-    endsAt: "2026-08-08T12:00:00Z",
-  });
+it("accepts a TrialPeriod of exactly 168 hours and names endsAt otherwise", () => {
+  expect(Result.isSuccess(trial("2026-06-08T12:00:00Z"))).toBe(true);
 
-  const tooLong = Schema.decodeResult(TrialPeriod)({
-    startedAt,
-    endsAt: "2026-08-08T12:00:00.001Z",
-  });
-
-  expect(Result.getOrThrow(exact)).toMatchObject({ startedAt: DateTime.makeUnsafe(startedAt) });
-  expect(Result.isFailure(tooLong)).toBe(true);
-  expect(Result.isFailure(tooLong) ? String(tooLong.failure) : "").toContain("endsAt");
-});
-
-it("derives editable User preferences as locale and time zone together", () => {
-  const decoded = Schema.decodeResult(UserPreferences)({
-    locale: "es-CO",
-    timeZone: "America/Bogota",
-  });
-
-  expect(Result.getOrThrow(decoded)).toEqual({
-    locale: "es-CO",
-    timeZone: "America/Bogota",
-  });
-  expect(
-    Result.isFailure(
-      Schema.decodeUnknownResult(UserPreferences)({
-        locale: "en-US",
-        timeZone: "America/Bogota",
-      })
-    )
-  ).toBe(true);
-});
-
-it("retains explicit User context without inferring defaults or exposing identity", () => {
-  const decoded = Schema.decodeUnknownResult(UserContext)({
-    id: "f1d1a000-0000-4000-8000-000000000001",
-    serviceMarket: "CO",
-    locale: "es-CO",
-    timeZone: "America/New_York",
-  });
-
-  expect(Result.getOrThrow(decoded)).toEqual({
-    serviceMarket: "CO",
-    locale: "es-CO",
-    timeZone: "America/New_York",
-  });
-  expect(
-    Result.isFailure(
-      Schema.decodeUnknownResult(UserContext)({ serviceMarket: "CO", locale: "es-CO" })
-    )
-  ).toBe(true);
-});
-
-it("requires the entire Meta phone-number identity to contain only bounded digits", () => {
-  const decode = Schema.decodeUnknownResult(WhatsAppBusinessPhoneNumberId);
-
-  for (const value of ["0", "123456789", "1".repeat(32)]) {
-    expect(Result.isSuccess(decode(value))).toBe(true);
+  for (const endsAt of ["2026-06-08T12:00:00.001Z", "2026-06-08T11:59:59.999Z"]) {
+    const result = trial(endsAt);
+    expect(Result.isFailure(result) ? result.failure.message : "").toContain('["endsAt"]');
   }
+});
 
-  for (const value of ["", "1".repeat(33), "x123", "123x", "123\n"]) {
-    expect(Result.isFailure(decode(value))).toBe(true);
-  }
+it("holds locale and time zone together as UserPreferences", () => {
+  const decode = Schema.decodeUnknownResult(UserPreferences);
+
+  expect(decode({ locale: "es-CO", timeZone: "America/Bogota" })).toStrictEqual(
+    Result.succeed({ locale: "es-CO", timeZone: "America/Bogota" })
+  );
+  expect(Result.isFailure(decode({ locale: "en-US", timeZone: "America/Bogota" }))).toBe(true);
+});
+
+it("keeps an explicit UserContext without the User id and never infers its time zone", () => {
+  const decode = Schema.decodeUnknownResult(UserContext);
+  const context = { serviceMarket: "CO", locale: "es-CO", timeZone: "Asia/Tokyo" };
+
+  expect(decode({ ...context, id: "5d3c1b9e-7f2a-4c8d-9e1f-2a3b4c5d6e7f" })).toStrictEqual(
+    Result.succeed(context)
+  );
+  expect(Result.isFailure(decode({ serviceMarket: "CO", locale: "es-CO" }))).toBe(true);
+});
+
+it.each([
+  ["0", true],
+  ["9", true],
+  ["01234567890123456789012345678901", true],
+  ["", false],
+  ["012345678901234567890123456789012", false],
+  ["a123", false],
+  ["123a", false],
+  ["123\n", false],
+])("accepts only 1 to 32 digits as a WhatsAppBusinessPhoneNumberId: %j", (input, expected) => {
+  expect(Schema.is(WhatsAppBusinessPhoneNumberId)(input)).toBe(expected);
 });

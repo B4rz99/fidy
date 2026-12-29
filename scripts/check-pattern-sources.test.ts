@@ -1,135 +1,130 @@
-import { afterEach, expect } from "vitest";
-import { it } from "@effect/vitest";
-import { Effect, Schema } from "effect";
+import { BunFileSystem } from "@effect/platform-bun";
+import { layer } from "@effect/vitest";
+import { Effect, FileSystem } from "effect";
+import { expect } from "vitest";
 
-const FixturePaths = Schema.Record(
-  Schema.String,
-  Schema.Struct({
-    snapshot: Schema.Struct({ manifest: Schema.String }),
-    packages: Schema.Array(Schema.Struct({ manifest: Schema.String })),
-    sourcePaths: Schema.Array(Schema.String),
-    patches: Schema.Array(Schema.Struct({ path: Schema.String })),
-  })
-);
+type Files = Readonly<Record<string, string>>;
 
-const repositoryRoot = Bun.fileURLToPath(new URL("..", import.meta.url));
+const script = Bun.fileURLToPath(new URL("./check-pattern-sources.ts", import.meta.url));
 
-const temporaryRoots: Array<string> = [];
+const names = ["effect", "alchemy", "react", "dnd-kit"];
 
-afterEach(() => {
-  for (const root of temporaryRoots.splice(0)) Bun.spawnSync(["rm", "-rf", root]);
-});
+const reviewedPatch = "reviewed patch\n";
 
-const write = (path: string, content: string): Effect.Effect<number> =>
-  Effect.tryPromise(() => Bun.write(path, content)).pipe(Effect.orDie);
+const source = (name: string): readonly [string, unknown] => [
+  name,
+  {
+    repository: `https://example.com/${name}`,
+    verifiedOn: "2026-01-31",
+    snapshot: {
+      manifest: `.repos/${name}/package.json`,
+      version: "1.0.0",
+      revision: "abc",
+      revisionKind: "upstream-commit",
+      provenance: "subtree",
+      status: "historical",
+    },
+    packages: [{ name, manifest: "apps/web/package.json", version: "2.0.0" }],
+    sourcePaths: [`.repos/${name}/index.ts`],
+    patches:
+      name === "alchemy"
+        ? [
+            {
+              path: "patches/alchemy.patch",
+              sha256: new Bun.CryptoHasher("sha256").update(reviewedPatch).digest("hex"),
+            },
+          ]
+        : [],
+  },
+];
 
-const fixture = Effect.gen(function* () {
-  const sourceText = yield* Effect.tryPromise(() =>
-    Bun.file(`${repositoryRoot}/.patterns/sources.json`).text()
-  ).pipe(Effect.orDie);
+const pins = (react: string): string =>
+  JSON.stringify({
+    dependencies: { effect: "2.0.0", alchemy: "2.0.0", react },
+    devDependencies: { "dnd-kit": "2.0.0" },
+  });
 
-  const sources = yield* Schema.decodeEffect(Schema.fromJsonString(FixturePaths))(sourceText);
-  const temporary = Bun.spawnSync(["mktemp", "-d"]);
-  expect(temporary.exitCode).toBe(0);
-  const root = new TextDecoder().decode(temporary.stdout).trim();
-  temporaryRoots.push(root);
-
-  const paths = new Set([
-    "package.json",
-    ".patterns/sources.json",
-    ...Object.values(sources).flatMap((source) => [
-      source.snapshot.manifest,
-      ...source.packages.map((pin) => pin.manifest),
-      ...source.sourcePaths,
-      ...source.patches.map((patch) => patch.path),
-    ]),
-  ]);
-
-  yield* Effect.forEach(
-    paths,
-    (path) =>
-      Effect.tryPromise(() => Bun.file(`${repositoryRoot}/${path}`).text()).pipe(
-        Effect.orDie,
-        Effect.flatMap((content) => write(`${root}/${path}`, content))
-      ),
-    { discard: true }
-  );
-
-  yield* write(`${root}/.patterns/INDEX.md`, "[HTTP](http.md)\n");
-  yield* write(`${root}/.patterns/http.md`, "# HTTP\n");
-
-  return root;
-});
-
-type CheckRun = Readonly<{ status: Bun.SyncSubprocess["exitCode"]; stderr: string }>;
-
-const run = (root: string): CheckRun => {
-  const result = Bun.spawnSync([
-    process.execPath,
-    `${repositoryRoot}/scripts/check-pattern-sources.ts`,
-    "--root",
-    root,
-  ]);
-
-  return { status: result.exitCode, stderr: new TextDecoder().decode(result.stderr) };
+const reviewed = {
+  ...Object.fromEntries(
+    names.flatMap((name) => [
+      [`.repos/${name}/package.json`, '{"version":"1.0.0"}'],
+      [`.repos/${name}/index.ts`, "export {};\n"],
+    ])
+  ),
+  "package.json": '{"patchedDependencies":{"alchemy@2.0.0":"patches/alchemy.patch"}}',
+  "apps/web/package.json": pins("2.0.0"),
+  "patches/alchemy.patch": reviewedPatch,
+  ".patterns/sources.json": JSON.stringify(Object.fromEntries(names.map(source))),
+  ".patterns/INDEX.md": "[react](react.md)\n",
+  ".patterns/react.md":
+    "[index](INDEX.md#areas) [here](#hooks) [app](../apps/web/package.json) [docs](https://react.dev)\n",
 };
 
-it.effect("accepts explicitly historical snapshots with different application versions", () =>
-  Effect.gen(function* () {
-    expect(run(yield* fixture)).toEqual({ status: 0, stderr: "" });
-  })
+const withoutEffectSource = Object.fromEntries(
+  Object.entries(reviewed).filter(([path]) => path !== ".repos/effect/index.ts")
 );
 
-it.effect("requires a pattern review when an application pin changes", () =>
-  Effect.gen(function* () {
-    const root = yield* fixture;
-    yield* write(`${root}/apps/web/package.json`, '{"dependencies":{"react":"19.4.0"}}');
-    const result = run(root);
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain("react: react changed from 19.3.1 to 19.4.0");
-  })
-);
+const drifted = {
+  ...withoutEffectSource,
+  ".repos/react/package.json": '{"version":"1.0.1"}',
+  "apps/web/package.json": pins("2.1.0"),
+  "patches/alchemy.patch": "changed patch\n",
+  ".patterns/react.md": "[index](INDEX.md) [gone](gone.md#hooks)\n",
+  ".patterns/unlisted.md": "Not in the index.\n",
+};
 
-it.effect("rejects a refreshed snapshot whose recorded version has not been reviewed", () =>
-  Effect.gen(function* () {
-    const root = yield* fixture;
-    yield* write(`${root}/.repos/react/packages/react/package.json`, '{"version":"19.3.0"}');
-    const result = run(root);
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain("react: snapshot version changed");
-  })
-);
+const checkSources = Effect.fn(function* (files: Files) {
+  const fs = yield* FileSystem.FileSystem;
+  const root = yield* fs.makeTempDirectoryScoped({ prefix: "fidy-pattern-sources-" });
 
-it.effect("detects changed selected patch content even when the package version stays fixed", () =>
-  Effect.gen(function* () {
-    const root = yield* fixture;
-    yield* write(
-      `${root}/patches/@alchemy.run%2Fcloudflare@2.0.0-beta.87.patch`,
-      "changed provider behavior\n"
-    );
-    const result = run(root);
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain("alchemy: patch content changed");
-  })
-);
+  return yield* Effect.tryPromise(() =>
+    Promise.all(
+      Object.entries(files).map(([path, content]) => Bun.write(`${root}/${path}`, content))
+    ).then(() => {
+      const child = Bun.spawn([process.execPath, script, "--root", root], {
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+      });
 
-it.effect("reports undiscoverable patterns and broken local references", () =>
-  Effect.gen(function* () {
-    const root = yield* fixture;
-    yield* write(`${root}/.patterns/new-topic.md`, "[Recipe](missing.md#recipe)\n");
-    const result = run(root);
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain("new-topic.md: missing INDEX.md entry");
-    expect(result.stderr).toContain("new-topic.md: broken local link missing.md");
-  })
-);
+      return Promise.all([
+        child.exited,
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+      ]).then(([exitCode, stdout, stderr]) => ({ exitCode, stdout, stderr }));
+    })
+  );
+});
 
-it.effect("reports a removed source file independently of package versions", () =>
-  Effect.gen(function* () {
-    const root = yield* fixture;
-    Bun.spawnSync(["rm", `${root}/.repos/effect/packages/effect/src/Effect.ts`]);
-    const result = run(root);
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain("effect: missing source path");
-  })
-);
+layer(BunFileSystem.layer, { concurrent: true })((it) => {
+  it.effect("accepts historical snapshots that differ from the application versions", () =>
+    Effect.gen(function* () {
+      expect(yield* checkSources(reviewed)).toEqual({
+        exitCode: 0,
+        stdout: "Pattern sources: four snapshots, selected pins, patches and local links agree.\n",
+        stderr: "",
+      });
+    })
+  );
+
+  it.effect("names every drifted pin, snapshot, patch, source path and pattern page", () =>
+    Effect.gen(function* () {
+      const { exitCode, stdout, stderr } = yield* checkSources(drifted);
+      const [heading, ...findings] = stderr.trimEnd().split("\n");
+
+      expect({ exitCode, stdout, heading }).toEqual({
+        exitCode: 1,
+        stdout: "",
+        heading: "Pattern source check failed:",
+      });
+      expect(findings.toSorted()).toEqual([
+        "- alchemy: patch content changed: patches/alchemy.patch",
+        "- effect: missing source path .repos/effect/index.ts",
+        "- react.md: broken local link gone.md",
+        "- react: react changed from 2.0.0 to 2.1.0",
+        "- react: snapshot version changed; review .repos/react/package.json",
+        "- unlisted.md: missing INDEX.md entry",
+      ]);
+    })
+  );
+});

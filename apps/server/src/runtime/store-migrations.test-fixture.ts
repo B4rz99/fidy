@@ -1,204 +1,164 @@
-import { Clock, Effect, Predicate } from "effect";
-import { userStoreHistory } from "~/user-store/user-store";
-import { maintenanceStoreHistory } from "~/maintenance/maintenance";
-import { erasureStoreHistory } from "~/erasure-store/erasure-store";
+import { Effect, Schema } from "effect";
 import { DurableObject } from "cloudflare:workers";
 import { createStoreRuntime, openSqliteStore } from "~/runtime/sqlite/sqlite";
-import type {
-  BaselinedStoreHistory,
-  StoreBaseline,
-  StoreHistory,
-} from "~/runtime/sqlite/sqlite-contract";
+import type { BaselinedStoreHistory, StoreHistory } from "~/runtime/sqlite/sqlite-contract";
+import { applicationObjects } from "~/test-support/store-image.test-fixture";
+import { userStoreHistory } from "~/user-store/user-store";
 
-const initial = {
-  version: 1,
-  id: "first",
-  statements: [
-    "CREATE TABLE retained(id INTEGER PRIMARY KEY) STRICT",
-    "INSERT INTO retained VALUES (41)",
-  ],
-};
+const { owner, steps } = userStoreHistory;
 
-const second = {
-  version: 2,
-  id: "second",
-  statements: [
-    "ALTER TABLE retained ADD COLUMN label TEXT",
-    { sql: "UPDATE retained SET label=?", bindings: ["preserved"] },
-  ],
-};
+const kept = { version: 1, id: "kept", statements: ["CREATE TABLE kept(id INTEGER) STRICT"] };
 
-const third = {
-  version: 3,
-  id: "third",
-  statements: [
-    "CREATE TABLE result(value INTEGER) STRICT",
-    "INSERT INTO result SELECT id+1 FROM retained",
-  ],
-};
+const added = { version: 2, id: "added", statements: ["CREATE TABLE added(id INTEGER) STRICT"] };
 
-const histories = {
-  inspect: [],
-  oldest: [initial],
-  latest: [initial, second, third],
-  busy: [initial, second, third],
-  refuseGuard: [initial, second, third],
-  missing: [initial, third],
-  mismatch: [{ ...initial, statements: ["CREATE TABLE changed(value INTEGER)"] }, second, third],
-  invalid: [
-    initial,
-    second,
-    { ...third, statements: [...third.statements, "INSERT INTO absent VALUES(1)"] },
-  ],
-};
-
-const observeStorage = (
-  storage: DurableObjectStorage,
-  mode: string,
-  sample: (size: number) => void
-): DurableObjectStorage => {
-  const exec = <Row extends Record<string, SqlStorageValue>>(
-    query: string,
-    ...bindings: SqlStorageValue[]
-  ): SqlStorageCursor<Row> => {
-    if (
-      (mode === "busy" && /INSERT INTO "?result/u.test(query)) ||
-      (mode === "refuseGuard" && query.includes("INSERT INTO store_migration_attempts"))
-    ) {
-      throw Object.assign(new Error("synthetic busy storage"), { code: "SQLITE_BUSY" });
-    }
-
-    const cursor = storage.sql.exec<Row>(query, ...bindings);
-    sample(storage.sql.databaseSize);
-
-    return cursor;
-  };
-
-  const sql: SqlStorage = {
-    exec,
-    get databaseSize(): number {
-      return storage.sql.databaseSize;
+const activations = {
+  replayed: { history: { owner, steps }, release: "release-1" },
+  current: { history: userStoreHistory, release: "release-1" },
+  oldest: { history: { owner, steps: steps.slice(0, 1) }, release: "release-0" },
+  broken: {
+    history: {
+      owner,
+      steps: [
+        kept,
+        { ...added, statements: [...added.statements, "INSERT INTO absent VALUES (1)"] },
+      ],
     },
-    Cursor: storage.sql.Cursor,
-    Statement: storage.sql.Statement,
-  };
+    release: "release-1",
+  },
+  corrected: { history: { owner, steps: [kept, added] }, release: "release-2" },
+} satisfies Record<
+  string,
+  Readonly<{ history: StoreHistory | BaselinedStoreHistory; release: string }>
+>;
 
-  const isStorageMember = (property: string | symbol): property is keyof DurableObjectStorage =>
-    Predicate.hasProperty(storage, property);
+const Activation = Schema.Literals(["replayed", "current", "oldest", "broken", "corrected"]);
 
-  return new Proxy(storage, {
-    get: (target, property): ReturnType<NonNullable<ProxyHandler<DurableObjectStorage>["get"]>> => {
-      if (property === "sql") return sql;
+const next = new Map<string, typeof Activation.Type>();
 
-      if (!isStorageMember(property)) return undefined;
+const observePeak = (sql: SqlStorage): (() => number) => {
+  const exec = sql.exec.bind(sql);
+  let peak = sql.databaseSize;
 
-      const value = target[property];
+  Object.assign(sql, {
+    exec: (query: string, ...bindings: ReadonlyArray<unknown>) => {
+      const cursor = exec(query, ...bindings);
+      peak = Math.max(peak, sql.databaseSize);
 
-      return Predicate.isFunction(value) ? value.bind(target) : value;
+      return cursor;
     },
   });
+
+  return () => peak;
 };
 
-const connectionSchemaVersion = 20;
+const Named = Schema.Array(Schema.Struct({ name: Schema.String }));
 
-const trunkSchemaVersion = 42;
+const StoredObjects = Schema.Array(
+  Schema.Struct({ type: Schema.String, name: Schema.String, sql: Schema.String })
+);
 
-const owners = {
-  userOldest: { ...userStoreHistory, steps: userStoreHistory.steps.slice(0, 1) },
-  userBeforeConnections: {
-    ...userStoreHistory,
-    steps: userStoreHistory.steps.filter((step) => step.version < connectionSchemaVersion),
-  },
-  userAtTrunk: {
-    ...userStoreHistory,
-    steps: userStoreHistory.steps.filter((step) => step.version <= trunkSchemaVersion),
-  },
-  userCurrent: userStoreHistory,
-  userReplayed: { owner: userStoreHistory.owner, steps: userStoreHistory.steps },
-  maintenance: maintenanceStoreHistory,
-  erasure: erasureStoreHistory,
-} as const;
+const StoredValues = Schema.Array(Schema.Struct({ row: Schema.String }));
 
-const selectedHistory = (
-  mode: keyof typeof owners | keyof typeof histories
-): StoreHistory | BaselinedStoreHistory => {
-  if (
-    mode === "userOldest" ||
-    mode === "userCurrent" ||
-    mode === "userReplayed" ||
-    mode === "userBeforeConnections" ||
-    mode === "userAtTrunk" ||
-    mode === "maintenance" ||
-    mode === "erasure"
-  ) {
-    return owners[mode];
-  }
+type StoreContents = Readonly<{
+  markers: ReadonlyArray<Record<string, SqlStorageValue>>;
+  statements: ReadonlyArray<string>;
+  attempts: ReadonlyArray<Record<string, SqlStorageValue>>;
+}>;
 
-  return { owner: "user", steps: histories[mode] };
+const contents = (sql: SqlStorage): StoreContents => {
+  const objects = Schema.decodeUnknownSync(StoredObjects)(
+    sql.exec(applicationObjects).toArray()
+  ).filter(({ name }) => name !== "store_migrations");
+
+  const tables = objects.filter(({ type }) => type === "table");
+
+  const insertions = tables.flatMap(({ name }) => {
+    const columns = Schema.decodeUnknownSync(Named)(
+      sql.exec("SELECT name FROM pragma_table_info(?)", name).toArray()
+    ).map((column) => `"${column.name}"`);
+
+    const quoted = columns.map((column) => `quote(${column})`).join("||','||");
+
+    return Schema.decodeUnknownSync(StoredValues)(
+      sql.exec(`SELECT ${quoted} AS row FROM "${name}"`).toArray()
+    ).map(({ row }) => `INSERT INTO "${name}"(${columns.join(",")}) VALUES(${row})`);
+  });
+
+  return {
+    markers: sql.exec("SELECT * FROM store_migrations ORDER BY version").toArray(),
+    statements: [
+      ...tables.map(({ sql: definition }) => definition),
+      ...insertions,
+      ...objects.filter(({ type }) => type !== "table").map(({ sql: definition }) => definition),
+    ],
+    attempts: sql
+      .exec(
+        "SELECT version,release,attempts,terminal FROM store_migration_attempts ORDER BY version,release"
+      )
+      .toArray(),
+  };
 };
 
-type FixtureEnvironment = {
-  MODE: keyof typeof owners | keyof typeof histories;
-  RELEASE: string;
-  NOW: string;
-  BASELINES: ReadonlyArray<StoreBaseline>;
+const seedTransactions = (sql: SqlStorage): void => {
+  sql.exec(
+    "INSERT INTO users(id,service_market,locale,time_zone,created_at_ms) VALUES('10000000-0000-4000-8000-000000000051','CO','es-CO','America/Bogota',1000)"
+  );
+  sql.exec("INSERT INTO categories VALUES('category','Mercado',0)");
+  sql.exec(
+    `WITH RECURSIVE ordinals(value) AS (SELECT 1 UNION ALL SELECT value+1 FROM ordinals WHERE value<100000)
+     INSERT INTO transactions(id,user_id,amount,currency,direction,category_id,occurred_at_ms,created_at_ms)
+     SELECT 'transaction-'||value,(SELECT id FROM users),'11900','COP','outflow','category',value,value FROM ordinals`
+  );
 };
 
-export class MigrationProbe extends DurableObject<FixtureEnvironment> {
-  private readonly initialBytes: number;
-  private peakBytes: number;
-  constructor(state: DurableObjectState, env: FixtureEnvironment) {
+export class MigrationProbe extends DurableObject<unknown> {
+  private readonly peakBytes: () => number;
+  constructor(state: DurableObjectState, env: unknown) {
     super(state, env);
-    this.initialBytes = state.storage.sql.databaseSize;
-    this.peakBytes = this.initialBytes;
+    this.peakBytes = observePeak(state.storage.sql);
+    const name = String(state.id.name);
 
-    if (env.MODE === "inspect") return;
+    if (name === "control") return;
 
-    const storage = observeStorage(state.storage, env.MODE, (size) => {
-      this.peakBytes = Math.max(this.peakBytes, size);
-    });
-
-    const [baseline] = env.BASELINES;
-    const selected = selectedHistory(env.MODE);
-    const history = baseline === undefined ? selected : { ...selected, baseline };
+    const { history, release } = activations[next.get(name) ?? "current"];
 
     const runtime = createStoreRuntime({
-      storage,
+      storage: state.storage,
       owner: history.owner,
       ceilingBytes: "1000000000",
     });
 
     state.waitUntil(
       state.blockConcurrencyWhile(() =>
-        runtime.runPromise(
-          Effect.gen(function* () {
-            const live = yield* Clock.Clock;
-            const now = Number(env.NOW);
-            yield* openSqliteStore(history, env.RELEASE).pipe(
-              Effect.provideService(Clock.Clock, {
-                currentTimeNanos: live.currentTimeNanos,
-                currentTimeNanosUnsafe: () => live.currentTimeNanosUnsafe(),
-                monotonicTimeNanos: live.monotonicTimeNanos,
-                monotonicTimeNanosUnsafe: () => live.monotonicTimeNanosUnsafe(),
-                sleep: (duration) => live.sleep(duration),
-                currentTimeMillis: Effect.succeed(now),
-                currentTimeMillisUnsafe: () => now,
-              })
-            );
-          })
-        )
+        runtime.runPromise(openSqliteStore(history, release).pipe(Effect.asVoid))
       )
     );
   }
-  override fetch(): Promise<Response> {
-    const finalBytes = this.ctx.storage.sql.databaseSize;
+  override fetch(request: Request): Promise<Response> {
+    const { pathname, searchParams } = new URL(request.url);
+
+    if (pathname === "/activate") {
+      next.set(
+        String(searchParams.get("store")),
+        Schema.decodeUnknownSync(Activation)(searchParams.get("as"))
+      );
+
+      return Promise.resolve(new Response(null, { status: 204 }));
+    }
+
+    if (pathname === "/seed") seedTransactions(this.ctx.storage.sql);
 
     return Promise.resolve(
-      Response.json({
-        initialBytes: this.initialBytes,
-        peakBytes: Math.max(finalBytes, this.peakBytes),
-        finalBytes,
-      })
+      Response.json(
+        pathname === "/contents"
+          ? contents(this.ctx.storage.sql)
+          : {
+              peakBytes: this.peakBytes(),
+              transactions: this.ctx.storage.sql
+                .exec("SELECT count(*) AS count FROM transactions")
+                .one()["count"],
+            }
+      )
     );
   }
 }

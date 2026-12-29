@@ -1,193 +1,231 @@
-import type { BillingObservationWorkflow } from "./subscription-contract";
-import { offerNativeBillingWork } from "./subscription-runtime";
-import { receiveWompiBillingEvent } from "~/subscription/internal/billing-workflow";
-import { expect, it, vi } from "vitest";
-import { Effect, Option } from "effect";
+import { describe, expect, it } from "@effect/vitest";
+import { Cause, Effect, Option, Result } from "effect";
+import { UserId } from "~/identity/model.pure";
+import { pricingPeerAudiences } from "~/subscription/internal/publish-price";
+import { validSupportConfiguration } from "~/subscription/internal/refund-support";
 import { verifiedWompiEventHint } from "~/subscription/internal/wompi-event";
-import { WompiBillingEvent } from "./subscription-contract";
+import { BillingAttemptId } from "./model.pure";
+import { LocalBillingCollection, WompiBillingEvent } from "./subscription-contract";
+import { offerNativeBillingWork, receiveWompiBillingEvent } from "./subscription-runtime";
 
 const secret = "prod_events_OcHnIzeBl5socpwByQ4hA52Em3USQ93Z";
 
-const checksum = "5A18EC5E8FDB7DF463E9F94774CBA8F583BA21BD04A09CEFF2EA68A4BC0AEFBE";
+const checksum = "5a18ec5e8fdb7df463e9f94774cba8f583ba21bd04a09ceff2ea68a4bc0aefbe";
+
+const forged = checksum.replace("5a", "5b");
+
+const id = "transaction.id";
+
+const status = "transaction.status";
+
+const amount = "transaction.amount_in_cents";
 
 const event = {
   event: "transaction.updated",
   environment: "prod",
   data: {
-    transaction: { id: "1234-1610641025-49201", status: "APPROVED", amount_in_cents: 4490000 },
+    transaction: { id: "1234-1610641025-49201", status: "APPROVED", amount_in_cents: 4_490_000 },
   },
-  signature: {
-    properties: ["transaction.id", "transaction.status", "transaction.amount_in_cents"],
-    checksum,
-  },
-  timestamp: 1530291411,
+  signature: { properties: [id, status, amount], checksum },
+  timestamp: 1_530_291_411,
 };
 
-const request = (body: unknown, header = checksum): Request =>
-  new Request("https://example.test/providers/wompi/billing-events", {
+const declined = {
+  ...event,
+  data: { transaction: { ...event.data.transaction, status: "DECLINED" } },
+};
+
+const signed = (
+  properties: ReadonlyArray<string>,
+  value: string
+): Pick<typeof event, "signature"> => ({
+  signature: { properties: [...properties], checksum: value },
+});
+
+const callback = (body: unknown, header: Option.Option<string> = Option.none()): Request =>
+  new Request("https://api.fidy.example/webhooks/wompi", {
     method: "POST",
-    headers: { "content-type": "application/json", "x-event-checksum": header },
+    headers: Option.match(header, {
+      onNone: () => ({}),
+      onSome: (value) => ({ "x-event-checksum": value }),
+    }),
     body: JSON.stringify(body),
   });
 
-const requestWithoutChecksum = (body: unknown): Request =>
-  new Request("https://example.test/providers/wompi/billing-events", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
-  });
+const hint = {
+  transactionId: "1234-1610641025-49201",
+  signedAt: 1_530_291_411,
+  signedStatus: "APPROVED",
+};
 
-const verify = (
-  body: unknown,
-  header = checksum
-): Promise<
-  Option.Option<Readonly<{ transactionId: string; signedAt: number; signedStatus: string }>>
-> =>
-  Effect.runPromise(
-    verifiedWompiEventHint({ request: request(body, header), secret, environment: "production" })
-  );
-
-it("authenticates an independently calculated ordered-property Wompi event vector", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      expect(yield* Effect.tryPromise(() => verify(event))).toEqual(
-        Option.some({
-          transactionId: event.data.transaction.id,
-          signedAt: event.timestamp,
-          signedStatus: event.data.transaction.status,
-        })
-      );
-    })
-  ));
-
-it("accepts a body-signed event when the checksum header is absent and rejects an empty header", () =>
-  Effect.runPromise(
+describe("Wompi events", () => {
+  it.effect.each([
+    ["a matching header", event, Option.some(checksum), Option.some(hint)],
+    ["an uppercase header", event, Option.some(checksum.toUpperCase()), Option.some(hint)],
+    ["the body checksum alone", event, Option.none(), Option.some(hint)],
+    [
+      "properties signed in another order",
+      {
+        ...event,
+        ...signed(
+          [status, id, amount],
+          "27be35e52a9b4dc8f0cd63b90ee41df9fa622fb053b1acc03e40bf9efdce669b"
+        ),
+      },
+      Option.none(),
+      Option.some(hint),
+    ],
+    ["an empty header", event, Option.some(""), Option.none()],
+    ["a forged header", event, Option.some(forged), Option.none()],
+    [
+      "a forged body checksum",
+      { ...event, ...signed([id, status, amount], forged) },
+      Option.some(checksum),
+      Option.none(),
+    ],
+    ["a changed status", declined, Option.some(checksum), Option.none()],
+    [
+      "an unsigned transaction ID",
+      {
+        ...event,
+        ...signed(
+          [status, amount],
+          "3a7ea5da8b93991610214c3a5197ac84eefc0834690cb1cb8912840d6cd1c102"
+        ),
+      },
+      Option.none(),
+      Option.none(),
+    ],
+    ["the other environment", { ...event, environment: "test" }, Option.none(), Option.none()],
+  ] as const)("trusts an event only by its signature: %s", ([, body, header, expected]) =>
     Effect.gen(function* () {
       expect(
         yield* verifiedWompiEventHint({
-          request: requestWithoutChecksum(event),
+          request: callback(body, header),
           secret,
           environment: "production",
         })
-      ).toEqual(
-        Option.some({
-          transactionId: event.data.transaction.id,
-          signedAt: event.timestamp,
-          signedStatus: event.data.transaction.status,
-        })
-      );
-      expect(yield* Effect.tryPromise(() => verify(event, ""))).toEqual(Option.none());
+      ).toStrictEqual(expected);
     })
-  ));
+  );
 
-it("rejects changed status, forged checksum, unsigned ids and a different provider environment", () =>
-  Effect.runPromise(
+  it.effect("answers 200 only after the Queue accepted one hint", () =>
     Effect.gen(function* () {
-      expect(
-        yield* Effect.tryPromise(() =>
-          verify({
-            ...event,
-            data: { transaction: { ...event.data.transaction, status: "DECLINED" } },
-          })
-        )
-      ).toEqual(Option.none());
-      expect(yield* Effect.tryPromise(() => verify(event, "0".repeat(checksum.length)))).toEqual(
-        Option.none()
-      );
-      expect(
-        yield* Effect.tryPromise(() =>
-          verify({
-            ...event,
-            signature: { ...event.signature, properties: ["transaction.status"] },
-          })
-        )
-      ).toEqual(Option.none());
-      expect(yield* Effect.tryPromise(() => verify({ ...event, environment: "test" }))).toEqual(
-        Option.none()
-      );
-    })
-  ));
+      const queued: Array<typeof WompiBillingEvent.Type> = [];
 
-it("acknowledges the signed Wompi event only after the billing Queue accepts its bounded lookup hint", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const messages: unknown[] = [];
-
-      const ingress = (send: (value: unknown) => Promise<void>): Effect.Effect<Response> =>
+      const receive = (body: unknown, accepts: boolean): Effect.Effect<number> =>
         receiveWompiBillingEvent({
-          request: request(event),
+          request: callback(body),
           environment: {
             WOMPI_ENVIRONMENT: "production",
             WOMPI_EVENT_SECRET: secret,
-            BILLING_COLLECTION_QUEUE: { send },
+            BILLING_COLLECTION_QUEUE: {
+              send: (work) => {
+                if (!accepts) return Promise.reject(new Error("Queue unavailable"));
+                queued.push(work);
+
+                return Promise.resolve();
+              },
+            },
           },
-        });
+        }).pipe(Effect.map((response) => response.status));
 
-      expect((yield* ingress(() => Promise.reject(new Error("queue unavailable")))).status).toBe(
-        503
-      );
-      expect(
-        (yield* ingress((value) => {
-          messages.push(value);
-
-          return Promise.resolve();
-        })).status
-      ).toBe(200);
-      expect(messages).toEqual([
-        WompiBillingEvent.make({
-          environment: "production",
-          transactionId: "1234-1610641025-49201",
-          signedAt: 1530291411,
-          signedStatus: "APPROVED",
-        }),
+      expect(yield* receive(event, false)).toBe(503);
+      expect(queued).toStrictEqual([]);
+      expect(yield* receive(event, true)).toBe(200);
+      expect(queued).toStrictEqual([
+        WompiBillingEvent.make({ environment: "production", ...hint }),
       ]);
     })
-  ));
+  );
+});
 
-it("acknowledges duplicate billing work only when its Workflow is active, complete, or successfully restarted", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      let status: InstanceStatus["status"] = "unknown";
-      const restart = vi.fn(() => Promise.resolve());
+describe("offering billing work whose Workflow already exists", () => {
+  const work = LocalBillingCollection.make({
+    userId: UserId.make("4f1c2a7e-9d3b-4c58-8a16-000000000007"),
+    attemptId: BillingAttemptId.make("4f1c2a7e-9d3b-4c58-8a16-000000000005"),
+  });
 
-      const workflow: BillingObservationWorkflow = {
-        create: () => Promise.reject(new Error("creation unavailable")),
-        get: () => Promise.resolve({ status: () => Promise.resolve({ status }), restart }),
-      };
+  const workflowId = `collect-${work.userId}-${work.attemptId}`;
 
-      const offer = offerNativeBillingWork(
-        workflow,
-        WompiBillingEvent.make({
-          environment: "production",
-          signedStatus: "APPROVED",
-          signedAt: event.timestamp,
-          transactionId: event.data.transaction.id,
-        })
-      );
+  const restartFailure = new Error("restart refused");
 
-      yield* Effect.forEach(
-        ["unknown", "paused", "terminated"] as const,
-        Effect.fnUntraced(function* (unavailable) {
-          status = unavailable;
-          expect(yield* Effect.isFailure(offer)).toBe(true);
-        }),
-        { discard: true }
-      );
+  const unavailable = Result.fail("billing-workflow-unavailable");
 
-      yield* Effect.forEach(
-        ["queued", "running", "waiting", "complete"] as const,
-        Effect.fnUntraced(function* (confirmed) {
-          status = confirmed;
-          expect(yield* Effect.isSuccess(offer)).toBe(true);
-        }),
-        { discard: true }
-      );
+  it.effect.each([
+    ...(["queued", "running", "waiting", "complete"] as const).map(
+      (state) => [state, true, Result.void, 0] as const
+    ),
+    ...(["unknown", "paused", "terminated"] as const).map(
+      (state) => [state, true, unavailable, 0] as const
+    ),
+    ["errored", true, Result.void, 1],
+    [
+      "errored",
+      false,
+      Result.fail(new Cause.UnknownError(restartFailure, "An error occurred in Effect.tryPromise")),
+      1,
+    ],
+  ] as const)(
+    "handles a %s Workflow when a restart works: %s",
+    ([state, restarts, expected, restartCount]) =>
+      Effect.gen(function* () {
+        const calls: Array<string> = [];
 
-      expect(restart).not.toHaveBeenCalled();
-      status = "errored";
-      restart.mockRejectedValueOnce(new Error("restart unavailable"));
-      expect(yield* Effect.isFailure(offer)).toBe(true);
-      expect(yield* Effect.isSuccess(offer)).toBe(true);
-      expect(restart).toHaveBeenCalledTimes(2);
-    })
-  ));
+        const workflow: Parameters<typeof offerNativeBillingWork>[0] = {
+          create: (options) => {
+            calls.push(`create ${options.id}`);
+
+            return Promise.reject(new Error("instance already exists"));
+          },
+          get: (requested) => {
+            calls.push(`get ${requested}`);
+
+            return Promise.resolve({
+              status: () => Promise.resolve({ status: state }),
+              restart: () => {
+                calls.push("restart");
+
+                return restarts ? Promise.resolve() : Promise.reject(restartFailure);
+              },
+            });
+          },
+        };
+
+        expect(yield* Effect.result(offerNativeBillingWork(workflow, work))).toStrictEqual(
+          expected
+        );
+        expect(calls).toStrictEqual([
+          `create ${workflowId}`,
+          `get ${workflowId}`,
+          ...Array.from({ length: restartCount }, () => "restart"),
+        ]);
+      })
+  );
+});
+
+describe("operator audiences", () => {
+  const audiences = {
+    WOMPI_ENVIRONMENT: "sandbox",
+    CLOUDFLARE_ACCESS_ISSUER: "https://fidy.cloudflareaccess.com",
+    BILLING_SUPPORT_AUDIENCE: "support",
+    BETA_PRO_AUDIENCE: "beta",
+    CLOUDFLARE_ACCESS_AUDIENCE: "access",
+    ERASURE_SUPPORT_AUDIENCE: "erasure",
+    PRICING_PUBLISH_AUDIENCE: "pricing",
+    SAMPLE_REVIEW_AUDIENCE: "sample-review",
+  };
+
+  it("keeps the billing support audience apart from every other one", () => {
+    expect(validSupportConfiguration(audiences)).toBe(true);
+    expect(
+      ["beta", "access", "erasure", "pricing", "sample-review"].filter((shared) =>
+        validSupportConfiguration({ ...audiences, BILLING_SUPPORT_AUDIENCE: shared })
+      )
+    ).toStrictEqual([]);
+  });
+
+  it("counts the sample-review audience as a pricing peer", () => {
+    expect(pricingPeerAudiences(audiences)).toContain("sample-review");
+  });
+});

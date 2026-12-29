@@ -1,121 +1,124 @@
-import { it } from "@effect/vitest";
-import { Effect } from "effect";
+import { expect, it } from "@effect/vitest";
+import { Context, Effect, Layer } from "effect";
 import type { Miniflare } from "miniflare";
 import { localMiniflare } from "~/test-support/local-runtime";
-import { expect } from "vitest";
-import { statementParserLimits } from "~/ingestion/declarations";
+import { native, workerManifest } from "~/test-support/user-store.test-fixture";
 
-const buildParser = (): Promise<string> =>
-  Bun.build({
-    entrypoints: [new URL("./document-parsing-worker.ts", import.meta.url).pathname],
-    target: "browser",
-  }).then((built) => {
-    const output = built.outputs[0];
+type Answer = Readonly<{ status: number; text: string }>;
 
-    if (!built.success || output === undefined) throw new Error("Parser bundle failed");
+type AnswerPattern = Readonly<{ status: number; text: unknown }>;
 
-    return output.text();
-  });
+const rightKey = "synthetic-proof-key";
 
-const parserRuntime = (module: string): Miniflare =>
-  localMiniflare({
-    workers: [
-      {
-        config: {
-          name: "statement-parser-limits",
-          type: "worker",
-          compatibilityDate: "2026-09-08",
-          manifest: {
-            mainModule: "index.mjs",
-            modules: { "index.mjs": { contents: module, type: "esm" } },
-          },
-        },
-      },
-    ],
-  });
-
-const rejectedAmplification = Effect.fn(function* (runtime: Miniflare, delimiter: string) {
-  const response = yield* Effect.tryPromise(() =>
-    runtime.dispatchFetch("https://parser.internal/statement", {
-      method: "POST",
-      body: delimiter.repeat(statementParserLimits.maximumDecodedBytes),
-    })
-  );
-
-  expect(response.status).toBe(413);
-  expect(yield* Effect.tryPromise(() => response.json())).toEqual({
-    outcome: "rejected",
-    reason: "resource-limit",
-  });
-});
-
-const xlsxOutcome = Effect.fn(function* (
-  runtime: Miniflare,
-  [fixture, status]: readonly [string, number]
+class ParserProof extends Context.Service<ParserProof, Miniflare>()(
+  "@fidy/server/documents/document-parsing-limits.adapter.test/ParserProof"
 ) {
-  const source = yield* Effect.tryPromise(() =>
-    Bun.file(new URL(`../ingestion/internal/fixtures/${fixture}.xlsx`, import.meta.url)).bytes()
-  );
-
-  const response = yield* Effect.tryPromise(() =>
-    runtime.dispatchFetch("https://parser.internal/statement", { method: "POST", body: source })
-  );
-
-  expect(response.status).toBe(status);
-});
-
-it.live("rejects empty-field amplification in workerd and continues serving valid statements", () =>
-  Effect.gen(function* () {
-    const module = yield* Effect.tryPromise(buildParser);
-
-    const runtime = yield* Effect.acquireRelease(
-      Effect.sync(() => parserRuntime(module)),
-      (instance) => Effect.tryPromise(() => instance.dispose()).pipe(Effect.orDie)
-    );
-
-    yield* Effect.forEach(
-      [",", ";", "\t"],
-      (delimiter) => rejectedAmplification(runtime, delimiter),
-      {
-        discard: true,
-      }
-    );
-
-    const response = yield* Effect.tryPromise(() =>
-      runtime.dispatchFetch("https://parser.internal/statement", {
-        method: "POST",
-        body: 'Date,Description\n2026-01-01,"a,b\nwith ""quotes"""',
-      })
-    );
-
-    expect(response.status).toBe(200);
-    expect(yield* Effect.tryPromise(() => response.json())).toMatchObject({
-      outcome: "parsed",
-      format: "csv",
-      rowCount: 1,
-    });
-  })
-);
-
-it.live(
-  "rejects shared-string amplification in workerd and still accepts bounded XLSX evidence",
-  () =>
+  static readonly layer = Layer.effect(
+    this,
     Effect.gen(function* () {
-      const module = yield* Effect.tryPromise(buildParser);
+      const manifest = yield* workerManifest("./documents/durable-parser-proof-worker.ts");
 
-      const runtime = yield* Effect.acquireRelease(
-        Effect.sync(() => parserRuntime(module)),
-        (instance) => Effect.tryPromise(() => instance.dispose()).pipe(Effect.orDie)
-      );
-
-      yield* Effect.forEach(
-        [
-          ["shared-string-total-limit", 413],
-          ["shared-string-small", 200],
-          ["shared-string-row-limit", 200],
-        ] as const,
-        (sample) => xlsxOutcome(runtime, sample),
-        { discard: true }
+      return yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          localMiniflare({
+            workers: [
+              {
+                config: {
+                  type: "worker",
+                  name: "parser-proof",
+                  compatibilityDate: "2026-09-08",
+                  exports: { XlsxParserProof: { type: "durable-object", storage: "sqlite" } },
+                  env: {
+                    XLSX_PROOF_KEY: { type: "text", value: rightKey },
+                    PARSER_PROOF: {
+                      type: "durable-object",
+                      worker: "parser-proof",
+                      exportName: "XlsxParserProof",
+                    },
+                  },
+                  manifest,
+                },
+              },
+            ],
+          })
+        ),
+        (runtime) => native(() => runtime.dispose())
       );
     })
-);
+  );
+}
+
+const parse = Effect.fnUntraced(function* (body: string | Uint8Array, key: string = rightKey) {
+  const runtime = yield* ParserProof;
+
+  const response = yield* native(() =>
+    runtime.dispatchFetch("https://documents.test/statement", {
+      method: "POST",
+      headers: { "X-Xlsx-Proof-Key": key, connection: "close" },
+      body,
+    })
+  );
+
+  return {
+    status: response.status,
+    text: yield* native(() => response.text()),
+  } satisfies Answer;
+});
+
+const parseFixture = Effect.fnUntraced(function* (name: string) {
+  const path = `../ingestion/internal/fixtures/shared-string-${name}.xlsx`;
+
+  return yield* parse(yield* native(() => Bun.file(new URL(path, import.meta.url)).bytes()));
+});
+
+const rejected = (status: number, reason: string): Answer => ({
+  status,
+  text: `{"outcome":"rejected","reason":"${reason}"}`,
+});
+
+const parsed = (format: string, rowCount: number): AnswerPattern => {
+  const text: unknown = expect.stringContaining(
+    `"format":"${format}","outcome":"parsed","rowCount":${rowCount}}`
+  );
+
+  return { status: 200, text };
+};
+
+it.layer(ParserProof.layer)((test) => {
+  test.effect("refuses delimiter floods at the byte ceiling and keeps parsing statements", () =>
+    Effect.gen(function* () {
+      const floods = yield* Effect.forEach([",", ";", "\t"], (delimiter) =>
+        parse(delimiter.repeat(5_242_880))
+      );
+
+      const refusal = rejected(413, "resource-limit");
+      expect(floods).toEqual([refusal, refusal, refusal]);
+      expect(
+        yield* parse(
+          'fecha,valor,detalle\n2026-08-01,100,"Mercado, centro\nlocal ""A"""\n2026-08-02,200,Taxi\n'
+        )
+      ).toEqual(parsed("csv", 2));
+    })
+  );
+
+  test.effect("refuses only shared strings whose expanded total passes the limit", () =>
+    Effect.gen(function* () {
+      expect(yield* parseFixture("total-limit")).toEqual(rejected(413, "resource-limit"));
+      expect(yield* parseFixture("small")).toEqual(parsed("xlsx", 1));
+      expect(yield* parseFixture("row-limit")).toEqual(parsed("xlsx", 1));
+    })
+  );
+
+  test.effect("guards the Durable Object with its key and serves concurrent statements", () =>
+    Effect.gen(function* () {
+      const one = "fecha,valor\n2026-08-01,100\n";
+      expect(yield* parse(one, "wrong")).toEqual({ status: 404, text: "" });
+      expect(yield* parse("")).toEqual(rejected(422, "malformed-file"));
+      expect(
+        yield* Effect.all([parse(one), parse(`${one}2026-08-02,200\n2026-08-03,300\n`)], {
+          concurrency: 2,
+        })
+      ).toEqual([parsed("csv", 1), parsed("csv", 3)]);
+    })
+  );
+});

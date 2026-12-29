@@ -4,7 +4,7 @@ export type Rule = Parameters<RuleTester["run"]>[1];
 
 export type RuleContext = Parameters<NonNullable<Rule["create"]>>[0];
 
-type Visitors = ReturnType<NonNullable<Rule["create"]>>;
+export type Visitors = ReturnType<NonNullable<Rule["create"]>>;
 
 type VisitorNode<Key extends keyof Visitors> = Parameters<NonNullable<Visitors[Key]>>[0];
 

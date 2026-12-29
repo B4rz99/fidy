@@ -1,117 +1,118 @@
+import { Schema } from "effect";
 import { expect, it } from "vitest";
 import { medianAdapterTimings, timingRuns } from "./adapter-timings";
-import { Schema } from "effect";
 
-const run = (runId: string, seconds: number, shardCount = 4): (typeof timingRuns.Type)[number] => ({
-  runId,
-  revision: "same-revision",
-  platform: "linux",
-  configuration: `${shardCount}-serial-shards`,
-  reports: Array.from({ length: shardCount }, (_, index) => ({
-    success: true,
-    numFailedTests: 0,
-    numPendingTests: 0,
-    numTodoTests: 0,
-    testResults: [
-      {
-        name: `/runner/apps/server/src/example/file-${index}.adapter.test.ts`,
-        status: "passed",
-        startTime: 1000,
-        endTime: 1000 + seconds * 1000,
-      },
-    ],
+type Run = (typeof timingRuns.Type)[number];
+
+type Shard = Run["reports"][number];
+
+const shard = (seconds: Readonly<Record<string, number>>): Shard => ({
+  success: true,
+  numFailedTests: 0,
+  numPendingTests: 0,
+  numTodoTests: 0,
+  testResults: Object.entries(seconds).map(([file, duration]) => ({
+    name: `/home/runner/fidy/apps/server/${file}`,
+    status: "passed",
+    startTime: 5000,
+    endTime: 5000 + duration * 1000,
   })),
 });
 
-it("uses the median without discarding a noisy run and preserves the sample range", () => {
-  const runs = [run("1", 10), run("2", 80), run("3", 12)];
-  expect(medianAdapterTimings(runs)[0]).toEqual({
-    file: "src/example/file-0.adapter.test.ts",
-    seconds: 12,
-    samples: [10, 80, 12],
-    minimum: 10,
-    maximum: 80,
-  });
-  expect(
-    medianAdapterTimings(
-      runs.map((sample) => ({ ...sample, reports: [...sample.reports].reverse() }))
-    )
-  ).toEqual(medianAdapterTimings(runs));
-  expect(medianAdapterTimings([...runs, run("4", 8)])[0]?.seconds).toBe(11);
+const run = (runId: string, reports: Run["reports"], changes: Partial<Run> = {}): Run => ({
+  runId,
+  revision: "abc",
+  platform: "linux",
+  configuration: "two shards",
+  reports,
+  ...changes,
 });
 
-it("refuses incomplete, duplicated, or non-equivalent evidence", () => {
-  const runs = [run("1", 10), run("2", 11), run("3", 12)];
-  expect(() => medianAdapterTimings(runs.slice(0, 2))).toThrow("three");
-  expect(() => medianAdapterTimings([run("1", 10), run("1", 10), run("3", 12)])).toThrow(
-    "distinct"
+const ledger = "src/transactions/ledger.adapter.test.ts";
+
+const worker = "tools/cloudflare/worker.test.ts";
+
+const sampled = (runId: string, seconds: number): Run =>
+  run(runId, [shard({ [worker]: 1 }), shard({ [ledger]: seconds })]);
+
+const threeRuns = [
+  sampled("1", 2),
+  run("2", [shard({ [ledger]: 90 }), shard({ [worker]: 1 })]),
+  sampled("3", 1.5),
+];
+
+const steady = { file: worker, seconds: 1, minimum: 1, maximum: 1 };
+
+it("reports each file's median and keeps noisy samples in run order, whatever the shard order", () => {
+  expect(medianAdapterTimings(threeRuns)).toStrictEqual([
+    { file: ledger, seconds: 2, samples: [2, 90, 1.5], minimum: 1.5, maximum: 90 },
+    { ...steady, samples: [1, 1, 1] },
+  ]);
+  expect(medianAdapterTimings([...threeRuns, sampled("4", 5)])).toStrictEqual([
+    { file: ledger, seconds: 3.5, samples: [2, 90, 1.5, 5], minimum: 1.5, maximum: 90 },
+    { ...steady, samples: [1, 1, 1, 1] },
+  ]);
+});
+
+it("accepts 24 shards when every run has 24", () => {
+  const files = Array.from(
+    { length: 24 },
+    (_, index) => `src/slice/${String(index).padStart(2, "0")}.adapter.test.ts`
   );
-  expect(() =>
-    medianAdapterTimings([run("1", 10), run("2", 11), { ...run("3", 12), revision: "other" }])
-  ).toThrow("revision");
-  expect(() =>
-    medianAdapterTimings([
-      run("1", 10),
-      run("2", 11),
-      { ...run("3", 12), configuration: "different-workers" },
-    ])
-  ).toThrow("configuration");
-  expect(() => medianAdapterTimings([run("1", 10), run("2", 11), run("3", 0)])).toThrow("Invalid");
-  expect(() =>
-    medianAdapterTimings([run("1", 10), run("2", 11), { ...run("3", 12), reports: [] }])
-  ).toThrow("shards");
-  const missing = run("3", 12);
-  expect(() =>
-    medianAdapterTimings([
-      run("1", 10),
-      run("2", 11),
-      {
-        ...missing,
-        reports: missing.reports.map((report, index) =>
-          index === 0 ? { ...report, testResults: [] } : report
-        ),
-      },
-    ])
-  ).toThrow("Missing");
-  expect(() =>
-    medianAdapterTimings([
-      run("1", 10),
-      run("2", 11),
-      {
-        ...missing,
-        reports: missing.reports.map(() => ({
-          success: true,
-          numFailedTests: 0,
-          numPendingTests: 0,
-          numTodoTests: 0,
-          testResults: [
-            {
-              name: "/runner/apps/server/src/example/duplicate.adapter.test.ts",
-              status: "passed",
-              startTime: 0,
-              endTime: 1000,
-            },
-          ],
-        })),
-      },
-    ])
-  ).toThrow("twice");
+
+  const reports = files.map((file) => shard({ [file]: 3 }));
+
+  expect(medianAdapterTimings(["1", "2", "3"].map((runId) => run(runId, reports)))).toStrictEqual(
+    files.map((file) => ({ file, seconds: 3, samples: [3, 3, 3], minimum: 3, maximum: 3 }))
+  );
 });
 
-it("rejects failed, skipped, or non-Linux reports before aggregating", () => {
+const both = shard({ [ledger]: 1, [worker]: 1 });
+
+it.each<readonly [string, ReadonlyArray<Run>, string]>([
+  ["two runs", [], "At least three runs are required"],
+  [
+    "a repeated run ID",
+    [sampled("1", 1)],
+    "Runs must have distinct IDs (include the attempt for reruns)",
+  ],
+  [
+    "another revision",
+    [{ ...sampled("3", 1), revision: "def" }],
+    "Runs must use the same revision and configuration",
+  ],
+  [
+    "another configuration",
+    [{ ...sampled("3", 1), configuration: "three shards" }],
+    "Runs must use the same revision and configuration",
+  ],
+  ["a zero duration", [sampled("3", 0)], `Invalid timing: ${ledger}`],
+  ["a negative duration", [sampled("3", -1)], `Invalid timing: ${ledger}`],
+  ["a missing shard", [run("3", [both])], "Each run must contain the same number of shards"],
+  [
+    "a missing file",
+    [run("3", [shard({ [worker]: 1 }), shard({})])],
+    "Missing samples: every run must contain the same file set",
+  ],
+  [
+    "a file in two shards",
+    [run("3", [both, shard({ [ledger]: 1 })])],
+    `File assigned twice: ${ledger}`,
+  ],
+])("refuses %s", (_, last, reason) => {
+  expect(() => medianAdapterTimings([...threeRuns.slice(0, 2), ...last])).toThrow(
+    new Error(reason)
+  );
+});
+
+it("decodes only Linux runs whose reports have no failed, pending or todo tests", () => {
   const decode = Schema.decodeUnknownSync(timingRuns);
-  expect(() => decode([{ ...run("1", 10), platform: "darwin" }])).toThrow();
+  expect(decode(threeRuns)).toStrictEqual(threeRuns);
+  expect(() => decode([{ ...sampled("1", 1), platform: "darwin" }])).toThrow('[0]["platform"]');
 
-  for (const field of ["numFailedTests", "numPendingTests", "numTodoTests"]) {
-    const sample = run("1", 10);
-    expect(() =>
-      decode([{ ...sample, reports: sample.reports.map((report) => ({ ...report, [field]: 1 })) }])
-    ).toThrow();
+  for (const count of ["numFailedTests", "numPendingTests", "numTodoTests"]) {
+    expect(() => decode([{ ...sampled("1", 1), reports: [{ ...both, [count]: 1 }] }])).toThrow(
+      `[0]["reports"][0]["${count}"]`
+    );
   }
-});
-
-it("accepts complete timing evidence after increasing the shard count", () => {
-  const samples = medianAdapterTimings([run("1", 10, 24), run("2", 12, 24), run("3", 11, 24)]);
-  expect(samples).toHaveLength(24);
-  expect(samples.every((sample) => sample.seconds === 11)).toBe(true);
 });

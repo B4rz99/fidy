@@ -183,8 +183,6 @@ export const nativeGrantWithScopes = Effect.fn(function* (
   return { runtime, owner, session, exchange, client_id, credential, connectionId };
 });
 
-export const nativeGrant = nativeGrantWithScopes(["read", "write"]);
-
 type ToolCall = Readonly<{ name: string; args: unknown }>;
 
 type ContinuedToolCall = ToolCall & Readonly<{ continuation: string }>;

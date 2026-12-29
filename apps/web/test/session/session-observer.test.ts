@@ -1,324 +1,314 @@
-import { Effect, Option } from "effect";
-import { type Mock, afterEach, expect, it, vi } from "vitest";
+import { it } from "@effect/vitest";
+import { Effect, Fiber, Option } from "effect";
+import { afterEach, beforeEach, expect, vi } from "vitest";
 import { authenticationEndedEvent } from "@/session/authentication-events";
-import { beginInitialBrowserRequest } from "@/transport/initial-request";
-import { beginInitialBrowserSession } from "@/transport/initial-session";
 import { type BindingState, observeBinding } from "@/session/session-observer";
+import {
+  type InitialBrowserRequest,
+  beginInitialBrowserRequest,
+} from "@/transport/initial-request";
+import {
+  type InitialBrowserSession,
+  beginInitialBrowserSession,
+} from "@/transport/initial-session";
+import { loadBrowserSessionBinding } from "@/transport/session-entry";
+import { nativeFetch } from "../transport/stand-in-http";
 
-const origin = "https://api.test.fidyapp.com";
+const apiOrigin = "https://api.test.fidyapp.com";
 
-const binding = "20000000-0000-4000-8000-000000000001";
+const bindingUrl = `${apiOrigin}/web/session/binding`;
 
-const bootstrapHttp = vi.fn<typeof globalThis.fetch>();
+const receivedAt = 1_700_000_000_000;
 
-const disposals: (() => void)[] = [];
+const session = "20000000-0000-4000-8000-000000000001";
 
-afterEach(() => {
-  disposals.splice(0).forEach((dispose) => dispose());
-  vi.unstubAllGlobals();
-});
+const otherSession = "20000000-0000-4000-8000-000000000002";
 
-type PreparedView = Readonly<{
-  network: Mock<typeof globalThis.fetch>;
-  initial: ReturnType<typeof beginInitialBrowserSession>;
-  request: ReturnType<typeof beginInitialBrowserRequest>;
+const invalid = "not-a-session";
+
+type Arrivals<A> = Readonly<{
+  add: (value: A) => void;
+  at: (index: number) => Effect.Effect<A>;
+  count: () => number;
 }>;
 
-type ObserverView = PreparedView &
-  Readonly<{
-    update: Mock<(state: BindingState) => void>;
-    expired: Mock<() => void>;
-    failed: Mock<() => void>;
-    dispose: () => void;
-  }>;
+const arrivals = <A>(): Arrivals<A> => {
+  const slots: Array<PromiseWithResolvers<A>> = [];
+  let count = 0;
 
-const lastUpdate = (view: ObserverView): BindingState =>
-  Option.getOrThrow(Option.fromUndefinedOr(view.update.mock.calls.at(-1)?.[0]));
+  const slot = (index: number): PromiseWithResolvers<A> =>
+    (slots[index] ??= Promise.withResolvers<A>());
 
-const prepareView = (response: Mock<typeof globalThis.fetch>): PreparedView => {
-  const network = bootstrapHttp.mockReset().mockImplementation(response);
-  vi.stubGlobal(
-    "window",
-    Object.assign(new EventTarget(), { location: { pathname: "/app/transactions" }, Uint8Array })
-  );
-  vi.stubGlobal("document", Object.assign(new EventTarget(), { visibilityState: "visible" }));
-  vi.stubGlobal("fetch", network);
-
-  const request = beginInitialBrowserRequest({
-    apiOrigin: origin,
-    context: false,
-    transactions: false,
-  });
-
-  const initial = beginInitialBrowserSession({ apiOrigin: origin, context: false, request });
-
-  return { network, initial, request };
+  return {
+    add: (value): void => {
+      slot(count).resolve(value);
+      count += 1;
+    },
+    at: (index) => Effect.tryPromise(() => slot(index).promise).pipe(Effect.orDie),
+    count: () => count,
+  };
 };
 
-const observeView = (prepared: PreparedView): ObserverView => {
-  const update = vi.fn<(state: BindingState) => void>();
-  const expired = vi.fn<() => void>();
-  const failed = vi.fn<() => void>();
+type Sent = Readonly<{
+  url: string;
+  signal: RequestInit["signal"];
+  answer: PromiseWithResolvers<Response>;
+}>;
+
+type Ending = Readonly<{ outcome: "expired" | "failed"; aborted: ReadonlyArray<boolean> }>;
+
+type Observed = Readonly<{
+  requests: Arrivals<Sent>;
+  updates: Arrivals<BindingState>;
+  endings: Arrivals<Ending>;
+  request: InitialBrowserRequest;
+  takeAgain: () => ReturnType<InitialBrowserSession["take"]>;
+  dispose: () => void;
+  reply: (index: number, binding: unknown) => Effect.Effect<void>;
+}>;
+
+const page = Object.assign(new EventTarget(), { visibilityState: "visible" });
+
+const disposals: Array<() => void> = [];
+
+const network = { requests: arrivals<Sent>() };
+
+const standInFetch = nativeFetch((url, { signal }) => {
+  const answer = Promise.withResolvers<Response>();
+  network.requests.add({ url, signal, answer });
+
+  return answer.promise;
+});
+
+const observeSession = (): Observed => {
+  const requests = arrivals<Sent>();
+  const updates = arrivals<BindingState>();
+  const endings = arrivals<Ending>();
+  const signals: Array<AbortSignal> = [];
+  network.requests = requests;
+  const request = beginInitialBrowserRequest({ apiOrigin, context: false, transactions: false });
+  const initial = beginInitialBrowserSession({ apiOrigin, context: false, request });
+  const owner = {};
+  signals.push(request.signal);
+
+  const end = (outcome: Ending["outcome"]) => (): void =>
+    endings.add({ outcome, aborted: signals.map((signal) => signal.aborted) });
 
   const dispose = observeBinding({
-    apiOrigin: origin,
-    initial: prepared.initial,
-    owner: {},
-    update,
-    expired,
-    failed,
+    apiOrigin,
+    initial,
+    owner,
+    expired: end("expired"),
+    failed: end("failed"),
+    update: (state) => {
+      signals.push(state.session.signal);
+      updates.add(state);
+    },
   });
 
   disposals.push(dispose);
 
-  return { ...prepared, update, expired, failed, dispose };
+  return {
+    requests,
+    updates,
+    endings,
+    request,
+    dispose,
+    takeAgain: () => initial.take(owner),
+    reply: (index, binding) =>
+      Effect.map(requests.at(index), ({ answer }) => answer.resolve(Response.json({ binding }))),
+  };
 };
 
-const attach = (initialBinding: Option.Option<string>): Promise<ObserverView> => {
-  const prepared = prepareView(
-    vi
-      .fn<typeof globalThis.fetch>()
-      .mockResolvedValue(Response.json({ binding: Option.getOrNull(initialBinding) }))
+const show = (): void => {
+  document.dispatchEvent(new Event("visibilitychange"));
+};
+
+const restore = (persisted: boolean): void => {
+  window.dispatchEvent(Object.assign(new Event("pageshow"), { persisted }));
+};
+
+const wake = (): void => {
+  show();
+  restore(true);
+};
+
+beforeEach(() => {
+  page.visibilityState = "visible";
+  vi.stubGlobal("fetch", standInFetch);
+  vi.stubGlobal("document", page);
+  vi.stubGlobal(
+    "window",
+    Object.assign(new EventTarget(), { Uint8Array, location: { pathname: "/login" } })
   );
+  vi.spyOn(Date, "now").mockReturnValue(receivedAt);
+});
 
-  return prepared.initial.ready.then(() => observeView(prepared));
-};
+afterEach(() => {
+  for (const dispose of disposals.splice(0)) dispose();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
-it("admits an anonymous observation as a valid initial binding", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const view = yield* Effect.tryPromise(() => attach(Option.none()));
-      const entry = lastUpdate(view);
-      expect(entry.session.binding).toBe("none");
-      expect(Option.isNone(entry.initial.initial)).toBe(true);
-      expect(entry.session.signal.aborted).toBe(false);
-      expect(view.network).toHaveBeenCalledTimes(1);
-    })
-  ));
+const anySignal: unknown = expect.any(AbortSignal);
 
-it("coalesces wake bursts and retains the original lifetime and receipt after same-binding resume", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const view = yield* Effect.tryPromise(() => attach(Option.some(binding)));
-      const entry = lastUpdate(view);
-      const reply = Promise.withResolvers<Response>();
-      const resumedRead = Promise.withResolvers<void>();
-      view.network.mockImplementation(() => {
-        resumedRead.resolve();
+const anyRecheck: unknown = expect.any(Function);
 
-        return reply.promise;
-      });
-      entry.session.recheck();
-      const restored = new Event("pageshow");
-      Object.defineProperty(restored, "persisted", { value: true });
-      window.dispatchEvent(restored);
-      document.dispatchEvent(new Event("visibilitychange"));
-      entry.session.recheck();
-      yield* Effect.tryPromise(() => resumedRead.promise);
-      expect(view.network).toHaveBeenCalledTimes(2);
-      const checking = lastUpdate(view);
-      expect(checking.checking).toBe(true);
-      expect(checking.session).toBe(entry.session);
-      expect(checking.initial).toBe(entry.initial);
-      const checked = Promise.withResolvers<void>();
-      view.update.mockImplementation((state) => {
-        if (!state.checking) checked.resolve();
-      });
-      reply.resolve(Response.json({ binding }));
-      yield* Effect.tryPromise(() => checked.promise);
-      expect(lastUpdate(view).checking).toBe(false);
-      const retained = lastUpdate(view);
-      expect(retained.session).toBe(entry.session);
-      expect(retained.initial).toBe(entry.initial);
-      expect(retained.initial.receivedAt).toBe(entry.initial.receivedAt);
-      expect(entry.session.signal.aborted).toBe(false);
-      yield* Effect.yieldNow;
-      expect(view.network).toHaveBeenCalledTimes(2);
-      expect(view.network.mock.calls[1]?.[0]).toEqual(new URL(`${origin}/web/session/binding`));
-    })
-  ));
+it.effect("admits a signed-out browser once, however often the page wakes in the first read", () =>
+  Effect.gen(function* () {
+    const observed = observeSession();
+    wake();
+    wake();
+    yield* observed.reply(0, null);
+    const state = yield* observed.updates.at(0);
 
-it.each([
+    expect(state).toStrictEqual({
+      session: { binding: "none", signal: anySignal, recheck: anyRecheck },
+      initial: { binding: "none", initial: Option.none(), receivedAt },
+      checking: false,
+    });
+    expect(state.session.signal.aborted).toBe(false);
+    expect(observed.updates.count()).toBe(1);
+    expect(observed.requests.count()).toBe(1);
+    expect(observed.endings.count()).toBe(0);
+  })
+);
+
+it.effect.each([
+  { trigger: "is visible again", start: show },
+  { trigger: "returns from the back-forward cache", start: (): void => restore(true) },
   {
-    replacement: "20000000-0000-4000-8000-000000000002",
-    label: "20000000-0000-4000-8000-000000000002",
+    trigger: "asks for a recheck",
+    start: (state: BindingState): void => state.session.recheck(),
   },
-  { replacement: null, label: "anonymous" },
-])(
-  "retires protected work before expiry when the current binding becomes $label",
-  ({ replacement }) =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        const view = yield* Effect.tryPromise(() => attach(Option.some(binding)));
-        const entry = lastUpdate(view);
-        const retired = Promise.withResolvers<void>();
-        view.expired.mockImplementation(() => {
-          expect(entry.session.signal.aborted).toBe(true);
-          expect(view.request.signal.aborted).toBe(true);
-          retired.resolve();
-        });
-        view.network.mockResolvedValue(Response.json({ binding: replacement }));
-        entry.session.recheck();
-        yield* Effect.tryPromise(() => retired.promise);
-        expect(view.expired).toHaveBeenCalledOnce();
-        expect(view.update).toHaveBeenCalledTimes(2);
-        expect(lastUpdate(view).session).toBe(entry.session);
-        expect(lastUpdate(view).initial).toBe(entry.initial);
-        expect(view.failed).not.toHaveBeenCalled();
-        entry.session.recheck();
-        document.dispatchEvent(new Event("visibilitychange"));
-        yield* Effect.yieldNow;
-        expect(view.network).toHaveBeenCalledTimes(2);
-      })
-    )
+])("rechecks the binding once when the page $trigger", ({ start }) =>
+  Effect.gen(function* () {
+    const observed = observeSession();
+    yield* observed.reply(0, session);
+    const first = yield* observed.updates.at(0);
+    page.visibilityState = "hidden";
+    show();
+    restore(false);
+    expect(observed.updates.count()).toBe(1);
+
+    page.visibilityState = "visible";
+    vi.mocked(Date.now).mockReturnValue(receivedAt + 60_000);
+    start(first);
+    wake();
+    first.session.recheck();
+    expect(observed.requests.count()).toBe(2);
+    expect((yield* observed.requests.at(1)).url).toBe(bindingUrl);
+    yield* observed.reply(1, session);
+
+    const during = yield* observed.updates.at(1);
+    const after = yield* observed.updates.at(2);
+    expect([during.checking, after.checking]).toStrictEqual([true, false]);
+    expect(during.session).toBe(first.session);
+    expect(during.initial).toBe(first.initial);
+    expect(after.session).toBe(first.session);
+    expect(after.initial).toBe(first.initial);
+    expect(first.initial.receivedAt).toBe(receivedAt);
+    expect(first.session.signal.aborted).toBe(false);
+    expect(observed.updates.count()).toBe(3);
+    expect(observed.requests.count()).toBe(2);
+  })
 );
 
-it("coalesces wake bursts while the initial public observation is pending", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const reply = Promise.withResolvers<Response>();
+it.effect.each([
+  { change: "another session", binding: otherSession, outcome: "expired" },
+  { change: "no session", binding: null, outcome: "expired" },
+  { change: "an invalid reply", binding: invalid, outcome: "failed" },
+])("aborts protected work before a recheck that finds $change is $outcome", (recheck) =>
+  Effect.gen(function* () {
+    const observed = observeSession();
+    yield* observed.reply(0, session);
+    yield* observed.updates.at(0);
+    wake();
+    yield* observed.reply(1, recheck.binding);
 
-      const prepared = prepareView(
-        vi.fn<typeof globalThis.fetch>().mockImplementation(() => reply.promise)
-      );
-
-      const view = observeView(prepared);
-      const published = Promise.withResolvers<void>();
-      view.update.mockImplementation(() => published.resolve());
-      document.dispatchEvent(new Event("visibilitychange"));
-      document.dispatchEvent(new Event("visibilitychange"));
-      expect(view.update).not.toHaveBeenCalled();
-      expect(view.network).toHaveBeenCalledOnce();
-      reply.resolve(Response.json({ binding: null }));
-      yield* Effect.tryPromise(() => published.promise);
-      expect(view.update).toHaveBeenCalledOnce();
-      expect(lastUpdate(view).session.binding).toBe("none");
-      yield* Effect.yieldNow;
-      expect(view.network).toHaveBeenCalledOnce();
-      expect(view.failed).not.toHaveBeenCalled();
-    })
-  ));
-
-it("closes an unavailable initial observation without admitting anonymous children or retrying", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const prepared = prepareView(
-        vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json({ binding: 42 }))
-      );
-
-      const view = observeView(prepared);
-      const closed = Promise.withResolvers<void>();
-      view.failed.mockImplementation(() => closed.resolve());
-      yield* Effect.tryPromise(() => closed.promise);
-      expect(view.failed).toHaveBeenCalledOnce();
-      expect(view.update).not.toHaveBeenCalled();
-      expect(view.expired).not.toHaveBeenCalled();
-      expect(view.request.signal.aborted).toBe(true);
-      expect(Option.isNone(view.initial.take({}))).toBe(true);
-      document.dispatchEvent(new Event("visibilitychange"));
-      yield* Effect.yieldNow;
-      expect(view.network).toHaveBeenCalledOnce();
-    })
-  ));
-
-it("retires the original lifetime when a resumed binding read is unavailable", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const view = yield* Effect.tryPromise(() => attach(Option.some(binding)));
-      const entry = lastUpdate(view);
-      const retired = Promise.withResolvers<void>();
-      view.failed.mockImplementation(() => {
-        expect(entry.session.signal.aborted).toBe(true);
-        expect(view.request.signal.aborted).toBe(true);
-        retired.resolve();
-      });
-      view.network.mockResolvedValue(Response.json({ binding: 42 }));
-      entry.session.recheck();
-      yield* Effect.tryPromise(() => retired.promise);
-      expect(view.failed).toHaveBeenCalledOnce();
-      expect(view.expired).not.toHaveBeenCalled();
-      expect(view.update).toHaveBeenCalledTimes(2);
-      entry.session.recheck();
-      document.dispatchEvent(new Event("visibilitychange"));
-      yield* Effect.yieldNow;
-      expect(view.network).toHaveBeenCalledTimes(2);
-    })
-  ));
-
-const settleReply = (reply: PromiseWithResolvers<Response>, failed: boolean): void => {
-  if (failed) {
-    reply.reject(new Error("Late bootstrap failure"));
-  } else {
-    reply.resolve(Response.json({ binding }));
-  }
-};
-
-const lateReplyCases = [false, true].flatMap((resumed) =>
-  [false, true].flatMap((authenticationEnded) =>
-    [false, true].map((failedReply) => ({
-      resumed,
-      authenticationEnded,
-      failedReply,
-      reply: failedReply ? "failure" : "success",
-      ending: authenticationEnded ? "authentication ends" : "disposal",
-      phase: resumed ? "resume" : "initial admission",
-    }))
-  )
+    expect(yield* observed.endings.at(0)).toStrictEqual({
+      outcome: recheck.outcome,
+      aborted: [true, true, true],
+    });
+    wake();
+    expect(observed.endings.count()).toBe(1);
+    expect(observed.updates.count()).toBe(2);
+    expect(observed.requests.count()).toBe(2);
+  })
 );
 
-it.each(lateReplyCases)(
-  "ignores late $reply after $ending during $phase",
-  ({ resumed, authenticationEnded, failedReply }) =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        const reply = Promise.withResolvers<Response>();
-        const read = Promise.withResolvers<void>();
+it.effect("fails once and keeps nothing to take when the first reply is invalid", () =>
+  Effect.gen(function* () {
+    const observed = observeSession();
+    yield* observed.reply(0, invalid);
 
-        const pendingRead = (): Promise<Response> => {
-          read.resolve();
+    expect(yield* observed.endings.at(0)).toStrictEqual({ outcome: "failed", aborted: [true] });
+    wake();
+    expect(observed.takeAgain()).toStrictEqual(Option.none());
+    expect(observed.endings.count()).toBe(1);
+    expect(observed.updates.count()).toBe(0);
+    expect(observed.requests.count()).toBe(1);
+  })
+);
 
-          return reply.promise;
-        };
+const stops = [
+  { stop: "disposal", end: ({ dispose }: Observed): void => dispose() },
+  {
+    stop: "authentication ended",
+    end: (): void => {
+      window.dispatchEvent(new Event(authenticationEndedEvent));
+    },
+  },
+];
 
-        const view = resumed
-          ? yield* Effect.tryPromise(() => attach(Option.some(binding)))
-          : observeView(
-              prepareView(vi.fn<typeof globalThis.fetch>().mockImplementation(pendingRead))
-            );
+const settlements = [
+  {
+    reply: "valid",
+    settle: ({ answer }: Sent): void => answer.resolve(Response.json({ binding: otherSession })),
+  },
+  {
+    reply: "failed",
+    settle: ({ answer }: Sent): void => answer.reject(new TypeError("network lost")),
+  },
+];
 
-        const published = Option.fromUndefinedOr(view.update.mock.calls.at(-1)?.[0]);
+const lateReplies = stops.flatMap((stop) => settlements.map((reply) => ({ ...stop, ...reply })));
 
-        if (resumed) {
-          view.network.mockImplementation(pendingRead);
-          Option.getOrThrow(published).session.recheck();
-        }
+const expectSilence = Effect.fnUntraced(function* (
+  observed: Observed,
+  { end, settle }: (typeof lateReplies)[number]
+) {
+  const sent = observed.requests.count();
+  const updates = observed.updates.count();
+  const pending = yield* observed.requests.at(sent - 1);
+  end(observed);
+  expect([pending.signal?.aborted, observed.request.signal.aborted]).toStrictEqual([true, true]);
+  settle(pending);
+  wake();
+  expect(observed.requests.count()).toBe(sent);
 
-        const reads = resumed ? 2 : 1;
-        yield* Effect.tryPromise(() => read.promise);
-        expect(view.network).toHaveBeenCalledTimes(reads);
+  const laterRead = yield* Effect.forkChild(loadBrowserSessionBinding({ apiOrigin }));
+  yield* observed.reply(sent, session);
+  yield* Fiber.join(laterRead);
+  expect(observed.updates.count()).toBe(updates);
+  expect(observed.endings.count()).toBe(0);
+});
 
-        const pendingSignal = Option.getOrThrow(
-          Option.fromNullishOr(view.network.mock.calls.at(-1)?.[1]?.signal)
-        );
+it.effect.each(lateReplies)(
+  "ignores a $reply reply to the first observation that arrives after $stop",
+  (late) => Effect.suspend(() => expectSilence(observeSession(), late))
+);
 
-        if (authenticationEnded) {
-          window.dispatchEvent(new Event(authenticationEndedEvent));
-        } else {
-          view.dispose();
-        }
-
-        expect(pendingSignal.aborted).toBe(true);
-        expect(view.request.signal.aborted).toBe(true);
-        Option.map(published, (entry) => expect(entry.session.signal.aborted).toBe(true));
-        const publications = view.update.mock.calls.length;
-        settleReply(reply, failedReply);
-        document.dispatchEvent(new Event("visibilitychange"));
-        Option.map(published, (entry) => entry.session.recheck());
-        yield* Effect.yieldNow;
-        expect(view.update).toHaveBeenCalledTimes(publications);
-        expect(view.expired).not.toHaveBeenCalled();
-        expect(view.failed).not.toHaveBeenCalled();
-        expect(view.network).toHaveBeenCalledTimes(reads);
-      })
-    )
+it.effect.each(lateReplies)(
+  "aborts the session and ignores a $reply reply to a recheck that arrives after $stop",
+  (late) =>
+    Effect.gen(function* () {
+      const observed = observeSession();
+      yield* observed.reply(0, session);
+      const admitted = yield* observed.updates.at(0);
+      wake();
+      expect(observed.requests.count()).toBe(2);
+      yield* expectSilence(observed, late);
+      expect(admitted.session.signal.aborted).toBe(true);
+    })
 );

@@ -1,4 +1,6 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { BunFileSystem } from "@effect/platform-bun";
+import { expect, it, layer } from "@effect/vitest";
+import { Effect, FileSystem } from "effect";
 import {
   selectChecks,
   selectMobileChecks,
@@ -7,364 +9,366 @@ import {
   selectStackPlans,
 } from "./ci-changes";
 
-const root = process.cwd();
+type Paths = ReadonlyArray<string>;
 
-const fixtures: Array<string> = [];
+type Selector = (paths: Paths) => boolean;
 
-afterEach(() => {
-  for (const fixture of fixtures.splice(0)) Bun.spawnSync(["rm", "-rf", fixture]);
+const documents = Array.from({ length: 350 }, (_, index) => `.agents/notes/${index}.md`);
+
+it.each<readonly [string, Selector, Readonly<{ runs: Paths; skips: Paths }>]>([
+  [
+    "native CLI checks",
+    selectNativeChecks,
+    {
+      runs: [
+        "apps/cli/src/main.ts",
+        "apps/server/src/api.ts",
+        "scripts/cli-release/package.ts",
+        "scripts/cli-release/NOTICES.md",
+        "scripts/install-bun.sh",
+        ".github/actions/bun-install/action.yml",
+        ".github/workflows/cli-release.yml",
+        "bun.lock",
+        "package.json",
+        "apps/web/package.json",
+        "tsconfig.base.json",
+        "patches/effect.patch",
+        "unknown/file.ts",
+      ],
+      skips: [
+        "apps/web/src/main.tsx",
+        "apps/site/src/pages/index.astro",
+        "apps/docs/src/content/start.mdx",
+        "infra/cloudflare/alchemy.run.ts",
+        "apps/server/src/tokens/scopes.test.ts",
+        "apps/server/src/tokens/store.adapter.test.ts",
+        "tools/mutation/run.mjs",
+        "tools/mcp-inspector/bun.lock",
+        "README.md",
+        "docs/adr/0070-privacy.md",
+        ".oxlintrc.json",
+        "dependency-policy.json",
+        ".fluidattacks/sast.yaml",
+        ".gitleaks.toml",
+      ],
+    },
+  ],
+  [
+    "the Android emulator",
+    selectMobileChecks,
+    {
+      runs: [
+        "apps/mobile/src/app/index.tsx",
+        "apps/mobile/app.config.ts",
+        "apps/mobile/.maestro/login.yaml",
+        "apps/server/src/api.ts",
+        "apps/server/src/client.ts",
+        "apps/server/src/declarations.ts",
+        "apps/server/src/budgets/declarations.ts",
+        "apps/server/src/kernel/money.pure.ts",
+        "scripts/android-dev-client.ts",
+        "scripts/dev-app-api.ts",
+        "scripts/dev-browser-api.ts",
+        ".github/actions/android-dev-client/action.yml",
+        ".github/actions/bun-install/action.yml",
+        ".github/actions/bun-runtime/action.yml",
+        ".github/workflows/android-emulator.yml",
+        "bun.lock",
+        "package.json",
+        "patches/effect.patch",
+      ],
+      skips: [
+        "apps/mobile/README.md",
+        "apps/mobile/test/remote-mode.test.ts",
+        "apps/server/src/budgets/store.ts",
+        "apps/server/src/kernel/money.pure.test.ts",
+        "apps/server/src/agent/provider.test-fixture.ts",
+        "apps/web/src/main.tsx",
+        ".github/actions/configure-alchemy-cloudflare-profile/action.yml",
+        ".github/workflows/ci.yml",
+        "README.md",
+      ],
+    },
+  ],
+  [
+    "the native harness",
+    selectNativeHarness,
+    {
+      runs: [
+        "apps/cli/test/process.test-fixture.ts",
+        "scripts/cli-release/test-native.ts",
+        ".github/actions/bun-install/action.yml",
+        ".github/workflows/ci.yml",
+      ],
+      skips: [
+        "apps/cli/src/main.ts",
+        "apps/server/src/api.ts",
+        "scripts/cli-release/package.ts",
+        ".github/workflows/cli-release.yml",
+        "apps/cli/test/README.md",
+      ],
+    },
+  ],
+])("selects %s for its own inputs only", (_, select, { runs, skips }) => {
+  expect([...runs, ...skips].filter((path) => select([path]))).toStrictEqual(runs);
+  expect(select([])).toBe(false);
+  expect(select(skips)).toBe(false);
+  expect(select([...documents, ...runs.slice(0, 1)])).toBe(true);
 });
 
-const selectedJobs = (paths: ReadonlyArray<string>): ReadonlyArray<string> =>
-  Object.entries(selectChecks(paths))
-    .filter(([, selected]) => selected)
-    .map(([job]) => job);
+type Job = keyof ReturnType<typeof selectChecks>;
 
-const allJobs = [
-  "builds",
-  "unit",
-  "cloudflare-adapters",
-  "cloudflare-infra",
-  "security-sast",
-  "security-sca",
-];
+const planOf = (jobs: ReadonlyArray<Job>): ReturnType<typeof selectChecks> => ({
+  builds: jobs.includes("builds"),
+  unit: jobs.includes("unit"),
+  "cloudflare-adapters": jobs.includes("cloudflare-adapters"),
+  "cloudflare-infra": jobs.includes("cloudflare-infra"),
+  "security-sast": jobs.includes("security-sast"),
+  "security-sca": jobs.includes("security-sca"),
+});
 
-describe("PR check selection", () => {
-  it("avoids native CLI work for known unrelated owners while retaining every build input and unknown owner", () => {
-    for (const path of [
+const clientJobs = ["builds", "unit", "cloudflare-infra", "security-sast"] as const;
+
+const serverJobs = [...clientJobs, "cloudflare-adapters"] as const;
+
+it.each<Readonly<{ change: string; jobs: ReadonlyArray<Job>; paths: Paths }>>([
+  {
+    change: "prose, agent guidance and settings without a job",
+    jobs: [],
+    paths: [
+      "README.md",
+      "docs/adr/0070-privacy.md",
+      ".agents/skills/tdd/SKILL.md",
+      ".claude/notes.md",
+      ".patterns/INDEX.md",
+      "apps/server/ARCHITECTURE.md",
+      ".oxlintrc.ui.json",
+      ".oxfmtrc.json",
+      "lefthook.yml",
+      "scripts/comment-baseline.txt",
+      ".gitleaks.toml",
+      ".trufflehog-exclude-paths.txt",
+      ".fluidattacks/secrets.yaml",
+    ],
+  },
+  {
+    change: "web, site and mobile source",
+    jobs: clientJobs,
+    paths: [
       "apps/web/src/main.tsx",
-      "apps/web/tsconfig.app.json",
       "apps/site/src/pages/index.astro",
-      "apps/docs/src/content/docs/start.mdx",
-      "infra/cloudflare/worker.ts",
-      "apps/server/src/kernel/money.pure.test.ts",
-      "apps/server/src/session-clock.adapter.test.ts",
-      "tools/mutation/bun.lock",
-      "docs/guide.md",
-      ".fluidattacks/sast.yaml",
-      ".oxlintrc.json",
-    ]) {
-      expect(selectNativeChecks([path]), path).toBe(false);
-    }
-
-    for (const path of [
-      "apps/cli/src/main.ts",
+      "apps/mobile/src/app/index.tsx",
+    ],
+  },
+  {
+    change: "server source, server fixtures and infrastructure",
+    jobs: serverJobs,
+    paths: [
       "apps/server/src/api.ts",
-      "scripts/cli-release/build.sh",
-      "scripts/cli-release/BUN-NOTICES.md",
-      "scripts/install-bun.sh",
-      "scripts/install-workspace.sh",
-      ".github/actions/packaged-cli-check/action.yml",
-      ".github/workflows/cli-release.yml",
-      "bun.lock",
-      "package.json",
-      "apps/web/package.json",
-      "tsconfig.base.json",
-      "patches/runtime.patch",
-      "future-owner/runtime.ts",
-    ]) {
-      expect(selectNativeChecks([path]), path).toBe(true);
-    }
-
-    expect(selectNativeChecks([])).toBe(false);
-    expect(
-      selectNativeChecks([
-        ...Array.from({ length: 350 }, (_, index) => `docs/guide-${index}.md`),
-        "apps/cli/src/main.ts",
-      ])
-    ).toBe(true);
-  });
-  it("runs the Android emulator only for the app, the server contract it bundles, or its job", () => {
-    for (const path of [
-      "apps/mobile/src/features/dashboard/screen.tsx",
-      "apps/mobile/app.config.ts",
-      "apps/mobile/maestro/inicio.yaml",
-      "apps/server/src/api.ts",
-      "apps/server/src/client.ts",
-      "apps/server/src/transactions/declarations.ts",
-      "apps/server/src/kernel/money.pure.ts",
-      "scripts/dev-app-api.ts",
-      "scripts/dev-browser-api.ts",
-      "scripts/android-dev-client.ts",
-      "scripts/install-workspace.sh",
-      ".github/actions/bun-install/action.yml",
-      ".github/actions/android-dev-client/action.yml",
-      ".github/workflows/android-emulator.yml",
-      "bun.lock",
-      "package.json",
-      "patches/runtime.patch",
-    ]) {
-      expect(selectMobileChecks([path]), path).toBe(true);
-    }
-
-    for (const path of [
-      "apps/mobile/src/features/dashboard/FEATURE.md",
-      "apps/mobile/test/transport.test.ts",
-      "apps/server/src/kernel/money.pure.test.ts",
-      "apps/server/src/transactions/user-store.ts",
-      "apps/server/src/web-session/app-login.test-fixture.ts",
-      "apps/web/src/main.tsx",
-      "apps/web/package.json",
+      "apps/server/src/agent/provider.test-fixture.ts",
+      "apps/server/tools/fixtures/answer.md",
+      "infra/cloudflare/alchemy.run.ts",
+    ],
+  },
+  {
+    change: "CLI source",
+    jobs: ["builds", "unit", "security-sast"],
+    paths: ["apps/cli/src/main.ts"],
+  },
+  {
+    change: "docs content",
+    jobs: ["builds", "security-sast"],
+    paths: ["apps/docs/src/content/start.mdx"],
+  },
+  {
+    change: "standalone tools",
+    jobs: ["security-sast", "security-sca"],
+    paths: [
+      "tools/mutation/run.mjs",
+      "tools/mutation/package.json",
+      "tools/mcp-inspector/transport-fixture.mjs",
       "tools/mcp-inspector/bun.lock",
-      ".github/actions/alchemy-stack/action.yml",
-      ".github/workflows/ci.yml",
-      "scripts/ci-changes.ts",
-      "docs/guide.md",
-    ]) {
-      expect(selectMobileChecks([path]), path).toBe(false);
-    }
-  });
-
-  it("forces native verification when its harness changes, which the CLI release identity excludes", () => {
-    for (const path of [
-      "apps/cli/test/native-store.ts",
-      "apps/cli/test/windows-persistence.ps1",
-      "scripts/cli-release/test-install.py",
-      "scripts/cli-release/test-install.ps1",
-      ".github/actions/packaged-cli-check/action.yml",
-      ".github/workflows/ci.yml",
-    ]) {
-      expect(selectNativeHarness([path]), path).toBe(true);
-    }
-
-    for (const path of [
-      "apps/cli/src/main.ts",
-      "apps/server/src/api.ts",
-      "scripts/cli-release/release.py",
-      ".github/workflows/cli-release.yml",
-      ".github/workflows/merge-gate.yml",
-      "apps/cli/test/FEATURE.md",
-    ]) {
-      expect(selectNativeHarness([path]), path).toBe(false);
-    }
-  });
-
-  it("leaves prose and agent guidance to the workspace and secret gates", () => {
-    expect(
-      selectedJobs([
-        "README.md",
-        "docs/adr/decision.md",
-        "apps/web/ARCHITECTURE.md",
-        ".agents/skills/demo/SKILL.md",
-      ])
-    ).toEqual([]);
-    expect(selectedJobs([])).toEqual([]);
-  });
-
-  it("checks web changes without starting unrelated server adapters or dependency scans", () => {
-    for (const path of ["apps/web/src/main.tsx", "apps/site/src/pages/index.astro"]) {
-      expect(selectedJobs([path])).toEqual(["builds", "unit", "cloudflare-infra", "security-sast"]);
-    }
-  });
-
-  it("checks Worker adapters and infrastructure when server behavior changes", () => {
-    expect(selectedJobs(["apps/server/src/kernel/money.pure.ts"])).toEqual([
-      "builds",
-      "unit",
-      "cloudflare-adapters",
-      "cloudflare-infra",
-      "security-sast",
-    ]);
-    expect(selectedJobs(["infra/cloudflare/edge-security.ts"])).toEqual([
-      "builds",
-      "unit",
-      "cloudflare-adapters",
-      "cloudflare-infra",
-      "security-sast",
-    ]);
-  });
-
-  it("runs only the suites that read a client, documentation, standalone tool, or server test", () => {
-    const client = ["builds", "unit", "security-sast"];
-
-    for (const [path, jobs] of [
-      ["apps/cli/src/main.ts", client],
-      [
-        "apps/mobile/src/user-clock.test-fixture.ts",
-        ["builds", "unit", "cloudflare-infra", "security-sast"],
-      ],
-      ["apps/docs/src/content/docs/start.mdx", ["builds", "security-sast"]],
-      ["tools/mutation/bun.lock", ["security-sast", "security-sca"]],
-      ["tools/mcp-inspector/package.json", ["security-sast", "security-sca"]],
-      ["apps/server/src/kernel/money.pure.test.ts", ["unit", "security-sast"]],
-      ["apps/server/src/session-clock.adapter.test.ts", ["cloudflare-adapters", "security-sast"]],
-      [".oxlintrc.json", ["unit"]],
-      [".oxlintrc.ui.json", []],
-      [".oxfmtrc.json", []],
-      ["lefthook.yml", []],
-      ["dependency-policy.json", ["unit"]],
-      ["scripts/comment-baseline.txt", []],
-    ] as const) {
-      expect(selectedJobs([path]), path).toEqual(jobs);
-    }
-
-    expect(selectedJobs(["apps/server/src/user-store.test-fixture.ts", ".oxlintrc.json"])).toEqual([
-      "builds",
-      "unit",
-      "cloudflare-adapters",
-      "cloudflare-infra",
-      "security-sast",
-    ]);
-  });
-
-  it("invalidates every check for shared dependencies, executable evidence, and unfamiliar owners", () => {
-    for (const path of [
-      "bun.lock",
+    ],
+  },
+  {
+    change: "server unit tests",
+    jobs: ["unit", "security-sast"],
+    paths: ["apps/server/src/tokens/scopes.test.ts"],
+  },
+  {
+    change: "server adapter tests",
+    jobs: ["cloudflare-adapters", "security-sast"],
+    paths: ["apps/server/src/tokens/store.adapter.test.ts"],
+  },
+  {
+    change: "lint and dependency policy",
+    jobs: ["unit"],
+    paths: [".oxlintrc.json", "dependency-policy.json"],
+  },
+  { change: "the SCA policy", jobs: ["security-sca"], paths: [".fluidattacks/sca.yaml"] },
+  { change: "the SAST policy", jobs: ["security-sast"], paths: [".fluidattacks/sast.yaml"] },
+  {
+    change: "dependency inputs, shared configuration and unknown owners",
+    jobs: [...serverJobs, "security-sca"],
+    paths: [
+      "package.json",
       "apps/web/package.json",
-      "tools/depcruise/bun.lock",
-      ".agents/skills/demo/package.json",
-      "apps/server/requirements.txt",
-      "apps/web/pnpm-lock.yaml",
-      "apps/web/package-lock.json",
-      "tools/astro/bun.lockb",
-      "vendor/gradle.lockfile",
-      "vendor/packages.lock.json",
-      "tools/astro/index.ts",
-      "research/prototype.ts",
+      "bun.lock",
+      "tools/astro/package-lock.json",
+      "tools/astro/pnpm-lock.yaml",
+      ".agents/skills/shadcn/package.json",
+      ".agents/tools/requirements-dev.txt",
+      "apps/mobile/android/build.gradle",
+      "apps/mobile/android/gradle.lockfile",
+      "tools/scanner/packages.lock.json",
+      "tools/scanner/scanner.csproj",
       "bunfig.toml",
       "tsconfig.base.json",
       "scripts/verify.ts",
       ".github/workflows/ci.yml",
-      "docs/operations/kapso-launch-evidence.json",
-      "apps/new-worker/index.ts",
-    ]) {
-      expect(selectedJobs([path]), path).toEqual(allJobs);
-    }
+      "docs/evidence.json",
+      "unknown/file.ts",
+    ],
+  },
+])("plans the checks for $change", ({ jobs, paths }) => {
+  expect(paths.map((path) => [path, selectChecks([path])])).toStrictEqual(
+    paths.map((path) => [path, planOf(jobs)])
+  );
+});
 
-    expect(selectedJobs(["apps/server/tools/fixtures/message.md"])).toContain("unit");
-  });
+it("plans no check for no paths and joins the checks of several", () => {
+  expect(selectChecks([])).toStrictEqual(planOf([]));
+  expect(selectChecks(["apps/docs/astro.config.ts", ".fluidattacks/sca.yaml"])).toStrictEqual(
+    planOf(["builds", "security-sast", "security-sca"])
+  );
+});
 
-  it("runs the owning security scanner when only its configuration changes", () => {
-    expect(selectedJobs([".fluidattacks/sca.yaml"])).toEqual(["security-sca"]);
-    expect(selectedJobs([".fluidattacks/sast.yaml"])).toEqual(["security-sast"]);
-    expect(selectedJobs([".gitleaks.toml", ".fluidattacks/secrets.yaml"])).toEqual([]);
-  });
+type Stack = keyof ReturnType<typeof selectStackPlans>;
 
-  it("uses the merge base, includes both sides of moves, and does not truncate large diffs", () => {
-    const temporary = Bun.spawnSync(["mktemp", "-d"]);
-    expect(temporary.exitCode).toBe(0);
-    const cwd = new TextDecoder().decode(temporary.stdout).trim();
-    fixtures.push(cwd);
+it.each<Readonly<{ stacks: ReadonlyArray<Stack>; paths: Paths }>>([
+  { stacks: ["site"], paths: ["apps/site/src/pages/index.astro"] },
+  { stacks: ["app", "site"], paths: ["apps/server/src/api.ts"] },
+  { stacks: ["docs"], paths: ["apps/docs/src/content/start.mdx"] },
+  { stacks: ["app"], paths: ["apps/web/src/main.tsx"] },
+  {
+    stacks: ["app", "site", "docs"],
+    paths: ["bun.lock", "apps/web/package.json", "apps/server/package.json"],
+  },
+  {
+    stacks: [],
+    paths: [
+      "README.md",
+      "apps/server/ARCHITECTURE.md",
+      "apps/cli/src/main.ts",
+      "apps/server/src/tokens/scopes.test.ts",
+      "apps/server/src/agent/provider.test-fixture.ts",
+      "apps/web/test/app/routes.test.tsx",
+      "apps/site/test/pages.test.ts",
+      "tools/mutation/package.json",
+    ],
+  },
+])("plans the deployment of $stacks for $paths", ({ stacks, paths }) => {
+  const plan = {
+    app: stacks.includes("app"),
+    site: stacks.includes("site"),
+    docs: stacks.includes("docs"),
+  };
 
-    const writeFixture = (path: string, content: string): void => {
-      const result = Bun.spawnSync([
-        "sh",
-        "-c",
-        'mkdir -p "$(dirname "$2")" && printf %s "$1" > "$2"',
-        "fixture",
-        content,
-        `${cwd}/${path}`,
-      ]);
+  expect(paths.map((path) => [path, selectStackPlans([path])])).toStrictEqual(
+    paths.map((path) => [path, plan])
+  );
+});
 
-      expect(result.exitCode).toBe(0);
-    };
-
-    const git = (...args: ReadonlyArray<string>): string => {
-      const result = Bun.spawnSync(["git", ...args], {
-        cwd,
-        env: {
-          ...Bun.env,
-          GIT_AUTHOR_NAME: "CI test",
-          GIT_AUTHOR_EMAIL: "ci@example.test",
-          GIT_COMMITTER_NAME: "CI test",
-          GIT_COMMITTER_EMAIL: "ci@example.test",
-        },
-      });
-
-      expect(result.exitCode, new TextDecoder().decode(result.stderr)).toBe(0);
-
-      return new TextDecoder().decode(result.stdout).trim();
-    };
-
-    git("init", "--initial-branch=trunk");
-    writeFixture("apps/server/original.ts", "export const fixture = true;\n");
-    git("add", ".");
-    git("commit", "-m", "initial");
-    git("checkout", "-b", "topic");
-    writeFixture("docs/moved.md", "export const fixture = true;\n");
-    expect(Bun.spawnSync(["rm", `${cwd}/apps/server/original.ts`]).exitCode).toBe(0);
-
-    const documents = Bun.spawnSync([
-      "bash",
-      "-c",
-      'for index in {0..349}; do printf prose > "$1/docs/change-$index.md"; done',
-      "fixture",
-      cwd,
-    ]);
-
-    expect(documents.exitCode).toBe(0);
-    git("add", ".");
-    git("commit", "-m", "move server fixture to docs");
-    const head = git("rev-parse", "HEAD");
-    git("checkout", "trunk");
-    writeFixture("package.json", "{}\n");
-    git("add", ".");
-    git("commit", "-m", "unrelated base change");
-    const base = git("rev-parse", "HEAD");
-    const output = `${cwd}/outputs`;
-
-    const result = Bun.spawnSync(["bun", `${root}/scripts/ci-changes.ts`], {
-      cwd,
-      env: { ...Bun.env, PR_BASE_SHA: base, PR_HEAD_SHA: head, GITHUB_OUTPUT: output },
+const run = (
+  command: ReadonlyArray<string>,
+  options: Readonly<{ cwd: string; env: Readonly<Record<string, string>>; stdin: string }>
+): Effect.Effect<Readonly<{ exitCode: number; stdout: string; stderr: string }>> =>
+  Effect.tryPromise(() => {
+    const child = Bun.spawn([...command], {
+      cwd: options.cwd,
+      env: { PATH: Bun.env.PATH, ...options.env },
+      stdin: new Blob([options.stdin]),
+      stdout: "pipe",
+      stderr: "pipe",
     });
 
-    expect(result.exitCode, new TextDecoder().decode(result.stderr)).toBe(0);
+    return Promise.all([child.exited, child.stdout.text(), child.stderr.text()]).then(
+      ([exitCode, stdout, stderr]) => ({ exitCode, stdout, stderr })
+    );
+  }).pipe(Effect.orDie);
 
-    const invalid = Bun.spawnSync(["bun", `${root}/scripts/ci-changes.ts`], {
-      cwd,
-      env: { ...Bun.env, PR_BASE_SHA: "0".repeat(40), PR_HEAD_SHA: head, GITHUB_OUTPUT: output },
-    });
+const commit = (branch: string, changes: ReadonlyArray<string>): string =>
+  [
+    `commit refs/heads/${branch}`,
+    "committer Fidy <fidy@example.com> 0 +0000",
+    "data 0",
+    ...changes,
+    "",
+  ].join("\n");
 
-    expect(invalid.exitCode).not.toBe(0);
+const added = (path: string): string => `M 100644 inline ${path}\ndata 5\nsame\n`;
 
-    return Bun.file(output)
-      .text()
-      .then((plan) => {
-        expect(plan).toContain("cloudflare-adapters=true\n");
-        expect(plan).toContain("security-sca=false\n");
-        expect(plan).toContain("cli-native=true\n");
-        expect(plan).toContain("cli-native-harness=false\n");
-        expect(plan).toContain("mobile-android=false\n");
-        expect(plan).toContain('plan-stacks=["app","site"]\n');
-      });
-  });
+const history = [
+  commit("fork", [added("apps/cli/src/moved.ts")]),
+  commit("base", ["from refs/heads/fork", added("infra/cloudflare/only-on-base.ts")]),
+  commit("head", [
+    "from refs/heads/fork",
+    ...documents.map(added),
+    "R apps/cli/src/moved.ts apps/docs/src/moved.ts",
+  ]),
+].join("");
 
-  it("plans only the deployed stacks whose inputs changed", () => {
-    expect(selectStackPlans(["apps/site/src/pages/index.astro"])).toEqual({
-      app: false,
-      site: true,
-      docs: false,
-    });
-    expect(selectStackPlans(["apps/server/src/kernel/money.pure.ts"])).toEqual({
-      app: true,
-      site: true,
-      docs: false,
-    });
-    expect(selectStackPlans(["apps/docs/src/content/index.md"])).toEqual({
-      app: false,
-      site: false,
-      docs: true,
-    });
-    expect(selectStackPlans(["bun.lock"])).toEqual({ app: true, site: true, docs: true });
-    expect(selectStackPlans(["apps/web/package.json"])).toEqual({
-      app: true,
-      site: true,
-      docs: true,
-    });
-    expect(selectStackPlans(["apps/web/src/clock.ts", "apps/server/unit.test.ts"])).toEqual({
-      app: true,
-      site: false,
-      docs: false,
-    });
-    expect(
-      selectStackPlans([
-        "docs/operations/production-releases.md",
-        "apps/cli/main.ts",
-        "apps/site/src/page.test.tsx",
-        "apps/server/src/test-support/user-store.test-fixture.ts",
-        "tools/depcruise/bun.lock",
-        "tools/mcp-inspector/package.json",
-      ])
-    ).toEqual({ app: false, site: false, docs: false });
-  });
+layer(BunFileSystem.layer)((it) => {
+  it.effect("writes the plan of everything the branch changed since its merge base", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "fidy-ci-changes-" });
+
+      const setup = yield* run(
+        [
+          "sh",
+          "-c",
+          "git init --quiet --bare && git fast-import --quiet && git rev-parse base head",
+        ],
+        { cwd, env: {}, stdin: history }
+      );
+
+      expect(setup).toMatchObject({ exitCode: 0, stderr: "" });
+      const [base = "", head = ""] = setup.stdout.split("\n");
+
+      const select = (baseSha: string, output: string): ReturnType<typeof run> =>
+        run([process.execPath, new URL("ci-changes.ts", import.meta.url).pathname], {
+          cwd,
+          env: { PR_BASE_SHA: baseSha, PR_HEAD_SHA: head, GITHUB_OUTPUT: `${cwd}/${output}` },
+          stdin: "",
+        });
+
+      const [planned, unknown] = yield* Effect.all(
+        [select(base, "planned"), select("0".repeat(39) + "1", "unknown")],
+        { concurrency: 2 }
+      );
+
+      expect(planned).toMatchObject({ exitCode: 0, stderr: "" });
+      expect(yield* fs.readFileString(`${cwd}/planned`)).toBe(
+        [
+          "builds=true",
+          "unit=true",
+          "cloudflare-adapters=false",
+          "cloudflare-infra=false",
+          "security-sast=true",
+          "security-sca=false",
+          "cli-native=true",
+          "cli-native-harness=false",
+          "mobile-android=false",
+          'plan-stacks=["docs"]',
+          "source-partitions=2",
+          "source-sca-partition=3",
+          "",
+        ].join("\n")
+      );
+      expect(unknown.exitCode).toBe(1);
+      expect(unknown.stderr).toContain("Cannot determine the PR diff");
+      expect(yield* fs.exists(`${cwd}/unknown`)).toBe(false);
+    })
+  );
 });

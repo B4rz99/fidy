@@ -1,268 +1,187 @@
 import { Result, Schema } from "effect";
 import { expect, it } from "vitest";
-import {
-  type WeeklyCategory,
-  WeeklyComparison,
-  WeeklyCurrencyGroup,
-  WeeklySummaryPayload,
-} from "./model.pure";
+import { WeeklyComparison, WeeklyCurrencyGroup, WeeklySummaryPayload } from "./model.pure";
 
-type MoneyInput = (typeof WeeklyComparison.Encoded)["current"];
+const accepts = <Decoded, Encoded>(
+  schema: Schema.Codec<Decoded, Encoded>,
+  input: Schema.Json
+): boolean => Result.isSuccess(Schema.decodeResult(Schema.toCodecJson(schema))(input));
 
-const money = (amount: string, currency: MoneyInput["currency"] = "COP"): MoneyInput => ({
-  amount,
-  currency,
-});
+const money = (amount: string, currency = "COP"): Schema.Json => ({ amount, currency });
 
-const comparison = ({
-  current,
-  previous,
-  change,
-  delta,
-  currency,
-}: Readonly<{
-  current: string;
-  previous: string;
-  change: (typeof WeeklyComparison.Encoded)["change"];
-  delta: string;
-  currency: MoneyInput["currency"];
-}>): typeof WeeklyComparison.Encoded => ({
+type Comparison = readonly [current: string, previous: string, change: string, difference: string];
+
+type ComparisonWire = Readonly<
+  Record<"current" | "previous" | "change" | "absoluteDelta", Schema.Json>
+>;
+
+const comparison = (
+  [current, previous, change, difference]: Comparison,
+  currency = "COP"
+): ComparisonWire => ({
   current: money(current, currency),
   previous: money(previous, currency),
   change,
-  absoluteDelta: money(delta, currency),
+  absoluteDelta: money(difference, currency),
 });
 
-const zero = comparison({
-  current: "0",
-  previous: "0",
-  change: "Unchanged",
-  delta: "0",
-  currency: "COP",
-});
+const none: Comparison = ["0", "0", "Unchanged", "0"];
 
-const category = (
-  id: number,
-  amount: string,
-  currency: MoneyInput["currency"] = "COP"
-): typeof WeeklyCategory.Encoded => ({
-  categoryId: `10000000-0000-4000-8000-${String(id).padStart(12, "0")}`,
+const spent: Comparison = ["10", "4", "Increased", "6"];
+
+const top = (id: number, amount: string, currency = "COP"): Schema.Json => ({
+  categoryId: `10000000-0000-4000-8000-00000000000${id}`,
   outflow: money(amount, currency),
 });
 
-const group = {
-  currency: "COP",
-  inflow: zero,
-  outflow: comparison({
-    current: "100",
-    previous: "50",
-    change: "Increased",
-    delta: "50",
-    currency: "COP",
-  }),
-  topOutflowCategories: [category(1, "60"), category(2, "40")],
-};
+type GroupInput = Partial<
+  Readonly<{
+    currency: string;
+    inflow: Comparison;
+    outflow: Comparison;
+    categories: ReadonlyArray<Schema.Json>;
+  }>
+>;
 
-it("requires exact same-Currency deltas and the matching direction of weekly change", () => {
-  for (const [current, previous, change, delta] of [
-    ["100", "50", "Increased", "50"],
-    ["50", "100", "Decreased", "50"],
-    ["50", "50", "Unchanged", "0"],
-  ] as const) {
-    const value = comparison({ current, previous, change, delta, currency: "COP" });
-    expect(Result.isSuccess(Schema.decodeResult(WeeklyComparison)(value))).toBe(true);
+type GroupWire = Readonly<{
+  currency: string;
+  inflow: Schema.Json;
+  outflow: Schema.Json;
+  topOutflowCategories: ReadonlyArray<Schema.Json>;
+}>;
 
-    for (const other of ["Increased", "Decreased", "Unchanged"].filter((name) => name !== change)) {
-      expect(
-        Result.isSuccess(Schema.decodeUnknownResult(WeeklyComparison)({ ...value, change: other }))
-      ).toBe(false);
-    }
-
-    expect(
-      Result.isSuccess(
-        Schema.decodeResult(WeeklyComparison)({ ...value, absoluteDelta: money("1") })
-      )
-    ).toBe(false);
-    expect(
-      Result.isSuccess(
-        Schema.decodeResult(WeeklyComparison)({ ...value, previous: money(previous, "USD") })
-      )
-    ).toBe(false);
-    expect(
-      Result.isSuccess(
-        Schema.decodeResult(WeeklyComparison)({
-          ...value,
-          absoluteDelta: money(delta, "USD"),
-        })
-      )
-    ).toBe(false);
-  }
+const group = ({
+  currency = "COP",
+  inflow = none,
+  outflow = spent,
+  categories = [top(1, "10", currency)],
+}: GroupInput = {}): GroupWire => ({
+  currency,
+  inflow: comparison(inflow, currency),
+  outflow: comparison(outflow, currency),
+  topOutflowCategories: categories,
 });
 
-it("requires unique positive same-Currency leaders ordered by Money and then stable identity", () => {
-  expect(Result.isSuccess(Schema.decodeUnknownResult(WeeklyCurrencyGroup)(group))).toBe(true);
-  expect(
-    Result.isSuccess(
-      Schema.decodeUnknownResult(WeeklyCurrencyGroup)({
-        ...group,
-        topOutflowCategories: [category(1, "50"), category(2, "50")],
-      })
-    )
-  ).toBe(true);
-
-  for (const topOutflowCategories of [
-    [],
-    [category(1, "0")],
-    [category(1, "101")],
-    [category(1, "60"), category(2, "60")],
-    [category(1, "60"), category(1, "40")],
-    [category(2, "40"), category(1, "60")],
-    [category(2, "50"), category(1, "50")],
-    [category(1, "100", "USD")],
-    [category(1, "10"), category(2, "10"), category(3, "10"), category(4, "10")],
-  ]) {
-    expect(
-      Result.isSuccess(
-        Schema.decodeUnknownResult(WeeklyCurrencyGroup)({ ...group, topOutflowCategories })
-      )
-    ).toBe(false);
-  }
-
-  expect(
-    Result.isSuccess(
-      Schema.decodeUnknownResult(WeeklyCurrencyGroup)({
-        ...group,
-        inflow: comparison({
-          current: "1",
-          previous: "0",
-          change: "Increased",
-          delta: "1",
-          currency: "USD",
-        }),
-      })
-    )
-  ).toBe(false);
-  expect(
-    Result.isSuccess(Schema.decodeResult(WeeklyCurrencyGroup)({ ...group, currency: "USD" }))
-  ).toBe(false);
-  expect(
-    Result.isSuccess(
-      Schema.decodeUnknownResult(WeeklyCurrencyGroup)({
-        ...group,
-        inflow: zero,
-        outflow: zero,
-        topOutflowCategories: [],
-      })
-    )
-  ).toBe(false);
-  expect(
-    Result.isSuccess(
-      Schema.decodeUnknownResult(WeeklyCurrencyGroup)({
-        ...group,
-        inflow: comparison({
-          current: "1",
-          previous: "0",
-          change: "Increased",
-          delta: "1",
-          currency: "COP",
-        }),
-        outflow: zero,
-        topOutflowCategories: [],
-      })
-    )
-  ).toBe(true);
+it.each<{ values: Comparison; ok: boolean }>([
+  { values: ["9007199254740993.15", "0.15", "Increased", "9007199254740993"], ok: true },
+  { values: ["4", "10", "Decreased", "6"], ok: true },
+  { values: ["10", "10", "Unchanged", "0"], ok: true },
+  { values: ["10", "4", "Decreased", "6"], ok: false },
+  { values: ["4", "10", "Increased", "6"], ok: false },
+  { values: ["10", "10", "Increased", "0"], ok: false },
+  { values: ["10", "4", "Unchanged", "6"], ok: false },
+  { values: ["10", "4", "Increased", "5"], ok: false },
+])("checks a persisted comparison $values against its Money", ({ values, ok }) => {
+  expect(accepts(WeeklyComparison, comparison(values))).toBe(ok);
 });
 
-it("requires sorted unique Currency groups and actual current activity in a captured weekly payload", () => {
-  const value = {
+it.each(["previous", "absoluteDelta"])(
+  "refuses a comparison whose %s has another Currency",
+  (key) => {
+    expect(accepts(WeeklyComparison, { ...comparison(none), [key]: money("0", "USD") })).toBe(
+      false
+    );
+  }
+);
+
+it.each<{ name: string; input: GroupInput; ok: boolean }>([
+  {
+    name: "ordered top Categories",
+    input: { categories: [top(2, "5"), top(1, "2.5"), top(3, "2.5")] },
+    ok: true,
+  },
+  {
+    name: "only current inflow",
+    input: { inflow: spent, outflow: none, categories: [] },
+    ok: true,
+  },
+  {
+    name: "only previous inflow",
+    input: { inflow: ["0", "4", "Decreased", "4"], outflow: none, categories: [] },
+    ok: true,
+  },
+  {
+    name: "only previous outflow",
+    input: { outflow: ["0", "4", "Decreased", "4"], categories: [] },
+    ok: true,
+  },
+  { name: "no activity at all", input: { outflow: none, categories: [] }, ok: false },
+  { name: "outflows without Categories", input: { categories: [] }, ok: false },
+  {
+    name: "four Categories",
+    input: { categories: [1, 2, 3, 4].map((id) => top(id, "1")) },
+    ok: false,
+  },
+  { name: "a repeated Category", input: { categories: [top(1, "4"), top(1, "2")] }, ok: false },
+  { name: "a zero Category", input: { categories: [top(1, "4"), top(2, "0")] }, ok: false },
+  { name: "a Category above the outflow", input: { categories: [top(1, "10.01")] }, ok: false },
+  {
+    name: "Categories that together exceed the outflow",
+    input: { categories: [top(1, "6"), top(2, "4.01")] },
+    ok: false,
+  },
+  {
+    name: "a Category in another Currency",
+    input: { categories: [top(1, "10", "USD")] },
+    ok: false,
+  },
+  {
+    name: "Categories in ascending order",
+    input: { categories: [top(1, "4"), top(2, "5")] },
+    ok: false,
+  },
+  {
+    name: "tied Categories out of id order",
+    input: { categories: [top(2, "4"), top(1, "4")] },
+    ok: false,
+  },
+])("decides whether a persisted group may have $name", ({ input, ok }) => {
+  expect(accepts(WeeklyCurrencyGroup, group(input))).toBe(ok);
+});
+
+it.each(["inflow", "outflow"])("refuses a group whose %s has another Currency", (key) => {
+  const usd = group({ inflow: spent, outflow: none, categories: [] });
+
+  expect(
+    accepts(WeeklyCurrencyGroup, { ...usd, [key]: comparison(["0", "1", "Decreased", "1"], "USD") })
+  ).toBe(false);
+});
+
+const past: GroupInput = { outflow: ["0", "4", "Decreased", "4"], categories: [] };
+
+it.each<
+  Readonly<{ name: string; groups: ReadonlyArray<GroupInput>; ok: boolean }> &
+    Partial<Readonly<{ revision: number }>>
+>([
+  { name: "one group", groups: [{}], ok: true },
+  {
+    name: "current outflow in one of several",
+    groups: [past, { currency: "EUR" }, { ...past, currency: "USD" }],
+    ok: true,
+  },
+  {
+    name: "only current inflow",
+    groups: [{ inflow: spent, outflow: none, categories: [] }],
+    ok: true,
+  },
+  { name: "no groups", groups: [], ok: false },
+  { name: "only previous activity", groups: [past], ok: false },
+  { name: "a repeated Currency", groups: [{}, {}], ok: false },
+  {
+    name: "Currencies out of order",
+    groups: [{}, { currency: "USD" }, { currency: "EUR" }],
+    ok: false,
+  },
+  { name: "a negative financial revision", groups: [{}], revision: -1, ok: false },
+])("decides whether a persisted payload may have $name", ({ groups, revision = 0, ok }) => {
+  const payload = {
     periods: {
-      current: { from: "2026-10-05T05:00:00Z", toExclusive: "2026-10-12T05:00:00Z" },
-      previous: { from: "2026-09-28T05:00:00Z", toExclusive: "2026-10-05T05:00:00Z" },
+      previous: { from: "2026-09-28T23:00:00.000Z", toExclusive: "2026-10-05T23:00:00.000Z" },
+      current: { from: "2026-10-05T23:00:00.000Z", toExclusive: "2026-10-12T23:00:00.000Z" },
     },
-    financialRevision: 0,
-    groups: [group],
+    financialRevision: revision,
+    groups: groups.map(group),
   };
 
-  expect(Result.isSuccess(Schema.decodeUnknownResult(WeeklySummaryPayload)(value))).toBe(true);
-
-  const usd = {
-    currency: "USD",
-    inflow: comparison({
-      current: "1",
-      previous: "0",
-      change: "Increased",
-      delta: "1",
-      currency: "USD",
-    }),
-    outflow: comparison({
-      current: "0",
-      previous: "0",
-      change: "Unchanged",
-      delta: "0",
-      currency: "USD",
-    }),
-    topOutflowCategories: [],
-  };
-
-  expect(
-    Result.isSuccess(
-      Schema.decodeUnknownResult(WeeklySummaryPayload)({ ...value, groups: [group, usd] })
-    )
-  ).toBe(true);
-
-  for (const groups of [
-    [],
-    [group, group],
-    [usd, group],
-    [
-      {
-        ...group,
-        outflow: comparison({
-          current: "0",
-          previous: "50",
-          change: "Decreased",
-          delta: "50",
-          currency: "COP",
-        }),
-        topOutflowCategories: [],
-      },
-    ],
-  ]) {
-    expect(
-      Result.isSuccess(Schema.decodeUnknownResult(WeeklySummaryPayload)({ ...value, groups }))
-    ).toBe(false);
-  }
-
-  expect(
-    Result.isSuccess(
-      Schema.decodeUnknownResult(WeeklySummaryPayload)({ ...value, financialRevision: -1 })
-    )
-  ).toBe(false);
-});
-
-it("requires descending totals even when the smaller leader has an earlier identity", () => {
-  expect(
-    Result.isFailure(
-      Schema.decodeUnknownResult(WeeklyCurrencyGroup)({
-        ...group,
-        topOutflowCategories: [category(1, "40"), category(2, "60")],
-      })
-    )
-  ).toBe(true);
-});
-
-it("rejects an otherwise internally consistent outflow comparison in a different Currency", () => {
-  const value = {
-    ...group,
-    outflow: comparison({
-      current: "100",
-      previous: "50",
-      change: "Increased",
-      delta: "50",
-      currency: "USD",
-    }),
-    topOutflowCategories: [category(1, "100", "USD")],
-  };
-
-  expect(Result.isFailure(Schema.decodeUnknownResult(WeeklyCurrencyGroup)(value))).toBe(true);
+  expect(accepts(WeeklySummaryPayload, payload)).toBe(ok);
 });

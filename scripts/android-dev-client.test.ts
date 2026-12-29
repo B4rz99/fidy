@@ -1,48 +1,39 @@
-import { describe, expect, it } from "vitest";
+import { expect, it } from "vitest";
 import { devClientCacheKey, developmentBuild } from "./android-dev-client";
 
-const fingerprint = (hash: string): string => JSON.stringify({ sources: [], hash });
+const nativeHash = "0123456789abcdef0123456789abcdef01234567";
 
-const nativeHash = "6f02b027b8fd52c246d264e6fc7915f57bd6f8f3";
+const input = {
+  recipe: developmentBuild,
+  runnerOs: "Linux",
+  fingerprintJson: JSON.stringify({ hash: nativeHash }),
+  appConfigSource: "export default {};",
+};
 
-const key = (overrides: Partial<Parameters<typeof devClientCacheKey>[0]> = {}): string =>
-  devClientCacheKey({
-    recipe: developmentBuild,
-    runnerOs: "Linux",
-    fingerprintJson: fingerprint(nativeHash),
-    appConfigSource: "export default config;",
-    ...overrides,
-  });
+it("keys the build by runner, build inputs and native fingerprint", () => {
+  const keys = [
+    input,
+    { ...input },
+    { ...input, recipe: { ...developmentBuild, gradle: ["assembleDebug"] } },
+    { ...input, appConfigSource: "export default { name: 'fidy' };" },
+  ].map(devClientCacheKey);
 
-describe("Android development client cache key", () => {
-  it("names the runner and the exact native fingerprint", () => {
-    expect(key()).toMatch(
-      /^Linux-android-dev-client-[0-9a-f]{16}-6f02b027b8fd52c246d264e6fc7915f57bd6f8f3$/u
-    );
-  });
+  for (const key of keys) {
+    expect(key).toMatch(new RegExp(`^Linux-android-dev-client-[0-9a-f]{16}-${nativeHash}$`, "u"));
+  }
 
-  it("separates clients built with different flags from the same native inputs", () => {
-    expect(
-      key({
-        recipe: {
-          ...developmentBuild,
-          gradle: ["assembleDebug", "-PreactNativeArchitectures=arm64-v8a", "--no-daemon"],
-        },
-      })
-    ).not.toBe(key());
-  });
+  expect(keys[1]).toBe(keys[0]);
+  expect(new Set(keys).size).toBe(3);
+});
 
-  it("separates clients when the source of the app config changes", () => {
-    expect(key({ appConfigSource: "export default withMainActivity(config, edit);" })).not.toBe(
-      key()
-    );
-  });
-
-  it("refuses to form a shared key when the fingerprint or runner is missing", () => {
-    for (const fingerprintJson of ["", "{}", fingerprint(""), fingerprint("not-a-hash")]) {
-      expect(() => key({ fingerprintJson }), fingerprintJson).toThrow();
-    }
-
-    expect(() => key({ runnerOs: "" })).toThrow();
-  });
+it.each([
+  ["empty fingerprint JSON", { fingerprintJson: "" }, "JSON"],
+  ["a fingerprint without a hash", { fingerprintJson: "{}" }, '["hash"]'],
+  ["an empty hash", { fingerprintJson: '{"hash":""}' }, '["hash"]'],
+  ["39 hex digits", { fingerprintJson: `{"hash":"${"a".repeat(39)}"}` }, '["hash"]'],
+  ["41 hex digits", { fingerprintJson: `{"hash":"${"a".repeat(41)}"}` }, '["hash"]'],
+  ["a digit that is not hex", { fingerprintJson: `{"hash":"${"g".repeat(40)}"}` }, '["hash"]'],
+  ["an empty runner name", { runnerOs: "" }, "^[A-Za-z]+$"],
+])("forms no key from %s", (_, change, reason) => {
+  expect(() => devClientCacheKey({ ...input, ...change })).toThrow(reason);
 });

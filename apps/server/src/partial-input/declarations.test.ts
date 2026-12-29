@@ -1,274 +1,165 @@
-import { expect, it } from "@effect/vitest";
-import { type Option, Result, Schema } from "effect";
-import { HttpApi, HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/http-api";
-import { expectTypeOf } from "vitest";
+import { expect, expectTypeOf, it } from "vitest";
+import { Exit, type Option, Schema } from "effect";
 import { type PartialInput, makePartialInputSchema } from "./declarations";
 
-type CatalogTree = {
-  readonly name: string;
-  readonly children: ReadonlyArray<CatalogTree>;
-};
+type Tree = Readonly<{ name: string; children: ReadonlyArray<Tree> }>;
 
-const CatalogTree: Schema.Codec<CatalogTree> = Schema.suspend(() =>
-  Schema.Struct({
-    name: Schema.String,
-    children: Schema.Array(CatalogTree),
-  })
-).annotate({ identifier: "CatalogTree" });
-
-it("partials identified object members inside arrays, unions, records, and suspensions", () => {
-  const item = Schema.Union([
-    Schema.Struct({
-      kind: Schema.Literal("detailed"),
-      detail: Schema.Struct({ left: Schema.String, right: Schema.String }),
-    }),
-    Schema.Struct({ kind: Schema.Literal("simple"), value: Schema.String }),
-  ]).annotate({ identifier: "CatalogItem" });
-
-  const input = Schema.Struct({
-    items: Schema.Array(item).annotate({ identifier: "CatalogItems" }),
-    lookup: Schema.Record(
-      Schema.String,
-      Schema.Struct({ left: Schema.String, right: Schema.String })
-    ),
-    tree: CatalogTree,
-  });
-
-  const partial = makePartialInputSchema(input);
-
-  const result = Schema.encodeUnknownResult(partial)({
-    items: [{ kind: "detailed", detail: { left: "known" } }],
-    lookup: { first: { left: "known" } },
-    tree: { name: "root" },
-  });
-
-  expect(Result.isSuccess(result)).toBe(true);
-
-  const surfaceApi = HttpApi.make("partial-surface-test").add(
-    HttpApiGroup.make("surface").add(
-      HttpApiEndpoint.get("getPartial", "/partial", { success: partial })
-    )
-  );
-
-  const published = JSON.stringify(OpenApi.fromApi(surfaceApi));
-  expect(published).toContain("CatalogItemsPartial");
-  expect(published).toContain("CatalogItemPartial");
-  expect(published).toContain("CatalogTreePartial");
+const Tree: Schema.Codec<Tree> = Schema.Struct({
+  name: Schema.String,
+  children: Schema.Array(Schema.suspend(() => Tree)),
 });
 
-it("checks only record values whose keys match each index signature", () => {
-  const checkedInput = Schema.StructWithRest(Schema.Struct({}), [
-    Schema.Record(Schema.String, Schema.Struct({ left: Schema.String })),
-    Schema.Record(
-      Schema.Symbol,
-      Schema.Struct({ right: Schema.String, additional: Schema.String })
-    ),
-  ]).check(Schema.makeFilter(() => ({ path: [], issue: "Expected allowed" })));
+const Pair = Schema.Struct({ left: Schema.String, right: Schema.String });
 
-  const partial = makePartialInputSchema(checkedInput);
-  const result = Schema.encodeUnknownResult(partial)({ entry: { left: "known" } });
+type Pair = typeof Pair.Type;
 
-  expect(Result.isFailure(result)).toBe(true);
-});
+const pair = { left: "a", right: "b" };
 
-it("matches template, numeric, symbol, and union record keys before checking values", () => {
-  const value = Schema.Struct({ left: Schema.String, right: Schema.String });
+const half = { left: "a" };
 
-  const checkedRecord = (key: Schema.Record.Key): Schema.Codec<unknown, unknown> =>
-    makePartialInputSchema(
-      Schema.StructWithRest(Schema.Struct({}), [Schema.Record(key, value)]).check(
-        Schema.makeFilter(() => ({ path: [], issue: "Expected allowed" }))
-      )
-    );
+const End = Schema.Struct({ end: Pair });
 
-  const template = checkedRecord(Schema.TemplateLiteral(["item-", Schema.String]));
-  const number = checkedRecord(Schema.Finite);
-  const symbolOrNumber = checkedRecord(Schema.Union([Schema.Symbol, Schema.Finite]));
-  const symbolKey = Symbol.for("entry");
+const Shallow = Schema.Struct({ id: Schema.String });
 
-  expect(
-    Result.isSuccess(Schema.encodeUnknownResult(template)({ "item-a": { left: "known" } }))
-  ).toBe(true);
-  expect(Result.isFailure(Schema.encodeUnknownResult(template)({ other: { left: "known" } }))).toBe(
-    true
-  );
-  expect(Result.isSuccess(Schema.encodeUnknownResult(number)({ 1: { left: "known" } }))).toBe(true);
-  expect(Result.isFailure(Schema.encodeUnknownResult(number)({ one: { left: "known" } }))).toBe(
-    true
-  );
-  expect(
-    Result.isSuccess(Schema.encodeUnknownResult(symbolOrNumber)({ [symbolKey]: { left: "known" } }))
-  ).toBe(true);
-});
+const Deep = Schema.Struct({ id: Schema.String, pair: Pair });
 
-it("does not use a mismatched union member to treat partial input as complete", () => {
-  const checkedInput = Schema.Struct({
-    choice: Schema.Union([
-      Schema.Struct({
-        kind: Schema.Literal("detailed"),
-        detail: Schema.Struct({ left: Schema.String, right: Schema.String }),
-      }),
-      Schema.Struct({ kind: Schema.Literal("simple") }),
-    ]),
-    label: Schema.String,
-  }).check(
-    Schema.makeFilter((input) =>
-      input.label === "allowed" ? undefined : { path: ["label"], issue: "Expected allowed" }
-    )
+const LongId = Schema.Struct({ id: Schema.String.check(Schema.isMinLength(2)) });
+
+const Prefixed = Schema.TemplateLiteral(["x-", Schema.String]);
+
+const Hexadecimal = Schema.TemplateLiteral(["0x", Schema.String]);
+
+const symbol = Symbol("key");
+
+const refusal = Schema.makeFilter(() => false);
+
+const accepts = (schema: Schema.Top, input: unknown): boolean =>
+  Exit.isSuccess(
+    Schema.decodeUnknownExit(makePartialInputSchema(schema), { onExcessProperty: "error" })(input)
   );
 
-  const partial = makePartialInputSchema(checkedInput);
+const keyed = (key: Schema.Record.Key, other: Schema.Record.Key): Schema.Top =>
+  Schema.StructWithRest(Schema.Struct({}), [
+    Schema.Record(key, Pair),
+    Schema.Record(other, Schema.String),
+  ]).check(refusal);
 
-  const incomplete = Schema.encodeUnknownResult(partial)({
-    choice: { kind: "detailed" },
-    label: "blocked",
-  });
+type Case = readonly [
+  name: string,
+  schema: Schema.Top,
+  complete: ReadonlyArray<unknown>,
+  incomplete: ReadonlyArray<unknown>,
+];
 
-  const complete = Schema.encodeUnknownResult(partial)({
-    choice: {
-      kind: "detailed",
-      detail: { left: "known", right: "known" },
-    },
-    label: "blocked",
-  });
-
-  expect(Result.isSuccess(incomplete)).toBe(true);
-  expect(Result.isFailure(complete)).toBe(true);
-});
-
-it("does not select a shallower overlapping union member through excess properties", () => {
-  const checkedInput = Schema.Union([
-    Schema.Struct({
-      kind: Schema.Literal("entry"),
-      detail: Schema.Struct({ left: Schema.String, right: Schema.String }),
-    }),
-    Schema.Struct({ kind: Schema.Literal("entry") }),
-  ]).check(Schema.makeFilter(() => ({ path: [], issue: "Expected allowed" })));
-
-  const partial = makePartialInputSchema(checkedInput);
-
-  const incomplete = Schema.encodeUnknownResult(partial)({
-    kind: "entry",
-    detail: { left: "known" },
-  });
-
-  const complete = Schema.encodeUnknownResult(partial)({
-    kind: "entry",
-    detail: { left: "known", right: "known" },
-  });
-
-  expect(Result.isSuccess(incomplete)).toBe(true);
-  expect(Result.isFailure(complete)).toBe(true);
-});
-
-it("delays enclosing checks until fixed and variadic tuple members are complete", () => {
-  const member = Schema.Struct({ left: Schema.String, right: Schema.String });
-
-  const checkedInput = Schema.Struct({
-    fixed: Schema.Tuple([member, Schema.Finite]),
-    variadic: Schema.TupleWithRest(Schema.Tuple([member]), [member, member]),
-    label: Schema.String,
-  }).check(
-    Schema.makeFilter((input) =>
-      input.label === "allowed" ? undefined : { path: ["label"], issue: "Expected allowed" }
-    )
-  );
-
-  const partial = makePartialInputSchema(checkedInput);
-
-  const incompleteFixed = Schema.encodeUnknownResult(partial)({
-    fixed: [{ left: "known" }, 1],
-    variadic: [
-      { left: "known", right: "known" },
-      { left: "known", right: "known" },
+const cases: ReadonlyArray<Case> = [
+  ["a struct", End.check(refusal), [{ end: pair }], [{}, { end: {} }, { end: half }]],
+  [
+    "an optional member",
+    Schema.Struct({ id: Schema.String, pair: Schema.optionalKey(Pair) }).check(refusal),
+    [{ id: "a" }, { id: "a", pair }],
+    [{ pair }, { id: "a", pair: half }],
+  ],
+  [
+    "an array",
+    Schema.Array(Pair).check(Schema.makeFilterGroup([refusal])),
+    [[], [pair, pair]],
+    [[pair, half]],
+  ],
+  [
+    "a fixed tuple",
+    Schema.Tuple([Schema.String, Pair]).check(refusal),
+    [["a", pair]],
+    [["a", half]],
+  ],
+  [
+    "a variadic tuple",
+    Schema.TupleWithRest(Schema.Tuple([Pair]), [Pair, End]).check(refusal),
+    [
+      [pair, { end: pair }],
+      [pair, pair, { end: pair }],
     ],
-    label: "blocked",
-  });
-
-  const incompleteVariadic = Schema.encodeUnknownResult(partial)({
-    fixed: [{ left: "known", right: "known" }, 1],
-    variadic: [{ left: "known", right: "known" }, { left: "known" }],
-    label: "blocked",
-  });
-
-  const complete = Schema.encodeUnknownResult(partial)({
-    fixed: [{ left: "known", right: "known" }, 1],
-    variadic: [
-      { left: "known", right: "known" },
-      { left: "known", right: "known" },
+    [
+      [half, pair, { end: pair }],
+      [pair, half, { end: pair }],
+      [pair, pair, { end: half }],
     ],
-    label: "blocked",
-  });
+  ],
+  [
+    "a recursive schema",
+    Tree.check(refusal),
+    [{ name: "a", children: [{ name: "b", children: [] }] }],
+    [{ name: "a", children: [{ name: "b" }] }],
+  ],
+  [
+    "a union with a shallower member",
+    Schema.Union([Shallow, Deep]).check(refusal),
+    [{ id: "a" }, { id: "a", pair }],
+    [{ id: "a", pair: half }, { pair }],
+  ],
+  [
+    "a union with a member that the input does not match",
+    Schema.Union([LongId, Deep]).check(refusal),
+    [{ id: "ab" }],
+    [{ id: "a" }],
+  ],
+  [
+    "string keys",
+    keyed(Schema.String, Schema.Symbol),
+    [{ key: pair, [symbol]: "text" }],
+    [{ key: half, [symbol]: "text" }],
+  ],
+  [
+    "template keys",
+    keyed(Prefixed, Hexadecimal),
+    [{ "x-a": pair, "0xa": "text" }],
+    [{ "x-a": half }],
+  ],
+  ["number keys", keyed(Schema.Finite, Hexadecimal), [{ 1: pair, "0xa": "text" }], [{ 1: half }]],
+  [
+    "symbol keys",
+    keyed(Schema.Symbol, Schema.String),
+    [{ [symbol]: pair, key: "text" }],
+    [{ [symbol]: half, key: "text" }],
+  ],
+  [
+    "a union of keys",
+    keyed(Schema.Union([Prefixed, Schema.Finite, Schema.Symbol]), Hexadecimal),
+    [{ "x-a": pair, 1: pair, [symbol]: pair, "0xa": "text" }],
+    [
+      { "x-a": half, 1: pair, [symbol]: pair },
+      { "x-a": pair, 1: half, [symbol]: pair },
+      { "x-a": pair, 1: pair, [symbol]: half },
+    ],
+  ],
+];
 
-  expect(Result.isSuccess(incompleteFixed)).toBe(true);
-  expect(Result.isSuccess(incompleteVariadic)).toBe(true);
-  expect(Result.isFailure(complete)).toBe(true);
+it.each(cases)("runs the checks of %s only once its input is complete", (...entry) => {
+  const [, schema, complete, incomplete] = entry;
+
+  expect(complete.map((input) => accepts(schema, input))).toEqual(complete.map(() => false));
+  expect(incomplete.map((input) => accepts(schema, input))).toEqual(incomplete.map(() => true));
 });
 
-it("delays array and union checks while their selected nested input is incomplete", () => {
-  const member = Schema.Struct({ left: Schema.String, right: Schema.String });
-  const rejected = Schema.makeFilter(() => ({ path: [], issue: "Expected allowed" }));
-  const partialArray = makePartialInputSchema(Schema.Array(member).check(rejected));
+it("publishes a partial schema without required members under the suffix Partial", () => {
+  const partial = makePartialInputSchema(Pair.annotate({ identifier: "Pair" }));
+  const document = Schema.toJsonSchemaDocument(partial);
 
-  const partialUnion = makePartialInputSchema(
-    Schema.Union([
-      Schema.Struct({ kind: Schema.Literal("object"), value: member }),
-      Schema.Struct({ kind: Schema.Literal("text"), value: Schema.String }),
-    ]).check(rejected)
-  );
-
-  expect(Result.isSuccess(Schema.encodeUnknownResult(partialArray)([{ left: "known" }]))).toBe(
-    true
-  );
-  expect(
-    Result.isFailure(Schema.encodeUnknownResult(partialArray)([{ left: "known", right: "known" }]))
-  ).toBe(true);
-  expect(
-    Result.isSuccess(
-      Schema.encodeUnknownResult(partialUnion)({ kind: "object", value: { left: "known" } })
-    )
-  ).toBe(true);
-  expect(
-    Result.isFailure(
-      Schema.encodeUnknownResult(partialUnion)({
-        kind: "object",
-        value: { left: "known", right: "known" },
-      })
-    )
-  ).toBe(true);
+  expect(document.schema).toEqual({ $ref: "#/$defs/PairPartial" });
+  expect(document.definitions.PairPartial).toHaveProperty("properties.right");
+  expect(document.definitions.PairPartial).not.toHaveProperty("required");
 });
 
-it("retains tuple arity and order while partialing nested tuple values", () => {
-  type TupleObject = {
-    readonly left: string;
-    readonly right: string;
-  };
+it("keeps the length and order of a tuple and leaves an Option alone", () => {
+  const tuple = Schema.Tuple([Schema.String, Pair]);
 
-  type PartialTupleObject = Partial<TupleObject>;
-
-  type InputTuple = readonly [TupleObject, number];
-
-  type PartialTuple = readonly [PartialTupleObject, number];
-
-  type VariadicInputTuple = readonly [TupleObject, ...Array<TupleObject>, number];
-
-  type PartialVariadicTuple = readonly [PartialTupleObject, ...Array<PartialTupleObject>, number];
-
-  expectTypeOf<PartialInput<InputTuple>>().toEqualTypeOf<PartialTuple>();
-  expectTypeOf<PartialInput<VariadicInputTuple>>().toEqualTypeOf<PartialVariadicTuple>();
-  expectTypeOf<PartialInput<Option.Option<TupleObject>>>().toEqualTypeOf<
-    Option.Option<TupleObject>
+  expect(
+    [["a", {}], ["a"], [{}, "a"], ["a", {}, {}]].map((input) => accepts(tuple, input))
+  ).toEqual([true, false, false, false]);
+  expectTypeOf<PartialInput<readonly [string, Pair]>>().toEqualTypeOf<
+    readonly [string, Partial<Pair>]
   >();
-
-  const partial = makePartialInputSchema(
-    Schema.Tuple([Schema.Struct({ left: Schema.String, right: Schema.String }), Schema.Finite])
-  );
-
-  const nestedPartial = Schema.encodeUnknownResult(partial)([{ left: "known" }, 1]);
-  const wrongArity = Schema.encodeUnknownResult(partial)([{ left: "known" }, 1, 2]);
-  const wrongOrder = Schema.encodeUnknownResult(partial)([1, { left: "known" }]);
-
-  expect(Result.isSuccess(nestedPartial)).toBe(true);
-  expect(Result.isFailure(wrongArity)).toBe(true);
-  expect(Result.isFailure(wrongOrder)).toBe(true);
+  expectTypeOf<PartialInput<readonly [Pair, ...ReadonlyArray<Pair>, number]>>().toEqualTypeOf<
+    readonly [Partial<Pair>, ...ReadonlyArray<Partial<Pair>>, number]
+  >();
+  expectTypeOf<PartialInput<Option.Option<Pair>>>().toEqualTypeOf<Option.Option<Pair>>();
 });

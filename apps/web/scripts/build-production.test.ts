@@ -1,252 +1,174 @@
-import { mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
+import { mkdtemp, rm, symlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type Cause, Effect, Predicate, Schema } from "effect";
-import { afterEach, describe, expect, it } from "@effect/vitest";
-import { validateProductionArtifact } from "../cloudflare/production-policy/artifact";
-import { releaseMetadata } from "./release-metadata";
+import { it } from "@effect/vitest";
+import { type Cause, Effect, Exit, type Scope } from "effect";
 import { build } from "vite";
+import { expect } from "vitest";
+import { validateProductionArtifact } from "../cloudflare/production-policy/artifact";
 import { entryPreload } from "../entry-preload";
+import { releaseMetadata } from "./release-metadata";
 
-const gitRevision = "0123456789abcdef0123456789abcdef01234567";
+type Files = Readonly<Record<string, string>>;
 
-const contractDigest = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
+const gitRevision = "0123456789abcdef".repeat(3).slice(0, 40);
 
-const temporaryDirectories: Array<string> = [];
+const contractDigest = "fedcba9876543210".repeat(4);
 
-const encodeMetadata = Schema.encodeSync(
-  Schema.fromJsonString(
-    Schema.Struct({ contractDigest: Schema.String, gitRevision: Schema.String })
-  )
+const emptyDirectory = Effect.acquireRelease(
+  Effect.tryPromise(() => mkdtemp(join(tmpdir(), "fidy-artifact-"))),
+  (path) => Effect.tryPromise(() => rm(path, { recursive: true, force: true })).pipe(Effect.orDie)
 );
 
-it.effect("preloads shared entry code without eagerly loading a dynamic workspace", () =>
+const directoryWith = (files: Files): Effect.Effect<string, Cause.UnknownError, Scope.Scope> =>
+  Effect.tap(emptyDirectory, (directory) =>
+    Effect.forEach(Object.entries(files), ([path, contents]) =>
+      Effect.tryPromise(() => Bun.write(join(directory, path), contents))
+    )
+  );
+
+it.effect("preloads the shared entry chunk and leaves on-demand workspaces out of the page", () =>
   Effect.gen(function* () {
-    const directory = yield* Effect.tryPromise(() => mkdtemp("/tmp/fidy-entry-preload-"));
-    temporaryDirectories.push(directory);
-    yield* Effect.tryPromise(() => mkdir(join(directory, "src/app"), { recursive: true }));
-    yield* Effect.tryPromise(() =>
-      Promise.all([
-        Bun.write(
-          join(directory, "index.html"),
-          '<!doctype html><html><head><meta charset="UTF-8"></head><body><script type="module" src="/src/main.ts"></script></body></html>'
-        ),
-        Bun.write(
-          join(directory, "src/main.ts"),
-          'Promise.all([import("./app/render"), import("./app/bound-application")]).then(([entry]) => entry.render());'
-        ),
-        Bun.write(
-          join(directory, "src/app/render.tsx"),
-          'import { value } from "../shared"; export const render = () => { console.log(value); document.body.onclick = () => import("../dashboard"); };'
-        ),
-        Bun.write(
-          join(directory, "src/app/bound-application.tsx"),
-          'import { value } from "../shared"; console.log(value);'
-        ),
-        Bun.write(join(directory, "src/shared.ts"), 'export const value = "shared entry";'),
-        Bun.write(join(directory, "src/dashboard.ts"), 'console.log("deferred workspace");'),
-      ])
+    const shell = yield* Effect.tryPromise(() =>
+      Bun.file(new URL("../index.html", import.meta.url)).text()
     );
+
+    const root = yield* directoryWith({
+      "index.html": shell,
+      "src/ui/assets/fidy-logo-192.png": "logo",
+      "src/main.tsx": 'import("./app/render");\nimport("./app/bound-application");\n',
+      "src/app/render.tsx":
+        'import { shared } from "../shared";\nglobalThis.name = shared;\nimport("../workspace");\n',
+      "src/app/bound-application.tsx":
+        'import { shared } from "../shared";\nglobalThis.status = shared;\n',
+      "src/shared.ts": 'export const shared = globalThis.name + "shared";\n',
+      "src/workspace.ts": 'globalThis.name = "workspace";\n',
+    });
 
     const built = yield* Effect.tryPromise(() =>
       build({
-        root: directory,
+        root,
         configFile: false,
         logLevel: "silent",
         plugins: [entryPreload()],
-        build: { write: false },
+        build: { write: false, minify: false },
       })
     );
 
-    if (Array.isArray(built) || !("output" in built)) {
-      return yield* Effect.die("Expected one static build");
-    }
+    const files = [built].flat().flatMap((bundle) => ("output" in bundle ? bundle.output : []));
 
-    const html = built.output.find(
-      (asset) => asset.type === "asset" && asset.fileName === "index.html"
+    const chunkOf = (module: string): string =>
+      files.find(
+        (file) => file.type === "chunk" && file.moduleIds.some((id) => id.endsWith(module))
+      )?.fileName ?? `no chunk for ${module}`;
+
+    const [html = ""] = files.flatMap((file) =>
+      file.type === "asset" && file.fileName === "index.html" ? [String(file.source)] : []
     );
 
-    if (html?.type !== "asset" || !Predicate.isString(html.source)) {
-      return yield* Effect.die("Expected built HTML");
-    }
+    const preloads = Array.from(
+      html.matchAll(/<link rel="modulepreload"[^>]* href="\/([^"]+)"/gu),
+      ([, name]) => name
+    );
 
-    const render = built.output.find((asset) => asset.fileName.startsWith("assets/render-"));
-    const workspace = built.output.find((asset) => asset.fileName.startsWith("assets/dashboard-"));
-    expect(render).toBeDefined();
-    expect(workspace).toBeDefined();
-    const renderHref = `href="/${render?.fileName}"`;
-    expect(html.source).toContain(renderHref);
-    expect(html.source).not.toContain(workspace?.fileName);
-    expect(html.source.indexOf('charset="UTF-8"')).toBeLessThan(1024);
-    expect(html.source.indexOf('charset="UTF-8"')).toBeLessThan(html.source.indexOf(renderHref));
+    const entryChunks = [
+      "/src/app/render.tsx",
+      "/src/app/bound-application.tsx",
+      "/src/shared.ts",
+    ].map(chunkOf);
+
+    expect(entryChunks.filter((name) => !preloads.includes(name))).toStrictEqual([]);
+    expect(new Set(preloads).size).toBe(preloads.length);
+    expect(chunkOf("/src/workspace.ts")).toMatch(/^assets\/workspace-/u);
+    expect(html).not.toContain("workspace-");
+    const charset = html.search(/<meta charset="utf-8"/iu);
+    expect(charset).toBeGreaterThan(0);
+    expect(charset).toBeLessThan(Math.min(1024, html.indexOf("modulepreload")));
   })
 );
 
-afterEach(() =>
-  Promise.all(temporaryDirectories.splice(0).map((path) => rm(path, { recursive: true })))
+it("identifies a release by its Git revision and contract digest", () => {
+  expect(releaseMetadata({ gitRevision, contractDigest })).toStrictEqual({
+    gitRevision,
+    contractDigest,
+  });
+});
+
+const invalidRevision = "Git revision must be 40 lowercase hexadecimal characters";
+
+const invalidDigest = "Contract digest must be 64 lowercase hexadecimal characters";
+
+it.each([
+  [{ gitRevision: gitRevision.slice(1) }, invalidRevision],
+  [{ gitRevision: `${gitRevision}0` }, invalidRevision],
+  [{ gitRevision: gitRevision.toUpperCase() }, invalidRevision],
+  [{ contractDigest: contractDigest.slice(1) }, invalidDigest],
+  [{ contractDigest: `${contractDigest}0` }, invalidDigest],
+  [{ contractDigest: contractDigest.toUpperCase() }, invalidDigest],
+])("refuses a release identified by %j", (identity, message) => {
+  expect(() => releaseMetadata({ gitRevision, contractDigest, ...identity })).toThrow(message);
+});
+
+const asset = "assets/index-AbCd1234.js";
+
+const artifact = {
+  "index.html": `<script type="module" src="/${asset}"></script>`,
+  _headers: "/*\n  X-Frame-Options: DENY\n",
+  "deployment-metadata.json": JSON.stringify({ gitRevision, contractDigest }),
+  [asset]: "globalThis.name = 1;",
+};
+
+const validate = (directory: string): Effect.Effect<Exit.Exit<void, string>> =>
+  Effect.tryPromise({
+    try: () =>
+      validateProductionArtifact({
+        directory,
+        expectedSha: gitRevision,
+        expectedDigest: contractDigest,
+      }),
+    catch: String,
+  }).pipe(Effect.exit);
+
+it.effect.each<Files>([{}, { "robots.txt": "User-agent: *", _redirects: "/a /b 301" }])(
+  "accepts a Production artifact of the required files, one hashed asset and %j",
+  (files) =>
+    Effect.gen(function* () {
+      const directory = yield* directoryWith({ ...artifact, ...files });
+      expect(yield* validate(directory)).toStrictEqual(Exit.succeed(undefined));
+    })
 );
 
-const productionOutput = (
-  assetName = "app-AbCd1234.js"
-): Effect.Effect<string, Cause.UnknownError> =>
+const forbidden = (path: string): string => `forbidden production artifact path: ${path}`;
+
+it.effect.each<Readonly<{ files: Files; message: string }>>([
+  { files: { "private.txt": "" }, message: forbidden("private.txt") },
+  { files: { ".env": "" }, message: forbidden(".env") },
+  { files: { "assets/server-AbCd1234.js": "" }, message: forbidden("assets/server-AbCd1234.js") },
+  { files: { [`${asset}.map`]: "{}" }, message: forbidden(`${asset}.map`) },
+  {
+    files: { "assets/plain.js": "" },
+    message: "production artifact asset is not content-hashed: assets/plain.js",
+  },
+  {
+    files: { "index.html": '<script src="/assets/gone-AbCd1234.js"></script>' },
+    message: "production artifact shell references a missing hashed asset: assets/gone-AbCd1234.js",
+  },
+  {
+    files: { [asset]: 'import "node_modules/effect/dist/sql/SqlClient.js";' },
+    message: `forbidden server or Secret material in production artifact: ${asset}`,
+  },
+])("refuses a Production artifact: $message", ({ files, message }) =>
   Effect.gen(function* () {
-    const directory = yield* Effect.tryPromise(() => mkdtemp("/tmp/fidy-production-artifact-"));
-    temporaryDirectories.push(directory);
-    yield* Effect.tryPromise(() => mkdir(join(directory, "assets")));
-    yield* Effect.tryPromise(() =>
-      Bun.write(
-        join(directory, "index.html"),
-        `<!doctype html><script type="module" src="/assets/${assetName}"></script>`
-      )
-    );
-    yield* Effect.tryPromise(() =>
-      Bun.write(join(directory, "_headers"), "/*\n  X-Frame-Options: DENY\n")
-    );
-    yield* Effect.tryPromise(() =>
-      Bun.write(
-        join(directory, "deployment-metadata.json"),
-        `${encodeMetadata({ contractDigest, gitRevision })}\n`
-      )
-    );
-    yield* Effect.tryPromise(() =>
-      Bun.write(join(directory, `assets/${assetName}`), "console.log('web')")
-    );
+    const directory = yield* directoryWith({ ...artifact, ...files });
+    expect(yield* validate(directory)).toStrictEqual(Exit.fail(`Error: ${message}`));
+  })
+);
 
-    return directory;
-  });
-
-const validate = (directory: string): Promise<void> =>
-  validateProductionArtifact({
-    directory,
-    expectedDigest: contractDigest,
-    expectedSha: gitRevision,
-  });
-
-const writePublicDiscovery = (directory: string): Promise<void> =>
-  Promise.all(
-    ["robots.txt", "_redirects"].map((file) => Bun.write(join(directory, file), "public discovery"))
-  ).then(() => undefined);
-
-describe("production static release identity", () => {
-  it("binds one static artifact to a full Git revision and canonical contract digest", () => {
-    expect(releaseMetadata({ gitRevision, contractDigest })).toEqual({
-      contractDigest,
-      gitRevision,
-    });
-  });
-
-  it("rejects abbreviated or non-hexadecimal release identity", () => {
-    expect(() => releaseMetadata({ gitRevision: "HEAD", contractDigest })).toThrow(
-      "Git revision must be 40 lowercase hexadecimal characters"
-    );
-    expect(() => releaseMetadata({ gitRevision, contractDigest: "digest" })).toThrow(
-      "Contract digest must be 64 lowercase hexadecimal characters"
-    );
-  });
-
-  it.effect("accepts only a static artifact with the expected release identity", () =>
-    Effect.gen(function* () {
-      const directory = yield* productionOutput();
-      yield* Effect.tryPromise(() => expect(validate(directory)).resolves.toBeUndefined());
-    })
-  );
-
-  it.effect(
-    "accepts only the named product routing files without allowing arbitrary text dumps",
-    () =>
-      Effect.gen(function* () {
-        const directory = yield* productionOutput();
-
-        yield* Effect.tryPromise(() => writePublicDiscovery(directory));
-
-        yield* Effect.tryPromise(() => expect(validate(directory)).resolves.toBeUndefined());
-        yield* Effect.tryPromise(() =>
-          Bun.write(join(directory, "private.txt"), "not a public artifact")
-        );
-        yield* Effect.tryPromise(() =>
-          expect(validate(directory)).rejects.toThrow(
-            "forbidden production artifact path: private.txt"
-          )
-        );
-      })
-  );
-
-  it.effect("rejects an unhashed browser asset", () =>
-    Effect.gen(function* () {
-      const directory = yield* productionOutput("app.js");
-      yield* Effect.tryPromise(() => expect(validate(directory)).rejects.toThrow("content-hashed"));
-    })
-  );
-
-  it.effect("rejects a shell whose hashed entry asset is missing", () =>
-    Effect.gen(function* () {
-      const directory = yield* productionOutput();
-      yield* Effect.tryPromise(() => rm(join(directory, "assets"), { recursive: true }));
-      yield* Effect.tryPromise(() =>
-        expect(validate(directory)).rejects.toThrow("missing hashed asset")
-      );
-    })
-  );
-
-  it.effect("rejects server code from the production artifact", () =>
-    Effect.gen(function* () {
-      const directory = yield* productionOutput();
-      yield* Effect.tryPromise(() =>
-        Bun.write(join(directory, "assets/server.js"), "RESEND_API_KEY")
-      );
-      yield* Effect.tryPromise(() =>
-        expect(validate(directory)).rejects.toThrow("forbidden production artifact path")
-      );
-    })
-  );
-
-  it.effect("rejects a hidden file that the upload tree would otherwise conceal", () =>
-    Effect.gen(function* () {
-      const directory = yield* productionOutput();
-      yield* Effect.tryPromise(() => Bun.write(join(directory, ".env"), "RESEND_API_KEY"));
-      yield* Effect.tryPromise(() =>
-        expect(validate(directory)).rejects.toThrow("forbidden production artifact path: .env")
-      );
-    })
-  );
-
-  it.effect("rejects symlinks instead of silently omitting them from validation", () =>
-    Effect.gen(function* () {
-      const directory = yield* productionOutput();
-      yield* Effect.tryPromise(() =>
-        symlink(join(directory, "index.html"), join(directory, "assets", "extra-AbCd1234.js"))
-      );
-      yield* Effect.tryPromise(() =>
-        expect(validate(directory)).rejects.toThrow(
-          "forbidden production artifact path: assets/extra-AbCd1234.js"
-        )
-      );
-    })
-  );
-
-  it.effect("rejects stable SQL implementation material in a hashed browser asset", () =>
-    Effect.gen(function* () {
-      const directory = yield* productionOutput();
-      yield* Effect.tryPromise(() =>
-        Bun.write(
-          join(directory, "assets/app-AbCd1234.js"),
-          "node_modules/effect/dist/sql/SqlClient.js"
-        )
-      );
-      yield* Effect.tryPromise(() =>
-        expect(validate(directory)).rejects.toThrow("forbidden server or Secret material")
-      );
-    })
-  );
-
-  it.effect("rejects source maps from the production artifact", () =>
-    Effect.gen(function* () {
-      const directory = yield* productionOutput();
-      yield* Effect.tryPromise(() =>
-        Bun.write(join(directory, "assets/app-AbCd1234.js.map"), "{}")
-      );
-      yield* Effect.tryPromise(() =>
-        expect(validate(directory)).rejects.toThrow("forbidden production artifact path")
-      );
-    })
-  );
-});
+it.effect("refuses a Production artifact with a link among its assets", () =>
+  Effect.gen(function* () {
+    const directory = yield* directoryWith(artifact);
+    const link = "assets/extra-AbCd1234.js";
+    yield* Effect.tryPromise(() => symlink(join(directory, asset), join(directory, link)));
+    expect(yield* validate(directory)).toStrictEqual(Exit.fail(`Error: ${forbidden(link)}`));
+  })
+);

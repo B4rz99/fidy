@@ -1,13 +1,20 @@
 import { Effect } from "effect";
 import type { HostedInferenceService, HostedInferenceStubBehavior } from "./declarations";
-import type { HostedInferenceAdapter } from "~/hosted-inference/internal/adapter";
+import type {
+  HostedInferenceAdapter,
+  HostedPromptProjection,
+} from "~/hosted-inference/internal/adapter";
 import { hostedInferenceInternal } from "~/hosted-inference/internal/inference";
 
-type StubRequest = Parameters<HostedInferenceStubBehavior["generate"]>[0];
+type StubRequest = Parameters<HostedInferenceStubBehavior["generate"]>[0] &
+  Readonly<{ received: HostedPromptProjection["continuationTail"] }>;
 
-export const makeHostedInferenceFixture = (
-  behavior: HostedInferenceStubBehavior
-): HostedInferenceService => {
+type StubBehavior = Omit<HostedInferenceStubBehavior, "generate"> &
+  Readonly<{
+    generate: (request: StubRequest) => ReturnType<HostedInferenceStubBehavior["generate"]>;
+  }>;
+
+export const makeHostedInferenceFixture = (behavior: StubBehavior): HostedInferenceService => {
   const adapter: HostedInferenceAdapter<StubRequest, void> = {
     countText: behavior.countText,
     countTranscript: behavior.countTranscript,
@@ -15,10 +22,15 @@ export const makeHostedInferenceFixture = (
       behavior.validate().pipe(
         Effect.as(
           input.toolChoice === "none"
-            ? { availableOperations: input.availableOperations, toolChoice: "none" as const }
+            ? {
+                availableOperations: input.availableOperations,
+                received: input.projection.continuationTail,
+                toolChoice: "none" as const,
+              }
             : {
                 availableOperations: input.availableOperations,
                 maximumToolCalls: input.maximumToolCalls,
+                received: input.projection.continuationTail,
                 toolChoice: "auto" as const,
               }
         )

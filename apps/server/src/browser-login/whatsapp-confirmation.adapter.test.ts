@@ -1,11 +1,13 @@
 import { NodeFileSystem } from "@effect/platform-node";
 import { it } from "@effect/vitest";
-import { Clock, Effect, Order, Schema } from "effect";
+import { Clock, Effect, Schema } from "effect";
 import type { Miniflare } from "miniflare";
 import { expect } from "vitest";
 import { browserLoginApprovalMessage } from "./declarations";
-import { browser, chatWith } from "~/test-support/browser-bootstrap.test-fixture";
 import { eraseFromDirectory } from "~/directory/erasure.test-fixture";
+import { browser } from "~/test-support/browser-bootstrap.test-fixture";
+import { inProcessPlatform } from "~/test-support/in-process-platform.test-fixture";
+import { chatWith } from "~/test-support/signed-whatsapp.test-fixture";
 import { native, nativeBrowserPlatform } from "~/test-support/user-store.test-fixture";
 import {
   type SentButton,
@@ -17,360 +19,371 @@ import {
 
 const { alice, bob } = appFixtureUsers;
 
+const otherEndpoint = "8444555566667";
+
+const prompt = (code: string): string =>
+  `Permitir el acceso a tu cuenta de Fidy en el dispositivo que muestra el código «${code}». Toca el número que ves en esa pantalla.`;
+
+const approved = { body: "Listo. Ya puedes volver a Fidy.", buttons: [] };
+
+const refused = { body: "Listo, no permití el acceso.", buttons: [] };
+
+const limited = {
+  body: "Hiciste varios intentos seguidos. Espera unos minutos y vuelve a intentarlo.",
+  buttons: [],
+};
+
 const Pairing = Schema.Struct({
   pairingId: Schema.String,
   privateVerifier: Schema.String,
   publicCode: Schema.String,
-  confirmationNumber: Schema.Int,
+  confirmationNumber: Schema.Finite,
+});
+
+type Pairing = typeof Pairing.Type;
+
+const storeClock = "SELECT CAST(unixepoch('subsec')*1000 AS INTEGER) AS now";
+
+type Options = Omit<Parameters<typeof chatWith>[1], "caller" | "text">;
+
+const statusOf = (
+  response: Readonly<{ status: number; arrayBuffer: () => Promise<ArrayBuffer> }>
+): Effect.Effect<number> =>
+  Effect.as(
+    native(() => response.arrayBuffer()),
+    response.status
+  );
+
+type Exec = (query: string, ...bindings: Array<string | number>) => Effect.Effect<void>;
+
+const loginJourney = Effect.fn(function* (runtime: Miniflare, exec: Exec) {
+  const web = browser(runtime);
+
+  const start = Effect.gen(function* () {
+    const started = yield* web.post("/web/pairings", {});
+
+    return yield* Schema.decodeUnknownEffect(Pairing)(yield* native(() => started.json()));
+  });
+
+  const ask = Effect.fn(function* (caller: string, { publicCode }: Pairing, options: Options = {}) {
+    return yield* statusOf(
+      yield* chatWith(runtime, {
+        ...options,
+        caller,
+        text: browserLoginApprovalMessage(publicCode),
+      })
+    );
+  });
+
+  const sent = sentWhatsAppMessages(runtime);
+
+  const numbers = Effect.map(sent, (messages) =>
+    messages.flatMap(({ buttons }) => (buttons.length === 0 ? [] : [buttons]))
+  );
+
+  const tap = Effect.fn(function* (caller: string, button: SentButton, options: Options = {}) {
+    return yield* statusOf(yield* tapButton(runtime, button, { ...options, caller }));
+  });
+
+  const choose = Effect.fn(function* ({ confirmationNumber }: Pairing, matching: boolean) {
+    const [buttons = []] = (yield* numbers).slice(-1);
+    const button = buttons.find(({ title }) => (title === String(confirmationNumber)) === matching);
+
+    if (button === undefined) return yield* Effect.die("No number was offered");
+
+    return button;
+  });
+
+  const redeem = Effect.fn(function* ({ pairingId, privateVerifier }: Pairing) {
+    const response = yield* web.post("/web/pairings/redeem", { pairingId, privateVerifier });
+    const cookie = response.headers.get("set-cookie")?.startsWith("__Host-fidy_session=") ?? false;
+    yield* exec("UPDATE browser_pairings SET last_poll_ms=NULL WHERE id=?", pairingId);
+
+    return { status: yield* statusOf(response), cookie };
+  });
+
+  const expire = Effect.fn(function* ({ pairingId }: Pairing) {
+    const now = yield* Clock.currentTimeMillis;
+    yield* exec("UPDATE browser_pairings SET expires_at_ms=? WHERE id=?", now - 5000, pairingId);
+
+    return now;
+  });
+
+  yield* Effect.void;
+
+  return { start, ask, sent, numbers, tap, choose, redeem, expire };
 });
 
 const setup = Effect.gen(function* () {
-  const runtime: Miniflare = yield* (yield* nativeBrowserPlatform)();
+  const { runtime, objects } = yield* inProcessPlatform;
   yield* prepareFixtureUser(runtime, alice);
   yield* prepareFixtureUser(runtime, bob);
-  const web = browser(runtime);
+  const { sql } = objects.Directory.getByName("directory-v1").storage;
+
+  const rows = (
+    query: string,
+    ...bindings: Array<string | number>
+  ): ReadonlyArray<Record<string, SqlStorageValue>> => sql.exec(query, ...bindings).toArray();
+
+  const exec: Exec = (query, ...bindings) =>
+    Effect.asVoid(Effect.sync(() => rows(query, ...bindings)));
+
+  return { runtime, objects, sql, rows, ...(yield* loginJourney(runtime, exec)) };
+});
+
+const pending = { status: 202, cookie: false };
+
+const authenticated = { status: 200, cookie: true };
+
+const invalid = { status: 400, cookie: false };
+
+it.live(
+  "approves a Browser Login pairing once the caller taps the matching confirmation number, answering each redelivery once",
+  () =>
+    Effect.gen(function* () {
+      const { start, ask, sent, tap, choose, redeem } = yield* setup;
+      const pairing = yield* start;
+      expect(yield* ask(alice.caller, pairing, { message: "wamid.ask" })).toBe(200);
+      expect(yield* ask(alice.caller, pairing, { message: "wamid.ask" })).toBe(200);
+      const [offer] = yield* sent;
+      expect(yield* sent).toHaveLength(1);
+      expect(offer?.body).toBe(prompt(pairing.publicCode));
+      expect(new Set(offer?.buttons.map(({ title }) => title)).size).toBe(3);
+      expect(offer?.buttons.map(({ title }) => title)).toContain(
+        String(pairing.confirmationNumber)
+      );
+      expect(yield* redeem(pairing)).toEqual(pending);
+      const matching = yield* choose(pairing, true);
+      expect(yield* tap(alice.caller, matching, { message: "wamid.tap" })).toBe(200);
+      expect(yield* tap(alice.caller, matching, { message: "wamid.tap" })).toBe(200);
+      expect((yield* sent).slice(1)).toEqual([approved]);
+      expect(yield* redeem(pairing)).toEqual(authenticated);
+    })
+);
+
+it.live(
+  "ends the Browser Login when another number is tapped and ignores the matching number afterwards",
+  () =>
+    Effect.gen(function* () {
+      const { start, ask, sent, tap, choose, redeem } = yield* setup;
+      const pairing = yield* start;
+      yield* ask(alice.caller, pairing);
+      const other = yield* choose(pairing, false);
+      const matching = yield* choose(pairing, true);
+      expect(yield* tap(alice.caller, other)).toBe(200);
+      expect((yield* sent).slice(1)).toEqual([refused]);
+      expect(yield* redeem(pairing)).toEqual(invalid);
+      yield* tap(alice.caller, matching);
+      expect((yield* sent).slice(1)).toEqual([refused]);
+      expect(yield* redeem(pairing)).toEqual(invalid);
+    })
+);
+
+it.live.each([
+  { tapper: bob.caller, endpoint: undefined },
+  { tapper: alice.caller, endpoint: otherEndpoint },
+])(
+  "refuses the matching number tapped by $tapper through endpoint $endpoint and keeps the pairing pending for its caller",
+  ({ tapper, endpoint }) =>
+    Effect.gen(function* () {
+      const { start, ask, sent, tap, choose, redeem } = yield* setup;
+      const pairing = yield* start;
+      yield* ask(alice.caller, pairing);
+      const matching = yield* choose(pairing, true);
+      expect(yield* tap(tapper, matching, endpoint === undefined ? {} : { endpoint })).toBe(409);
+      expect(yield* sent).toHaveLength(1);
+      expect(yield* redeem(pairing)).toEqual(pending);
+      expect(yield* tap(alice.caller, matching)).toBe(200);
+      expect((yield* sent).slice(1)).toEqual([approved]);
+      expect(yield* redeem(pairing)).toEqual(authenticated);
+    })
+);
+
+it.live("refuses a tap on a code that expired after its confirmation request", () =>
+  Effect.gen(function* () {
+    const { start, ask, sent, tap, choose, redeem, expire } = yield* setup;
+    const pairing = yield* start;
+    yield* ask(alice.caller, pairing);
+    const matching = yield* choose(pairing, true);
+    yield* expire(pairing);
+    expect(yield* tap(alice.caller, matching)).toBe(409);
+    expect(yield* sent).toHaveLength(1);
+    expect(yield* redeem(pairing)).toEqual(invalid);
+  })
+);
+
+it.live.each([
+  { case: "sent after the expiry", sentBefore: false },
+  { case: "sent before the expiry but delivered after it", sentBefore: true },
+])("refuses a confirmation request for a code that has expired when $case", ({ sentBefore }) =>
+  Effect.gen(function* () {
+    const { start, ask, sent, rows, expire } = yield* setup;
+    const pairing = yield* start;
+    const now = yield* expire(pairing);
+    expect(yield* ask(alice.caller, pairing, sentBefore ? { occurredMs: now - 10_000 } : {})).toBe(
+      409
+    );
+    expect(yield* sent).toEqual([]);
+    expect(rows("SELECT id FROM channel_confirmations")).toEqual([]);
+  })
+);
+
+it.live("offers the same three numbers to every request for one pairing in a drawn order", () =>
+  Effect.gen(function* () {
+    const { start, ask, numbers } = yield* setup;
+    const pairing = yield* start;
+    yield* Effect.forEach([alice, bob, alice, bob, alice, bob, alice, bob, alice, bob], (user) =>
+      ask(user.caller, pairing)
+    );
+    const offers = (yield* numbers).map((buttons) => buttons.map(({ title }) => title));
+    expect(offers).toHaveLength(10);
+    expect(new Set(offers.map((offer) => offer.toSorted().join()))).toHaveLength(1);
+    expect(new Set(offers.map((offer) => offer.join())).size).toBeGreaterThan(1);
+  })
+);
+
+it.live(
+  "tells a User once that five confirmation requests are enough, counting codes that have since expired",
+  () =>
+    Effect.gen(function* () {
+      const { start, ask, sent, numbers, expire } = yield* setup;
+      const first = yield* start;
+      yield* Effect.forEach([1, 2, 3, 4], () => ask(alice.caller, first));
+      yield* expire(first);
+      const second = yield* start;
+      expect(yield* ask(alice.caller, second)).toBe(200);
+      expect(yield* numbers).toHaveLength(5);
+      expect(yield* ask(alice.caller, second)).toBe(200);
+      expect((yield* sent).slice(5)).toEqual([limited]);
+      expect(yield* ask(alice.caller, second)).toBe(429);
+      expect(yield* ask(alice.caller, second)).toBe(429);
+      expect(yield* sent).toHaveLength(6);
+      expect(yield* ask(bob.caller, second)).toBe(200);
+      expect((yield* sent)[6]?.body).toBe(prompt(second.publicCode));
+    })
+);
+
+it.live(
+  "refuses a confirmation request without storing it when the WhatsApp send limit is spent",
+  () =>
+    Effect.gen(function* () {
+      const { start, ask, sent, sql, rows } = yield* setup;
+      const pairing = yield* start;
+      const now = yield* Clock.currentTimeMillis;
+      sql.exec(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000) INSERT INTO bootstrap_admissions(scope,expires_at_ms) SELECT 'whatsapp-sends',? FROM n",
+        now + 600_000
+      );
+      expect(yield* ask(alice.caller, pairing)).toBe(429);
+      expect(yield* sent).toEqual([]);
+      expect(rows("SELECT id FROM channel_confirmations")).toEqual([]);
+    })
+);
+
+it.live(
+  "erases a User's confirmation requests and login admissions, refusing that User's new requests",
+  () =>
+    Effect.gen(function* () {
+      const { runtime, start, ask, rows } = yield* setup;
+      const pairing = yield* start;
+      yield* ask(alice.caller, pairing);
+      yield* ask(bob.caller, pairing);
+      expect((yield* eraseFromDirectory(runtime, alice.userId)).status).toBe(200);
+      expect(rows("SELECT user_id FROM channel_confirmations")).toEqual([{ user_id: bob.userId }]);
+      expect(rows("SELECT scope FROM bootstrap_admissions WHERE scope LIKE 'login:%'")).toEqual([
+        { scope: "login:" + bob.userId },
+      ]);
+      expect(yield* ask(alice.caller, pairing)).toBe(503);
+      expect(rows("SELECT user_id FROM channel_confirmations")).toEqual([{ user_id: bob.userId }]);
+    })
+);
+
+it.live(
+  "keeps the pairing pending when the UserStore cannot record the approval until the tap is redelivered",
+  () =>
+    Effect.gen(function* () {
+      const { objects, start, ask, sent, tap, choose, redeem } = yield* setup;
+      const pairing = yield* start;
+      yield* ask(alice.caller, pairing);
+      const matching = yield* choose(pairing, true);
+      const { sql } = objects.UserStore.getByName(alice.userId).storage;
+      sql.exec(
+        "CREATE TRIGGER lost_handoff BEFORE INSERT ON browser_handoffs BEGIN SELECT RAISE(ABORT,'lost'); END"
+      );
+      expect(yield* tap(alice.caller, matching, { message: "wamid.tap" })).toBe(503);
+      expect(yield* sent).toHaveLength(1);
+      expect(yield* redeem(pairing)).toEqual(pending);
+      sql.exec("DROP TRIGGER lost_handoff");
+      expect(yield* tap(alice.caller, matching, { message: "wamid.tap" })).toBe(200);
+      expect((yield* sent).slice(1)).toEqual([approved]);
+      expect(yield* redeem(pairing)).toEqual(authenticated);
+    })
+);
+
+it.live(
+  "records the last deletion in the erasure barrier of a User whose only trace is a login admission",
+  () =>
+    Effect.gen(function* () {
+      const { runtime, sql, rows } = yield* setup;
+      const [clock] = rows(storeClock);
+      const now = Number(clock?.["now"]);
+      const userId = "24000000-0000-4000-8000-000000000599";
+      sql.exec(
+        "INSERT INTO bootstrap_admissions(scope,expires_at_ms) VALUES(?,?)",
+        "login:" + userId,
+        now + 600_000
+      );
+      expect((yield* eraseFromDirectory(runtime, userId)).status).toBe(200);
+
+      const [barrier] = rows(
+        "SELECT last_erased_at_ms AS at FROM erasure_barriers WHERE user_id=?",
+        userId
+      );
+
+      expect(Number(barrier?.["at"])).toBeGreaterThanOrEqual(now);
+    })
+);
+
+const StoreClock = Schema.NonEmptyArray(Schema.Struct({ now: Schema.Finite }));
+
+const simultaneousTaps = Effect.gen(function* () {
+  const runtime = yield* (yield* nativeBrowserPlatform)();
+  yield* prepareFixtureUser(runtime, alice);
 
   const directory = yield* native(() =>
     runtime.unsafeGetDurableObjectStorage("core", "Directory", { name: "directory-v1" })
   );
 
-  const sent = sentWhatsAppMessages(runtime);
-
-  const start = Effect.gen(function* () {
-    const created = yield* web.post("/web/pairings", {});
-
-    return yield* Schema.decodeUnknownEffect(Pairing)(yield* native(() => created.json()));
+  const exec: Exec = Effect.fn(function* (query, ...bindings) {
+    yield* native(() => directory.exec(query, ...bindings));
   });
 
-  const ask = Effect.fn(function* (
-    publicCode: string,
-    options: Partial<Parameters<typeof chatWith>[1]> = {}
-  ) {
-    const response = yield* chatWith(runtime, {
-      caller: alice.caller,
-      text: browserLoginApprovalMessage(publicCode),
-      ...options,
-    });
+  const { start, ask, sent, tap, choose, redeem } = yield* loginJourney(runtime, exec);
 
-    yield* native(() => response.arrayBuffer());
+  const pairing = yield* start;
 
-    return response.status;
+  const [{ now }] = yield* native(() => directory.exec(storeClock)).pipe(
+    Effect.flatMap(Schema.decodeUnknownEffect(StoreClock))
+  );
+
+  const sentNow = { occurredMs: now };
+  yield* ask(alice.caller, pairing, sentNow);
+  const matching = yield* choose(pairing, true);
+  const other = yield* choose(pairing, false);
+  yield* Effect.all([tap(alice.caller, matching, sentNow), tap(alice.caller, other, sentNow)], {
+    concurrency: "unbounded",
   });
-
-  const tap = Effect.fn(function* (
-    button: SentButton,
-    options: Partial<Parameters<typeof tapButton>[2]> = {}
-  ) {
-    const response = yield* tapButton(runtime, button, { caller: alice.caller, ...options });
-    yield* native(() => response.arrayBuffer());
-
-    return response.status;
-  });
-
-  const redeem = Effect.fn(function* (pairing: typeof Pairing.Type) {
-    const response = yield* web.post("/web/pairings/redeem", pairing);
-    yield* native(() => response.arrayBuffer());
-    yield* native(() => directory.exec("UPDATE browser_pairings SET last_poll_ms=NULL"));
-
-    return { status: response.status, session: response.headers.get("set-cookie") !== null };
-  });
-
-  const asked = Effect.gen(function* () {
-    const pairing = yield* start;
-    expect(yield* ask(pairing.publicCode)).toBe(200);
-    const prompt = (yield* sent).at(-1);
-    const buttons = prompt?.buttons ?? [];
-    const right = buttons.find(({ title }) => title === String(pairing.confirmationNumber));
-    const wrong = buttons.find(({ title }) => title !== String(pairing.confirmationNumber));
-
-    if (right === undefined || wrong === undefined) {
-      return yield* Effect.die("WhatsApp did not offer the number on the screen");
-    }
-
-    return { pairing, prompt, right, wrong };
-  });
-
-  return { runtime, directory, start, ask, asked, tap, sent, redeem };
+  const replies = (yield* sent).slice(1);
+  expect(replies).toHaveLength(1);
+  expect(yield* redeem(pairing)).toEqual(
+    replies[0]?.body === approved.body ? authenticated : invalid
+  );
+  expect([approved, refused]).toContainEqual(replies[0]);
 });
-
-const titlesOf = ({
-  buttons,
-}: Readonly<{ buttons: ReadonlyArray<SentButton> }>): ReadonlyArray<string> =>
-  buttons.map(({ title }) => title);
-
-const orderedText = (titles: ReadonlyArray<string>): string => titles.join(" ");
-
-const sortedText = (titles: ReadonlyArray<string>): string =>
-  orderedText(titles.toSorted(Order.String));
-
-const askedTooOften =
-  "Hiciste varios intentos seguidos. Espera unos minutos y vuelve a intentarlo.";
-
-const pendingLogin = { status: 202, session: false };
-
-const refusedLogin = { status: 400, session: false };
-
-const completedLogin = { status: 200, session: true };
 
 it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
   test.effect(
-    "asks which of three numbers is on the screen and signs in only after the matching one is tapped",
-    () =>
-      Effect.gen(function* () {
-        const { asked, tap, sent, redeem } = yield* setup;
-        const { pairing, prompt, right } = yield* asked;
-
-        expect(prompt?.body).toBe(
-          `Permitir el acceso a tu cuenta de Fidy en el dispositivo que muestra el código «${pairing.publicCode}». Toca el número que ves en esa pantalla.`
-        );
-        expect(new Set(prompt?.buttons.map(({ title }) => title)).size).toBe(3);
-        expect(yield* redeem(pairing)).toEqual(pendingLogin);
-
-        expect(yield* tap(right)).toBe(200);
-        expect((yield* sent).at(-1)).toEqual({
-          body: "Listo. Ya puedes volver a Fidy.",
-          buttons: [],
-        });
-        expect(yield* redeem(pairing)).toEqual(completedLogin);
-      })
-  );
-
-  test.effect(
-    "ends the login when another number is tapped, even if the matching one is tapped afterwards",
-    () =>
-      Effect.gen(function* () {
-        const { asked, tap, sent, redeem } = yield* setup;
-        const { pairing, right, wrong } = yield* asked;
-
-        expect(yield* tap(wrong)).toBe(200);
-        expect((yield* sent).at(-1)).toEqual({ body: "Listo, no permití el acceso.", buttons: [] });
-        const replies = (yield* sent).length;
-        yield* tap(right);
-
-        expect(yield* redeem(pairing)).toEqual(refusedLogin);
-        expect(yield* sent).toHaveLength(replies);
-      })
-  );
-
-  test.effect.each([
-    ["another WhatsApp User", { caller: bob.caller }],
-    ["another Fidy phone number", { endpoint: "8444555566667" }],
-  ] as const)("ignores the matching number tapped from %s", ([, origin]) =>
-    Effect.gen(function* () {
-      const { asked, tap, sent, redeem } = yield* setup;
-      const { pairing, right } = yield* asked;
-      const replies = (yield* sent).length;
-
-      expect(yield* tap(right, origin)).toBe(409);
-      expect(yield* sent).toHaveLength(replies);
-      expect(yield* redeem(pairing)).toEqual(pendingLogin);
-
-      expect(yield* tap(right)).toBe(200);
-      expect(yield* redeem(pairing)).toEqual(completedLogin);
-    })
-  );
-
-  test.effect("does not approve a login whose code expired before the number was tapped", () =>
-    Effect.gen(function* () {
-      const { asked, directory, tap, sent, redeem } = yield* setup;
-      const { pairing, right } = yield* asked;
-      const replies = (yield* sent).length;
-      const now = yield* Clock.currentTimeMillis;
-
-      yield* native(() => directory.exec("UPDATE browser_pairings SET expires_at_ms=?", now - 1));
-
-      expect(yield* tap(right)).toBe(409);
-      expect(yield* sent).toHaveLength(replies);
-      expect(yield* redeem(pairing)).toEqual(refusedLogin);
-    })
-  );
-
-  test.effect("answers a redelivered message and a redelivered tap once", () =>
-    Effect.gen(function* () {
-      const { start, ask, tap, sent } = yield* setup;
-      const pairing = yield* start;
-      const message = "wamid.approval";
-
-      expect(yield* ask(pairing.publicCode, { message })).toBe(200);
-      expect(yield* ask(pairing.publicCode, { message })).toBe(200);
-      expect(yield* sent).toHaveLength(1);
-
-      const right = (yield* sent)[0]?.buttons.find(
-        ({ title }) => title === String(pairing.confirmationNumber)
-      );
-
-      if (right === undefined) return yield* Effect.die("Missing number button");
-
-      expect(yield* tap(right, { message: "wamid.tap" })).toBe(200);
-      expect(yield* tap(right, { message: "wamid.tap" })).toBe(200);
-      expect(yield* sent).toHaveLength(2);
-    })
-  );
-
-  test.effect("offers the same three numbers in an order drawn for each request", () =>
-    Effect.gen(function* () {
-      const { start, ask, sent } = yield* setup;
-      const pairing = yield* start;
-
-      yield* Effect.replicateEffect(ask(pairing.publicCode), 5);
-      yield* Effect.replicateEffect(ask(pairing.publicCode, { caller: bob.caller }), 5);
-
-      const offered = (yield* sent).map(titlesOf);
-
-      expect(offered).toHaveLength(10);
-      expect(new Set(offered.map(sortedText)).size).toBe(1);
-      expect(new Set(offered.map(orderedText)).size).toBeGreaterThan(1);
-    })
-  );
-
-  test.effect("tells a User who asks a sixth time to wait, once, and then stays silent", () =>
-    Effect.gen(function* () {
-      const { start, ask, sent } = yield* setup;
-      const pairing = yield* start;
-
-      expect(yield* Effect.replicateEffect(ask(pairing.publicCode), 8)).toEqual([
-        200, 200, 200, 200, 200, 200, 429, 429,
-      ]);
-
-      const replies = yield* sent;
-
-      expect(replies.map(({ buttons }) => buttons.length)).toEqual([3, 3, 3, 3, 3, 0]);
-      expect(replies.at(-1)?.body).toBe(askedTooOften);
-
-      expect(yield* ask(pairing.publicCode, { caller: bob.caller })).toBe(200);
-      expect((yield* sent).at(-1)?.buttons).toHaveLength(3);
-    })
-  );
-
-  test.effect("asks nothing for a code that expired before the message was sent", () =>
-    Effect.gen(function* () {
-      const { start, ask, directory, sent } = yield* setup;
-      const pairing = yield* start;
-      const now = yield* Clock.currentTimeMillis;
-      yield* native(() => directory.exec("UPDATE browser_pairings SET expires_at_ms=?", now - 1));
-
-      expect(yield* ask(pairing.publicCode)).toBe(409);
-      expect(yield* sent).toEqual([]);
-    })
-  );
-
-  test.effect("asks nothing once the global WhatsApp send limit is spent", () =>
-    Effect.gen(function* () {
-      const { start, ask, directory, sent } = yield* setup;
-      const pairing = yield* start;
-      yield* native(() =>
-        directory.exec(
-          "WITH RECURSIVE n(i) AS(VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<1000) INSERT INTO bootstrap_admissions(scope,expires_at_ms) SELECT 'whatsapp-sends',4102444800000 FROM n"
-        )
-      );
-
-      expect(yield* ask(pairing.publicCode)).toBe(429);
-      expect(yield* sent).toEqual([]);
-      expect(
-        yield* native(() =>
-          directory.exec("SELECT count(*) AS requests FROM channel_confirmations")
-        )
-      ).toEqual([{ requests: 0 }]);
-    })
-  );
-
-  test.effect("counts requests for codes that already expired against the User's limit", () =>
-    Effect.gen(function* () {
-      const { start, ask, directory, sent } = yield* setup;
-      const spent = yield* start;
-      yield* Effect.replicateEffect(ask(spent.publicCode), 5);
-      const now = yield* Clock.currentTimeMillis;
-      yield* native(() => directory.exec("UPDATE browser_pairings SET expires_at_ms=?", now - 1));
-      const next = yield* start;
-
-      yield* ask(next.publicCode);
-      expect((yield* sent).at(-1)).toEqual({ body: askedTooOften, buttons: [] });
-    })
-  );
-
-  test.effect("lets only the first of two numbers tapped together decide the login", () =>
-    Effect.gen(function* () {
-      const { asked, tap, sent, redeem } = yield* setup;
-      const { pairing, right, wrong } = yield* asked;
-      const asking = (yield* sent).length;
-
-      yield* Effect.all([tap(wrong), tap(right)], { concurrency: "unbounded" });
-      const answers = (yield* sent).slice(asking).map(({ body }) => body);
-      const outcome = yield* redeem(pairing);
-
-      expect([
-        { answers: ["Listo. Ya puedes volver a Fidy."], outcome: completedLogin },
-        { answers: ["Listo, no permití el acceso."], outcome: refusedLogin },
-      ]).toContainEqual({ answers, outcome });
-    })
-  );
-
-  test.effect("erases one User's requests, refuses new ones and keeps another User's", () =>
-    Effect.gen(function* () {
-      const { runtime, directory, start, ask } = yield* setup;
-      const pairing = yield* start;
-      expect(yield* ask(pairing.publicCode)).toBe(200);
-      expect(yield* ask(pairing.publicCode, { caller: bob.caller })).toBe(200);
-
-      const cleaned = yield* eraseFromDirectory(runtime, alice.userId);
-
-      expect(cleaned.status).toBe(200);
-      expect(yield* ask(pairing.publicCode)).toBe(503);
-      expect(
-        yield* native(() =>
-          directory.exec(
-            "SELECT (SELECT group_concat(user_id) FROM channel_confirmations) AS requests,(SELECT count(*) FROM bootstrap_admissions WHERE scope=?) AS admissions",
-            "login:" + alice.userId
-          )
-        )
-      ).toEqual([{ requests: bob.userId, admissions: 0 }]);
-    })
-  );
-
-  test.effect("finishes an approval that the User's store could not record on the first try", () =>
-    Effect.gen(function* () {
-      const { asked, tap, sent, redeem, runtime } = yield* setup;
-      const { pairing, right } = yield* asked;
-      const replies = (yield* sent).length;
-
-      const store = yield* native(() =>
-        runtime.unsafeGetDurableObjectStorage("core", "UserStore", { name: alice.userId })
-      );
-
-      yield* native(() =>
-        store.exec(
-          "CREATE TRIGGER fail_handoff BEFORE INSERT ON browser_handoffs BEGIN SELECT RAISE(ABORT,'fixture_unavailable'); END"
-        )
-      );
-      expect(yield* tap(right, { message: "wamid.tap" })).toBe(503);
-      expect(yield* sent).toHaveLength(replies);
-      expect(yield* redeem(pairing)).toEqual(pendingLogin);
-
-      yield* native(() => store.exec("DROP TRIGGER fail_handoff"));
-      expect(yield* tap(right, { message: "wamid.tap" })).toBe(200);
-      expect((yield* sent).at(-1)?.body).toBe("Listo. Ya puedes volver a Fidy.");
-      expect(yield* redeem(pairing)).toEqual(completedLogin);
-    })
-  );
-
-  test.effect("records when it deleted the last trace of an erased User's login requests", () =>
-    Effect.gen(function* () {
-      const { runtime, directory, start, ask } = yield* setup;
-      const { publicCode } = yield* start;
-      expect(yield* ask(publicCode)).toBe(200);
-      yield* native(() => directory.exec("DELETE FROM channel_confirmations"));
-      const before = yield* Clock.currentTimeMillis;
-
-      expect((yield* eraseFromDirectory(runtime, alice.userId)).status).toBe(200);
-      expect(
-        yield* native(() =>
-          directory.exec(
-            "SELECT last_erased_at_ms>=? AS recorded FROM erasure_barriers WHERE user_id=?",
-            before,
-            alice.userId
-          )
-        )
-      ).toEqual([{ recorded: 1 }]);
-    })
+    "lets exactly one of the matching and another number tapped at the same moment decide the Browser Login",
+    () => simultaneousTaps
   );
 });

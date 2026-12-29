@@ -1,33 +1,33 @@
-import { assert, expect, it } from "vitest";
-import { Effect, FileSystem, Result } from "effect";
+import { expect, layer } from "@effect/vitest";
 import { BunFileSystem } from "@effect/platform-bun";
-import { encodeJson, privateDirectory } from "./production-fixture";
+import { Effect, FileSystem, Option } from "effect";
 import { validateCatalog } from "./production-catalog";
+import { VerificationFailure, encodeJson } from "./production-fixture";
 
-it("accepts Codex's nameless built-in web search but still rejects an absent Fidy namespace", () =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const root = yield* privateDirectory;
-    yield* fs.writeFileString(
-      `${root}/codex-catalog-private.json`,
-      encodeJson([{ type: "web_search" }])
-    );
-    const result = yield* Effect.result(validateCatalog(root, "codex"));
-    assert(Result.isFailure(result));
-    expect(result.failure.message).toBe(
-      "Native restricted catalog did not match the permission contract"
-    );
-  }).pipe(Effect.scoped, Effect.provide(BunFileSystem.layer), Effect.runPromise));
+const refusalOf = Effect.fnUntraced(function* (catalog: ReadonlyArray<unknown>) {
+  const fs = yield* FileSystem.FileSystem;
+  const root = yield* fs.makeTempDirectoryScoped({ prefix: "fidy-catalog-" });
+  yield* fs.writeFileString(`${root}/codex-catalog-private.json`, encodeJson(catalog));
 
-it("rejects an unrecognized nameless catalog entry instead of silently ignoring it", () =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const root = yield* privateDirectory;
-    yield* fs.writeFileString(
-      `${root}/codex-catalog-private.json`,
-      encodeJson([{ type: "unknown" }])
-    );
-    const result = yield* Effect.result(validateCatalog(root, "codex"));
-    assert(Result.isFailure(result));
-    expect(result.failure.message).toBe("Invalid verification state");
-  }).pipe(Effect.scoped, Effect.provide(BunFileSystem.layer), Effect.runPromise));
+  return yield* Effect.flip(validateCatalog(root, "codex"));
+});
+
+layer(BunFileSystem.layer)((it) => {
+  it.effect("accepts the nameless web_search tool but requires the Fidy namespace", () =>
+    Effect.gen(function* () {
+      expect(yield* refusalOf([{ type: "web_search" }, { name: "shell" }])).toStrictEqual(
+        new VerificationFailure({
+          message: "Native restricted catalog did not match the permission contract",
+          cause: Option.none(),
+        })
+      );
+    })
+  );
+
+  it.effect("refuses any other nameless tool", () =>
+    Effect.gen(function* () {
+      const refusal = yield* refusalOf([{ type: "image_generation" }]);
+      expect(refusal.message).toBe("Invalid verification state");
+    })
+  );
+});

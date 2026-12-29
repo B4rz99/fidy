@@ -1,136 +1,284 @@
-import { expect, it } from "@effect/vitest";
-import { DateTime, Result, Schema, SchemaIssue } from "effect";
-import { CanonicalOperationId } from "~/canonical-operations/model.pure";
+import { describe, expect, it } from "@effect/vitest";
+import { Data, DateTime, Option, Result, Schema, SchemaIssue } from "effect";
 import {
-  AgentIteration,
-  CanonicalToolCallEntry,
   CanonicalToolEvidence,
+  type CanonicalToolOutcome,
+  CompactedConversation,
+  CompactedConversationOutput,
   ConversationTurn,
-  FailedTurnTranscriptEntry,
-  ToolCallId,
+  HostedAgentSession,
+  HostedAgentSessionId,
+  ProactiveTranscriptEntry,
   TranscriptContentEntry,
+  TranscriptEntry,
   TranscriptEntryId,
   TranscriptText,
   TranscriptTurnId,
   TurnContinuationEntry,
-  UserTranscriptEntry,
 } from "./model.pure";
 
-const Turn = ConversationTurn.pipe(Schema.toTaggedUnion("_tag")).cases;
+const EntryWire = Data.taggedEnum<typeof TranscriptEntry.Encoded>();
 
-const decodeTranscriptText = Schema.decodeUnknownResult(Schema.toType(TranscriptText));
+const OutcomeWire = Data.taggedEnum<typeof CanonicalToolOutcome.Encoded>();
 
-it("rejects Transcript text that the JSON wire format cannot retain", () => {
-  expect(Result.isFailure(decodeTranscriptText("contains\u0000nul"))).toBe(true);
-  expect(Result.isFailure(decodeTranscriptText("unpaired-high-\ud800"))).toBe(true);
-  expect(Result.isFailure(decodeTranscriptText("unpaired-low-\udc00"))).toBe(true);
+const TurnWire = Data.taggedEnum<typeof ConversationTurn.Encoded>();
+
+const ProactiveWire = Data.taggedEnum<typeof ProactiveTranscriptEntry.Encoded>();
+
+const entryId = "e17a0000-0000-4000-8000-00000000000a";
+
+const turnId = "7e2b0000-0000-4000-8000-00000000000b";
+
+const offsetInstant = "2026-08-09T19:30:00.250-05:00";
+
+const utcInstant = "2026-08-10T00:30:00.250Z";
+
+const laterInstant = "2026-08-10T00:30:00.251Z";
+
+const identity = { id: entryId, turnId, occurredAt: offsetInstant };
+
+const toolIdentity = {
+  ...identity,
+  iteration: 2,
+  toolCallId: "call-1",
+  operation: "budgets.listBudgets",
+};
+
+const userEntry = EntryWire.UserTranscriptEntry({ ...identity, text: "Almuerzo" });
+
+const toolCallEntry = EntryWire.CanonicalToolCallEntry({
+  ...toolIdentity,
+  input: { month: "2026-08" },
 });
 
-it("accepts canonical tool evidence exactly at the UTF-8 byte limit", () => {
-  const decode = Schema.decodeUnknownResult(CanonicalToolEvidence);
-
-  expect(Result.isSuccess(decode("x".repeat(999_998)))).toBe(true);
-  expect(Result.isSuccess(decode("é".repeat(499_999)))).toBe(true);
+const failedEntry = EntryWire.FailedTurnTranscriptEntry({
+  ...identity,
+  reason: "DeliveryFailed",
 });
 
-it("distinguishes null and mixed canonical JSON arrays", () => {
-  const decode = Schema.decodeUnknownResult(CanonicalToolEvidence);
+const entryVariants: ReadonlyArray<typeof TranscriptEntry.Encoded> = [
+  userEntry,
+  EntryWire.AssistantTranscriptEntry({ ...identity, iteration: 1, text: "Listo" }),
+  toolCallEntry,
+  EntryWire.CanonicalToolResultEntry({
+    ...toolIdentity,
+    outcome: OutcomeWire.Succeeded({ output: { budgets: [1, null] } }),
+  }),
+  failedEntry,
+  EntryWire.InterruptedTurnTranscriptEntry(identity),
+];
 
-  expect(Result.isSuccess(decode(null))).toBe(true);
-  expect(Result.isFailure(decode(["valid", "contains\u0000nul"]))).toBe(true);
-});
+const accepts = (schema: Schema.Decoder<unknown>, value: unknown): boolean =>
+  Result.isSuccess(Schema.decodeUnknownResult(schema)(value));
 
-it("rejects unpersistable or oversized canonical tool evidence", () => {
-  const decode = Schema.decodeUnknownResult(CanonicalToolEvidence);
+describe("Transcript content", () => {
+  it("rejects Transcript text that JSON cannot retain", () => {
+    expect(accepts(TranscriptText, "Café 🍞")).toBe(true);
 
-  expect(Result.isFailure(decode({ nested: ["contains\u0000nul"] }))).toBe(true);
-  expect(Result.isFailure(decode({ "unpaired-\ud800": true }))).toBe(true);
-  expect(Result.isFailure(decode({ negativeZero: -0 }))).toBe(true);
-  expect(Result.isFailure(decode("x".repeat(999_999)))).toBe(true);
-  expect(Result.isFailure(decode("é".repeat(500_000)))).toBe(true);
-});
-
-it("rejects UUID spellings that would be canonicalized", () => {
-  const uppercase = "F1D1A000-0000-4000-8000-000000000301";
-  expect(Result.isFailure(Schema.decodeResult(TranscriptEntryId)(uppercase))).toBe(true);
-  expect(Result.isFailure(Schema.decodeResult(TranscriptTurnId)(uppercase))).toBe(true);
-});
-
-it("accepts continuation and content unions at their public seams", () => {
-  const turnId = TranscriptTurnId.make("f1d1a000-0000-4000-8000-000000000301");
-
-  const user = UserTranscriptEntry.make({
-    id: TranscriptEntryId.make("f1d1a000-0000-4000-8000-000000000302"),
-    turnId,
-    text: TranscriptText.make("request"),
-    occurredAt: DateTime.makeUnsafe("2026-08-11T12:00:00Z"),
+    for (const text of ["a\u0000b", "a\ud83cb", "a\udf5eb"]) {
+      expect(accepts(TranscriptText, text), JSON.stringify(text)).toBe(false);
+    }
   });
 
-  const call = CanonicalToolCallEntry.make({
-    id: TranscriptEntryId.make("f1d1a000-0000-4000-8000-000000000303"),
-    turnId,
-    iteration: AgentIteration.make(1),
-    toolCallId: ToolCallId.make("call-1"),
-    operation: CanonicalOperationId.make("categories.listCategories"),
-    input: {},
-    occurredAt: DateTime.makeUnsafe("2026-08-11T12:00:00Z"),
+  it("limits canonical tool evidence to 1,000,000 encoded UTF-8 bytes", () => {
+    const singleByte = "x".repeat(999_998);
+    const doubleByte = "é".repeat(499_999);
+
+    expect(accepts(CanonicalToolEvidence, singleByte)).toBe(true);
+    expect(accepts(CanonicalToolEvidence, `${singleByte}x`)).toBe(false);
+    expect(accepts(CanonicalToolEvidence, doubleByte)).toBe(true);
+    expect(accepts(CanonicalToolEvidence, `${doubleByte}x`)).toBe(false);
   });
 
-  expect(Result.isSuccess(Schema.decodeResult(Schema.toType(TranscriptContentEntry))(user))).toBe(
-    true
-  );
-  expect(Result.isSuccess(Schema.decodeResult(Schema.toType(TurnContinuationEntry))(call))).toBe(
-    true
-  );
-});
+  it("accepts only canonical tool evidence that JSON retains without loss", () => {
+    for (const evidence of [null, 0, { "año 🍞": ["ok", { total: -1, empty: {} }] }]) {
+      expect(accepts(CanonicalToolEvidence, evidence), JSON.stringify(evidence)).toBe(true);
+    }
 
-it("accepts non-reversed terminal times for every terminal ConversationTurn", () => {
-  const id = TranscriptTurnId.make("f1d1a000-0000-4000-8000-000000000304");
-  const startedAt = DateTime.makeUnsafe("2026-08-11T12:00:00Z");
-  const terminalAt = DateTime.makeUnsafe("2026-08-11T12:00:00Z");
-  const decode = Schema.decodeUnknownResult(ConversationTurn);
-  const encode = Schema.encodeSync(ConversationTurn);
-
-  for (const turn of [
-    Turn.Pending.make({ id, startedAt }),
-    Turn.Completed.make({ id, startedAt, terminalAt }),
-    Turn.Failed.make({ id, startedAt, terminalAt, reason: "DeliveryFailed" }),
-    Turn.Interrupted.make({ id, startedAt, terminalAt }),
-  ]) {
-    expect(Result.isSuccess(decode(encode(turn)))).toBe(true);
-  }
-});
-
-it("models fixed metadata-only failure markers and rejects reversed Turn time", () => {
-  const turnId = TranscriptTurnId.make("f1d1a000-0000-4000-8000-000000000301");
-
-  const marker = FailedTurnTranscriptEntry.make({
-    id: TranscriptEntryId.make("f1d1a000-0000-4000-8000-000000000302"),
-    turnId,
-    reason: "DeliveryFailed",
-    occurredAt: DateTime.makeUnsafe("2026-08-11T12:01:00Z"),
+    for (const [label, evidence] of [
+      ["NUL in an array", ["ok", "a\u0000"]],
+      ["NUL in a nested member", { first: "ok", outer: { inner: "a\u0000" } }],
+      ["unpaired surrogate in a key", { "\ud83c": "ok" }],
+      ["negative zero", -0],
+      ["nested negative zero", [1, -0]],
+    ] as const) {
+      expect(accepts(CanonicalToolEvidence, evidence), label).toBe(false);
+    }
   });
 
-  expect(Object.keys(marker).toSorted()).toEqual(["_tag", "id", "occurredAt", "reason", "turnId"]);
-  expect(Result.isFailure(Schema.decodeUnknownResult(TranscriptContentEntry)(marker))).toBe(true);
+  it("accepts only lowercase UUIDs as Transcript entry, Turn and Hosted Agent Session identities", () => {
+    for (const [label, schema] of [
+      ["Transcript entry", TranscriptEntryId],
+      ["Turn", TranscriptTurnId],
+      ["Hosted Agent Session", HostedAgentSessionId],
+    ] as const) {
+      expect(accepts(schema, entryId), label).toBe(true);
+      expect(accepts(schema, entryId.toUpperCase()), label).toBe(false);
+      expect(accepts(schema, "turn-1"), label).toBe(false);
+    }
+  });
 
-  const reversed = Schema.decodeResult(ConversationTurn)({
-    ...Schema.encodeSync(Turn.Failed)(
-      Turn.Failed.make({
-        id: turnId,
+  it("separates Transcript content and Turn continuations from terminal markers", () => {
+    expect(
+      entryVariants.map((entry) => [
+        entry._tag,
+        accepts(TranscriptContentEntry, entry),
+        accepts(TurnContinuationEntry, entry),
+      ])
+    ).toEqual([
+      ["UserTranscriptEntry", true, false],
+      ["AssistantTranscriptEntry", true, false],
+      ["CanonicalToolCallEntry", true, true],
+      ["CanonicalToolResultEntry", true, true],
+      ["FailedTurnTranscriptEntry", false, false],
+      ["InterruptedTurnTranscriptEntry", false, false],
+    ]);
+  });
+
+  it("round-trips every Transcript entry variant with its instant in UTC", () => {
+    for (const wire of entryVariants) {
+      const decoded = Schema.decodeSync(TranscriptEntry)(wire);
+      const encoded = Schema.encodeSync(TranscriptEntry)(decoded);
+
+      expect(encoded).toEqual({ ...wire, occurredAt: utcInstant });
+      expect(Schema.decodeSync(TranscriptEntry)(encoded)).toEqual(decoded);
+    }
+
+    const proactive = ProactiveWire.ProactiveMessageTranscriptEntry({
+      id: entryId,
+      deliveryId: "de110000-0000-4000-8000-00000000000c",
+      role: "budget-offer",
+      occurredAt: utcInstant,
+      text: "Hola",
+    });
+
+    expect(accepts(TranscriptEntry, { ...proactive, turnId })).toBe(false);
+  });
+
+  it("keeps only metadata in a failed-Turn marker", () => {
+    const withContent = { ...failedEntry, text: "respuesta parcial", failure: "provider body" };
+    const decoded = Schema.decodeSync(TranscriptEntry)(withContent);
+
+    expect(Schema.encodeSync(TranscriptEntry)(decoded)).toEqual(
+      EntryWire.FailedTurnTranscriptEntry({
+        id: entryId,
+        occurredAt: utcInstant,
         reason: "DeliveryFailed",
-        startedAt: DateTime.makeUnsafe("2026-08-11T12:01:00Z"),
-        terminalAt: DateTime.makeUnsafe("2026-08-11T12:01:00Z"),
+        turnId,
       })
-    ),
-    terminalAt: "2026-08-11T12:00:00Z",
+    );
   });
 
-  expect(Result.isFailure(reversed)).toBe(true);
-  expect(Result.isFailure(reversed) ? String(reversed.failure) : "").toContain("terminalAt");
-  expect(
-    Result.isFailure(reversed)
-      ? SchemaIssue.makeFormatterStandardSchemaV1()(reversed.failure.issue).issues[0]?.path
-      : undefined
-  ).toEqual(["terminalAt"]);
+  it("round-trips proactive entries through JSON without a Turn identity", () => {
+    const base = { id: entryId, occurredAt: utcInstant, text: "¿Quieres un recordatorio?" };
+    const deliveryId = "de110000-0000-4000-8000-00000000000c";
+
+    const roles = [
+      "budget-offer",
+      "reminder-offer",
+      "recurring-offer",
+      "reminder-question",
+    ] as const;
+
+    const entries = [
+      ProactiveWire.ProactiveInsightTranscriptEntry({
+        ...base,
+        insightEventId: "15e10000-0000-4000-8000-00000000000d",
+      }),
+      ...roles.map((role) =>
+        ProactiveWire.ProactiveMessageTranscriptEntry({ ...base, deliveryId, role })
+      ),
+    ];
+
+    const codec = Schema.fromJsonString(ProactiveTranscriptEntry);
+
+    for (const wire of entries) {
+      const decoded = Schema.decodeSync(codec)(JSON.stringify({ ...wire, turnId }));
+
+      expect(JSON.parse(Schema.encodeSync(codec)(decoded))).toEqual(wire);
+    }
+  });
+});
+
+describe("Turn", () => {
+  const started = { id: turnId, startedAt: utcInstant };
+
+  const terminalTurns = (terminalAt: string): ReadonlyArray<typeof ConversationTurn.Encoded> => [
+    TurnWire.Completed({ ...started, terminalAt }),
+    TurnWire.Failed({ ...started, terminalAt, reason: "HostedInferenceTimedOut" }),
+    TurnWire.Interrupted({ ...started, terminalAt }),
+  ];
+
+  it("round-trips Pending and terminal Turns, including one that ends when it starts", () => {
+    for (const wire of [
+      TurnWire.Pending(started),
+      ...terminalTurns(utcInstant),
+      ...terminalTurns(laterInstant),
+    ]) {
+      const decoded = Schema.decodeSync(ConversationTurn)(wire);
+
+      expect(Schema.encodeSync(ConversationTurn)(decoded)).toEqual(wire);
+    }
+  });
+
+  it("rejects a terminal time before the start and points at terminalAt", () => {
+    const paths = terminalTurns("2026-08-10T00:30:00.249Z").map((wire) =>
+      Schema.decodeResult(ConversationTurn)(wire).pipe(
+        Result.match({
+          onFailure: ({ issue }) =>
+            SchemaIssue.makeFormatterStandardSchemaV1()(issue).issues.map(({ path }) => path),
+          onSuccess: () => [],
+        })
+      )
+    );
+
+    expect(paths).toEqual([[["terminalAt"]], [["terminalAt"]], [["terminalAt"]]]);
+  });
+});
+
+describe("Hosted Agent Session", () => {
+  it("bounds the cursor and revision of a CompactedConversation", () => {
+    const compacted = {
+      text: "Prefiere pesos",
+      throughSequence: 0n,
+      revision: 1n,
+      updatedAt: DateTime.makeUnsafe(utcInstant),
+    };
+
+    expect(accepts(CompactedConversation, compacted)).toBe(true);
+    expect(accepts(CompactedConversation, { ...compacted, throughSequence: -1n })).toBe(false);
+    expect(accepts(CompactedConversation, { ...compacted, revision: 0n })).toBe(false);
+  });
+
+  it("round-trips only non-empty text as Compaction output", () => {
+    const output = { compactedConversation: "Prefiere pesos" };
+    const decoded = Schema.decodeSync(CompactedConversationOutput)(output);
+
+    expect(decoded).toEqual(output);
+    expect(Schema.encodeSync(CompactedConversationOutput)(decoded)).toEqual(output);
+    expect(accepts(CompactedConversationOutput, { compactedConversation: "" })).toBe(false);
+    expect(accepts(CompactedConversationOutput, { compactedConversation: 7 })).toBe(false);
+  });
+
+  it("decodes only the active, idle-ended and revoked statuses", () => {
+    const session = {
+      id: "5e550000-0000-4000-8000-00000000000e",
+      subjectUserId: "05e20000-0000-4000-8000-00000000000f",
+      consentBasis: {
+        grantId: "c0150000-0000-4000-8000-000000000010",
+        disclosureRevision: "disclosure-1",
+        disclosureSha256: "a".repeat(64),
+        policyRevision: "policy-2",
+        policySha256: "b".repeat(64),
+      },
+      startedAt: utcInstant,
+      lastTerminalTurnAt: Option.none(),
+    };
+
+    expect(
+      ["active", "idle-ended", "revoked", "paused"].map((status) =>
+        accepts(HostedAgentSession, { ...session, status })
+      )
+    ).toEqual([true, true, true, false]);
+  });
 });

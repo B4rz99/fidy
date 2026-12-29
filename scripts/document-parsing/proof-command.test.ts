@@ -1,88 +1,78 @@
-import { it } from "@effect/vitest";
-import { Deferred, Effect, Fiber, Predicate } from "effect";
+import { expect, it } from "@effect/vitest";
+import { Effect, Fiber } from "effect";
 import { TestClock } from "effect/testing";
-import { expect } from "vitest";
-import { runProofCommand } from "./proof-command";
+import { afterEach, vi } from "vitest";
+import { readProofOutput, runProofCommand, stopProofProcess } from "./proof-command";
 
-it.live("collects both proof output pipes and the actual exit", () =>
-  Effect.gen(function* () {
-    const result = yield* runProofCommand([
-      process.execPath,
-      "-e",
-      'console.log("proof"); console.error("diagnostic"); process.exit(3)',
-    ]);
+const outputMarker = "output-marker";
 
-    expect(result).toEqual({ stdout: "proof\n", stderr: "diagnostic\n", exitCode: 3 });
-  })
-);
+const terminated: unknown = expect.objectContaining({ signalCode: "SIGTERM" });
 
-it.live("refuses oversized proof output without retaining foreign diagnostic text", () =>
-  Effect.gen(function* () {
-    const failure = yield* runProofCommand([
-      process.execPath,
-      "-e",
-      'process.stdout.write("x".repeat(1048577)); await Bun.sleep(60000)',
-    ]).pipe(Effect.flip);
-
-    expect(Predicate.isTagged(failure, "ProofCommandFailed")).toBe(true);
-    expect(failure).toMatchObject({ reason: "output" });
-    expect(String(failure)).not.toContain("xxxxx");
-  })
-);
-
-const childSignals = Effect.gen(function* () {
-  const started = yield* Deferred.make<void>();
-  const terminated = yield* Deferred.make<void>();
-
-  const server = yield* Effect.acquireRelease(
-    Effect.sync(() =>
-      Bun.serve({
-        hostname: "127.0.0.1",
-        port: 0,
-        fetch: (request): Response => {
-          Deferred.doneUnsafe(
-            new URL(request.url).pathname === "/started" ? started : terminated,
-            Effect.void
-          );
-
-          return new Response(null, { status: 204 });
-        },
-      })
-    ),
-    (server) => Effect.tryPromise(() => server.stop(true)).pipe(Effect.orDie)
-  );
-
-  return { origin: server.url.origin, started, terminated };
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
-it.effect(
-  "finishes interruption after the grace period when the proof subprocess ignores SIGTERM",
-  () =>
-    Effect.gen(function* () {
-      const { origin, started, terminated } = yield* childSignals;
+it.effect("returns the output of a command that exits with a failure", () =>
+  Effect.gen(function* () {
+    const script = "printf 'año'; printf 'aviso' >&2; exit 3";
 
-      const child = yield* Effect.forkScoped(
-        runProofCommand([
-          process.execPath,
-          "-e",
-          'process.on("SIGTERM", () => fetch(process.argv[1] + "/terminated")); await fetch(process.argv[1] + "/started"); await Bun.sleep(60000)',
-          origin,
-        ])
-      );
+    expect(yield* runProofCommand(["sh", "-c", script])).toEqual({
+      stdout: "año",
+      stderr: "aviso",
+      exitCode: 3,
+    });
+  })
+);
 
-      yield* Deferred.await(started);
-      const interrupted = yield* Deferred.make<void>();
+it.effect("reads 1 MiB of output", () =>
+  Effect.gen(function* () {
+    const largest = "x".repeat(1_048_576);
+    expect(yield* readProofOutput(new Blob([largest]).stream())).toBe(largest);
+  })
+);
 
-      const interruption = yield* child.pipe(
-        Fiber.interrupt,
-        Effect.andThen(Deferred.succeed(interrupted, undefined)),
-        Effect.forkScoped
-      );
+it.effect("stops a command that writes more than 1 MiB without showing its output", () =>
+  Effect.gen(function* () {
+    const spawn = vi.spyOn(Bun, "spawn");
+    const script = `yes ${outputMarker} | head -c 1048577; exec sleep 60`;
+    const failure = yield* Effect.flip(runProofCommand(["sh", "-c", script]));
 
-      yield* Deferred.await(terminated);
-      expect(yield* Deferred.isDone(interrupted)).toBe(false);
-      yield* TestClock.adjust("2 seconds");
-      yield* Fiber.join(interruption);
-      expect(yield* Deferred.isDone(interrupted)).toBe(true);
-    })
+    expect(failure).toMatchObject({ name: "ProofCommandFailed", reason: "output" });
+    expect(Bun.inspect(failure, { depth: 20 })).not.toContain(outputMarker);
+    expect(spawn).toHaveReturnedWith(terminated);
+  })
+);
+
+it.effect("terminates an interrupted command before the interruption ends", () =>
+  Effect.gen(function* () {
+    const spawn = vi.spyOn(Bun, "spawn");
+
+    const running = yield* runProofCommand(["sleep", "60"]).pipe(
+      Effect.forkChild({ startImmediately: true })
+    );
+
+    yield* Fiber.interrupt(running);
+
+    expect(spawn).toHaveReturnedWith(terminated);
+  })
+);
+
+it.effect("kills a process that ignores SIGTERM after 2 seconds", () =>
+  Effect.gen(function* () {
+    const child = yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        Bun.spawn(["sh", "-c", "trap '' TERM; echo ready; exec sleep 60"], { stdout: "pipe" })
+      ),
+      (spawned) => Effect.sync(() => spawned.kill("SIGKILL"))
+    );
+
+    yield* Effect.tryPromise(() => child.stdout.getReader().read());
+    const stopping = yield* Effect.forkChild(stopProofProcess(child));
+    yield* TestClock.adjust("1999 millis");
+    expect([child.signalCode, stopping.pollUnsafe()]).toEqual([null, undefined]);
+    yield* TestClock.adjust("1 millis");
+    yield* Fiber.join(stopping);
+
+    expect(child.signalCode).toBe("SIGKILL");
+  })
 );

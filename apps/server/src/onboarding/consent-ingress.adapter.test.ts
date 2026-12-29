@@ -1,152 +1,117 @@
-import { NodeFileSystem } from "@effect/platform-node";
 import { it } from "@effect/vitest";
-import { Clock, Effect, Schema } from "effect";
+import { Effect, Schema } from "effect";
 import { expect } from "vitest";
 import { browserLoginApprovalMessage } from "~/browser-login/declarations";
-import { maxWhatsAppWebhookBytes } from "~/consent/declarations";
-import { browser, chatWith, signedWebhook } from "~/test-support/browser-bootstrap.test-fixture";
-import { inboundWith } from "~/test-support/signed-whatsapp.test-fixture";
-import { native, nativeBrowserPlatform } from "~/test-support/user-store.test-fixture";
-import { approvePairingAs } from "~/web-session/app-login.test-fixture";
+import { StartedBrowserLoginPairing } from "~/browser-login/model.pure";
+import { loginOnlyBrowser } from "~/test-support/browser-bootstrap.test-fixture";
+import { native } from "~/test-support/user-store.test-fixture";
+import type { FidyObject } from "./in-process-fidy.test-fixture";
+import { buttonOf, openSignup, textOf } from "./signup-journey.test-fixture";
 
-const caller = "CO.Original";
+const wrongSecret = "another-kapso-secret";
 
-const evidence =
-  "SELECT (SELECT count(*) FROM whatsapp_consent_exchanges) AS exchanges,(SELECT count(*) FROM provider_routes) AS providers,(SELECT count(*) FROM whatsapp_routes) AS channels,(SELECT count(*) FROM bootstrap_admissions WHERE scope='whatsapp-sends') AS sends";
+const sandboxEndpoint = "987654321012345";
 
-const setup = Effect.fn(function* (deployment: Readonly<Record<string, string>> = {}) {
-  const runtime = yield* (yield* nativeBrowserPlatform)(undefined, [], deployment);
-  const web = browser(runtime);
-  yield* web.pair;
+const webhookLimitBytes = 1_048_576;
 
-  const directory = yield* native(() =>
-    runtime.unsafeGetDurableObjectStorage("core", "Directory", { name: "directory-v1" })
-  );
+it.live("refuses a forged or oversized webhook before it costs or records anything", () =>
+  Effect.gen(function* () {
+    const { directory, send, sent } = yield* openSignup();
 
-  const exec = Effect.fn(function* (query: string, ...params: Array<string | number>) {
-    return yield* native(() => directory.exec(query, ...params));
-  });
+    expect(yield* send(textOf("hola"), { secret: wrongSecret })).toBe(401);
+    expect(yield* send(textOf("a".repeat(webhookLimitBytes)))).toBe(413);
 
-  const send = Effect.fn(function* (options: Omit<Parameters<typeof chatWith>[1], "caller">) {
-    const response = yield* chatWith(runtime, { caller, ...options });
-    yield* native(() => response.arrayBuffer());
+    expect(yield* sent).toEqual([]);
+    expect(
+      directory.rows(
+        "SELECT (SELECT count(*) FROM whatsapp_consent_exchanges) AS exchanges,(SELECT count(*) FROM whatsapp_routes) AS routes,(SELECT count(*) FROM bootstrap_admissions) AS charges"
+      )
+    ).toEqual([{ exchanges: 0, routes: 0, charges: 0 }]);
+  })
+);
 
-    return response.status;
-  });
+it.live("stores a known caller's signed text once, with the phone number only in the sandbox", () =>
+  Effect.gen(function* () {
+    const { compose, deliver, signedUp, user } = yield* openSignup();
+    const { id, user: owner } = yield* signedUp;
 
-  const signup = Effect.gen(function* () {
-    const now = yield* Clock.currentTimeMillis;
-    expect(yield* send({ text: "Hola" })).toBe(200);
+    const inbound = (): ReturnType<FidyObject["rows"]> =>
+      user(owner).rows(
+        "SELECT message,reply_to,endpoint,sandbox_phone FROM hosted_whatsapp_inbound ORDER BY occurred_ms"
+      );
 
-    const accepted = yield* inboundWith(runtime, {
-      caller,
-      reply: "wamid.signup",
-      occurredMs: now + 2000,
-      content: {
-        type: "interactive",
-        interactive: {
-          type: "button_reply",
-          button_reply: { id: "fidy-consent-accept", title: "Acepto" },
-        },
+    const text = yield* compose(textOf("almuerzo 25 mil"), { reply: id });
+    expect(yield* deliver({ ...text, secret: wrongSecret })).toBe(401);
+    expect(inbound()).toEqual([]);
+
+    const stored = {
+      message: text.message,
+      reply_to: id,
+      endpoint: "123456789012345",
+      sandbox_phone: null,
+    };
+
+    expect(yield* deliver(text)).toBe(202);
+    expect(yield* deliver(text)).toBe(202);
+    expect(inbound()).toEqual([stored]);
+
+    user(owner).rows("UPDATE hosted_turns SET state='interrupted'");
+    const sandbox = yield* compose(textOf("café 5 mil"), { endpoint: sandboxEndpoint });
+    expect(yield* deliver(sandbox)).toBe(202);
+    expect(inbound()).toEqual([
+      stored,
+      {
+        message: sandbox.message,
+        reply_to: null,
+        endpoint: sandboxEndpoint,
+        sandbox_phone: "+573001234567",
       },
+    ]);
+  })
+);
+
+it.live("signs a browser in only through the caller of an established WhatsAppIdentity", () =>
+  Effect.gen(function* () {
+    const { directory, runtime, send, sent, signedUp } = yield* openSignup();
+    yield* signedUp;
+    const web = loginOnlyBrowser(runtime);
+    const started = yield* web.post("/web/pairings", {});
+
+    const pairing = yield* Schema.decodeUnknownEffect(
+      Schema.Struct({ ...StartedBrowserLoginPairing.fields, confirmationNumber: Schema.Int })
+    )(yield* native(() => started.clone().json()));
+
+    const proof: unknown = yield* native(() => started.json());
+
+    const redeemed = Effect.gen(function* () {
+      const response = yield* web.post("/web/pairings/redeem", proof);
+      directory.rows("UPDATE browser_pairings SET last_poll_ms=NULL");
+
+      return {
+        status: response.status,
+        session: response.headers.get("set-cookie")?.split("=")[0],
+      };
     });
 
-    expect(accepted.status).toBe(200);
-    yield* native(() => accepted.arrayBuffer());
+    const approval = textOf(browserLoginApprovalMessage(pairing.publicCode));
+    const before = yield* sent;
 
-    const [row] = yield* Schema.decodeUnknownEffect(
-      Schema.Array(Schema.Struct({ user_id: Schema.String }))
-    )(yield* exec("SELECT user_id FROM whatsapp_routes WHERE established=1"));
+    expect(yield* send(approval, { caller: "CO.Stranger" })).toBe(409);
+    expect(yield* sent).toEqual(before);
+    expect(yield* redeemed).toEqual({ status: 202, session: undefined });
 
-    if (row === undefined) return yield* Effect.die("Missing registered chat");
+    expect(yield* send(approval)).toBe(200);
+    const [prompt] = (yield* sent).slice(before.length);
 
-    return { userId: row.user_id, occurredMs: now + 2000 };
-  });
+    const matching = prompt?.buttons.find(
+      ({ title }) => title === String(pairing.confirmationNumber)
+    );
 
-  return { runtime, web, exec, send, signup };
-});
+    if (matching === undefined) return yield* Effect.die("The matching number was not offered");
+    expect(prompt?.recipient).toBe("CO.Alice");
+    expect(yield* redeemed).toEqual({ status: 202, session: undefined });
 
-it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
-  test.effect(
-    "rejects invalid signatures and oversized streams before charging an invitation or reserving an identity",
-    () =>
-      Effect.gen(function* () {
-        const { runtime, exec, send } = yield* setup();
-        expect(yield* send({ text: "Hola", secret: "incorrect" })).toBe(401);
-        const bytes = new Uint8Array(maxWhatsAppWebhookBytes + 1);
-        const tooLarge = yield* signedWebhook(runtime, bytes, "test-kapso-secret");
-        expect(tooLarge.status).toBe(413);
-        yield* native(() => tooLarge.arrayBuffer());
-        expect(yield* exec(evidence)).toEqual([
-          { exchanges: 0, providers: 0, channels: 0, sends: 0 },
-        ]);
-      })
-  );
-  test.effect.each(["123456789012345", "8444555566667"])(
-    "stores the contextual reply and limits the signed phone to the configured sandbox on endpoint %s",
-    (endpoint) =>
-      Effect.gen(function* () {
-        const { runtime, send, signup } = yield* setup({
-          OPENAI_API_KEY: "fixture-openai",
-          HOSTED_AI_MODEL: "gpt-6-luna",
-        });
-
-        const { userId, occurredMs } = yield* signup;
-
-        const storage = yield* native(() =>
-          runtime.unsafeGetDurableObjectStorage("core", "UserStore", { name: userId })
-        );
-
-        const request = {
-          text: "¿Qué gasté hoy?",
-          occurredMs,
-          message: "wamid.turn",
-          reply: "wamid.original",
-          endpoint,
-        };
-
-        expect(yield* send({ ...request, secret: "incorrect" })).toBe(401);
-        expect(yield* send(request)).toBe(202);
-        expect(yield* send(request)).toBe(202);
-        expect(
-          yield* native(() =>
-            storage.exec("SELECT message,reply_to,sandbox_phone FROM hosted_whatsapp_inbound")
-          )
-        ).toEqual([
-          {
-            message: request.message,
-            reply_to: request.reply,
-            sandbox_phone: endpoint === "123456789012345" ? "+573001234567" : null,
-          },
-        ]);
-      })
-  );
-  test.effect(
-    "approves a Browser Login pairing by tapping its confirmation number only from the caller of an established WhatsApp-created User",
-    () =>
-      Effect.gen(function* () {
-        const { runtime, web, signup } = yield* setup();
-        yield* signup;
-        const created = yield* web.post("/web/pairings", {});
-
-        const pairing = yield* Schema.decodeUnknownEffect(
-          Schema.Struct({
-            publicCode: Schema.String,
-            pairingId: Schema.String,
-            privateVerifier: Schema.String,
-          })
-        )(yield* native(() => created.json()));
-
-        const text = browserLoginApprovalMessage(pairing.publicCode);
-        const foreign = yield* chatWith(runtime, { text, caller: "CO.Foreign" });
-        expect(foreign.ok).toBe(false);
-        yield* native(() => foreign.arrayBuffer());
-        const approved = yield* approvePairingAs(runtime, caller, pairing.publicCode);
-        expect(approved.status).toBe(200);
-        yield* native(() => approved.arrayBuffer());
-        const redeemed = yield* web.post("/web/pairings/redeem", pairing);
-        expect(redeemed.headers.get("set-cookie")).toContain("__Host-fidy_session=");
-        yield* native(() => redeemed.arrayBuffer());
-      })
-  );
-});
+    expect(yield* send(buttonOf(matching))).toBe(200);
+    expect(yield* redeemed).toEqual({ status: 200, session: "__Host-fidy_session" });
+  })
+);

@@ -1,537 +1,477 @@
-import { strict as assert } from "node:assert";
 import { expect, it } from "@effect/vitest";
-import { Cause, Deferred, Effect, Exit, Fiber, Option, Ref, Schema } from "effect";
-import { maximumToolCallsPerTurn } from "~/agent/model.pure";
+import { Cause, Deferred, Effect, Exit, Fiber, Option, Schema } from "effect";
+import { CanonicalOperationId } from "~/canonical-operations/model.pure";
 import {
-  HostedContextSection,
-  type HostedContinuationEvent,
-  type HostedInferenceError,
-  HostedInferenceError as HostedInferenceFailure,
+  HostedInferenceError,
   HostedInferenceFailureReason,
-  type HostedInferenceStubBehavior,
+  type HostedInferenceService,
   type HostedTextRequest,
   type HostedTextResult,
   HostedToolCallMaximum,
 } from "./declarations";
+import { hostedInitialTextContext } from "./inference-context.test-fixture";
 import { makeHostedInferenceFixture } from "./inference-stub.test-fixture";
-import { hostedInitialTextContext as context } from "./inference-context.test-fixture";
 
-const request = (text: string): HostedTextRequest => ({
-  context: context(text),
-  toolChoice: "auto" as const,
-  maximumToolCalls: HostedToolCallMaximum.make(2),
-  availableOperations: [],
-});
+type Provider = Effect.Effect<void, HostedInferenceError>;
 
-const continuationEvents = (description: string): ReadonlyArray<HostedContinuationEvent> => [
-  HostedContextSection.InvalidOutputFeedback({ description }),
-];
+type Step = "execute" | "discard" | "repair" | "execute repaired" | "discard repaired";
 
-const generated = (text = "ok"): Omit<HostedTextResult, "continuation"> => ({
-  text,
+type Steps = Readonly<Record<Step, Effect.Effect<void, HostedInferenceError>>>;
+
+type TextCall = Parameters<Parameters<typeof makeHostedInferenceFixture>[0]["generate"]>[0];
+
+type Scripted = Readonly<{
+  inference: HostedInferenceService;
+  requests: ReadonlyArray<TextCall | "structured">;
+}>;
+
+type Scenario = Readonly<{
+  title: string;
+  kinds: ReadonlyArray<"text" | "structured">;
+  provider: ReadonlyArray<Provider>;
+  preparations: ReadonlyArray<Provider>;
+  steps: ReadonlyArray<readonly [Step, Exit.Exit<void, HostedInferenceError>]>;
+  calls: number;
+}>;
+
+const failure = (reason: HostedInferenceFailureReason, retryable = false): HostedInferenceError =>
+  new HostedInferenceError({ reason, retryable, retryAfter: Option.none() });
+
+const unavailable = failure(HostedInferenceFailureReason.ProviderUnavailable(), true);
+
+const rejected = failure(HostedInferenceFailureReason.ProviderUnavailable());
+
+const invalid = failure(
+  HostedInferenceFailureReason.InvalidOutput({
+    description: "Hosted provider response was invalid",
+  })
+);
+
+const refused = Exit.fail(failure(HostedInferenceFailureReason.InvalidAuthority()));
+
+const interruption = Cause.interrupt(7);
+
+const withDefect = unavailable.pipe(Cause.fail, Cause.combine(Cause.die("synthetic defect")));
+
+const withInterruption = unavailable.pipe(Cause.fail, Cause.combine(interruption));
+
+const answered: Omit<HostedTextResult, "continuation"> = {
+  text: "Listo",
   toolCalls: [],
   finishReason: "stop",
   usage: { inputTokens: 1, outputTokens: 1, cachedInputTokens: 0 },
-});
+};
 
-const assertHostedFailure = (exit: unknown, error: HostedInferenceError): void =>
-  assert.deepStrictEqual(exit, Exit.fail(error));
+const textRequest: HostedTextRequest = {
+  context: hostedInitialTextContext("¿Cuánto gasté?"),
+  availableOperations: [CanonicalOperationId.make("transactions.listTransactions")],
+  toolChoice: "auto",
+  maximumToolCalls: HostedToolCallMaximum.make(64),
+};
 
-const invalidAuthority = (): HostedInferenceError =>
-  new HostedInferenceFailure({
-    reason: HostedInferenceFailureReason.InvalidAuthority(),
-    retryable: false,
-    retryAfter: Option.none(),
-  });
+const scripted = (
+  provider: ReadonlyArray<Provider>,
+  preparations: ReadonlyArray<Provider> = []
+): Scripted => {
+  const requests: Array<TextCall | "structured"> = [];
+  let prepared = 0;
 
-const retryableUnavailable = (): HostedInferenceError =>
-  new HostedInferenceFailure({
-    reason: HostedInferenceFailureReason.ProviderUnavailable(),
-    retryable: true,
-    retryAfter: Option.none(),
-  });
+  const call = (request: TextCall | "structured"): Provider =>
+    Effect.suspend(() => {
+      requests.push(request);
 
-const invalidOutput = (): HostedInferenceError =>
-  new HostedInferenceFailure({
-    reason: HostedInferenceFailureReason.InvalidOutput({
-      description: "Hosted provider response was invalid",
+      return provider[requests.length - 1] ?? Effect.die("Unexpected provider call");
+    });
+
+  return {
+    requests,
+    inference: makeHostedInferenceFixture({
+      countText: () => Effect.succeed(1),
+      countTranscript: () => Effect.succeed(0),
+      validate: () => preparations[prepared++] ?? Effect.void,
+      generate: (request) => call(request).pipe(Effect.as(answered)),
+      generateStructured: (schema) =>
+        call("structured").pipe(
+          Effect.andThen(
+            Schema.decodeUnknownEffect(schema)({ summary: "Resumen" }).pipe(Effect.orDie)
+          )
+        ),
     }),
-    retryable: false,
-    retryAfter: Option.none(),
+  };
+};
+
+const absent = Effect.die("This step has no prepared work");
+
+const textSteps = Effect.fnUntraced(function* (inference: HostedInferenceService) {
+  const original = yield* inference.prepareText(textRequest);
+  let repaired = Option.none<typeof original>();
+
+  const onRepaired = (step: "execute" | "discard"): Provider =>
+    Effect.suspend(() =>
+      Option.match(repaired, {
+        onNone: () => absent,
+        onSome: (prepared) => Effect.asVoid(prepared[step]),
+      })
+    );
+
+  return {
+    execute: Effect.asVoid(original.execute),
+    discard: original.discard,
+    repair: original.repairInvalidOutput.pipe(
+      Effect.tap((prepared) =>
+        Effect.sync(() => {
+          repaired = Option.some(prepared);
+        })
+      ),
+      Effect.asVoid
+    ),
+    "execute repaired": onRepaired("execute"),
+    "discard repaired": onRepaired("discard"),
+  } satisfies Steps;
+});
+
+const structuredSteps = Effect.fnUntraced(function* (inference: HostedInferenceService) {
+  const prepared = yield* inference.prepareStructured({
+    purpose: "conversation-compaction",
+    context: { prior: Option.some("Resumen anterior"), entries: [] },
+    outputSchema: Schema.Struct({ summary: Schema.String }),
   });
 
-it("caps caller-supplied tool maxima at the hosted turn bound", () => {
-  expect(() => HostedToolCallMaximum.make(maximumToolCallsPerTurn + 1)).toThrow();
+  return {
+    execute: Effect.asVoid(prepared.execute),
+    discard: prepared.discard,
+    repair: absent,
+    "execute repaired": absent,
+    "discard repaired": absent,
+  } satisfies Steps;
 });
 
-const stubBehavior = (
-  overrides: Partial<HostedInferenceStubBehavior> = {}
-): HostedInferenceStubBehavior => ({
-  countText: () => Effect.succeed(1),
-  countTranscript: () => Effect.succeed(1),
-  validate: () => Effect.void,
-  generate: () => Effect.succeed(generated()),
-  generateStructured: () => Effect.die("Unexpected structured request"),
-  ...overrides,
+const both = ["text", "structured"] as const;
+
+const scenarios: ReadonlyArray<Scenario> = [
+  {
+    title: "executes once and refuses everything after success",
+    kinds: both,
+    provider: [Effect.void],
+    preparations: [],
+    steps: [
+      ["execute", Exit.void],
+      ["execute", refused],
+      ["discard", refused],
+    ],
+    calls: 1,
+  },
+  {
+    title: "refuses a repair after success",
+    kinds: ["text"],
+    provider: [Effect.void],
+    preparations: [],
+    steps: [
+      ["execute", Exit.void],
+      ["repair", refused],
+    ],
+    calls: 1,
+  },
+  {
+    title: "discards once and never executes afterwards",
+    kinds: both,
+    provider: [],
+    preparations: [],
+    steps: [
+      ["discard", Exit.void],
+      ["execute", refused],
+      ["discard", refused],
+    ],
+    calls: 0,
+  },
+  {
+    title: "allows one more execution after a retryable failure",
+    kinds: both,
+    provider: [Effect.fail(unavailable), Effect.void],
+    preparations: [],
+    steps: [
+      ["execute", Exit.fail(unavailable)],
+      ["execute", Exit.void],
+      ["execute", refused],
+    ],
+    calls: 2,
+  },
+  {
+    title: "refuses a third execution after two retryable failures",
+    kinds: both,
+    provider: [Effect.fail(unavailable), Effect.fail(unavailable)],
+    preparations: [],
+    steps: [
+      ["execute", Exit.fail(unavailable)],
+      ["execute", Exit.fail(unavailable)],
+      ["execute", refused],
+      ["discard", refused],
+    ],
+    calls: 2,
+  },
+  {
+    title: "refuses a second execution after a failure that is not retryable",
+    kinds: both,
+    provider: [Effect.fail(rejected)],
+    preparations: [],
+    steps: [
+      ["execute", Exit.fail(rejected)],
+      ["execute", refused],
+    ],
+    calls: 1,
+  },
+  {
+    title: "allows one repair of invalid output, which executes once",
+    kinds: ["text"],
+    provider: [Effect.fail(invalid), Effect.void],
+    preparations: [],
+    steps: [
+      ["repair", refused],
+      ["execute", Exit.fail(invalid)],
+      ["execute", refused],
+      ["repair", Exit.void],
+      ["repair", refused],
+      ["execute", refused],
+      ["execute repaired", Exit.void],
+      ["execute repaired", refused],
+      ["discard repaired", refused],
+    ],
+    calls: 2,
+  },
+  {
+    title: "repairs invalid output that follows a retry",
+    kinds: ["text"],
+    provider: [Effect.fail(unavailable), Effect.fail(invalid)],
+    preparations: [],
+    steps: [
+      ["execute", Exit.fail(unavailable)],
+      ["repair", refused],
+      ["execute", Exit.fail(invalid)],
+      ["repair", Exit.void],
+      ["discard repaired", Exit.void],
+      ["execute repaired", refused],
+    ],
+    calls: 2,
+  },
+  {
+    title: "spends the repair even when preparing it fails",
+    kinds: ["text"],
+    provider: [Effect.fail(invalid)],
+    preparations: [Effect.void, Effect.fail(rejected)],
+    steps: [
+      ["execute", Exit.fail(invalid)],
+      ["repair", Exit.fail(rejected)],
+      ["repair", refused],
+    ],
+    calls: 1,
+  },
+  {
+    title: "spends the repair when the invalid output is discarded",
+    kinds: ["text"],
+    provider: [Effect.fail(invalid)],
+    preparations: [],
+    steps: [
+      ["execute", Exit.fail(invalid)],
+      ["discard", Exit.void],
+      ["repair", refused],
+      ["discard", refused],
+    ],
+    calls: 1,
+  },
+  {
+    title: "is consumed by a retryable failure combined with a defect",
+    kinds: both,
+    provider: [Effect.failCause(withDefect)],
+    preparations: [],
+    steps: [
+      ["execute", Exit.failCause(withDefect)],
+      ["execute", refused],
+    ],
+    calls: 1,
+  },
+  {
+    title: "is consumed by a retryable failure combined with an interruption",
+    kinds: ["text"],
+    provider: [Effect.failCause(withInterruption)],
+    preparations: [],
+    steps: [
+      ["execute", Exit.failCause(withInterruption)],
+      ["execute", refused],
+      ["repair", refused],
+    ],
+    calls: 1,
+  },
+];
+
+it.effect.each(
+  scenarios.flatMap((scenario) =>
+    scenario.kinds.map((kind) => ({ ...scenario, kind, name: `${kind}: ${scenario.title}` }))
+  )
+)("prepared $name", ({ kind, provider, preparations, steps, calls }) =>
+  Effect.gen(function* () {
+    const { inference, requests } = scripted(provider, preparations);
+    const prepared = yield* kind === "text" ? textSteps(inference) : structuredSteps(inference);
+
+    const exits = yield* Effect.forEach(steps, ([step]) => Effect.exit(prepared[step]));
+
+    expect(exits).toStrictEqual(steps.map(([, exit]) => exit));
+    expect(requests).toHaveLength(calls);
+  })
+);
+
+it("accepts 64 tool calls per hosted Turn and refuses 65", () => {
+  expect([64, 65].map(Schema.is(HostedToolCallMaximum))).toEqual([true, false]);
 });
 
-it.effect("keeps structured execution and discard one-shot", () =>
+it.effect("retries the same frozen request and leaves the caller's arrays unfrozen", () =>
   Effect.gen(function* () {
-    const executions = yield* Ref.make(0);
+    const { inference, requests } = scripted([Effect.fail(unavailable), Effect.void]);
+    const availableOperations = [...textRequest.availableOperations];
+    const sections = [...textRequest.context.sections];
 
-    const inference = makeHostedInferenceFixture(
-      stubBehavior({
-        generateStructured: (schema) =>
-          Ref.update(executions, (count) => count + 1).pipe(
-            Effect.andThen(
-              Schema.decodeUnknownEffect(schema)({ compactedConversation: "trusted" }).pipe(
-                Effect.orDie
-              )
-            )
-          ),
-      })
-    );
-
-    const outputSchema = Schema.Struct({ compactedConversation: Schema.String });
-
-    const executed = yield* inference.prepareStructured({
-      context: { prior: Option.some("compact this"), entries: [] },
-      purpose: "conversation-compaction",
-      outputSchema,
+    const prepared = yield* inference.prepareText({
+      ...textRequest,
+      availableOperations,
+      context: { ...textRequest.context, sections },
     });
 
-    const discarded = yield* inference.prepareStructured({
-      context: { prior: Option.some("discard this"), entries: [] },
-      purpose: "conversation-compaction",
-      outputSchema,
-    });
+    yield* Effect.exit(prepared.execute);
+    yield* prepared.execute;
 
-    yield* discarded.discard;
-    assertHostedFailure(yield* Effect.exit(discarded.execute), invalidAuthority());
-    expect(yield* executed.execute).toEqual({ compactedConversation: "trusted" });
-    assertHostedFailure(yield* Effect.exit(executed.execute), invalidAuthority());
-    expect(yield* Ref.get(executions)).toBe(1);
+    const [first, second] = requests.filter((request) => request !== "structured");
+    expect(second).toBe(first);
+    expect(first).toMatchObject({ availableOperations });
+    expect(Object.isFrozen(first)).toBe(true);
+    expect(Object.isFrozen(first?.availableOperations)).toBe(true);
+    expect([availableOperations, sections, sections[0]].some(Object.isFrozen)).toBe(false);
   })
 );
 
-it.effect("bounds structured retries after provider unavailability", () =>
-  Effect.gen(function* () {
-    const attempts = yield* Ref.make(0);
-
-    const inference = makeHostedInferenceFixture(
-      stubBehavior({
-        generateStructured: () =>
-          Ref.update(attempts, (count) => count + 1).pipe(
-            Effect.andThen(Effect.fail(retryableUnavailable()))
-          ),
-      })
-    );
-
-    const prepared = yield* inference.prepareStructured({
-      context: { prior: Option.none(), entries: [] },
-      purpose: "conversation-compaction",
-      outputSchema: Schema.Struct({ text: Schema.String }),
-    });
-
-    assertHostedFailure(yield* Effect.exit(prepared.execute), retryableUnavailable());
-    assertHostedFailure(yield* Effect.exit(prepared.execute), retryableUnavailable());
-    assertHostedFailure(yield* Effect.exit(prepared.execute), invalidAuthority());
-    expect(yield* Ref.get(attempts)).toBe(2);
-  })
-);
-
-it.effect("rejects concurrent prepared execution", () =>
-  Effect.gen(function* () {
-    const started = yield* Deferred.make<void>();
-    const release = yield* Deferred.make<void>();
-
-    const inference = makeHostedInferenceFixture(
-      stubBehavior({
-        generate: () =>
-          Deferred.succeed(started, undefined).pipe(
-            Effect.andThen(Deferred.await(release)),
-            Effect.as(generated())
-          ),
-      })
-    );
-
-    const prepared = yield* inference.prepareText(request("in progress"));
-    assertHostedFailure(yield* Effect.exit(prepared.repairInvalidOutput), invalidAuthority());
-    const fiber = yield* prepared.execute.pipe(Effect.forkChild({ startImmediately: true }));
-    yield* Deferred.await(started);
-
-    assertHostedFailure(yield* Effect.exit(prepared.execute), invalidAuthority());
-    assertHostedFailure(yield* Effect.exit(prepared.discard), invalidAuthority());
-    yield* Deferred.succeed(release, undefined);
-    yield* Fiber.join(fiber);
-  })
-);
-
-it.effect("allows one explicit retry after provider unavailability", () =>
-  Effect.gen(function* () {
-    const attempts = yield* Ref.make(0);
-
-    const inference = makeHostedInferenceFixture(
-      stubBehavior({
-        generate: () =>
-          Ref.updateAndGet(attempts, (count) => count + 1).pipe(
-            Effect.flatMap((attempt) =>
-              attempt === 1 ? Effect.fail(retryableUnavailable()) : Effect.succeed(generated())
-            )
-          ),
-      })
-    );
-
-    const prepared = yield* inference.prepareText(request("retry"));
-
-    assertHostedFailure(yield* Effect.exit(prepared.execute), retryableUnavailable());
-    expect(Exit.isSuccess(yield* Effect.exit(prepared.execute))).toBe(true);
-    assertHostedFailure(yield* Effect.exit(prepared.execute), invalidAuthority());
-  })
-);
-
-it.effect("bounds repeated retryable text failures", () =>
-  Effect.gen(function* () {
-    const attempts = yield* Ref.make(0);
-
-    const inference = makeHostedInferenceFixture(
-      stubBehavior({
-        generate: () =>
-          Ref.update(attempts, (count) => count + 1).pipe(
-            Effect.andThen(Effect.fail(retryableUnavailable()))
-          ),
-      })
-    );
-
-    const prepared = yield* inference.prepareText(request("bounded retry"));
-
-    assertHostedFailure(yield* Effect.exit(prepared.execute), retryableUnavailable());
-    assertHostedFailure(yield* Effect.exit(prepared.execute), retryableUnavailable());
-    assertHostedFailure(yield* Effect.exit(prepared.execute), invalidAuthority());
-    expect(yield* Ref.get(attempts)).toBe(2);
-  })
-);
-
-it.effect("consumes discarded and successfully executed text authority", () =>
-  Effect.gen(function* () {
-    const inference = makeHostedInferenceFixture(stubBehavior());
-    const executed = yield* inference.prepareText(request("execute once"));
-
-    yield* executed.execute;
-    assertHostedFailure(yield* Effect.exit(executed.execute), invalidAuthority());
-    assertHostedFailure(yield* Effect.exit(executed.repairInvalidOutput), invalidAuthority());
-
-    const discarded = yield* inference.prepareText(request("discard once"));
-    yield* discarded.discard;
-    assertHostedFailure(yield* Effect.exit(discarded.execute), invalidAuthority());
-    assertHostedFailure(yield* Effect.exit(discarded.discard), invalidAuthority());
-  })
-);
-
-it.effect("restores a continuation when its preparation is rejected", () =>
-  Effect.gen(function* () {
-    const validations = yield* Ref.make(0);
-
-    const inference = makeHostedInferenceFixture(
-      stubBehavior({
-        validate: () =>
-          Ref.updateAndGet(validations, (count) => count + 1).pipe(
-            Effect.flatMap((count) =>
-              count === 2
-                ? Effect.fail(
-                    new HostedInferenceFailure({
-                      reason: HostedInferenceFailureReason.CapacityExceeded({ inputTokens: 1 }),
-                      retryable: false,
-                      retryAfter: Option.none(),
-                    })
-                  )
-                : Effect.void
-            )
-          ),
-      })
-    );
-
-    const first = yield* inference.prepareText(request("first"));
-    const result = yield* first.execute;
-
-    assertHostedFailure(
-      yield* Effect.exit(result.continuation.prepare(continuationEvents("rejected"))),
-      new HostedInferenceFailure({
-        reason: HostedInferenceFailureReason.CapacityExceeded({ inputTokens: 1 }),
-        retryable: false,
-        retryAfter: Option.none(),
-      })
-    );
-    expect(
-      Exit.isSuccess(
-        yield* Effect.exit(result.continuation.prepare(continuationEvents("accepted")))
-      )
-    ).toBe(true);
-  })
-);
-
-it.effect("repairs invalid output once without exposing feedback preparation", () =>
-  Effect.gen(function* () {
-    const attempts = yield* Ref.make(0);
-
-    const inference = makeHostedInferenceFixture(
-      stubBehavior({
-        generate: () =>
-          Ref.updateAndGet(attempts, (count) => count + 1).pipe(
-            Effect.flatMap((attempt) =>
-              attempt === 1 ? Effect.fail(invalidOutput()) : Effect.succeed(generated("recovered"))
-            )
-          ),
-      })
-    );
-
-    const prepared = yield* inference.prepareText(request("recover"));
-    assertHostedFailure(yield* Effect.exit(prepared.execute), invalidOutput());
-    const recovered = yield* prepared.repairInvalidOutput;
-    assertHostedFailure(yield* Effect.exit(prepared.repairInvalidOutput), invalidAuthority());
-
-    expect((yield* recovered.execute).text).toBe("recovered");
-    assertHostedFailure(yield* Effect.exit(recovered.execute), invalidAuthority());
-  })
-);
-
-it.effect("consumes interrupted execution instead of restoring authority", () =>
-  Effect.gen(function* () {
-    const inference = makeHostedInferenceFixture(
-      stubBehavior({ generate: () => Effect.interrupt })
-    );
-
-    const prepared = yield* inference.prepareText(request("interrupt"));
-
-    expect(Exit.isFailure(yield* Effect.exit(prepared.execute))).toBe(true);
-    assertHostedFailure(yield* Effect.exit(prepared.execute), invalidAuthority());
-    assertHostedFailure(yield* Effect.exit(prepared.repairInvalidOutput), invalidAuthority());
-  })
-);
-
-it.effect.each([Cause.die("provider defect"), Cause.interrupt()])(
-  "consumes text authority when provider failure also contains a terminal cause",
-  (terminalCause) =>
+it.effect.each(both)(
+  "refuses another execution or a discard of %s while one runs, and an interruption consumes it",
+  (kind) =>
     Effect.gen(function* () {
-      const attempts = yield* Ref.make(0);
+      const started = yield* Deferred.make<void>();
 
-      const inference = makeHostedInferenceFixture(
-        stubBehavior({
-          generate: () =>
-            Ref.update(attempts, (count) => count + 1).pipe(
-              Effect.andThen(
-                retryableUnavailable().pipe(
-                  Cause.fail,
-                  Cause.combine(terminalCause),
-                  Effect.failCause
-                )
-              )
-            ),
-        })
-      );
+      const { inference, requests } = scripted([
+        Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)),
+      ]);
 
-      const prepared = yield* inference.prepareText(request("uncertain outcome"));
-      expect(Exit.isFailure(yield* Effect.exit(prepared.execute))).toBe(true);
-      assertHostedFailure(yield* Effect.exit(prepared.execute), invalidAuthority());
-      expect(yield* Ref.get(attempts)).toBe(1);
+      const prepared = yield* kind === "text" ? textSteps(inference) : structuredSteps(inference);
+      const running = yield* Effect.forkChild(prepared.execute);
+      yield* Deferred.await(started);
+
+      expect(yield* Effect.exit(prepared.execute)).toStrictEqual(refused);
+      expect(yield* Effect.exit(prepared.discard)).toStrictEqual(refused);
+      yield* Fiber.interrupt(running);
+      expect(Exit.hasInterrupts(yield* Fiber.await(running))).toBe(true);
+      expect(yield* Effect.exit(prepared.execute)).toStrictEqual(refused);
+      expect(requests).toHaveLength(1);
     })
 );
 
-it.effect("consumes authority when constructing provider execution defects", () =>
+it.effect("consumes prepared text when building the provider call throws", () =>
   Effect.gen(function* () {
     let calls = 0;
 
-    const inference = makeHostedInferenceFixture(
-      stubBehavior({
-        generate: () => {
-          calls += 1;
-          throw new Error("provider construction failed");
-        },
-      })
-    );
+    const inference = makeHostedInferenceFixture({
+      countText: () => Effect.succeed(1),
+      countTranscript: () => Effect.succeed(0),
+      validate: () => Effect.void,
+      generate: () => {
+        calls += 1;
+        throw new Error("synthetic construction defect");
+      },
+      generateStructured: () => absent,
+    });
 
-    const prepared = yield* inference.prepareText(request("construction defect"));
-    expect(Exit.isFailure(yield* Effect.exit(prepared.execute))).toBe(true);
-    assertHostedFailure(yield* Effect.exit(prepared.execute), invalidAuthority());
-    assertHostedFailure(yield* Effect.exit(prepared.discard), invalidAuthority());
+    const prepared = yield* inference.prepareText(textRequest);
+
+    expect(Exit.hasDies(yield* Effect.exit(prepared.execute))).toBe(true);
+    expect(yield* Effect.exit(prepared.execute)).toStrictEqual(refused);
     expect(calls).toBe(1);
   })
 );
 
-it.effect("consumes structured authority for mixed provider failures", () =>
+it.effect("reserves a continuation while it is prepared and spends it only on success", () =>
   Effect.gen(function* () {
-    const attempts = yield* Ref.make(0);
+    const preparing = yield* Deferred.make<void>();
 
-    const inference = makeHostedInferenceFixture(
-      stubBehavior({
-        generateStructured: () =>
-          Ref.update(attempts, (count) => count + 1).pipe(
-            Effect.andThen(
-              retryableUnavailable().pipe(
-                Cause.fail,
-                Cause.combine(Cause.die("uncertain")),
-                Effect.failCause
-              )
-            )
-          ),
-      })
+    const { inference, requests } = scripted(
+      [Effect.void],
+      [
+        Effect.void,
+        Deferred.succeed(preparing, undefined).pipe(Effect.andThen(Effect.never)),
+        Effect.fail(rejected),
+        Effect.die("synthetic preparation defect"),
+      ]
     );
 
-    const prepared = yield* inference.prepareStructured({
-      context: { prior: Option.none(), entries: [] },
-      purpose: "conversation-compaction",
-      outputSchema: Schema.Struct({ text: Schema.String }),
-    });
+    const { continuation } = yield* (yield* inference.prepareText(textRequest)).execute;
+    const prepare = continuation.prepare([]);
+    const held = yield* Effect.forkChild(prepare);
+    yield* Deferred.await(preparing);
+    expect(yield* Effect.exit(prepare)).toStrictEqual(refused);
+    yield* Fiber.interrupt(held);
 
-    expect(Exit.isFailure(yield* Effect.exit(prepared.execute))).toBe(true);
-    assertHostedFailure(yield* Effect.exit(prepared.execute), invalidAuthority());
-    expect(yield* Ref.get(attempts)).toBe(1);
-  })
-);
-
-it.effect("spends text repair even when feedback preparation fails", () =>
-  Effect.gen(function* () {
-    const validations = yield* Ref.make(0);
-
-    const inference = makeHostedInferenceFixture(
-      stubBehavior({
-        validate: () =>
-          Ref.updateAndGet(validations, (count) => count + 1).pipe(
-            Effect.flatMap((count) =>
-              count === 1 ? Effect.void : Effect.fail(retryableUnavailable())
-            )
-          ),
-        generate: () => Effect.fail(invalidOutput()),
-      })
-    );
-
-    const prepared = yield* inference.prepareText(request("repair once"));
-    assertHostedFailure(yield* Effect.exit(prepared.execute), invalidOutput());
-    assertHostedFailure(yield* Effect.exit(prepared.execute), invalidAuthority());
-    assertHostedFailure(yield* Effect.exit(prepared.repairInvalidOutput), retryableUnavailable());
-    assertHostedFailure(yield* Effect.exit(prepared.repairInvalidOutput), invalidAuthority());
-    assertHostedFailure(yield* Effect.exit(prepared.discard), invalidAuthority());
-    expect(yield* Ref.get(validations)).toBe(2);
-  })
-);
-
-it.effect("discard after invalid text output spends the separate repair right", () =>
-  Effect.gen(function* () {
-    const inference = makeHostedInferenceFixture(
-      stubBehavior({ generate: () => Effect.fail(invalidOutput()) })
-    );
-
-    const prepared = yield* inference.prepareText(request("discard repair"));
-    assertHostedFailure(yield* Effect.exit(prepared.execute), invalidOutput());
-    yield* prepared.discard;
-    assertHostedFailure(yield* Effect.exit(prepared.repairInvalidOutput), invalidAuthority());
-    assertHostedFailure(yield* Effect.exit(prepared.discard), invalidAuthority());
-  })
-);
-
-it.effect("reserves continuation preparation and restores only failed preparation", () =>
-  Effect.gen(function* () {
-    const started = yield* Deferred.make<void>();
-    const validations = yield* Ref.make(0);
-
-    const inference = makeHostedInferenceFixture(
-      stubBehavior({
-        validate: () =>
-          Ref.updateAndGet(validations, (count) => count + 1).pipe(
-            Effect.flatMap((count) =>
-              count === 2
-                ? Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never))
-                : Effect.void
-            )
-          ),
-      })
-    );
-
-    const prepared = yield* inference.prepareText(request("continue"));
-    const { continuation } = yield* prepared.execute;
-
-    const pending = yield* continuation
-      .prepare(continuationEvents("interrupted"))
-      .pipe(Effect.forkChild({ startImmediately: true }));
-
-    yield* Deferred.await(started);
-    assertHostedFailure(
-      yield* Effect.exit(continuation.prepare(continuationEvents("concurrent"))),
-      invalidAuthority()
-    );
-    yield* Fiber.interrupt(pending);
-    const descendant = yield* continuation.prepare(continuationEvents("accepted"));
-    assertHostedFailure(
-      yield* Effect.exit(continuation.prepare(continuationEvents("spent"))),
-      invalidAuthority()
-    );
+    expect(yield* Effect.exit(prepare)).toStrictEqual(Exit.fail(rejected));
+    expect(yield* Effect.exit(prepare)).toStrictEqual(Exit.die("synthetic preparation defect"));
+    const descendant = yield* prepare;
+    expect(yield* Effect.exit(prepare)).toStrictEqual(refused);
     yield* descendant.discard;
-    assertHostedFailure(
-      yield* Effect.exit(continuation.prepare(continuationEvents("discarded descendant"))),
-      invalidAuthority()
-    );
-    expect(yield* Ref.get(validations)).toBe(3);
+    expect(yield* Effect.exit(prepare)).toStrictEqual(refused);
+    expect(requests).toHaveLength(1);
   })
 );
 
-it.effect("reuses the exact captured request for an admitted provider retry", () =>
+it.effect("gives a continuation only the tool calls left over from the rounds before it", () =>
   Effect.gen(function* () {
-    const admitted: Array<Parameters<HostedInferenceStubBehavior["generate"]>[0]> = [];
-    const availableOperations: HostedTextRequest["availableOperations"][number][] = [];
+    const operation = CanonicalOperationId.make("transactions.listTransactions");
+    const requests: Array<TextCall> = [];
+    const callsPerRound = [2, 0, 1, 0];
 
-    const inference = makeHostedInferenceFixture(
-      stubBehavior({
-        generate: (captured) => {
-          admitted.push(captured);
+    const inference = makeHostedInferenceFixture({
+      countText: () => Effect.succeed(1),
+      countTranscript: () => Effect.succeed(0),
+      validate: () => Effect.void,
+      generate: (request) =>
+        Effect.sync(() => {
+          const length = callsPerRound[requests.length] ?? 0;
+          requests.push(request);
 
-          return admitted.length === 1
-            ? Effect.fail(retryableUnavailable())
-            : Effect.succeed(generated());
-        },
-      })
-    );
-
-    const prepared = yield* inference.prepareText({
-      ...request("fixed work"),
-      availableOperations,
+          return {
+            ...answered,
+            toolCalls: Array.from({ length }, (_, index) => ({
+              id: `call-${index}`,
+              operation,
+              params: {},
+            })),
+          };
+        }),
+      generateStructured: () => absent,
     });
 
-    expect(Object.isFrozen(availableOperations)).toBe(false);
-    assertHostedFailure(yield* Effect.exit(prepared.execute), retryableUnavailable());
-    yield* prepared.execute;
-    expect(admitted).toHaveLength(2);
-    expect(admitted[1]).toBe(admitted[0]);
-    expect(admitted[1]).toEqual({
+    const first = yield* inference.prepareText({
+      ...textRequest,
       toolChoice: "auto",
-      maximumToolCalls: 2,
-      availableOperations: [],
+      maximumToolCalls: HostedToolCallMaximum.make(3),
     });
-  })
-);
 
-it.effect("restores continuation when constructing preparation defects", () =>
-  Effect.gen(function* () {
-    let validations = 0;
+    let result = yield* first.execute;
 
-    const inference = makeHostedInferenceFixture(
-      stubBehavior({
-        validate: () => {
-          validations += 1;
+    const continueOnce = Effect.gen(function* () {
+      const next = yield* result.continuation.prepare([]);
+      result = yield* next.execute;
+    });
 
-          if (validations === 2) throw new Error("preparation construction failed");
+    yield* Effect.repeat(continueOnce, { times: 2 });
 
-          return Effect.void;
-        },
-      })
-    );
-
-    const prepared = yield* inference.prepareText(request("continuation construction"));
-    const { continuation } = yield* prepared.execute;
-    expect(
-      Exit.isFailure(yield* Effect.exit(continuation.prepare(continuationEvents("defect"))))
-    ).toBe(true);
-    const descendant = yield* continuation.prepare(continuationEvents("restored"));
-    expect((yield* descendant.execute).text).toBe("ok");
-    expect(validations).toBe(3);
+    const availableOperations = [operation];
+    expect(requests).toStrictEqual([
+      { availableOperations, maximumToolCalls: 3, received: [], toolChoice: "auto" },
+      { availableOperations, maximumToolCalls: 1, received: [], toolChoice: "auto" },
+      { availableOperations, maximumToolCalls: 1, received: [], toolChoice: "auto" },
+      { availableOperations, received: [], toolChoice: "none" },
+    ]);
   })
 );

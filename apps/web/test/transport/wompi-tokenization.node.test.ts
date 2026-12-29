@@ -1,19 +1,81 @@
-import { Cause, Deferred, Effect, Exit, Fiber, Option } from "effect";
-import { TestClock } from "effect/testing";
-import { it as effectIt } from "@effect/vitest";
-import { describe, expect, it, vi } from "vitest";
 import {
+  type CardFields,
   CardTokenizationFailed,
   type WompiFetch,
   tokenizeCardWithWompi,
 } from "@/transport/wompi-tokenization";
+import { it } from "@effect/vitest";
+import { Cause, Effect, Exit, Fiber } from "effect";
+import { TestClock } from "effect/testing";
+import { type Mock, expect, vi } from "vitest";
 
-const holdFetch = (signal: AbortSignal): Promise<Response> =>
-  Effect.runPromise(Effect.never, { signal });
+const maximumResponseBytes = 16_384;
 
-const neverCancellation = Promise.withResolvers<void>().promise;
+const refused = Exit.fail(new CardTokenizationFailed());
 
-const card = {
+const unsettled = <A>(): Promise<A> => Promise.withResolvers<A>().promise;
+
+const tokenBody = ({ id = "tok_test_1", brand = "VISA" } = {}): string =>
+  JSON.stringify({ data: { id, brand } });
+
+const oversized = [tokenBody(), " ".repeat(maximumResponseBytes - tokenBody().length + 1)];
+
+type Answer = () => Promise<Response>;
+
+type Provider = Readonly<{
+  calls: Array<Readonly<{ url: string; init: RequestInit }>>;
+  signals: Array<AbortSignal>;
+  fetch: WompiFetch;
+}>;
+
+type NativeBody = Readonly<{
+  response: Response;
+  cancel: Mock<() => Promise<void>>;
+  reading: Promise<void>;
+}>;
+
+const nativeBody = (
+  init: ResponseInit = {},
+  chunks: ReadonlyArray<string> = [],
+  whenCancelled = unsettled<void>
+): NativeBody => {
+  const reading = Promise.withResolvers<void>();
+  const cancel = vi.fn(whenCancelled);
+
+  const pull = (controller: ReadableStreamDefaultController<Uint8Array>): Promise<void> => {
+    for (const chunk of chunks) controller.enqueue(new TextEncoder().encode(chunk));
+    reading.resolve();
+
+    return unsettled();
+  };
+
+  const stream = new ReadableStream<Uint8Array>({ pull, cancel }, { highWaterMark: 0 });
+
+  return { response: new Response(stream, init), cancel, reading: reading.promise };
+};
+
+const expectReleased = ({ response, cancel }: NativeBody): void => {
+  expect(cancel).toHaveBeenCalledTimes(1);
+  expect(response.body?.locked).toBe(false);
+};
+
+const wompi = (answer: Answer): Provider => {
+  const calls: Provider["calls"] = [];
+  const signals: Array<AbortSignal> = [];
+
+  return {
+    calls,
+    signals,
+    fetch: (url, { signal, ...init } = {}): Promise<Response> => {
+      calls.push({ url: String(url), init });
+      signals.push(signal ?? AbortSignal.abort("no signal"));
+
+      return answer();
+    },
+  };
+};
+
+const visa: CardFields = {
   number: "4242 4242 4242 4242",
   cvc: "123",
   expirationMonth: "8",
@@ -21,319 +83,165 @@ const card = {
   cardholderName: "Ada Lovelace",
 };
 
-describe("Wompi browser tokenization", () => {
-  it("refuses a provider rejection promptly and cancels its unread body", () => {
-    let cancellations = 0;
+const tokenize = (
+  fetchImplementation: WompiFetch,
+  { publicKey = "pub_test_key", card = visa } = {}
+): Effect.Effect<string, CardTokenizationFailed> =>
+  tokenizeCardWithWompi(publicKey, card, fetchImplementation);
 
-    const body = new ReadableStream<Uint8Array>({
-      cancel(): Promise<void> {
-        cancellations++;
+it.effect.each([
+  {
+    publicKey: "pub_test_key",
+    card: visa,
+    reply: { id: "tok_test_visa", brand: "VISA" },
+    url: "https://sandbox.wompi.co/v1/tokens/cards",
+    body: `{"number":"4242424242424242","cvc":"123","exp_month":"08","exp_year":"30","card_holder":"Ada Lovelace"}`,
+  },
+  {
+    publicKey: "pub_prod_key",
+    card: { ...visa, number: "5555-4444-3333-1111", expirationMonth: "12", expirationYear: "31" },
+    reply: { id: "tok_prod_master", brand: "MASTERCARD" },
+    url: "https://production.wompi.co/v1/tokens/cards",
+    body: `{"number":"5555444433331111","cvc":"123","exp_month":"12","exp_year":"31","card_holder":"Ada Lovelace"}`,
+  },
+])("exchanges a card for its token at $url", ({ publicKey, card, reply, url, body }) =>
+  Effect.gen(function* () {
+    const provider = wompi(() => Promise.resolve(Response.json({ data: reply })));
+    const token = yield* tokenize(provider.fetch, { publicKey, card });
 
-        return neverCancellation;
+    expect(token).toBe(reply.id);
+    expect(provider.calls).toStrictEqual([
+      {
+        url,
+        init: {
+          method: "POST",
+          redirect: "manual",
+          credentials: "omit",
+          cache: "no-store",
+          headers: { authorization: `Bearer ${publicKey}`, "content-type": "application/json" },
+          body,
+        },
+      },
+    ]);
+  })
+);
+
+const answers =
+  (...reply: ConstructorParameters<typeof Response>): Answer =>
+  () =>
+    Promise.resolve(new Response(...reply));
+
+const offline: Answer = () => Promise.reject(new Error("offline"));
+
+const unusableReplies: ReadonlyArray<readonly [string, number, Answer]> = [
+  ["a key of an unknown environment", 0, answers(tokenBody())],
+  ["a rejected request", 1, offline],
+  ["no body", 1, answers(null)],
+  ["another card brand", 1, answers(tokenBody({ brand: "AMEX" }))],
+  ["missing fields", 1, answers(`{"data":{"brand":"VISA"}}`)],
+  ["an empty token", 1, answers(tokenBody({ id: "" }))],
+  ["a token over 4,096 characters", 1, answers(tokenBody({ id: "t".repeat(4_097) }))],
+  ["text that is not JSON", 1, answers("{")],
+];
+
+it.effect.each(unusableReplies)("fails for %s after %s requests", ([, requests, answer]) =>
+  Effect.gen(function* () {
+    const provider = wompi(answer);
+    const publicKey = requests === 0 ? "pub_stage_key" : "pub_test_key";
+
+    expect(yield* Effect.exit(tokenize(provider.fetch, { publicKey }))).toStrictEqual(refused);
+    expect(provider.calls).toHaveLength(requests);
+  })
+);
+
+const declaring = (byteLength: number): ResponseInit => ({
+  headers: { "content-length": String(byteLength) },
+});
+
+const cancelledReplies: ReadonlyArray<readonly [string, ResponseInit, ReadonlyArray<string>]> = [
+  ["a rejection status", { status: 422 }, [tokenBody()]],
+  ["an undeclared oversized body", {}, oversized],
+  ["an oversized body that declares less", declaring(2), oversized],
+  ["a declared length over the limit", declaring(maximumResponseBytes + 1), [tokenBody()]],
+];
+
+it.effect.each(cancelledReplies)(
+  "fails for %s without awaiting the body's cancellation",
+  ([, init, chunks]) =>
+    Effect.gen(function* () {
+      const body = nativeBody(init, chunks);
+
+      expect(yield* Effect.exit(tokenize(() => Promise.resolve(body.response)))).toStrictEqual(
+        refused
+      );
+      expectReleased(body);
+    })
+);
+
+it.effect("accepts a body of exactly 16,384 bytes with a token of 4,096 characters", () =>
+  Effect.gen(function* () {
+    const token = "t".repeat(4_096);
+    const text = tokenBody({ id: token }).padEnd(maximumResponseBytes, " ");
+
+    const stream = new ReadableStream<Uint8Array>({
+      start: (controller): void => {
+        controller.enqueue(new TextEncoder().encode(text.slice(0, 3_000)));
+        controller.enqueue(new TextEncoder().encode(text.slice(3_000)));
+        controller.close();
       },
     });
 
-    const fetchStub = vi.fn<WompiFetch>().mockResolvedValue(new Response(body, { status: 422 }));
+    const response = new Response(stream, declaring(maximumResponseBytes));
 
-    return expect(Effect.runPromise(tokenizeCardWithWompi("pub_test_12345678", card, fetchStub)))
-      .rejects.toBeInstanceOf(CardTokenizationFailed)
-      .then(() => {
-        expect(cancellations).toBe(1);
-        expect(body.locked).toBe(false);
-      });
-  });
+    expect(yield* tokenize(() => Promise.resolve(response))).toBe(token);
+  })
+);
 
-  it("sends card details straight to Sandbox and retains only the returned token", () => {
-    const fetchStub = vi.fn<WompiFetch>().mockResolvedValue(
-      new Response(JSON.stringify({ data: { id: "tok_test_browser_only", brand: "VISA" } }), {
-        status: 200,
-        headers: { "content-type": "application/json" },
-      })
-    );
+it.effect.each([
+  { cancellation: "never settles", cancel: (): Promise<void> => unsettled() },
+  {
+    cancellation: "rejects",
+    cancel: (): Promise<void> => Promise.reject(new Error("cancel failed")),
+  },
+])("interrupts a body read cleanly when its cancellation $cancellation", ({ cancel }) =>
+  Effect.gen(function* () {
+    const body = nativeBody({}, [], cancel);
+    const fiber = yield* Effect.forkChild(tokenize(() => Promise.resolve(body.response)));
+    yield* Effect.tryPromise(() => body.reading);
+    yield* Fiber.interrupt(fiber);
+    const exit = yield* Fiber.await(fiber);
 
-    return expect(Effect.runPromise(tokenizeCardWithWompi("pub_test_12345678", card, fetchStub)))
-      .resolves.toBe("tok_test_browser_only")
-      .then(() => {
-        expect(fetchStub).toHaveBeenCalledWith(
-          "https://sandbox.wompi.co/v1/tokens/cards",
-          expect.objectContaining({
-            method: "POST",
-            body: JSON.stringify({
-              number: "4242424242424242",
-              cvc: "123",
-              exp_month: "08",
-              exp_year: "30",
-              card_holder: "Ada Lovelace",
-            }),
-          })
-        );
-      });
-  });
+    expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
+    expectReleased(body);
+  })
+);
 
-  it("uses the production Wompi origin for production public keys", () => {
-    const fetchStub = vi
-      .fn<WompiFetch>()
-      .mockResolvedValue(
-        new Response(JSON.stringify({ data: { id: "tok_prod_browser_only", brand: "VISA" } }))
-      );
-
-    return expect(Effect.runPromise(tokenizeCardWithWompi("pub_prod_12345678", card, fetchStub)))
-      .resolves.toBe("tok_prod_browser_only")
-      .then(() => {
-        expect(fetchStub).toHaveBeenCalledWith(
-          "https://production.wompi.co/v1/tokens/cards",
-          expect.any(Object)
-        );
-      });
-  });
-
-  it("fails without calling Wompi when the public key has an unknown environment", () => {
-    const fetchStub = vi.fn<WompiFetch>();
-
-    return expect(Effect.runPromise(tokenizeCardWithWompi("pub_unknown_12345678", card, fetchStub)))
-      .rejects.toBeInstanceOf(CardTokenizationFailed)
-      .then(() => {
-        expect(fetchStub).not.toHaveBeenCalled();
-      });
-  });
-
-  it("turns provider connection failures into one detail-free failure", () => {
-    const fetchStub = vi.fn<WompiFetch>().mockRejectedValue(new Error("provider detail"));
-
-    return expect(
-      Effect.runPromise(tokenizeCardWithWompi("pub_test_12345678", card, fetchStub))
-    ).rejects.toBeInstanceOf(CardTokenizationFailed);
-  });
-
-  it("rejects a successful provider response without a body", () => {
-    const fetchStub = vi.fn<WompiFetch>().mockResolvedValue(new Response(null, { status: 200 }));
-
-    return expect(
-      Effect.runPromise(tokenizeCardWithWompi("pub_test_12345678", card, fetchStub))
-    ).rejects.toBeInstanceOf(CardTokenizationFailed);
-  });
-
-  it("rejects card networks outside the approved recurring launch set", () => {
-    const fetchStub = vi
-      .fn<WompiFetch>()
-      .mockResolvedValue(
-        new Response(JSON.stringify({ data: { id: "tok_test_amex", brand: "AMEX" } }))
-      );
-
-    return expect(
-      Effect.runPromise(tokenizeCardWithWompi("pub_test_12345678", card, fetchStub))
-    ).rejects.toBeInstanceOf(CardTokenizationFailed);
-  });
-
-  it.each([
-    ["missing content length", {}],
-    ["dishonest smaller content length", { "content-length": "1" }],
-  ])("stops a chunked %s response at the browser-owned byte limit", (_label, headers) => {
-    let cancelled = false;
-
-    const fetchStub = vi.fn<WompiFetch>().mockResolvedValue(
-      new Response(
-        new ReadableStream<Uint8Array>({
-          start: (controller): void => {
-            controller.enqueue(new Uint8Array(16_000));
-            controller.enqueue(new Uint8Array(385));
-          },
-          cancel: (): void => {
-            cancelled = true;
-          },
-        }),
-        { status: 200, headers }
-      )
-    );
-
-    return expect(Effect.runPromise(tokenizeCardWithWompi("pub_test_12345678", card, fetchStub)))
-      .rejects.toBeInstanceOf(CardTokenizationFailed)
-      .then(() => {
-        expect(cancelled).toBe(true);
-      });
-  });
-
-  it("rejects a declared oversized response before buffering and cancels its reader", () => {
-    let cancelled = false;
-
-    const fetchStub = vi.fn<WompiFetch>().mockResolvedValue(
-      new Response(
-        new ReadableStream<Uint8Array>({
-          start: (controller): void => controller.enqueue(new Uint8Array([1])),
-          cancel: (): void => {
-            cancelled = true;
-          },
-        }),
-        { status: 200, headers: { "content-length": "16385" } }
-      )
-    );
-
-    return expect(Effect.runPromise(tokenizeCardWithWompi("pub_test_12345678", card, fetchStub)))
-      .rejects.toBeInstanceOf(CardTokenizationFailed)
-      .then(() => {
-        expect(cancelled).toBe(true);
-      });
-  });
-
-  it("accepts a provider response exactly at the browser-owned byte limit", () => {
-    const body = JSON.stringify({ data: { id: "x".repeat(4_096), brand: "VISA" } });
-    const padding = " ".repeat(16_384 - body.length);
-
-    const fetchStub = vi
-      .fn<WompiFetch>()
-      .mockResolvedValue(new Response(`${body}${padding}`, { status: 200 }));
-
-    return expect(
-      Effect.runPromise(tokenizeCardWithWompi("pub_test_12345678", card, fetchStub))
-    ).resolves.toBe("x".repeat(4_096));
-  });
-
-  effectIt.effect("cancels the provider reader when tokenization is interrupted", () =>
+it.effect.each([{ missing: "headers" }, { missing: "the end of the body" }])(
+  "gives up on $missing at 15 seconds and aborts the native request",
+  ({ missing }) =>
     Effect.gen(function* () {
-      const { promise: cancelled, resolve: resolveCancellation } = Promise.withResolvers<void>();
-      const { promise: neverPull } = Promise.withResolvers<void>();
+      const body = nativeBody();
+      const requested = Promise.withResolvers<void>();
+      const headersArrive = missing !== "headers";
 
-      const fetchStub = vi.fn<WompiFetch>().mockResolvedValue(
-        new Response(
-          new ReadableStream<Uint8Array>({
-            start: (controller): void => controller.enqueue(new Uint8Array([1])),
-            pull: (): Promise<void> => neverPull,
-            cancel: (): void => resolveCancellation(),
-          }),
-          { status: 200 }
-        )
-      );
+      const provider = wompi(() => {
+        requested.resolve();
 
-      const fiber = yield* Effect.forkChild(
-        tokenizeCardWithWompi("pub_test_12345678", card, fetchStub),
-        { startImmediately: true }
-      );
+        return headersArrive ? Promise.resolve(body.response) : unsettled();
+      });
 
-      yield* Effect.tryPromise(() => Promise.resolve());
+      const fiber = yield* Effect.forkChild(tokenize(provider.fetch));
+      yield* Effect.tryPromise(() => (headersArrive ? body.reading : requested.promise));
+      yield* TestClock.adjust("14999 millis");
 
-      yield* Fiber.interrupt(fiber);
-      yield* Effect.tryPromise(() => cancelled);
-      const exit = yield* Fiber.await(fiber);
+      expect(fiber.pollUnsafe()).toBeUndefined();
+      expect(provider.signals[0]?.aborted).toBe(false);
 
-      expect(Exit.isFailure(exit) && Cause.hasInterrupts(exit.cause)).toBe(true);
+      yield* TestClock.adjust("1 millis");
+
+      expect(yield* Fiber.await(fiber)).toStrictEqual(refused);
+      expect(provider.signals[0]?.aborted).toBe(true);
+
+      if (headersArrive) expectReleased(body);
     })
-  );
-
-  it("turns malformed provider responses into one detail-free failure", () => {
-    const fetchStub = vi
-      .fn<WompiFetch>()
-      .mockResolvedValue(new Response(JSON.stringify({ provider_secret: "unexpected" })));
-
-    return expect(
-      Effect.runPromise(tokenizeCardWithWompi("pub_test_12345678", card, fetchStub))
-    ).rejects.toBeInstanceOf(CardTokenizationFailed);
-  });
-
-  effectIt.effect("cancels an owned response reader on interruption without cleanup defects", () =>
-    Effect.gen(function* () {
-      const { promise: started, resolve: readingStarted } = Promise.withResolvers<void>();
-      const cancel = vi.fn(() => Promise.reject(new Error("reader already closed")));
-
-      const response = new Response(
-        new ReadableStream<Uint8Array>({
-          pull: (): void => readingStarted(),
-          cancel,
-        })
-      );
-
-      const fetchStub = vi.fn<WompiFetch>().mockResolvedValue(response);
-
-      const fiber = yield* Effect.forkChild(
-        tokenizeCardWithWompi("pub_test_12345678", card, fetchStub),
-        { startImmediately: true }
-      );
-
-      yield* Effect.tryPromise(() => started);
-
-      yield* Fiber.interrupt(fiber);
-      const exit = yield* Fiber.await(fiber);
-
-      expect(cancel).toHaveBeenCalledOnce();
-      expect(Exit.isFailure(exit) && Cause.hasInterrupts(exit.cause)).toBe(true);
-      expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(false);
-    })
-  );
-
-  effectIt.effect("bounds stalled tokenization headers and aborts the native request", () =>
-    Effect.gen(function* () {
-      const ready = yield* Deferred.make<void>();
-      let signal = Option.none<AbortSignal>();
-
-      const fetchStub: WompiFetch = (_input, init) => {
-        signal = Option.fromNullishOr(init?.signal);
-        Deferred.doneUnsafe(ready, Effect.void);
-
-        return signal.pipe(Option.getOrThrow, holdFetch);
-      };
-
-      const fiber = yield* tokenizeCardWithWompi("pub_test_12345678", card, fetchStub).pipe(
-        Effect.exit,
-        Effect.forkScoped
-      );
-
-      yield* Deferred.await(ready);
-      yield* TestClock.adjust("15 seconds");
-      const exit = yield* Fiber.join(fiber);
-      expect(Exit.isFailure(exit)).toBe(true);
-
-      expect(Exit.findErrorOption(exit)).toEqual(Option.some(new CardTokenizationFailed()));
-
-      expect(Option.getOrThrow(signal).aborted).toBe(true);
-    }).pipe(Effect.scoped)
-  );
-
-  effectIt.effect(
-    "bounds body consumption and unlocks its reader even when cancellation never settles",
-    () =>
-      Effect.gen(function* () {
-        const ready = yield* Deferred.make<void>();
-        let signal = Option.none<AbortSignal>();
-        let cancelled = false;
-
-        const response = new Response(
-          new ReadableStream<Uint8Array>({
-            start(controller): void {
-              controller.enqueue(new Uint8Array([123]));
-            },
-            pull(): Promise<void> {
-              Deferred.doneUnsafe(ready, Effect.void);
-
-              return neverCancellation;
-            },
-            cancel(): Promise<void> {
-              cancelled = true;
-
-              return neverCancellation;
-            },
-          })
-        );
-
-        const fetchStub: WompiFetch = (_input, init) => {
-          signal = Option.fromNullishOr(init?.signal);
-
-          return Promise.resolve(response);
-        };
-
-        const fiber = yield* tokenizeCardWithWompi("pub_test_12345678", card, fetchStub).pipe(
-          Effect.exit,
-          Effect.forkScoped
-        );
-
-        yield* Deferred.await(ready);
-        yield* TestClock.adjust("15 seconds");
-        const exit = yield* Fiber.join(fiber);
-        expect(Exit.isFailure(exit)).toBe(true);
-
-        expect(Exit.findErrorOption(exit)).toEqual(Option.some(new CardTokenizationFailed()));
-
-        expect(cancelled).toBe(true);
-        expect(response.body?.locked).toBe(false);
-        expect(Option.getOrThrow(signal).aborted).toBe(true);
-      }).pipe(Effect.scoped)
-  );
-});
+);

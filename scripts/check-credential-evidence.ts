@@ -41,13 +41,13 @@ const credentialEvidence = [
   },
   {
     configuration: "WOMPI_PRIVATE_KEY",
-    testFile: "apps/server/src/subscription/internal/wompi-client.adapter.test.ts",
-    testName: "keeps provider credentials, card tokens, and response bodies out of failures",
+    testFile: "apps/server/src/subscription/internal/wompi-clients.test.ts",
+    testName: "never shows keys or provider bodies in the services and their failures",
   },
   {
     configuration: "WOMPI_INTEGRITY_SECRET",
-    testFile: "apps/server/src/subscription/internal/wompi-billing-client.adapter.test.ts",
-    testName: "keeps Wompi integrity credentials and response bodies out of failures",
+    testFile: "apps/server/src/subscription/internal/wompi-clients.test.ts",
+    testName: "never shows keys or provider bodies in the services and their failures",
   },
 ] as const satisfies ReadonlyArray<CredentialEvidence>;
 

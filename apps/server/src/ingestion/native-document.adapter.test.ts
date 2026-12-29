@@ -1,891 +1,792 @@
-import { localHostedCatalog } from "~/canonical-operations/canonical-operations";
-import { completeHostedClarification } from "./clarification.test-fixture";
-import { type ReviewCommand, statementStagingLifetimeMilliseconds } from "./model.pure";
-import { whatsappSignupDisclosure } from "~/consent/operations";
-import { DisclosureSnapshot } from "~/consent/declarations";
-import { NodeFileSystem } from "@effect/platform-node";
 import { it } from "@effect/vitest";
-import { Data, Effect, Option, Schema } from "effect";
-import { expect } from "vitest";
-import { alice, seed } from "~/test-support/financial-user-store.test-fixture";
-import {
-  native,
-  nativeBillingPlatform,
-  nativeTransactionReadPlatform,
-  settledCount,
-  settledRows,
-  userStoreOf,
-} from "~/test-support/user-store.test-fixture";
-
-import { batchCallId } from "./statement-batch.test-fixture";
+import { Clock, Data, Duration, Effect, Schema } from "effect";
+import { afterEach, expect, vi } from "vitest";
+import { localHostedCatalog } from "~/canonical-operations/canonical-operations";
+import { newId } from "~/secret-material/secret-material";
+import type { InProcessStorage } from "~/test-support/in-process-storage.test-fixture";
+import { kapsoWebhookSecret, portfolio } from "./in-process-core.test-fixture";
+import { type InProcessUser, type Journey, startJourney } from "./in-process-user.test-fixture";
 import { type StatementCoordinatorActivity } from "./ingestion-contract";
+import { type ReviewCommand, StatementSubmissionId } from "./model.pure";
+import { batchCallId } from "./statement-batch.test-fixture";
 
-const CoordinatorWire = Data.taggedEnum<typeof StatementCoordinatorActivity.Encoded>();
+const monthMs = Duration.toMillis("30 days");
 
-const ReviewWire = Data.taggedEnum<typeof ReviewCommand.Encoded>();
+const minuteMs = Duration.toMillis("1 minute");
 
-const storedText = Schema.decodeUnknownSync(Schema.String);
+const Activity = Data.taggedEnum<typeof StatementCoordinatorActivity.Type>();
 
-const documentJourney = Effect.fn(function* (mediaId: string = "media_statement_123") {
-  const runtime = yield* (yield* nativeBillingPlatform)(undefined, [], {
-    OPENAI_API_KEY: "fixture-openai",
-    HOSTED_AI_MODEL: "gpt-6-luna",
-  });
+const Edit = Data.taggedEnum<typeof ReviewCommand.Encoded>();
 
-  const owner = yield* seed(runtime, alice, false);
+const text = Schema.decodeUnknownSync(Schema.String);
 
-  const bsuid = "CO.13491208655302741918",
-    portfolio = "123456789012345";
+const wait = <Value>(run: () => Promise<Value>): Effect.Effect<Value> =>
+  Effect.orDie(Effect.tryPromise(run));
 
-  yield* owner.exec(
-    "UPDATE users SET whatsapp_portfolio_id=?,whatsapp_bsuid=?,whatsapp_verified_at_ms=? WHERE id=?",
-    portfolio,
-    bsuid,
-    owner.now,
-    alice.user
-  );
-  yield* owner.exec(
-    "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms,disclosure_json) VALUES('22460000-0000-4000-8000-000000000010',?,'processing_grant',?,?)",
-    alice.user,
-    owner.now,
-    yield* Schema.encodeEffect(Schema.fromJsonString(DisclosureSnapshot))(
-      whatsappSignupDisclosure()
-    )
-  );
-  yield* native(() =>
-    owner.directory.exec(
-      "INSERT INTO whatsapp_routes(portfolio,bsuid,user_id,attempt_id,established) VALUES (?,?,?,?,1)",
-      portfolio,
-      bsuid,
-      alice.user,
-      "fixture-attempt"
-    )
-  );
+const read = Effect.fnUntraced(function* (user: InProcessUser, path: string) {
+  const response = yield* user.app(path);
+  const body: unknown = yield* wait(() => response.json());
 
-  const body = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({
-    message: {
-      id: "wamid.native.statement",
-      timestamp: String(Math.floor(owner.now / 1000)),
-      type: "document",
-      from_user_id: bsuid,
-      document: { id: mediaId, filename: "estado.csv" },
-    },
-    conversation: { business_scoped_user_id: bsuid },
-    phone_number_id: portfolio,
-  });
-
-  const signature = new Bun.CryptoHasher("sha256", "callback-fixture-secret")
-    .update(body)
-    .digest("hex");
-
-  const deliver = (): Effect.Effect<Awaited<ReturnType<typeof runtime.dispatchFetch>>> =>
-    native(() =>
-      runtime.dispatchFetch("https://api.fidyapp.com/providers/kapso/callback", {
-        method: "POST",
-        headers: {
-          "x-webhook-event": "whatsapp.message.received",
-          "x-webhook-signature": signature,
-          "x-idempotency-key": "document-delivery",
-        },
-        body,
-      })
-    );
-
-  const holdUnboundStage = Effect.fnUntraced(function* () {
-    const id = "22460000-0000-4000-8000-000000000017",
-      at = Math.floor(owner.now / 1000) * 1000;
-
-    yield* owner.exec(
-      "INSERT INTO statement_documents VALUES(?,?,?,?,?,?,?,?,?,?,?, ?,0,0,'statement',0)",
-      id,
-      alice.user,
-      portfolio,
-      bsuid,
-      "wamid.native.statement",
-      portfolio,
-      mediaId,
-      at,
-      owner.now,
-      at + statementStagingLifetimeMilliseconds,
-      "users/" + alice.user + "/staging/statement/v1/" + id,
-      owner.now
-    );
-    yield* owner.exec("INSERT INTO statement_backfill VALUES(?,?,NULL)", alice.user, id);
-  });
-
-  const user = (yield* native(() =>
-    runtime.getDurableObjectNamespace("USER_STORE", "core")
-  )).getByName(alice.user);
-
-  return { runtime, owner, user, deliver, holdUnboundStage };
+  return { status: response.status, body };
 });
 
-const cappedEvidence = Effect.gen(function* () {
-  const runtime = yield* (yield* nativeTransactionReadPlatform)();
-  const { exec, now } = yield* seed(runtime, alice, false);
-  const owner = yield* userStoreOf(runtime)(alice.user);
-  const expires = now + 7 * 86400000;
-  const held = "22460000-0000-4000-8000-000000000021";
-  const incoming = "22460000-0000-4000-8000-000000000022";
+const statusOf = (reply: Effect.Effect<Response>): Effect.Effect<number> =>
+  Effect.map(reply, ({ status }) => status);
 
-  const publish = (id: string, rows: number): Effect.Effect<unknown> =>
-    Effect.forEach(
-      [
-        "INSERT INTO statement_staging_objects(id,user_id,object_key,byte_length,sha256,status,created_at_ms,expires_at_ms,published_submission_id,source_format) VALUES(?1,?2,?1,?5,printf('%064d',0),'published',?3,?4,?1,'csv')",
-        "INSERT INTO statement_submissions(id,user_id,idempotency_key,staging_id,submitted_at_ms,retention_expires_at_ms,source_format,parser_revision,service_market,locale,time_zone,headers_json,materialized_rows) VALUES(?1,?2,?1,?1,?3,?4,'csv','fixture','CO','es-CO','America/Bogota',json_array('Fecha movimiento','Valor'),?5)",
-      ],
-      (statement) => exec(statement, id, alice.user, now, expires, rows),
-      { discard: true }
+const secondsNow = Effect.map(Clock.currentTimeMillis, (now) => String(Math.floor(now / 1000)));
+
+const message = Effect.fnUntraced(function* (user: InProcessUser) {
+  const sent = { id: "wamid." + newId(), timestamp: yield* secondsNow, type: "document" };
+
+  return (media: string): Effect.Effect<number> =>
+    statusOf(user.whatsApp({ ...sent, document: { id: media, filename: "a.csv" } }));
+});
+
+const file = (user: InProcessUser, media: string): Effect.Effect<number> =>
+  Effect.flatMap(message(user), (deliver) => deliver(media));
+
+const items = (user: InProcessUser): ReturnType<InProcessUser["rows"]> =>
+  user.rows(
+    "SELECT id,record_number AS record,workspace_state AS state,workspace_revision AS revision FROM ingestion_review_items ORDER BY record_number"
+  );
+
+const itemIds = (user: InProcessUser): ReadonlyArray<string> =>
+  items(user).map(({ id }) => text(id));
+
+const submissions = (user: InProcessUser): ReturnType<InProcessUser["rows"]> =>
+  user.rows("SELECT id,status,clarification_state AS clarification FROM statement_submissions");
+
+const freeStatement = (user: InProcessUser): ReturnType<InProcessUser["rows"]> =>
+  user.rows(
+    "SELECT submission_id AS id,consumed_at_ms IS NOT NULL AS consumed FROM statement_backfill"
+  );
+
+const attestations = (user: InProcessUser): ReturnType<InProcessUser["rows"]> =>
+  user.rows(
+    "SELECT kind,statement_submission_id AS submission,statement_record_number AS record,source_format AS format FROM source_attestations"
+  );
+
+const movements = (user: InProcessUser): ReturnType<InProcessUser["rows"]> =>
+  user.rows("SELECT amount,currency,direction,counterparty FROM transactions ORDER BY rowid");
+
+const withdraw = (user: InProcessUser): Effect.Effect<void> =>
+  Effect.map(Clock.currentTimeMillis, (now) => {
+    user.rows(
+      "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms) VALUES('withdrawn',?,'processing_withdrawal',?)",
+      user.user,
+      now
     );
+  });
 
-  yield* exec(
-    "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms) VALUES('grant',?,'processing_grant',?)",
-    alice.user,
-    now
-  );
-  yield* publish(held, 5000);
-  yield* publish(incoming, 64);
-  yield* exec(
-    `WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<64)
-    INSERT INTO statement_parts SELECT ?,i-1,json_object('outcome','needs-review','recordNumber',i,'reason','mapping-unavailable','issues',json_array(),
-      'evidence',json_object('sourceFormat','csv','recordNumber',i,'startLine',i+1,'endLine',i+1,'rawRecord','2025-11-01,-8','fields',json_array('2025-11-01','-8'))) FROM n`,
-    incoming
-  );
-  yield* exec(
-    `WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<5000)
-    INSERT INTO ingestion_review_items(id,user_id,source_kind,statement_submission_id,record_number,reason,created_at_ms,evidence_expires_at_ms,service_market,locale,time_zone,source_format,parser_revision,extractor_revision,original_evidence,issues_json,evidence_state)
-    SELECT 'held-'||i,?,'statement',?,i,'mapping-unavailable',?,CASE WHEN i<=4960 THEN ? ELSE 1 END,'CO','es-CO','America/Bogota','csv','fixture','fixture','{}','[]','retained' FROM n`,
-    alice.user,
-    held,
-    now,
-    expires
+const anotherMinute = (user: InProcessUser): Effect.Effect<ReturnType<InProcessUser["rows"]>> =>
+  Effect.map(Clock.currentTimeMillis, (now) =>
+    user.rows(
+      "UPDATE statement_documents SET last_stage_attempt_at_ms=? WHERE disposition=0 RETURNING id,object_key AS objectKey,expires_at_ms AS expires",
+      now - Duration.toMillis("1 minute")
+    )
   );
 
-  const settleChunk = native(() =>
-    owner.fetch("https://coordinator.internal/statement-work", {
+const unclear = (rows: number): string =>
+  "encabezado,valor\n" + Array.from({ length: rows }, (_, index) => `fila${index},20\n`).join("");
+
+const upload = Effect.fnUntraced(function* (user: InProcessUser, rows: number) {
+  const id = newId();
+
+  const status = yield* statusOf(
+    user.app("/ingestion/files/" + id, {
+      method: "PUT",
+      body: unclear(rows),
+      headers: { "content-type": "application/octet-stream" },
+    })
+  );
+
+  expect(status).toBe(202);
+
+  return id;
+});
+
+const work = (journey: Journey, user: InProcessUser, submissionId: string): Effect.Effect<number> =>
+  wait(() =>
+    journey.user(user.user).fetch("https://coordinator.internal/statement-work", {
       method: "POST",
       body: JSON.stringify(
-        CoordinatorWire.StatementWork({ version: 1, userId: alice.user, submissionId: incoming })
+        Activity.StatementWork({
+          version: 1,
+          userId: user.user,
+          submissionId: StatementSubmissionId.make(submissionId),
+        })
       ),
     })
-  ).pipe(Effect.map((reply) => reply.status));
+  ).pipe(Effect.map(({ status }) => status));
 
-  const takeRowsRead = native(() =>
-    owner.fetch("https://fixture.invalid/rows-read").then((reply) => reply.json())
-  ).pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Int)));
+const batch = (
+  user: InProcessUser,
+  ...calls: ReadonlyArray<Readonly<{ operation: string; input: unknown }>>
+): Effect.Effect<Response> =>
+  user.app("/operations/atomic-batch", {
+    body: { calls: calls.map((call, index) => ({ callId: batchCallId(index), ...call })) },
+  });
 
-  yield* exec(
-    "CREATE TRIGGER omit_review BEFORE INSERT ON ingestion_review_items WHEN NEW.record_number=2 BEGIN SELECT RAISE(IGNORE); END"
-  );
-  expect(yield* settleChunk).toBe(503);
-  expect(
-    yield* exec("SELECT processed_rows FROM statement_submissions WHERE id=?", incoming)
-  ).toEqual([{ processed_rows: 0 }]);
-  yield* exec("DROP TRIGGER omit_review");
-  yield* takeRowsRead;
-  expect(yield* settleChunk).toBe(202);
-  expect(yield* settleChunk).toBe(200);
-  const rowsRead = yield* takeRowsRead;
-  expect(
-    yield* exec(
-      "SELECT evidence_state AS state,original_evidence IS NOT NULL AS evidence,min(record_number) AS first,max(record_number) AS last,count(*) AS n FROM ingestion_review_items WHERE statement_submission_id=? GROUP BY 1,2 ORDER BY 3",
-      incoming
-    )
-  ).toEqual([
-    { state: "retained", evidence: 1, first: 1, last: 40, n: 40 },
-    { state: "expired", evidence: 0, first: 41, last: 64, n: 24 },
-  ]);
-  expect(rowsRead).toBeGreaterThan(0);
-  expect(rowsRead).toBeLessThan(25000);
+const facts = {
+  money: { amount: "20", currency: "COP" as const },
+  direction: "outflow" as const,
+  occurredAt: "2026-08-01T12:00:00.000Z",
+  counterparty: "Tienda",
+};
+
+const resolution = (id: string): Parameters<typeof batch>[1] => ({
+  operation: "ingestion.resolveNeedsReviewItem",
+  input: { params: { id }, payload: { extraction: facts } },
 });
 
-it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
-  test.effect(
-    "resumes an unbound private statement stage and resolves its review through published entrypoints",
-    () =>
-      Effect.gen(function* () {
-        const { runtime, owner, deliver, holdUnboundStage, user } = yield* documentJourney();
-        yield* holdUnboundStage();
-        expect((yield* deliver()).status).toBe(202);
-        expect((yield* deliver()).status).toBe(202);
+const abandonment = (id: string): Parameters<typeof batch>[1] => ({
+  operation: "ingestion.abandonStatementSubmission",
+  input: { params: { id } },
+});
 
-        const rows = yield* settledRows(
-          user,
-          "SELECT * FROM (SELECT status,processed_review_rows FROM statement_submissions) WHERE (SELECT status FROM (SELECT status,processed_review_rows FROM statement_submissions) LIMIT 1)='completed'"
-        );
+const lineAttestation = (
+  submission: string,
+  record: number
+): ReturnType<typeof attestations>[number] => ({
+  kind: "statement-line",
+  submission,
+  record,
+  format: "csv",
+});
 
-        expect(rows).toEqual([{ status: "completed", processed_review_rows: 2 }]);
-        yield* owner.exec(
-          "WITH RECURSIVE n(x) AS(VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<10000) INSERT INTO ingestion_review_items(id,user_id,source_kind,statement_submission_id,record_number,reason,created_at_ms,evidence_expires_at_ms,service_market,locale,time_zone,source_format,parser_revision,extractor_revision,issues_json,evidence_state) SELECT '90000000-0000-4000-8000-'||printf('%012d',x),user_id,'statement',statement_submission_id,x+3,reason,created_at_ms,1,service_market,locale,time_zone,source_format,parser_revision,extractor_revision,issues_json,'expired' FROM ingestion_review_items,n WHERE record_number=2"
-        );
+afterEach(() => {
+  vi.useRealTimers();
+});
 
-        const plan = yield* owner.exec(
-          "EXPLAIN QUERY PLAN SELECT count(*) FROM ingestion_review_sources WHERE user_id=? AND status='pending' AND expires_at_ms>?",
-          alice.user,
-          owner.now
-        );
+it.live("resumes a WhatsApp statement whose original was never stored under the same Turn", () =>
+  Effect.gen(function* () {
+    const now = yield* Clock.currentTimeMillis;
+    vi.useFakeTimers({ toFake: ["Date"], now });
+    const journey = startJourney();
+    const user = yield* journey.join({ phone: true });
+    const deliver = yield* message(user);
+    const writes: string[] = [];
+    journey.buckets.statements.onPut((write, key) => {
+      writes.push(key);
 
-        expect(plan.map((entry) => storedText(entry.detail)).join(" ")).toContain(
-          "ingestion_review_page"
-        );
-
-        const response = yield* native(() =>
-          runtime.dispatchFetch(
-            "https://api.fidyapp.com/ingestion/needs-review?status=pending&limit=1",
-            {
-              headers: {
-                origin: "https://app.fidyapp.com",
-                cookie: "__Host-fidy_session=" + alice.bearer,
-                "Fidy-Session-Binding": alice.session,
-              },
-            }
-          )
-        );
-
-        expect(response.status).toBe(200);
-
-        const page = yield* Schema.decodeUnknownEffect(
-          Schema.Struct({
-            data: Schema.Array(
-              Schema.Struct({
-                id: Schema.String,
-                submissionId: Schema.String,
-                status: Schema.Literal("pending"),
-                sourceFormat: Schema.Literal("csv"),
-              })
-            ),
-          })
-        )(yield* native(() => response.json()));
-
-        expect(page.data).toHaveLength(1);
-        const [item] = page.data;
-
-        if (item === undefined) return yield* Effect.die("Expected one review item");
-
-        const api = (
-          path: string,
-          method = "GET",
-          payload?: unknown
-        ): Effect.Effect<Awaited<ReturnType<typeof runtime.dispatchFetch>>> =>
-          native(() =>
-            runtime.dispatchFetch("https://api.fidyapp.com" + path, {
-              method,
-              headers: {
-                origin: "https://app.fidyapp.com",
-                cookie: "__Host-fidy_session=" + alice.bearer,
-                "Fidy-Session-Binding": alice.session,
-                "content-type": "application/json",
-              },
-              ...Option.match(Option.fromUndefinedOr(payload), {
-                onNone: () => ({}),
-                onSome: (payload) => ({ body: JSON.stringify(payload) }),
-              }),
-            })
-          );
-
-        const history = yield* api("/ingestion/review-workspace?status=expired&limit=0");
-        expect(yield* native(() => history.json())).toMatchObject({
-          data: { pendingCount: 2, total: 10000, items: [] },
-        });
-        yield* owner.exec("DELETE FROM ingestion_review_items WHERE evidence_expires_at_ms=1");
-        const material = yield* api("/ingestion/review-workspace/" + item.id + "/material");
-        expect(material.status).toBe(200);
-
-        const original = yield* Schema.decodeUnknownEffect(
-          Schema.Struct({ data: Schema.Struct({ text: Schema.String }) })
-        )(yield* native(() => material.json()));
-
-        expect(original.data.text).toMatch(/^encabezado: \S+\nvalor: \S+$/u);
-
-        const resolve = (): Effect.Effect<Awaited<ReturnType<typeof runtime.dispatchFetch>>> =>
-          api("/ingestion/needs-review/" + item.id + "/resolve", "POST", {
-            extraction: {
-              money: { amount: "8.50", currency: "USD" },
-              occurredAt: "2025-11-01T18:00:00.000Z",
-              direction: "outflow",
-            },
-          });
-
-        yield* owner.exec(
-          "CREATE TRIGGER fail_resolution_audit BEFORE INSERT ON audit_entries WHEN NEW.operation='ingestion.resolveNeedsReviewItem' BEGIN SELECT RAISE(ABORT,'fixture'); END"
-        );
-        expect((yield* resolve()).status).toBe(503);
-        expect(yield* owner.exec("SELECT count(*) AS n FROM source_attestations")).toEqual([
-          { n: 0 },
-        ]);
-        yield* owner.exec("DROP TRIGGER fail_resolution_audit");
-        const resolved = yield* resolve();
-        expect(resolved.status).toBe(200);
-
-        const abandoned = yield* api("/operations/atomic-batch", "POST", {
-          calls: [
-            {
-              callId: batchCallId(1),
-              operation: "ingestion.abandonStatementSubmission",
-              input: { params: { id: item.submissionId } },
-            },
-          ],
-        });
-
-        expect(abandoned.status).toBe(200);
-        expect(yield* native(() => abandoned.json())).toMatchObject({
-          data: {
-            results: [
-              {
-                output: {
-                  data: {
-                    status: "abandoned",
-                    accounting: {
-                      acceptedRows: 1,
-                      needsReviewRows: 0,
-                      abandonedRows: 1,
-                      inputRows: 2,
-                    },
-                  },
-                },
-              },
-            ],
-          },
-        });
-        expect(
-          yield* owner.exec(
-            "SELECT kind,statement_submission_id,source_format FROM source_attestations WHERE user_id=?",
-            alice.user
-          )
-        ).toEqual([
-          {
-            kind: "statement-line",
-            statement_submission_id: item.submissionId,
-            source_format: "csv",
-          },
-        ]);
-      })
-  );
-  test.effect(
-    "erases unadmitted statement bytes and releases the Free grant after withdrawal",
-    () =>
-      Effect.gen(function* () {
-        const { runtime, owner, deliver, user } = yield* documentJourney();
-        yield* owner.exec(
-          "CREATE TRIGGER stop_publication BEFORE INSERT ON statement_submissions BEGIN SELECT RAISE(ABORT,'fixture'); END"
-        );
-        expect((yield* deliver()).status).toBe(503);
-        const [row] = yield* owner.exec("SELECT object_key FROM statement_documents");
-        const key = storedText(row?.object_key);
-        const bucket = yield* native(() => runtime.getR2Bucket("STATEMENT_STAGING_BUCKET", "core"));
-        expect(yield* native(() => bucket.head(key))).not.toBeNull();
-        yield* owner.exec("DROP TRIGGER stop_publication");
-        yield* owner.exec(
-          "INSERT INTO consent_history(id,user_id,record_type,grant_record_id,session_id,occurred_at_ms) VALUES('withdraw',?,'processing_withdrawal','22460000-0000-4000-8000-000000000010',?,?)",
-          alice.user,
-          alice.session,
-          owner.now
-        );
-        yield* owner.exec("UPDATE statement_documents SET last_stage_attempt_at_ms=0");
-        const users = yield* native(() => runtime.getDurableObjectNamespace("USER_STORE", "core"));
-        expect(
-          (yield* native(() =>
-            users
-              .getByName(alice.user)
-              .fetch("https://owner.internal/work/check", { method: "POST" })
-          )).status
-        ).toBe(204);
-        yield* settledRows(
-          user,
-          "SELECT * FROM (SELECT disposition FROM statement_documents) WHERE (SELECT disposition FROM (SELECT disposition FROM statement_documents) LIMIT 1)=2"
-        );
-        expect(yield* native(() => bucket.head(key))).toBeNull();
-        expect(yield* owner.exec("SELECT id FROM statement_submissions")).toEqual([]);
-        expect(yield* owner.exec("SELECT submission_id FROM statement_backfill")).toEqual([]);
-      })
-  );
-  test.effect("recovers a retained statement after its first Queue handoffs exhaust retries", () =>
-    Effect.gen(function* () {
-      const { runtime, owner, deliver, user } = yield* documentJourney();
-      yield* owner.exec(
-        "CREATE TRIGGER interrupt_lookup AFTER INSERT ON statement_submissions BEGIN UPDATE statement_submissions SET service_market='unavailable' WHERE id=NEW.id; END"
-      );
-      expect((yield* deliver()).status).toBe(202);
-      const [submission] = yield* owner.exec("SELECT id FROM statement_submissions");
-      const id = storedText(submission?.id);
-
-      const dead = yield* native(() =>
-        runtime.getR2Bucket("QUEUE_DIAGNOSTICS", "private-email-fixture")
-      );
-
-      const fixture = yield* native(() => runtime.getWorker("private-email-fixture"));
-      expect(
-        (yield* native(() =>
-          fixture.fetch("https://fixture.invalid/?dead-lettered=" + encodeURIComponent(id))
-        )).status
-      ).toBe(204);
-      expect(yield* native(() => dead.head(id))).not.toBeNull();
-      expect(
-        yield* owner.exec(
-          "SELECT status,work_published_at_ms IS NOT NULL AS pending FROM statement_submissions"
-        )
-      ).toEqual([{ status: "queued", pending: 1 }]);
-      yield* owner.exec("DROP TRIGGER interrupt_lookup");
-      yield* owner.exec(
-        "UPDATE statement_submissions SET service_market='CO',work_last_attempt_at_ms=0"
-      );
-      const users = yield* native(() => runtime.getDurableObjectNamespace("USER_STORE", "core"));
-      expect(
-        (yield* native(() =>
-          users.getByName(alice.user).fetch("https://owner.internal/work/check", { method: "POST" })
-        )).status
-      ).toBe(204);
-      yield* settledRows(
-        user,
-        "SELECT * FROM (SELECT status FROM statement_submissions) WHERE (SELECT status FROM (SELECT status FROM statement_submissions) LIMIT 1)='completed'"
-      );
-      expect(yield* owner.exec("SELECT count(*) AS n FROM ingestion_review_items")).toEqual([
-        { n: 2 },
-      ]);
-    })
-  );
-  test.effect(
-    "resumes interrupted publication and extraction at the original deadline with exact queued authority",
-    () =>
-      Effect.gen(function* () {
-        const { runtime, owner, deliver, user } = yield* documentJourney();
-        yield* owner.exec(
-          "CREATE TRIGGER stop_publication BEFORE INSERT ON statement_submissions BEGIN SELECT RAISE(ABORT,'fixture'); END"
-        );
-        expect((yield* deliver()).status).toBe(503);
-
-        const [staged] = yield* owner.exec(
-          "SELECT id,object_key,expires_at_ms FROM statement_documents"
-        );
-
-        if (staged === undefined) return yield* Effect.die("Expected staged document");
-        const bucket = yield* native(() => runtime.getR2Bucket("STATEMENT_STAGING_BUCKET", "core"));
-        const original = yield* native(() => bucket.head(storedText(staged.object_key)));
-        expect(original?.size).toBeGreaterThan(0);
-        expect(yield* owner.exec("SELECT id FROM statement_submissions")).toEqual([]);
-        yield* owner.exec("DROP TRIGGER stop_publication");
-        yield* owner.exec(
-          "CREATE TRIGGER stop_extraction BEFORE INSERT ON ingestion_review_items BEGIN SELECT RAISE(ABORT,'fixture'); END"
-        );
-        yield* owner.exec("UPDATE statement_documents SET last_stage_attempt_at_ms=0");
-        const users = yield* native(() => runtime.getDurableObjectNamespace("USER_STORE", "core"));
-
-        const maintenance = yield* native(() =>
-          users.getByName(alice.user).fetch("https://owner.internal/work/check", { method: "POST" })
-        );
-
-        expect(maintenance.status).toBe(204);
-        yield* settledRows(
-          user,
-          "SELECT * FROM (SELECT materialized_rows FROM statement_submissions) WHERE (SELECT materialized_rows FROM (SELECT materialized_rows FROM statement_submissions) LIMIT 1)=2"
-        );
-        expect(yield* owner.exec("SELECT count(*) AS n FROM ingestion_review_items")).toEqual([
-          { n: 0 },
-        ]);
-
-        const [submission] = yield* owner.exec(
-          "SELECT retention_expires_at_ms FROM statement_submissions"
-        );
-
-        expect(submission?.retention_expires_at_ms).toBe(staged.expires_at_ms);
-        expect((yield* native(() => bucket.head(storedText(staged.object_key))))?.etag).toBe(
-          original?.etag
-        );
-        yield* owner.exec(
-          "INSERT INTO consent_history(id,user_id,record_type,grant_record_id,session_id,occurred_at_ms) VALUES('withdraw',?,'processing_withdrawal','22460000-0000-4000-8000-000000000010',?,?)",
-          alice.user,
-          alice.session,
-          owner.now
-        );
-        expect((yield* deliver()).status).toBe(403);
-        yield* owner.exec("DROP TRIGGER stop_extraction");
-        const ns = yield* native(() => runtime.getDurableObjectNamespace("USER_STORE", "core"));
-
-        const activity = (
-          id: string
-        ): Effect.Effect<Awaited<ReturnType<ReturnType<typeof ns.getByName>["fetch"]>>> =>
-          native(() =>
-            ns.getByName(alice.user).fetch("https://coordinator.internal/statement-work", {
-              method: "POST",
-              body: JSON.stringify(
-                CoordinatorWire.StatementWork({ version: 1, userId: alice.user, submissionId: id })
-              ),
-            })
-          );
-
-        expect((yield* activity("30000000-0000-4000-8000-000000000044")).status).toBe(200);
-        expect((yield* activity(storedText(staged.id))).status).toBe(200);
-        expect((yield* activity(storedText(staged.id))).status).toBe(200);
-        expect(
-          yield* owner.exec(
-            "SELECT processed_rows,source_parse_attempts FROM statement_submissions"
-          )
-        ).toEqual([{ processed_rows: 2, source_parse_attempts: 1 }]);
-
-        const read = yield* native(() =>
-          runtime.dispatchFetch("https://api.fidyapp.com/ingestion/review-workspace", {
-            headers: {
-              origin: "https://app.fidyapp.com",
-              cookie: "__Host-fidy_session=" + alice.bearer,
-              "Fidy-Session-Binding": alice.session,
-            },
-          })
-        );
-
-        expect([401, 403]).toContain(read.status);
-        expect(yield* owner.exec("SELECT count(*) AS n FROM ingestion_review_items")).toEqual([
-          { n: 2 },
-        ]);
-      })
-  );
-
-  test.effect("offers publication only under verified WhatsApp authority", () =>
-    Effect.sync(() => {
-      expect(localHostedCatalog("verified-whatsapp").map((op) => op.id)).toContain(
-        "ingestion.submitForExtraction"
-      );
-      expect(localHostedCatalog("no-verified-whatsapp-authority").map((op) => op.id)).not.toContain(
-        "ingestion.submitForExtraction"
-      );
-    })
-  );
-
-  const verifyHostedOrigin = Effect.fnUntraced(function* (batched: boolean) {
-    const { owner, runtime, deliver, user } = yield* documentJourney();
-    expect((yield* deliver()).status).toBe(202);
-
-    const [item, other] = yield* settledCount(2)(
-      user,
-      "SELECT r.id,s.id AS submission,s.hosted_session_id,s.hosted_turn_id,s.hosted_expires_at_ms FROM ingestion_review_items r JOIN statement_submissions s ON s.id=r.statement_submission_id"
-    );
-
-    if (item === undefined || other === undefined) return yield* Effect.die("Missing hosted row");
-
-    const [reply] = yield* settledCount(1)(
-      user,
-      "SELECT answer FROM hosted_turns WHERE answer IS NOT NULL"
-    );
-
-    expect(reply?.answer).toContain("fila 2");
-    expect(yield* owner.exec("SELECT operation,outcome FROM hosted_tool_calls")).toEqual([
-      { operation: "ingestion.submitForExtraction", outcome: "Succeeded" },
-    ]);
-
-    const [origin] = yield* owner.exec(
-      "SELECT o.session_id,o.turn_id,o.expires_at_ms FROM statement_document_origins o JOIN hosted_turns t ON t.id=o.turn_id AND t.session_id=o.session_id AND t.user_id=o.user_id JOIN hosted_agent_sessions s ON s.id=t.session_id AND s.user_id=t.user_id WHERE o.message='wamid.native.statement' AND o.user_id=?",
-      alice.user
-    );
-
-    expect(origin).toBeDefined();
-    expect(item).toMatchObject({
-      hosted_session_id: origin?.session_id,
-      hosted_turn_id: origin?.turn_id,
-      hosted_expires_at_ms: origin?.expires_at_ms,
+      return writes.length === 1 ? Promise.reject(new Error("R2 is unavailable")) : write();
     });
 
-    const invoke = (
-      path: string,
-      payload?: unknown
-    ): Effect.Effect<Awaited<ReturnType<typeof runtime.dispatchFetch>>> =>
-      native(() =>
-        runtime.dispatchFetch("https://api.fidyapp.com/" + path, {
-          method: "POST",
-          headers: {
-            origin: "https://app.fidyapp.com",
-            cookie: "__Host-fidy_session=" + alice.bearer,
-            "Fidy-Session-Binding": alice.session,
-            "content-type": "application/json",
-          },
-          ...Option.match(Option.fromUndefinedOr(payload), {
-            onNone: () => ({}),
-            onSome: (payload) => ({ body: JSON.stringify(payload) }),
-          }),
-        })
-      );
+    expect(yield* deliver("media_statement_123")).toBe(503);
+    expect(submissions(user)).toEqual([]);
+    expect(journey.buckets.statements.objects.size).toBe(0);
 
-    expect((yield* invoke("ingestion/needs-review/" + storedText(item.id) + "/skip")).status).toBe(
-      404
+    const [stage] = user.rows(
+      "SELECT id,object_key AS objectKey,expires_at_ms-occurred_at_ms AS lasts FROM statement_documents"
     );
-    expect(
-      (yield* invoke("ingestion/statements/" + storedText(item.submission) + "/abandon")).status
-    ).toBe(404);
 
-    const recording = ReviewWire.Create({
-      id: storedText(other.id),
-      revision: 0,
-      extraction: {
-        money: { amount: "8.50", currency: "USD" },
-        occurredAt: "2025-11-01T18:00:00.000Z",
-        direction: "outflow",
+    expect(stage?.lasts).toBe(Duration.toMillis("24 hours"));
+    vi.setSystemTime(now + minuteMs - 1);
+    expect(yield* deliver("media_statement_123")).toBe(503);
+    vi.setSystemTime(now + minuteMs);
+    expect(yield* deliver("media_statement_123")).toBe(202);
+    expect(yield* deliver("media_statement_123")).toBe(202);
+    expect(yield* deliver("media_statement_bank")).toBe(409);
+    yield* journey.settle;
+    expect(yield* deliver("media_statement_123")).toBe(202);
+    yield* journey.settle;
+
+    expect(new Set(writes)).toEqual(new Set([stage?.objectKey]));
+    expect(submissions(user)).toEqual([
+      { id: stage?.id, status: "completed", clarification: "awaiting" },
+    ]);
+    expect(freeStatement(user)).toEqual([{ id: stage?.id, consumed: 0 }]);
+    expect(journey.messages()).toEqual([
+      "Las Transacciones claras ya son visibles. Para la fila 2, indica fecha, importe, moneda y si es entrada o salida. También puedes pedir omitirla o cancelar lo pendiente. No envíes credenciales ni números de cuenta.",
+    ]);
+
+    const [turn, ...others] = user.rows("SELECT id,session_id AS session FROM hosted_turns");
+    expect(others).toEqual([]);
+    expect(
+      user.rows(
+        "SELECT hosted_session_id AS session,hosted_turn_id AS id,hosted_expires_at_ms-(SELECT occurred_at_ms FROM statement_documents) AS lasts FROM statement_submissions"
+      )
+    ).toEqual([{ ...turn, lasts: Duration.toMillis("15 minutes") }]);
+    expect(user.rows("SELECT turn_id AS id,operation,outcome FROM hosted_tool_calls")).toEqual([
+      { id: turn?.id, operation: "ingestion.submitForExtraction", outcome: "Succeeded" },
+    ]);
+  })
+);
+
+it.live("shows a WebSession the unclear rows of a WhatsApp statement and records one once", () =>
+  Effect.gen(function* () {
+    const journey = startJourney();
+    const user = yield* journey.join({ phone: true });
+    expect(yield* file(user, "media_statement_123")).toBe(202);
+    yield* journey.settle;
+    const [submission] = submissions(user);
+    const id = text(submission?.id);
+
+    expect(
+      user.rows(
+        "SELECT record_number AS record,reason,evidence_state AS evidence,evidence_expires_at_ms-created_at_ms AS kept FROM ingestion_review_items ORDER BY record_number"
+      )
+    ).toEqual(
+      [2, 3].map((record) => ({
+        record,
+        reason: "mapping-unavailable",
+        evidence: "retained",
+        kept: monthMs,
+      }))
+    );
+    expect(yield* read(user, "/ingestion/statements/" + id)).toMatchObject({
+      status: 200,
+      body: {
+        data: {
+          id,
+          status: "awaiting-clarification",
+          accounting: { inputRows: 2, acceptedRows: 0, needsReviewRows: 2 },
+        },
       },
     });
 
-    expect((yield* invoke("ingestion/review-workspace/edits", recording)).status).toBe(200);
-    expect((yield* invoke("ingestion/review-workspace/edits", recording)).status).toBe(400);
-    expect(yield* owner.exec("SELECT review_item_id FROM source_attestations")).toEqual([
-      { review_item_id: other.id },
+    const newestFirst = user.rows(
+      "SELECT id,statement_submission_id AS submissionId,record_number AS recordNumber,'pending' AS status,'csv' AS sourceFormat FROM ingestion_review_items ORDER BY created_at_ms DESC,id DESC"
+    );
+
+    const pages = yield* Effect.forEach([0, 1], (offset) =>
+      read(user, `/ingestion/needs-review?status=pending&limit=1&offset=${offset}`)
+    );
+
+    expect(pages).toEqual(
+      newestFirst.map((item) => ({
+        status: 200,
+        body: { data: [expect.objectContaining(item)], next: [] },
+      }))
+    );
+
+    const [first = ""] = itemIds(user);
+    expect(yield* read(user, `/ingestion/review-workspace/${first}/material`)).toEqual({
+      status: 200,
+      body: {
+        data: { available: true, text: "encabezado: primero\nvalor: 20", truncated: false },
+        next: [],
+      },
+    });
+    expect(
+      yield* Effect.forEach([`needs-review/${first}/skip`, `statements/${id}/abandon`], (path) =>
+        statusOf(user.app("/ingestion/" + path, { method: "POST" }))
+      )
+    ).toEqual([404, 404]);
+    expect(items(user).map(({ state }) => state)).toEqual([null, null]);
+
+    const record = Edit.Create({ id: first, revision: 0, extraction: facts });
+    const edit = statusOf(user.app("/ingestion/review-workspace/edits", { body: record }));
+    expect([yield* edit, yield* edit]).toEqual([200, 400]);
+    expect(movements(user)).toEqual([
+      { amount: "20", currency: "COP", direction: "outflow", counterparty: "Tienda" },
     ]);
-    expect(yield* owner.exec("SELECT clarification_state FROM statement_submissions")).toEqual([
-      { clarification_state: "awaiting" },
+    expect(user.rows("SELECT kind,review_item_id AS item FROM source_attestations")).toEqual([
+      { kind: "manual", item: first },
     ]);
-    yield* completeHostedClarification(runtime, owner, { item: storedText(item.id), batched });
-    expect(yield* owner.exec("SELECT clarification_state FROM statement_submissions")).toEqual([
-      { clarification_state: "completed" },
+    expect(items(user)).toMatchObject([{ state: "created", revision: 1 }, { state: null }]);
+    expect(submissions(user)).toEqual([{ id, status: "completed", clarification: "awaiting" }]);
+    expect(freeStatement(user)).toEqual([{ id, consumed: 1 }]);
+  })
+);
+
+it("offers statement publication only to a Turn with verified WhatsApp authority", () => {
+  const offered = (authority: Parameters<typeof localHostedCatalog>[0]): ReadonlyArray<string> =>
+    localHostedCatalog(authority).map(({ id }) => id);
+
+  const web = offered("no-verified-whatsapp-authority");
+  expect(web).toContain("ingestion.getStatementSubmission");
+  expect(web).not.toContain("ingestion.submitForExtraction");
+  expect(offered("verified-whatsapp")).toContain("ingestion.submitForExtraction");
+});
+
+it.live("counts pending and expired reviews without listing them", () =>
+  Effect.gen(function* () {
+    const journey = startJourney();
+    const user = yield* journey.join();
+    yield* upload(user, 2);
+    yield* journey.settle;
+    user.rows(
+      `INSERT INTO ingestion_review_items(id,user_id,source_kind,statement_submission_id,record_number,reason,created_at_ms,evidence_expires_at_ms,service_market,locale,time_zone,source_format,parser_revision,extractor_revision,issues_json,evidence_state)
+      WITH RECURSIVE n(value) AS (SELECT 1 UNION ALL SELECT value+1 FROM n WHERE value<10000)
+      SELECT 'expired-'||value,user_id,source_kind,statement_submission_id,100+value,reason,1,2,service_market,locale,time_zone,source_format,parser_revision,extractor_revision,issues_json,'expired' FROM n,(SELECT * FROM ingestion_review_items LIMIT 1)`
+    );
+
+    expect(yield* read(user, "/ingestion/review-workspace?limit=0")).toEqual({
+      status: 200,
+      body: { data: { pendingCount: 2, total: 2, items: [] }, next: [] },
+    });
+    expect(yield* read(user, "/ingestion/review-workspace?status=expired&limit=0")).toEqual({
+      status: 200,
+      body: { data: { pendingCount: 2, total: 10_000, items: [] }, next: [] },
+    });
+  })
+);
+
+it.live("resolves a row only with its Audit and abandons the rest atomically", () =>
+  Effect.gen(function* () {
+    const journey = startJourney();
+    const user = yield* journey.join();
+    const id = yield* upload(user, 2);
+    yield* journey.settle;
+    const [first = "", second = ""] = itemIds(user);
+    const draft = { amount: "7", counterparty: "", occurredAt: "", userProvidedFields: [] };
+
+    const edit = {
+      operation: "ingestion.applyReviewEdit",
+      input: { payload: Edit.SaveDraft({ id: second, revision: 0, draft }) },
+    };
+
+    expect(yield* statusOf(batch(user, edit, abandonment(id)))).toBe(400);
+    expect(items(user)).toMatchObject([{ state: null }, { state: null, revision: null }]);
+    expect(user.rows("SELECT draft_json FROM ingestion_review_items WHERE id=?", second)).toEqual([
+      { draft_json: null },
     ]);
-  });
+    expect(submissions(user)).toMatchObject([{ clarification: "awaiting" }]);
+    expect(yield* statusOf(batch(user, edit))).toBe(200);
 
-  test.effect("ties statement decisions to the originating Hosted Agent Session and Turn", () =>
-    verifyHostedOrigin(false)
-  );
-  test.effect(
-    "confirms a signed WhatsApp batch against its originating statement and commits both owners",
-    () => verifyHostedOrigin(true)
-  );
-  test.effect(
-    "captures a clean line once and retains its consumed Free grant when the ambiguous line is skipped",
-    () =>
-      Effect.gen(function* () {
-        const { owner, runtime, deliver, holdUnboundStage, user } =
-          yield* documentJourney("media_statement_mixed");
+    const resolve = statusOf(
+      user.app(`/ingestion/needs-review/${first}/resolve`, { body: { extraction: facts } })
+    );
 
-        yield* holdUnboundStage();
-        expect((yield* deliver()).status).toBe(202);
+    user.rows(
+      "CREATE TRIGGER lost_audit BEFORE INSERT ON audit_entries WHEN NEW.operation='ingestion.resolveNeedsReviewItem' BEGIN SELECT RAISE(ABORT,'lost audit'); END"
+    );
+    expect(yield* resolve).toBe(503);
+    expect([attestations(user), movements(user)]).toEqual([[], []]);
+    expect(items(user)).toMatchObject([{ state: null }, { state: "pending" }]);
+    expect(freeStatement(user)).toEqual([{ id, consumed: 0 }]);
+    user.rows("DROP TRIGGER lost_audit");
+    expect(yield* resolve).toBe(200);
+    expect(freeStatement(user)).toEqual([{ id, consumed: 1 }]);
 
-        const [record] = yield* settledRows(
-          user,
-          "SELECT * FROM (SELECT id,status,processed_accepted_rows,processed_review_rows FROM statement_submissions) WHERE (SELECT status FROM (SELECT id,status,processed_accepted_rows,processed_review_rows FROM statement_submissions) LIMIT 1)='completed'"
-        );
-
-        expect(record).toMatchObject({ processed_accepted_rows: 1, processed_review_rows: 1 });
-        expect((yield* deliver()).status).toBe(202);
-        expect(
-          yield* owner.exec("SELECT statement_record_number,kind FROM source_attestations")
-        ).toEqual([{ statement_record_number: 2, kind: "statement-line" }]);
-        const [item] = yield* owner.exec("SELECT id FROM ingestion_review_items");
-
-        if (item === undefined) return yield* Effect.die("Expected ambiguous line");
-
-        const skip = yield* native(() =>
-          runtime.dispatchFetch(
-            "https://api.fidyapp.com/ingestion/needs-review/" + storedText(item.id) + "/skip",
-            {
-              method: "POST",
-              headers: {
-                origin: "https://app.fidyapp.com",
-                cookie: "__Host-fidy_session=" + alice.bearer,
-                "Fidy-Session-Binding": alice.session,
-              },
-            }
-          )
-        );
-
-        expect(skip.status).toBe(200);
-        expect(yield* owner.exec("SELECT clarification_state FROM statement_submissions")).toEqual([
-          { clarification_state: "completed" },
-        ]);
-        expect(
-          yield* owner.exec(
-            "SELECT count(*) AS n FROM statement_backfill WHERE consumed_at_ms IS NOT NULL"
-          )
-        ).toEqual([{ n: 1 }]);
-      })
-  );
-
-  test.effect(
-    "composes fresh statement review, skip, and resolution owners in the atomic batch",
-    () =>
-      Effect.gen(function* () {
-        const { runtime, owner, deliver, holdUnboundStage, user } = yield* documentJourney();
-        yield* holdUnboundStage();
-        expect((yield* deliver()).status).toBe(202);
-
-        const reviews = yield* settledCount(2)(
-          user,
-          "SELECT id,statement_submission_id FROM ingestion_review_items ORDER BY record_number"
-        );
-
-        const [first, second] = reviews;
-
-        if (first === undefined || second === undefined) {
-          return yield* Effect.die("Expected two ambiguous statement lines");
-        }
-
-        const batch = (
-          calls: ReadonlyArray<unknown>
-        ): Effect.Effect<Awaited<ReturnType<typeof runtime.dispatchFetch>>> =>
-          native(() =>
-            runtime.dispatchFetch("https://api.fidyapp.com/operations/atomic-batch", {
-              method: "POST",
-              headers: {
-                origin: "https://app.fidyapp.com",
-                cookie: "__Host-fidy_session=" + alice.bearer,
-                "Fidy-Session-Binding": alice.session,
-                "content-type": "application/json",
-              },
-              body: JSON.stringify({ calls }),
-            })
-          );
-
-        const edit = {
-          callId: batchCallId(1),
-          operation: "ingestion.applyReviewEdit",
-          input: {
-            payload: ReviewWire.SaveDraft({
-              id: storedText(first.id),
-              revision: 0,
-              draft: {
-                amount: "42",
-                currency: "USD",
-                direction: "outflow",
-                occurredAt: "",
-                counterparty: "local-only",
-                userProvidedFields: ["money"],
-              },
-            }),
-          },
-        };
-
-        const abandon = {
-          callId: batchCallId(2),
-          operation: "ingestion.abandonStatementSubmission",
-          input: { params: { id: first.statement_submission_id } },
-        };
-
-        expect((yield* batch([edit, abandon])).status).toBe(400);
-        expect(
-          yield* owner.exec(
-            "SELECT workspace_revision,draft_json FROM ingestion_review_items WHERE id=?",
-            first.id
-          )
-        ).toEqual([{ workspace_revision: null, draft_json: null }]);
-        expect((yield* batch([edit])).status).toBe(200);
-
-        const skip = {
-          callId: batchCallId(1),
-          operation: "ingestion.skipNeedsReviewItem",
-          input: { params: { id: first.id } },
-        };
-
-        const resolve = {
-          callId: batchCallId(2),
-          operation: "ingestion.resolveNeedsReviewItem",
-          input: {
-            params: { id: second.id },
-            payload: {
-              extraction: {
-                money: { amount: "8.50", currency: "USD" },
-                occurredAt: "2025-11-01T18:00:00.000Z",
-                direction: "outflow",
+    const abandoned = yield* batch(user, abandonment(id));
+    expect(abandoned.status).toBe(200);
+    expect(yield* wait(() => abandoned.json())).toMatchObject({
+      data: {
+        results: [
+          {
+            output: {
+              data: {
+                id,
+                status: "abandoned",
+                accounting: {
+                  inputRows: 2,
+                  acceptedRows: 1,
+                  needsReviewRows: 0,
+                  abandonedRows: 1,
+                },
               },
             },
           },
-        };
+        ],
+      },
+    });
+    expect(attestations(user)).toEqual([lineAttestation(id, 2)]);
+    expect(
+      user.rows(
+        "SELECT workspace_state AS state,evidence_state AS evidence,original_evidence AS original,draft_json AS draft,transaction_id IS NOT NULL AS recorded FROM ingestion_review_items ORDER BY record_number"
+      )
+    ).toEqual([
+      { state: "created", evidence: "resolved", original: null, draft: null, recorded: 1 },
+      { state: "abandoned", evidence: "expired", original: null, draft: null, recorded: 0 },
+    ]);
+    expect(submissions(user)).toMatchObject([{ clarification: "abandoned" }]);
+    expect(freeStatement(user)).toEqual([{ id, consumed: 1 }]);
+  })
+);
 
-        expect((yield* batch([skip, resolve])).status).toBe(200);
-        expect(
-          yield* owner.exec(
-            "SELECT workspace_state,workspace_revision FROM ingestion_review_items ORDER BY record_number"
-          )
-        ).toEqual([
-          { workspace_state: "skipped", workspace_revision: 2 },
-          { workspace_state: "created", workspace_revision: 1 },
-        ]);
-        expect(yield* owner.exec("SELECT count(*) AS n FROM source_attestations")).toEqual([
-          { n: 1 },
-        ]);
-        expect(yield* owner.exec("SELECT clarification_state FROM statement_submissions")).toEqual([
-          { clarification_state: "completed" },
-        ]);
+it.live("skips one row and resolves the other in a single atomic batch", () =>
+  Effect.gen(function* () {
+    const journey = startJourney();
+    const user = yield* journey.join();
+    const id = yield* upload(user, 2);
+    yield* journey.settle;
+    const [first = "", second = ""] = itemIds(user);
+
+    expect(
+      yield* statusOf(
+        batch(
+          user,
+          { operation: "ingestion.skipNeedsReviewItem", input: { params: { id: first } } },
+          resolution(second)
+        )
+      )
+    ).toBe(200);
+    expect(items(user)).toEqual([
+      { id: first, record: 2, state: "skipped", revision: 1 },
+      { id: second, record: 3, state: "created", revision: 1 },
+    ]);
+    expect(attestations(user)).toEqual([lineAttestation(id, 3)]);
+    expect(submissions(user)).toEqual([{ id, status: "completed", clarification: "completed" }]);
+    expect(freeStatement(user)).toEqual([{ id, consumed: 1 }]);
+  })
+);
+
+it.live.each([
+  { moment: "before its bytes are stored", withdrawnAt: 1, status: 503 },
+  { moment: "before publication", withdrawnAt: 2, status: 403 },
+])("erases a statement whose User withdraws Consent $moment", ({ withdrawnAt, status }) =>
+  Effect.gen(function* () {
+    const journey = startJourney();
+    const user = yield* journey.join({ phone: true });
+    let writes = 0;
+    const services = yield* Effect.context<never>();
+    journey.buckets.statements.onPut((write) =>
+      write().then((object) => {
+        writes += 1;
+
+        return writes === withdrawnAt
+          ? withdraw(user).pipe(Effect.as(object), Effect.runPromiseWith(services))
+          : object;
       })
-  );
-  test.effect("records a bank statement whose columns only the model could name", () =>
-    Effect.gen(function* () {
-      const { runtime, owner, deliver, holdUnboundStage, user } =
-        yield* documentJourney("media_statement_bank");
+    );
 
-      const provider = yield* native(() =>
-        runtime.unsafeGetDurableObjectStorage("wompi-fixture", "ProviderState", {
-          name: "provider",
-        })
+    expect(yield* file(user, "media_statement_123")).toBe(status);
+    expect(writes).toBe(withdrawnAt);
+    expect(journey.buckets.statements.objects.size).toBe(1);
+    yield* anotherMinute(user);
+    yield* wait(() => journey.user(user.user).runAlarm());
+    yield* journey.settle;
+    expect(writes).toBe(withdrawnAt);
+    expect(journey.buckets.statements.objects.size).toBe(0);
+    expect([submissions(user), freeStatement(user)]).toEqual([[], []]);
+    expect(user.rows("SELECT disposition,media_id AS media FROM statement_documents")).toEqual([
+      { disposition: 2, media: null },
+    ]);
+  })
+);
+
+it.live("resumes a failed publication from the stored original with its first deadline", () =>
+  Effect.gen(function* () {
+    const journey = startJourney();
+    const user = yield* journey.join({ phone: true });
+    const writes: string[] = [];
+    journey.buckets.statements.onPut((write, key) => {
+      writes.push(key);
+
+      return write();
+    });
+    user.rows(
+      "CREATE TRIGGER lost_publication BEFORE INSERT ON statement_submissions BEGIN SELECT RAISE(ABORT,'lost publication'); END"
+    );
+
+    expect(yield* file(user, "media_statement_123")).toBe(503);
+    user.rows("DROP TRIGGER lost_publication");
+    const [stage] = yield* anotherMinute(user);
+    expect(submissions(user)).toEqual([]);
+    yield* wait(() => journey.user(user.user).runAlarm());
+    yield* journey.settle;
+
+    expect(writes).toEqual([stage?.objectKey, stage?.objectKey]);
+    expect(submissions(user)).toMatchObject([{ id: stage?.id, status: "completed" }]);
+    expect(
+      user.rows(
+        "SELECT m.object_key AS objectKey,m.expires_at_ms AS expires,s.retention_expires_at_ms AS retained FROM statement_submissions s JOIN statement_staging_objects m ON m.id=s.staging_id"
+      )
+    ).toEqual([{ objectKey: stage?.objectKey, expires: stage?.expires, retained: stage?.expires }]);
+  })
+);
+
+it.live("settles materialized rows in whole chunks without reading the file again", () =>
+  Effect.gen(function* () {
+    const journey = startJourney();
+    const user = yield* journey.join();
+    const id = yield* upload(user, 33);
+    const advance = work(journey, user, id);
+
+    const progress = (): ReturnType<InProcessUser["rows"]> =>
+      user.rows(
+        "SELECT s.status,materialized_rows AS total,processed_rows AS processed,processed_review_rows AS review,source_parse_attempts AS parses,(SELECT count(*) FROM ingestion_review_items) AS items,(SELECT count(*) FROM statement_parts) AS parts FROM statement_submissions s"
       );
 
-      yield* native(() =>
-        provider.exec("CREATE TABLE layout_model_replies(content TEXT NOT NULL)")
-      );
-      yield* native(() =>
-        provider.exec(
-          "INSERT INTO layout_model_replies VALUES(?)",
-          JSON.stringify({
-            isStatement: true,
-            header: 1,
-            date: 0,
-            description: 1,
-            amount: null,
-            debit: 2,
-            credit: 3,
-            type: null,
-            currency: null,
-            currencyCode: null,
-            dateOrder: "day-first",
-            movements: [
-              { row: 2, direction: "outflow" },
-              { row: 3, direction: "inflow" },
-            ],
-          })
-        )
-      );
-      yield* holdUnboundStage();
-      expect((yield* deliver()).status).toBe(202);
-      yield* settledRows(
-        user,
-        "SELECT * FROM (SELECT status FROM statement_submissions) WHERE (SELECT status FROM (SELECT status FROM statement_submissions) LIMIT 1)='completed'"
-      );
-      expect(
-        yield* owner.exec(
-          "SELECT amount,currency,direction,counterparty FROM transactions ORDER BY occurred_at_ms"
-        )
-      ).toEqual([
-        {
-          amount: "210000",
-          currency: "COP",
-          direction: "outflow",
-          counterparty: "PAGO PSE CLARO",
-        },
-        {
-          amount: "120000.5",
-          currency: "COP",
-          direction: "inflow",
-          counterparty: "TRANSF DE ANDRES",
-        },
-      ]);
-      expect(
-        yield* owner.exec(
-          "SELECT record_number,reason,evidence_expires_at_ms-created_at_ms AS lifetime FROM ingestion_review_items"
-        )
-      ).toEqual([{ record_number: 5, reason: "missing-required-fact", lifetime: 2_592_000_000 }]);
+    const interrupted = { status: "processing", total: 33, processed: 0, review: 0, parses: 1 };
+    user.rows(
+      "CREATE TRIGGER silent_loss BEFORE INSERT ON ingestion_review_items WHEN NEW.record_number=9 BEGIN SELECT RAISE(IGNORE); END"
+    );
 
-      const requests = yield* native(() => provider.exec("SELECT body FROM layout_model_requests"));
-      const bodies = Array.from(requests, ({ body }) => storedText(body));
-      expect(bodies).toHaveLength(1);
-      expect(bodies[0]).toContain("PAGO PSE CLARO");
-      expect(bodies[0]).not.toContain("4111111111111111");
-    })
-  );
-  test.effect(
-    "refuses unsupported file signatures without holding the Free backfill or staging bytes",
-    () =>
-      Effect.gen(function* () {
-        const { runtime, owner, deliver } = yield* documentJourney("media_statement_pdf");
-        expect((yield* deliver()).status).toBe(422);
-        expect((yield* deliver()).status).toBe(422);
-        expect(yield* owner.exec("SELECT submission_id FROM statement_backfill")).toEqual([]);
-        expect(yield* owner.exec("SELECT id FROM statement_submissions")).toEqual([]);
-        const bucket = yield* native(() => runtime.getR2Bucket("STATEMENT_STAGING_BUCKET", "core"));
-        expect((yield* native(() => bucket.list())).objects).toHaveLength(0);
+    expect(yield* advance).toBe(503);
+    expect(progress()).toEqual([{ ...interrupted, items: 0, parts: 33 }]);
+    user.rows("DROP TRIGGER silent_loss");
+    yield* Effect.forEach(journey.buckets.statements.objects.keys(), (key) =>
+      wait(() => journey.buckets.statements.binding.delete(key))
+    );
+
+    expect(yield* advance).toBe(202);
+    expect(progress()).toEqual([
+      { ...interrupted, processed: 32, review: 32, items: 32, parts: 33 },
+    ]);
+    expect(yield* advance).toBe(200);
+
+    const settled = {
+      ...interrupted,
+      status: "completed",
+      processed: 33,
+      review: 33,
+      items: 33,
+      parts: 0,
+    };
+
+    expect(progress()).toEqual([settled]);
+    expect([yield* advance, yield* work(journey, user, newId())]).toEqual([200, 200]);
+    expect(progress()).toEqual([settled]);
+  })
+);
+
+it.live("finishes a queued statement after withdrawal and admits nothing new", () =>
+  Effect.gen(function* () {
+    const journey = startJourney();
+    const user = yield* journey.join({ phone: true });
+    expect(yield* file(user, "media_statement_123")).toBe(202);
+    yield* withdraw(user);
+    yield* journey.settle;
+
+    expect(submissions(user)).toMatchObject([{ status: "completed", clarification: "awaiting" }]);
+    expect(items(user)).toHaveLength(2);
+    expect(yield* file(user, "media_statement_123")).toBe(403);
+    expect(user.rows("SELECT count(*) AS held FROM statement_documents")).toEqual([{ held: 1 }]);
+    expect([401, 403]).toContain((yield* user.app("/ingestion/review-workspace")).status);
+  })
+);
+
+const closingParenthesis = (text: string): number => {
+  let depth = 1;
+
+  for (const [index, character] of Array.from(text).entries()) {
+    if (character === "(") depth += 1;
+
+    if (character === ")") depth -= 1;
+
+    if (depth === 0) return index;
+  }
+
+  return text.length;
+};
+
+const nestedJson = (statement: string): string => {
+  const [outside = "", ...nested] = statement.split(", (SELECT json_");
+
+  return (
+    outside +
+    nested
+      .map((part) => {
+        const end = closingParenthesis(part);
+
+        return `, json((SELECT json_${part.slice(0, end)}))${part.slice(end + 1)}`;
       })
+      .join("")
   );
-  test.effect(
-    "retains evidence up to the exact cap within a chunk without recounting it for every rejected row",
-    () => cappedEvidence
+};
+
+const keepJsonSubtypes = (journey: Journey, user: InProcessUser): void => {
+  const { sql }: InProcessStorage = journey.user(user.user).storage;
+  const execute = sql.exec.bind(sql);
+  vi.spyOn(sql, "exec").mockImplementation(
+    (statement: string, ...bindings: ReadonlyArray<SqlStorageValue>) =>
+      execute(nestedJson(statement), ...bindings)
   );
+};
+
+const deliverAnswer = Effect.fnUntraced(function* (journey: Journey, user: InProcessUser) {
+  const [held] = user.rows(
+    "SELECT correlation FROM whatsapp_deliveries WHERE family='hosted' AND state='ambiguous'"
+  );
+
+  const id = "wamid." + newId();
+
+  const receipt = {
+    id,
+    status: "delivered",
+    timestamp: yield* secondsNow,
+    recipient_user_id: user.recipient,
+    biz_opaque_callback_data: held?.correlation,
+  };
+
+  const body = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({
+    phone_number_id: portfolio,
+    message: { id, kapso: { direction: "outbound", status: "delivered", statuses: [receipt] } },
+  });
+
+  const { status } = yield* wait(() =>
+    journey.request(
+      new Request("https://api.fidyapp.com/providers/kapso/callback", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-webhook-event": "whatsapp.message.delivered",
+          "x-idempotency-key": id,
+          "x-webhook-signature": new Bun.CryptoHasher("sha256", kapsoWebhookSecret)
+            .update(body)
+            .digest("hex"),
+        },
+        body,
+      })
+    )
+  );
+
+  expect(status).toBe(200);
+  yield* journey.settle;
+  expect(user.rows("SELECT 1 FROM hosted_turns WHERE state<>'completed'")).toEqual([]);
 });
+
+it.live.each([
+  { name: "alone", request: "Omite la fila-prueba", operation: "ingestion.skipNeedsReviewItem" },
+  {
+    name: "inside an atomic batch",
+    request: "Confirma el lote fila-prueba",
+    operation: "operations.executeAtomicBatch",
+  },
+])("records the clear row once and skips the last row $name after confirmation", (scenario) =>
+  Effect.gen(function* () {
+    const journey = startJourney();
+    const user = yield* journey.join({ phone: true });
+    keepJsonSubtypes(journey, user);
+
+    const say = Effect.fnUntraced(function* (body: string) {
+      expect(yield* statusOf(user.whatsApp({ type: "text", text: { body } }))).toBe(202);
+      yield* journey.settle;
+    });
+
+    const deliver = yield* message(user);
+    expect(yield* deliver("media_statement_mixed")).toBe(202);
+    yield* journey.settle;
+    expect(yield* deliver("media_statement_mixed")).toBe(202);
+    yield* journey.settle;
+    const [submission] = submissions(user);
+    const id = text(submission?.id);
+    expect(movements(user)).toEqual([
+      { amount: "45000", currency: "COP", direction: "outflow", counterparty: "Cafe" },
+    ]);
+    expect(attestations(user)).toEqual([lineAttestation(id, 2)]);
+    const [item] = items(user);
+    expect(items(user)).toEqual([{ id: item?.id, record: 3, state: null, revision: null }]);
+    expect(freeStatement(user)).toEqual([{ id, consumed: 1 }]);
+    yield* deliverAnswer(journey, user);
+
+    yield* say(`${scenario.request} ${text(item?.id)}`);
+
+    const calls = (): ReturnType<InProcessUser["rows"]> =>
+      user.rows(
+        "SELECT outcome FROM hosted_tool_calls WHERE operation=? ORDER BY rowid",
+        scenario.operation
+      );
+
+    expect(calls()).toEqual([{ outcome: "CanonicalOperationFailed" }]);
+    expect(items(user)).toMatchObject([{ state: null, revision: null }]);
+    expect(submissions(user)).toMatchObject([{ clarification: "awaiting" }]);
+    const [confirmation] = user.rows("SELECT command FROM hosted_confirmations");
+    yield* deliverAnswer(journey, user);
+
+    yield* say(text(confirmation?.command));
+    expect(calls()).toEqual([{ outcome: "CanonicalOperationFailed" }, { outcome: "Succeeded" }]);
+    expect(items(user)).toMatchObject([{ state: "skipped", revision: 1 }]);
+    expect(submissions(user)).toEqual([{ id, status: "completed", clarification: "completed" }]);
+    expect(freeStatement(user)).toEqual([{ id, consumed: 1 }]);
+    expect(movements(user)).toHaveLength(1);
+    expect(
+      user.rows("SELECT operation,outcome FROM hosted_batch_child_audit ORDER BY position")
+    ).toEqual(
+      scenario.operation === "operations.executeAtomicBatch"
+        ? [
+            { operation: "ingestion.skipNeedsReviewItem", outcome: "success" },
+            { operation: "dashboard.initializeDashboard", outcome: "success" },
+          ]
+        : []
+    );
+  })
+);
+
+it.live("reads a bank statement by the columns the model names", () =>
+  Effect.gen(function* () {
+    const journey = startJourney();
+    const user = yield* journey.join({ phone: true });
+    journey.replies("layout", [
+      {
+        isStatement: true,
+        header: 1,
+        date: 0,
+        description: 1,
+        amount: null,
+        debit: 2,
+        credit: 3,
+        type: null,
+        currency: null,
+        currencyCode: null,
+        dateOrder: "day-first",
+        movements: [
+          { row: 2, direction: "outflow" },
+          { row: 3, direction: "inflow" },
+        ],
+      },
+    ]);
+    expect(yield* file(user, "media_statement_bank")).toBe(202);
+    yield* journey.settle;
+
+    expect(movements(user)).toEqual([
+      {
+        amount: "210000",
+        currency: "COP",
+        direction: "outflow",
+        counterparty: "PAGO PSE CLARO",
+      },
+      {
+        amount: "120000.5",
+        currency: "COP",
+        direction: "inflow",
+        counterparty: "TRANSF DE ANDRES",
+      },
+    ]);
+    expect(attestations(user).map(({ record }) => record)).toEqual([3, 4]);
+    expect(
+      user.rows(
+        "SELECT record_number AS record,reason,evidence_expires_at_ms-created_at_ms AS kept FROM ingestion_review_items"
+      )
+    ).toEqual([{ record: 5, reason: "missing-required-fact", kept: monthMs }]);
+    const requests = journey.requests("layout");
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toContain("PAGO PSE CLARO");
+    expect(requests[0]).toContain("TRANSF DE ANDRES");
+    expect(requests[0]?.replaceAll(/\D/gu, "")).not.toContain("4111111111111111");
+  })
+);
+
+it.live("refuses a PDF every time and keeps nothing of it", () =>
+  Effect.gen(function* () {
+    const journey = startJourney();
+    const user = yield* journey.join({ phone: true });
+    const deliver = (yield* message(user))("media_statement_pdf");
+
+    expect([yield* deliver, yield* deliver]).toEqual([422, 422]);
+    yield* journey.settle;
+    expect(yield* deliver).toBe(422);
+    expect([submissions(user), freeStatement(user)]).toEqual([[], []]);
+    expect(Array.from(journey.buckets.statements.objects.keys())).toEqual([]);
+    expect(yield* file(user, "media_statement_123")).toBe(409);
+    expect(journey.messages()).toEqual(["No se pudo procesar el archivo adjunto."]);
+  })
+);
+
+it.live("retains review evidence up to exactly 5000 live items", () =>
+  Effect.gen(function* () {
+    const journey = startJourney();
+    const user = yield* journey.join();
+    const id = yield* upload(user, 64);
+    const now = yield* Clock.currentTimeMillis;
+    user.rows(
+      `INSERT INTO ingestion_review_items(id,user_id,source_kind,statement_submission_id,record_number,reason,created_at_ms,evidence_expires_at_ms,service_market,locale,time_zone,source_format,parser_revision,extractor_revision,issues_json,evidence_state,original_evidence)
+      WITH RECURSIVE n(value) AS (SELECT 1 UNION ALL SELECT value+1 FROM n WHERE value<4990)
+      SELECT 'held-'||value,user_id,'statement',id,100+value,'mapping-unavailable',1,CASE WHEN value<=4960 THEN ? ELSE 2 END,'CO','es-CO','America/Bogota','csv','r','r','[]','retained','{}' FROM n,statement_submissions`,
+      now + Duration.toMillis("1 day")
+    );
+
+    expect([yield* work(journey, user, id), yield* work(journey, user, id)]).toEqual([202, 200]);
+    expect(
+      user.rows(
+        "SELECT evidence_state AS evidence,original_evidence IS NOT NULL AS original,count(*) AS rows,min(record_number) AS first,max(record_number) AS last FROM ingestion_review_items WHERE record_number<=100 GROUP BY evidence_state,original_evidence IS NOT NULL ORDER BY first"
+      )
+    ).toEqual([
+      { evidence: "retained", original: 1, rows: 40, first: 2, last: 41 },
+      { evidence: "expired", original: 0, rows: 24, first: 42, last: 65 },
+    ]);
+  })
+);

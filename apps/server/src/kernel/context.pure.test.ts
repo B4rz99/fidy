@@ -1,24 +1,18 @@
 import { expect, it } from "@effect/vitest";
-import { Result, Schema } from "effect";
+import { Schema } from "effect";
 import { IanaTimeZone } from "./context.pure";
 
-const decodeTimeZone = Schema.decodeUnknownResult(IanaTimeZone);
+const decode = Schema.decodeUnknownSync(Schema.Struct({ timeZone: IanaTimeZone }));
 
-it("accepts named IANA time zones beyond the Colombian default", () => {
-  expect(Result.isSuccess(decodeTimeZone("America/New_York"))).toBe(true);
+it("accepts a named time zone other than the Colombian default", () => {
+  expect(decode({ timeZone: "Europe/Madrid" })).toEqual({ timeZone: "Europe/Madrid" });
 });
 
-it("rejects strings and fixed offsets that are not named IANA time zones", () => {
-  expect(Result.isFailure(decodeTimeZone("Bogota-ish"))).toBe(true);
-  expect(Result.isFailure(decodeTimeZone("-05:00"))).toBe(true);
-  expect(Result.isFailure(decodeTimeZone("+05:30"))).toBe(true);
-});
-
-it("attributes an invalid IANA time zone only to its containing field", () => {
-  const decodePreferences = Schema.decodeUnknownResult(Schema.Struct({ timeZone: IanaTimeZone }));
-  const decoded = decodePreferences({ timeZone: "Bogota-ish" });
-
-  expect(Result.isFailure(decoded) ? String(decoded.failure) : "").toBe(
-    'SchemaError(Expected a valid named IANA time zone\n  at ["timeZone"])'
-  );
-});
+it.each(["Mars/Olympus", "+05:00", "-05:00"])(
+  "rejects %s as a time zone at the containing field",
+  (timeZone) => {
+    expect(() => decode({ timeZone })).toThrow(
+      /^Expected a valid named IANA time zone\n {2}at \["timeZone"\]$/u
+    );
+  }
+);

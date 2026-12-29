@@ -1,175 +1,107 @@
-import { SecureRandom } from "effect/crypto";
 import { BunServices } from "@effect/platform-bun";
 import { layer } from "@effect/vitest";
-import { Clock, Data, Deferred, Effect, FileSystem, Layer, type Scope, Stream } from "effect";
-import * as FetchHttpClient from "effect/http/FetchHttpClient";
-import * as HttpClient from "effect/http/HttpClient";
-import type * as HttpClientError from "effect/http/HttpClientError";
-import type * as HttpClientResponse from "effect/http/HttpClientResponse";
+import { Clock, Data, Effect, FileSystem, Stream } from "effect";
+import { SecureRandom } from "effect/crypto";
+import { FetchHttpClient } from "effect/http";
 import { ChildProcess } from "effect/process";
 import { expect } from "vitest";
 import { localCanonicalReadBearer } from "../../apps/server/src/runtime/runtime-contract";
 
-const infrastructureRoot = new URL(".", import.meta.url).pathname;
+class EmulationFailed extends Data.TaggedError("EmulationFailed")<{ readonly message: string }> {}
 
-const ingressOrigin = "http://127.0.0.1:8787";
+type Answer = Readonly<{ status: number; body: string }>;
 
-const webOrigin = "http://127.0.0.1:5173";
+type Progress = Readonly<{ ready: ReadonlySet<string>; done: boolean }>;
 
-const HTTP_OK = 200;
+const ansiStyle = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, "gu");
 
-const seedAlchemyVersionCheck = Effect.gen(function* () {
-  const fs = yield* FileSystem.FileSystem;
-  const checkedAt = yield* Clock.currentTimeMillis;
+const resourceLine = /\[(\w+)\] (?:created|ready at )|Done: /u;
 
-  yield* fs.makeDirectory(`${infrastructureRoot}.alchemy`, { recursive: true });
-  yield* fs.writeFileString(
-    `${infrastructureRoot}.alchemy/version-check.json`,
-    `{"checkedAt":${checkedAt},"distTags":{}}`
+const advance = ({ ready }: Progress, line: string): Progress => ({
+  ready: line.includes("] ready at ")
+    ? new Set([...ready, resourceLine.exec(line)?.[1] ?? ""])
+    : ready,
+  done: line.includes("Done: "),
+});
+
+const read = Effect.fnUntraced(function* (url: string, headers: Record<string, string> = {}) {
+  const send = yield* FetchHttpClient.Fetch;
+
+  return yield* Effect.tryPromise(() =>
+    send(url, { headers }).then((response) =>
+      response.text().then((body): Answer => ({ status: response.status, body }))
+    )
   );
 });
 
-const ansiStyle = new RegExp(String.fromCodePoint(27) + "\\[[0-9;]*m", "gu");
+const unavailable: Answer = { status: 503, body: '{"status":"unavailable"}' };
 
-class DevelopmentPlanFailed extends Data.TaggedError("DevelopmentPlanFailed") {}
+const restarting = ({ status, body }: Answer): boolean =>
+  status === unavailable.status && body === unavailable.body;
 
-class UnexpectedHttpStatus extends Data.TaggedError("UnexpectedHttpStatus")<{
-  readonly actual: number;
-  readonly url: string;
-}> {}
+const readThroughCore = (...request: Parameters<typeof read>): Effect.Effect<Answer> =>
+  read(...request).pipe(Effect.orElseSucceed(() => unavailable));
 
-const fetchOk = (
-  url: string
-): Effect.Effect<
-  HttpClientResponse.HttpClientResponse,
-  HttpClientError.HttpClientError | UnexpectedHttpStatus,
-  HttpClient.HttpClient
-> =>
-  HttpClient.get(url).pipe(
-    Effect.filterOrFail(
-      (response) => response.status === HTTP_OK,
-      (response) => new UnexpectedHttpStatus({ actual: response.status, url })
-    )
-  );
-
-type Readiness = Readonly<{
-  plan: Deferred.Deferred<void, DevelopmentPlanFailed>;
-  ingress: Deferred.Deferred<void, DevelopmentPlanFailed>;
-  web: Deferred.Deferred<void, DevelopmentPlanFailed>;
-}>;
-
-const signals = (readiness: Readiness): ReadonlyArray<readonly [RegExp, Readiness["plan"]]> => [
-  [/\bDone: \d+ succeeded/u, readiness.plan],
-  [/\[Ingress\] ready at /u, readiness.ingress],
-  [/\[Web\] ready at /u, readiness.web],
-];
-
-const reportPlanLine = (readiness: Readiness, line: string): Effect.Effect<void> =>
-  Effect.gen(function* () {
-    yield* Effect.sync(() => process.stdout.write(line + "\n"));
-    const plain = line.replaceAll(ansiStyle, "");
-
-    yield* Effect.forEach(
-      signals(readiness).filter(([pattern]) => pattern.test(plain)),
-      ([, signal]) => Deferred.succeed(signal, undefined),
-      { discard: true }
-    );
-
-    if (/\bFailed: /u.test(plain)) {
-      yield* Deferred.fail(readiness.plan, new DevelopmentPlanFailed());
-    }
+const probe = Effect.fnUntraced(function* ({ done }: Progress) {
+  const answers = yield* Effect.all({
+    health: readThroughCore("http://127.0.0.1:8787/health"),
+    categories: readThroughCore("http://127.0.0.1:8787/categories", {
+      authorization: `Bearer ${localCanonicalReadBearer}`,
+    }),
+    web: read("http://127.0.0.1:5173/src/app/application.tsx"),
   });
 
-const failAll = (readiness: Readiness): Effect.Effect<void> =>
-  Effect.forEach(
-    [readiness.plan, readiness.ingress, readiness.web],
-    (signal) => Deferred.fail(signal, new DevelopmentPlanFailed()),
-    { discard: true }
-  );
+  return { ...answers, done };
+});
 
-const watchReadiness = <E>(
-  output: Stream.Stream<Uint8Array, E>
-): Effect.Effect<Readiness, never, Scope.Scope> =>
-  Effect.gen(function* () {
-    const readiness = {
-      plan: yield* Deferred.make<void, DevelopmentPlanFailed>(),
-      ingress: yield* Deferred.make<void, DevelopmentPlanFailed>(),
-      web: yield* Deferred.make<void, DevelopmentPlanFailed>(),
-    };
-
-    yield* output.pipe(
-      Stream.decodeText(),
-      Stream.splitLines,
-      Stream.runForEach((line) => reportPlanLine(readiness, line)),
-      Effect.ensuring(failAll(readiness)),
-      Effect.forkScoped
-    );
-
-    return readiness;
-  });
-
-const LocalEmulationServices = Layer.mergeAll(
-  Layer.mergeAll(BunServices.layer, SecureRandom.layerWebCrypto),
-  FetchHttpClient.layer
-);
-
-layer(LocalEmulationServices, {
-  excludeTestServices: true,
-  timeout: "30 seconds",
-})("Alchemy local emulation", (it) => {
-  it.effect("serves the browser through the real ingress-to-Core service binding", () =>
+layer(BunServices.layer, { excludeTestServices: true })("local emulation", (it) => {
+  it.effect("brings up the ingress, Core and the web application on their fixed local ports", () =>
     Effect.gen(function* () {
-      const crypto = yield* SecureRandom.SecureRandom;
-      const stageId = yield* crypto.uuidV4();
-      yield* seedAlchemyVersionCheck;
-
-      const developmentProcess = yield* ChildProcess.make("bun", ["run", "dev"], {
-        cwd: infrastructureRoot,
-        env: {
-          ...Bun.env,
-          ALCHEMY_STAGE: `test-${stageId}`,
-          CLOUDFLARE_ACCOUNT_ID: "00000000000000000000000000000000",
-          CLOUDFLARE_API_TOKEN: "local-development-placeholder",
-        },
-        forceKillAfter: "1 second",
-        stderr: "pipe",
-        stdin: "ignore",
-        stdout: "pipe",
-      });
-
-      yield* Effect.addFinalizer(() =>
-        developmentProcess.kill({ killSignal: "SIGINT" }).pipe(Effect.ignore)
+      const files = yield* FileSystem.FileSystem;
+      yield* files.makeDirectory(".alchemy", { recursive: true });
+      yield* files.writeFileString(
+        ".alchemy/version-check.json",
+        `{"checkedAt":${yield* Clock.currentTimeMillis},"distTags":{}}`
       );
 
-      const readiness = yield* watchReadiness(developmentProcess.all);
-      yield* Deferred.await(readiness.plan);
-      yield* Deferred.await(readiness.ingress);
-
-      const healthResponse = yield* fetchOk(`${ingressOrigin}/health`);
-      expect(yield* healthResponse.json).toEqual({
-        contractDigest: "0000000000000000000000000000000000000000000000000000000000000000",
-        gitRevision: "0000000000000000000000000000000000000000",
-        status: "available",
+      const development = yield* ChildProcess.make("bun", ["run", "dev"], {
+        env: { ALCHEMY_STAGE: `test-${SecureRandom.uuidV4Unsafe()}`, BUN_OPTIONS: "" },
+        extendEnv: true,
+        stdin: "ignore",
+        killSignal: "SIGINT",
+        forceKillAfter: "1 second",
       });
 
-      const categoriesUrl = `${ingressOrigin}/categories`;
+      const settled = yield* development.all.pipe(
+        Stream.decodeText(),
+        Stream.splitLines,
+        Stream.map((line) => line.replaceAll(ansiStyle, "")),
+        Stream.mapEffect((line) =>
+          line.includes("Failed: ")
+            ? Effect.fail(new EmulationFailed({ message: line }))
+            : Effect.succeed(line)
+        ),
+        Stream.filter((line) => resourceLine.test(line)),
+        Stream.scan((): Progress => ({ ready: new Set(), done: false }), advance),
+        Stream.filter(({ ready, done }) => done || (ready.has("Ingress") && ready.has("Web"))),
+        Stream.mapEffect(probe),
+        Stream.filter(
+          ({ health, categories, done }) => done || ![health, categories].some(restarting)
+        ),
+        Stream.runHead
+      );
 
-      const categoriesResponse = yield* HttpClient.get(categoriesUrl, {
-        headers: { authorization: `Bearer ${localCanonicalReadBearer}` },
+      const { health, categories, web } = yield* Effect.fromOption(settled);
+
+      expect(health).toEqual({
+        status: 200,
+        body: `{"contractDigest":"${"0".repeat(64)}","gitRevision":"${"0".repeat(40)}","status":"available"}`,
       });
-
-      expect(categoriesResponse.status).toBe(401);
-      expect(yield* categoriesResponse.json).toEqual({
-        error: {
-          code: "unauthenticated",
-          message: "Present a currently authorized credential and retry.",
-        },
-        next: [],
-      });
-
-      yield* Deferred.await(readiness.web);
-      const browserModule = yield* fetchOk(`${webOrigin}/src/app/application.tsx`);
-      expect(yield* browserModule.text).toContain(ingressOrigin);
+      expect(categories.status).toBe(401);
+      expect(categories.body).toContain('"code":"unauthenticated"');
+      expect(categories.body).toContain("Present a currently authorized credential and retry.");
+      expect(web.status).toBe(200);
+      expect(web.body).toContain('"VITE_API_ORIGIN": "http://127.0.0.1:8787"');
     })
   );
 });

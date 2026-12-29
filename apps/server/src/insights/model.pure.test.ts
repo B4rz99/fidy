@@ -1,50 +1,67 @@
-import { expect, it } from "@effect/vitest";
-import { BigDecimal, DateTime, Equal, Result, Schema, SchemaIssue } from "effect";
+import { Data, Result, Schema } from "effect";
+import { expect, it } from "vitest";
 import {
+  ConfirmationDay,
   DeliveryEvidenceInput,
   InsightDeliveryDecision,
   InsightEvent,
   InsightGenerationInput,
   ProactivityMessageRole,
+  RecurringDigestPayload,
+  ReminderAnchorDate,
   ReminderCadence,
   ReminderStanding,
+  WeeklyPeriods,
+  WeeklyTiming,
 } from "./model.pure";
 
-const Standing = ReminderStanding.pipe(Schema.toTaggedUnion("_tag")).cases;
+const decoded = <Decoded, Encoded>(
+  schema: Schema.Codec<Decoded, Encoded>,
+  input: unknown
+): Result.Result<unknown, Schema.SchemaError> => {
+  const codec = Schema.toCodecJson(schema);
 
-const Delivery = InsightDeliveryDecision.pipe(Schema.toTaggedUnion("_tag")).cases;
+  return Result.map(Schema.decodeUnknownResult(codec)(input), Schema.encodeSync(codec));
+};
 
-type InsightOccurrenceInput = typeof InsightEvent.Encoded;
+const accepts = <Decoded, Encoded>(
+  schema: Schema.Codec<Decoded, Encoded>,
+  input: unknown
+): boolean => Result.isSuccess(decoded(schema, input));
 
-type MoneyGroupInput = InsightOccurrenceInput["moneyGroups"][number];
+const problem = <Decoded, Encoded>(
+  schema: Schema.Codec<Decoded, Encoded>,
+  input: unknown
+): string =>
+  Result.match(decoded(schema, input), { onSuccess: () => "accepted", onFailure: String });
 
-const occurrence = (overrides: Partial<InsightOccurrenceInput> = {}): InsightOccurrenceInput => ({
-  id: "f1d1a000-0000-4000-8000-000000000101",
+const money = (amount: string, currency = "COP"): Schema.Json => ({ amount, currency });
+
+const group = (currency: string, inflow = "10", outflow = "9007199254740993.15"): Schema.Json => ({
+  currency,
+  inflow: money(inflow, currency),
+  outflow: money(outflow, currency),
+});
+
+const generation = {
   kind: "weekly-summary",
-  scheduleId: "f1d1a000-0000-4000-8000-000000000201",
-  scheduleVersion: 2,
+  scheduleId: "20000000-0000-4000-8000-000000000001",
+  scheduleVersion: 1,
   serviceMarket: "CO",
   locale: "es-CO",
   timeZone: "America/Bogota",
-  scheduledAt: "2026-08-09T23:00:00Z",
-  moneyGroups: [
-    {
-      currency: "COP",
-      inflow: { amount: "2000000", currency: "COP" },
-      outflow: { amount: "850000", currency: "COP" },
-    },
-    {
-      currency: "USD",
-      inflow: { amount: "0", currency: "USD" },
-      outflow: { amount: "24.5", currency: "USD" },
-    },
-  ],
-  lifecycleState: "pending",
-  ...overrides,
-});
+  scheduledAt: "2026-10-12T23:00:00.000Z",
+  moneyGroups: [group("COP"), group("USD", "0", "20.25")],
+};
 
-it("accepts every proactive message role and rejects an unknown role", () => {
-  for (const role of [
+const event = {
+  ...generation,
+  id: "30000000-0000-4000-8000-000000000001",
+  lifecycleState: "pending",
+};
+
+it("keeps seven proactive message roles, apart from the weekly summary", () => {
+  const roles = [
     "budget-threshold",
     "manual-entry-reminder",
     "budget-offer",
@@ -52,180 +69,231 @@ it("accepts every proactive message role and rejects an unknown role", () => {
     "reminder-offer",
     "reminder-question",
     "new-recurring-series",
-  ]) {
-    expect(Result.isSuccess(Schema.decodeUnknownResult(ProactivityMessageRole)(role))).toBe(true);
-  }
+  ];
 
-  expect(
-    Result.isFailure(Schema.decodeUnknownResult(ProactivityMessageRole)("weekly-summary"))
-  ).toBe(true);
+  expect([...roles, "weekly-summary"].filter(Schema.is(ProactivityMessageRole))).toEqual(roles);
 });
 
-it("decodes a generated occurrence with deterministic Currency groups", () => {
-  const event = Schema.decodeSync(InsightEvent)(occurrence());
-
-  expect(event.scheduleVersion).toBe(2);
-  expect(event.moneyGroups).toHaveLength(2);
-  expect(event.moneyGroups[0]?.currency).toBe("COP");
-  expect(event.moneyGroups[1]?.currency).toBe("USD");
-  expect(
-    Equal.equals(event.moneyGroups[1]?.outflow.amount, BigDecimal.fromStringUnsafe("24.5"))
-  ).toBe(true);
+it("keeps an InsightEvent's exact amounts and its schedule version from 1", () => {
+  expect(decoded(InsightEvent, event)).toEqual(Result.succeed(event));
+  expect(accepts(InsightEvent, { ...event, scheduleVersion: 0 })).toBe(false);
 });
 
-it("bounds persisted delivery evidence fields", () => {
-  const decode = Schema.decodeUnknownResult(DeliveryEvidenceInput);
-
-  const evidence = {
-    sentAt: "2026-08-09T23:00:08Z",
-    channel: "c".repeat(32),
-    provider: "p".repeat(64),
-    providerMessageId: "m".repeat(256),
-  };
-
-  expect(Result.isSuccess(decode(evidence))).toBe(true);
-
-  for (const field of ["channel", "provider", "providerMessageId"] as const) {
-    expect(Result.isFailure(decode({ ...evidence, [field]: `${evidence[field]}x` }))).toBe(true);
-  }
+it("generates an Insight from its event facts without identity or lifecycle", () => {
+  expect(decoded(InsightGenerationInput, event)).toEqual(Result.succeed(generation));
 });
 
-it("rejects schedule revision zero", () => {
-  expect(
-    Result.isFailure(Schema.decodeResult(InsightEvent)(occurrence({ scheduleVersion: 0 })))
-  ).toBe(true);
+it.each([
+  { groups: [group("COP"), group("USD"), group("USD")], at: 'at ["moneyGroups"][2]["currency"]' },
+  { groups: [group("USD"), group("COP")], at: 'at ["moneyGroups"][1]["currency"]' },
+  {
+    groups: [{ currency: "COP", inflow: money("1", "USD"), outflow: money("1") }],
+    at: 'at ["moneyGroups"][0]["inflow"]["currency"]',
+  },
+  {
+    groups: [{ currency: "COP", inflow: money("1"), outflow: money("1", "USD") }],
+    at: 'at ["moneyGroups"][0]["outflow"]["currency"]',
+  },
+  { groups: [group("COP"), group("USD", "0", "0")], at: 'at ["moneyGroups"][1]' },
+])("refuses inconsistent Currency groups $at", ({ groups, at }) => {
+  expect(problem(InsightEvent, { ...event, moneyGroups: groups })).toContain(at);
 });
 
-it("rejects Currency groups that are duplicated or out of alphabetic order", () => {
-  const groups = occurrence().moneyGroups;
-
-  const unordered = Schema.decodeResult(InsightEvent)(
-    occurrence({ moneyGroups: [...groups].reverse() })
-  );
-
-  expect(Result.isFailure(unordered)).toBe(true);
-  expect(
-    Result.isFailure(unordered)
-      ? SchemaIssue.makeFormatterStandardSchemaV1()(unordered.failure.issue).issues[0]?.path
-      : undefined
-  ).toEqual(["moneyGroups", 1, "currency"]);
-  expect(
-    Result.isFailure(
-      Schema.decodeResult(InsightEvent)(occurrence({ moneyGroups: [...groups, ...groups] }))
-    )
-  ).toBe(true);
-});
-
-it("rejects inflow or outflow Money whose Currency disagrees with its group", () => {
-  const mismatches = [
-    {
-      currency: "COP",
-      inflow: { amount: "1", currency: "USD" },
-      outflow: { amount: "2", currency: "COP" },
-    },
-    {
-      currency: "COP",
-      inflow: { amount: "1", currency: "COP" },
-      outflow: { amount: "2", currency: "USD" },
-    },
-  ] satisfies ReadonlyArray<MoneyGroupInput>;
-
-  for (const [index, mismatch] of mismatches.entries()) {
-    const result = Schema.decodeResult(InsightEvent)(occurrence({ moneyGroups: [mismatch] }));
-    expect(Result.isFailure(result)).toBe(true);
-    expect(
-      Result.isFailure(result)
-        ? SchemaIssue.makeFormatterStandardSchemaV1()(result.failure.issue).issues[0]?.path
-        : undefined
-    ).toEqual(["moneyGroups", 0, index === 0 ? "inflow" : "outflow", "currency"]);
-  }
-});
-
-it("accepts generation facts before the operation assigns identity and lifecycle", () => {
-  const { id: _, lifecycleState: __, ...input } = occurrence();
-  const decoded = Schema.decodeSync(InsightGenerationInput)(input);
-  expect(Schema.encodeSync(InsightGenerationInput)(decoded)).toEqual({
-    ...input,
-    scheduledAt: "2026-08-09T23:00:00.000Z",
+it.each([
+  { field: "channel", limit: 32 },
+  { field: "provider", limit: 64 },
+  { field: "providerMessageId", limit: 256 },
+])("bounds the $field of delivery evidence at $limit characters", ({ field, limit }) => {
+  const evidence = (length: number): Schema.Json => ({
+    sentAt: "2026-10-12T23:00:00.000Z",
+    channel: "whatsapp",
+    provider: "kapso",
+    providerMessageId: "wamid.1",
+    [field]: "x".repeat(length),
   });
-});
-
-it("roundtrips persisted reminder standing without mixing attention states", () => {
-  const encodeStanding = Schema.encodeSync(ReminderStanding);
-
-  for (const value of [
-    Standing.Attentive.make({ unanswered: 0 }),
-    Standing.Attentive.make({ unanswered: 2 }),
-    Standing.QuestionPending.make({ unanswered: 3 }),
-    Standing.QuestionDelivered.make({ unanswered: 3 }),
-    Standing.QuestionDelivered.make({ unanswered: 4 }),
-    Standing.Paused.make({
-      unanswered: 5,
-      pausedAt: DateTime.makeUnsafe("2026-08-09T23:00:00.000Z"),
-    }),
-  ].map((standing) => encodeStanding(standing))) {
-    expect(Schema.encodeSync(ReminderStanding)(Schema.decodeSync(ReminderStanding)(value))).toEqual(
-      value
-    );
-  }
 
   expect(
-    Schema.decodeUnknownOption(ReminderStanding)({
-      ...encodeStanding(Standing.Attentive.make({ unanswered: 2 })),
-      unanswered: 3,
-    })._tag
-  ).toBe("None");
-  expect(
-    Schema.decodeUnknownOption(ReminderStanding)({
-      ...encodeStanding(Standing.QuestionDelivered.make({ unanswered: 4 })),
-      unanswered: 5,
-    })._tag
-  ).toBe("None");
+    [limit, limit + 1].map((length) => accepts(DeliveryEvidenceInput, evidence(length)))
+  ).toEqual([true, false]);
 });
 
-it("roundtrips reminder instructions and temporal delivery decisions", () => {
-  for (const value of [
+const Standing = Data.taggedEnum<typeof ReminderStanding.Encoded>();
+
+const pausedAt = "2026-10-12T23:00:00.000Z";
+
+it.each([
+  { name: "Attentive", state: Standing.Attentive({ unanswered: 0 }), counts: [0, 1, 2] },
+  { name: "QuestionPending", state: Standing.QuestionPending({ unanswered: 3 }), counts: [3] },
+  {
+    name: "QuestionDelivered",
+    state: Standing.QuestionDelivered({ unanswered: 3 }),
+    counts: [3, 4],
+  },
+  { name: "Paused", state: Standing.Paused({ unanswered: 5, pausedAt }), counts: [5] },
+  { name: "undated Paused", state: Standing.Paused({ unanswered: 5, pausedAt: "" }), counts: [] },
+])("allows $name only with $counts unanswered reminders", ({ state, counts }) => {
+  expect(
+    [-1, 0, 1, 2, 3, 4, 5, 6].filter((unanswered) =>
+      accepts(ReminderStanding, { ...state, unanswered })
+    )
+  ).toEqual(counts);
+});
+
+const Decision = Data.taggedEnum<typeof InsightDeliveryDecision.Encoded>();
+
+it("round-trips every reminder cadence and delivery decision", () => {
+  const cadences = [
     { kind: "daily" },
     { kind: "weekdays" },
-    { kind: "every-three-days", anchorDate: "2026-08-09" },
+    { kind: "every-three-days", anchorDate: "2028-02-29" },
+    { kind: "weekly", weekday: 0 },
     { kind: "weekly", weekday: 6 },
-  ]) {
-    expect(
-      Schema.encodeSync(ReminderCadence)(Schema.decodeUnknownSync(ReminderCadence)(value))
-    ).toEqual(value);
-  }
+  ];
 
-  for (const value of [
-    Delivery.Ready.make({}),
-    Delivery.Expired.make({}),
-    Delivery.Deferred.make({ nextEligibleAt: DateTime.makeUnsafe("2026-08-10T14:00:00.000Z") }),
-  ].map((decision) => Schema.encodeSync(InsightDeliveryDecision)(decision))) {
-    expect(
-      Schema.encodeSync(InsightDeliveryDecision)(Schema.decodeSync(InsightDeliveryDecision)(value))
-    ).toEqual(value);
-  }
-});
+  const decisions = [
+    Decision.Ready(),
+    Decision.Deferred({ nextEligibleAt: "2026-10-12T14:00:00.000Z" }),
+    Decision.Expired(),
+  ];
 
-it("rejects all-zero Currency groups as meaningless persisted data", () => {
-  expect(
-    Result.isFailure(
-      Schema.decodeResult(InsightEvent)(
-        occurrence({
-          moneyGroups: [
-            {
-              currency: "COP",
-              inflow: { amount: "0", currency: "COP" },
-              outflow: { amount: "0", currency: "COP" },
-            },
-          ],
-        })
-      )
-    )
-  ).toBe(true);
-});
-
-it("exports an anchored reminder date pattern for structured-output validators", () => {
-  expect(Schema.toJsonSchemaDocument(ReminderCadence).definitions.ReminderAnchorDate).toMatchObject(
-    { pattern: "^\\d{4}-\\d{2}-\\d{2}$" }
+  expect(cadences.map((cadence) => decoded(ReminderCadence, cadence))).toEqual(
+    cadences.map((cadence) => Result.succeed(cadence))
   );
+  expect(decisions.map((decision) => decoded(InsightDeliveryDecision, decision))).toEqual(
+    decisions.map((decision) => Result.succeed(decision))
+  );
+  expect(accepts(ReminderCadence, { kind: "weekly", weekday: 7 })).toBe(false);
+  expect(accepts(ReminderCadence, { kind: "every-three-days" })).toBe(false);
+});
+
+it("anchors reminders only to real, zero-padded calendar dates", () => {
+  const dates = ["2028-02-29", "2026-02-29", "2026-04-31", "2026-4-01", "2026-04-1", "+2026-04-01"];
+
+  expect(
+    [...dates, "2026-04-01T00:00:00Z"].filter((date) => accepts(ReminderAnchorDate, date))
+  ).toEqual(["2028-02-29"]);
+  expect(
+    Schema.toJsonSchemaDocument(ReminderAnchorDate).definitions.ReminderAnchorDate
+  ).toMatchObject({ pattern: String.raw`^\d{4}-\d{2}-\d{2}$` });
+});
+
+it.each([
+  {
+    name: "adjacent weeks",
+    from: "10-05",
+    middle: "10-12",
+    current: "10-12",
+    to: "10-19",
+    ok: true,
+  },
+  { name: "a gap", from: "10-05", middle: "10-11", current: "10-12", to: "10-19", ok: false },
+  { name: "an overlap", from: "10-05", middle: "10-13", current: "10-12", to: "10-19", ok: false },
+  {
+    name: "an empty period",
+    from: "10-05",
+    middle: "10-12",
+    current: "10-12",
+    to: "10-12",
+    ok: false,
+  },
+  {
+    name: "a reversed period",
+    from: "10-05",
+    middle: "10-12",
+    current: "10-12",
+    to: "10-11",
+    ok: false,
+  },
+])(
+  "checks that reporting periods follow each other: $name",
+  ({ from, middle, current, to, ok }) => {
+    const at = (day: string): string => `2026-${day}T23:00:00.000Z`;
+
+    expect(
+      accepts(WeeklyPeriods, {
+        previous: { from: at(from), toExclusive: at(middle) },
+        current: { from: at(current), toExclusive: at(to) },
+      })
+    ).toBe(ok);
+  }
+);
+
+it.each([
+  { field: "weekday", last: 6 },
+  { field: "hour", last: 23 },
+  { field: "minute", last: 59 },
+])("accepts a weekly $field from 0 to $last", ({ field, last }) => {
+  expect(
+    [-1, 0, last, last + 1].filter((value) =>
+      accepts(WeeklyTiming, { weekday: 1, hour: 1, minute: 1, [field]: value })
+    )
+  ).toEqual([0, last]);
+});
+
+const day = {
+  localDate: "2026-10-12",
+  timeZone: "America/Bogota",
+  from: "2026-10-12T05:00:00.000Z",
+  toExclusive: "2026-10-13T05:00:00.000Z",
+};
+
+it.each([
+  { changed: "nothing", input: {}, ok: true },
+  { changed: "the date", input: { localDate: "2026-10-13" }, ok: false },
+  { changed: "the zone", input: { timeZone: "America/Caracas" }, ok: false },
+  { changed: "the opening midnight", input: { from: "2026-10-12T05:00:00.001Z" }, ok: false },
+  {
+    changed: "the closing midnight",
+    input: { toExclusive: "2026-10-13T04:59:59.999Z" },
+    ok: false,
+  },
+])("ties a ConfirmationDay to its local midnights when $changed changes", ({ input, ok }) => {
+  expect(accepts(ConfirmationDay, { ...day, ...input })).toBe(ok);
+});
+
+const item = (
+  id: number,
+  changes: Partial<
+    Readonly<Record<"counterparty" | "currency" | "amount" | "confirmedAt", string>>
+  > = {}
+): Schema.Json => ({
+  confirmationId: `40000000-0000-4000-8000-00000000000${id}`,
+  seriesId: `50000000-0000-4000-8000-00000000000${id}`,
+  counterparty: changes.counterparty ?? "Netflix",
+  money: money(changes.amount ?? "44900", changes.currency),
+  cadence: { kind: "monthly" },
+  confirmedAt: changes.confirmedAt ?? "2026-10-12T12:00:00.000Z",
+});
+
+it("keeps a digest's exact Money, ordered by Currency, then Counterparty, then id", () => {
+  const digest = {
+    confirmationDay: day,
+    items: [
+      item(8, { counterparty: "Agua", confirmedAt: day.from }),
+      item(3, { amount: "9007199254740993.15" }),
+      item(5, { confirmedAt: "2026-10-13T04:59:59.999Z" }),
+      item(1, { counterparty: "Agua", currency: "USD" }),
+    ],
+  };
+
+  expect(decoded(RecurringDigestPayload, digest)).toEqual(Result.succeed(digest));
+});
+
+it.each([
+  { name: "no items", items: [] },
+  { name: "a repeated confirmation", items: [item(1), item(1, { counterparty: "Spotify" })] },
+  { name: "a zero amount", items: [item(1, { amount: "0" })] },
+  {
+    name: "a confirmation before its day",
+    items: [item(1, { confirmedAt: "2026-10-12T04:59:59.999Z" })],
+  },
+  {
+    name: "a confirmation at the end of its day",
+    items: [item(1, { confirmedAt: day.toExclusive })],
+  },
+  { name: "Currencies out of order", items: [item(1, { currency: "USD" }), item(2)] },
+  { name: "Counterparties out of order", items: [item(1), item(2, { counterparty: "Agua" })] },
+  { name: "ids out of order", items: [item(2), item(1)] },
+])("refuses a recurring digest with $name", ({ items }) => {
+  expect(accepts(RecurringDigestPayload, { confirmationDay: day, items })).toBe(false);
 });

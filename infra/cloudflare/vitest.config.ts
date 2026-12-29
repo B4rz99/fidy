@@ -3,17 +3,17 @@ import { BaseSequencer, type TestSpecification } from "vitest/node";
 
 const nativeFileMilliseconds: ReadonlyMap<string, number> = new Map(
   Object.entries({
-    "local-emulation.test.ts": 15_300,
-    "openai-conformance-script.test.ts": 14_800,
-    "release-controller.test.ts": 13_200,
-    "diagnose-smoke-routing.test.ts": 7_600,
+    "local-emulation.test.ts": 12_000,
+    "openai-conformance-script.test.ts": 4_600,
+    "release-tooling.test.ts": 2_500,
+    "site-release.test.ts": 2_200,
+    "workers.test.ts": 2_200,
   })
 );
 
 const nativeProcessTests = [
   "local-emulation.test.ts",
   "openai-conformance-script.test.ts",
-  "smoke-schema.test.ts",
   "workers.test.ts",
 ];
 

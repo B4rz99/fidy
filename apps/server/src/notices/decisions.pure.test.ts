@@ -1,244 +1,211 @@
 import { expect, it } from "@effect/vitest";
-import { Option } from "effect";
-import { IanaTimeZone } from "~/kernel/context.pure";
+import { Option, Schema } from "effect";
 import { TranscriptText } from "~/agent/model.pure";
 import { Sha256Digest } from "~/consent/model.pure";
-import { Notice, NoticeDecision, type NoticeFacts, NoticeMessage } from "./model.pure";
+import { IanaTimeZone } from "~/kernel/context.pure";
 import {
   composeNoticeMessage,
   decideNotice,
   decideNoticeAdmission,
   scheduleNotice,
 } from "./decisions.pure";
+import {
+  Notice,
+  NoticeDecision,
+  type NoticeFacts,
+  NoticeMessage,
+  NoticeOutcome,
+} from "./model.pure";
 
-const hourMs = 3_600_000;
+const hour = 3_600_000;
 
-const dayMs = 24 * hourMs;
+const day = 86_400_000;
 
-const now = Date.parse("2026-03-10T15:00:00Z");
+const now = 1_800_000_000_000;
 
-const outcome = TranscriptText.make("Registré un gasto de $25.000 en Almuerzo.");
+const id = "10000000-0000-4000-8000-000000000001";
 
-const facts = (overrides: Partial<NoticeFacts> = {}): NoticeFacts => ({
-  notice: Notice.cases.ManualForwardOutcome.make({
-    receipt: "6f1c2a52-6f43-4d70-9d2f-0b6e8b5d6f21",
-    text: outcome,
-  }),
+const digest = Sha256Digest.make("a".repeat(64));
+
+const text = TranscriptText.make("Texto del aviso");
+
+const notices = Notice.cases;
+
+const forwarding = notices.ForwardingAddress.make({ enablement: id, address: text });
+
+const forwardOutcome = notices.ManualForwardOutcome.make({ receipt: id, text });
+
+const gmail = notices.GmailForwardingVerified.make({ digest });
+
+const reminder = notices.ProviderLinkReminder.make({ trialEndsAt: now });
+
+const unsupported = notices.UnsupportedSender.make({ digest, text });
+
+const photo = notices.PhotoOutcome.make({ message: "wamid.1", text });
+
+const welcome = notices.Welcome.make({});
+
+const connected = notices.WhatsAppConnected.make({});
+
+const facts = (overrides: Partial<NoticeFacts>): NoticeFacts => ({
+  notice: forwarding,
   now,
-  notBefore: now - hourMs,
-  expiresAt: now + dayMs,
+  notBefore: now,
+  expiresAt: now + 1,
   attempts: 0,
   reachable: true,
-  lastInboundAt: Option.some(now - 2 * hourMs),
+  lastInboundAt: Option.some(now),
   timeZone: IanaTimeZone.make("America/Bogota"),
   window: { status: "ready" },
   ...overrides,
 });
 
-it("sends window text while the User's last message is under 24 hours old", () => {
-  const sent = NoticeDecision.Send({ message: NoticeMessage.Text({ text: outcome }) });
+const { Send, Defer, Drop } = NoticeDecision;
 
-  expect(decideNotice(facts())).toEqual(sent);
-  expect(decideNotice(facts({ lastInboundAt: Option.some(now - dayMs + 1) }))).toEqual(sent);
+const sendText = Send({ message: NoticeMessage.Text({ text }) });
+
+const sendGmail = Send({
+  message: NoticeMessage.Template({ template: "GmailForwardingVerified" }),
 });
 
-it("drops window text once 24 hours have passed since the User's last message, never falling back to a template", () => {
-  expect(decideNotice(facts({ lastInboundAt: Option.some(now - dayMs) }))).toEqual(
-    NoticeDecision.Drop({ outcome: "window_closed" })
-  );
-  expect(decideNotice(facts({ lastInboundAt: Option.none() }))).toEqual(
-    NoticeDecision.Drop({ outcome: "window_closed" })
-  );
+const sendReminder = Send({
+  message: NoticeMessage.Template({ template: "ProviderLinkReminder" }),
 });
 
-it("sends the Gmail verification template 30 hours after the User's last message", () => {
-  const verified = Notice.cases.GmailForwardingVerified.make({
-    digest: Sha256Digest.make("a".repeat(64)),
+const lastInboundAt = Option.some(now - 30 * hour);
+
+it.each<readonly [string, Partial<NoticeFacts>, NoticeDecision]>([
+  ["sends text just inside 24 hours", { lastInboundAt: Option.some(now - day + 1) }, sendText],
+  [
+    "drops text at 24 hours",
+    { lastInboundAt: Option.some(now - day) },
+    Drop({ outcome: "window_closed" }),
+  ],
+  [
+    "drops text without a User message",
+    { lastInboundAt: Option.none() },
+    Drop({ outcome: "window_closed" }),
+  ],
+  [
+    "sends the Gmail template in an expired delivery window",
+    { notice: gmail, lastInboundAt, window: { status: "expired" } },
+    sendGmail,
+  ],
+  [
+    "sends the Gmail template in a deferred delivery window",
+    { notice: gmail, lastInboundAt, window: { status: "deferred", until: now + hour } },
+    sendGmail,
+  ],
+  [
+    "waits for the earliest instant",
+    { notBefore: now + 1, expiresAt: now + day },
+    Defer({ until: now + 1 }),
+  ],
+  ["expires at the expiry", { expiresAt: now }, Drop({ outcome: "expired" })],
+  ["sends the reminder in a ready window", { notice: reminder, lastInboundAt }, sendReminder],
+  [
+    "defers the reminder with its window",
+    { notice: reminder, window: { status: "deferred", until: now + hour } },
+    Defer({ until: now + hour }),
+  ],
+  [
+    "drops the reminder with its window",
+    { notice: reminder, window: { status: "expired" } },
+    Drop({ outcome: "expired" }),
+  ],
+  [
+    "retries an unreachable User after a second",
+    { reachable: false },
+    Defer({ until: now + 1000 }),
+  ],
+  [
+    "backs off to 8 seconds on the fourth attempt",
+    { reachable: false, attempts: 3 },
+    Defer({ until: now + 8000 }),
+  ],
+  [
+    "never backs off beyond an hour",
+    { reachable: false, attempts: 12 },
+    Defer({ until: now + hour }),
+  ],
+  [
+    "gives up on an unreachable User at the expiry",
+    { reachable: false, expiresAt: now },
+    Drop({ outcome: "unreachable" }),
+  ],
+])("%s", (_behavior, overrides, decision) => {
+  expect(decideNotice(facts(overrides))).toStrictEqual(decision);
+});
+
+it("schedules each Notice from its staging instant or its trial end", () => {
+  const stagedAt = now - 10 * day;
+
+  expect(scheduleNotice({ notice: reminder, stagedAt })).toEqual({
+    naturalKey: "1800000000000",
+    notBefore: now - 3 * day,
+    expiresAt: now,
+    retainUntil: now,
   });
-
-  expect(
-    decideNotice(facts({ notice: verified, lastInboundAt: Option.some(now - 30 * hourMs) }))
-  ).toEqual(
-    NoticeDecision.Send({
-      message: NoticeMessage.Template({ template: "GmailForwardingVerified" }),
-    })
-  );
-});
-
-it.each([{ status: "deferred" as const, until: now + hourMs }, { status: "expired" as const }])(
-  "sends the Gmail verification template regardless of the $status delivery window",
-  (window) => {
-    const verified = Notice.cases.GmailForwardingVerified.make({
-      digest: Sha256Digest.make("e".repeat(64)),
-    });
-
-    expect(
-      decideNotice(
-        facts({ notice: verified, lastInboundAt: Option.some(now - 30 * hourMs), window })
-      )
-    ).toEqual(
-      NoticeDecision.Send({
-        message: NoticeMessage.Template({ template: "GmailForwardingVerified" }),
-      })
-    );
-  }
-);
-
-it("waits for a Notice's earliest instant and drops it once it expires", () => {
-  expect(decideNotice(facts({ notBefore: now + hourMs }))).toEqual(
-    NoticeDecision.Defer({ until: now + hourMs })
-  );
-  expect(decideNotice(facts({ expiresAt: now }))).toEqual(
-    NoticeDecision.Drop({ outcome: "expired" })
-  );
-});
-
-it("follows the shell's delivery window for the trial-end linking reminder", () => {
-  const trialEndsAt = Date.parse("2026-03-12T12:00:00Z");
-  const reminder = Notice.cases.ProviderLinkReminder.make({ trialEndsAt });
-  const midnight = Date.parse("2026-03-10T05:00:00Z");
-  const nextMorning = Date.parse("2026-03-10T14:00:00Z");
-  const reminderFacts = { notice: reminder, notBefore: midnight, expiresAt: trialEndsAt };
-
-  expect(
-    decideNotice(
-      facts({
-        ...reminderFacts,
-        now: midnight,
-        window: { status: "deferred", until: nextMorning },
-      })
-    )
-  ).toEqual(NoticeDecision.Defer({ until: nextMorning }));
-  expect(decideNotice(facts({ ...reminderFacts, now }))).toEqual(
-    NoticeDecision.Send({ message: NoticeMessage.Template({ template: "ProviderLinkReminder" }) })
-  );
-  expect(
-    decideNotice(
-      facts({
-        ...reminderFacts,
-        now: Date.parse("2026-03-12T01:00:00Z"),
-        window: { status: "expired" },
-      })
-    )
-  ).toEqual(NoticeDecision.Drop({ outcome: "expired" }));
-});
-
-it("schedules the trial-end linking reminder for the last three days of the TrialPeriod", () => {
-  const trialEndsAt = now + 7 * dayMs;
-
-  expect(
-    scheduleNotice({
-      notice: Notice.cases.ProviderLinkReminder.make({ trialEndsAt }),
-      stagedAt: now,
-    })
-  ).toEqual({
-    naturalKey: String(trialEndsAt),
-    notBefore: now + 4 * dayMs,
-    expiresAt: trialEndsAt,
-    retainUntil: trialEndsAt,
+  expect(scheduleNotice({ notice: forwardOutcome, stagedAt })).toEqual({
+    naturalKey: id,
+    notBefore: stagedAt,
+    expiresAt: stagedAt + day,
+    retainUntil: stagedAt + 7 * day,
   });
-});
-
-it("expires window text after a day and remembers a Gmail verification for a week", () => {
-  const digest = Sha256Digest.make("b".repeat(64));
-
-  expect(scheduleNotice({ notice: facts().notice, stagedAt: now })).toEqual({
-    naturalKey: "6f1c2a52-6f43-4d70-9d2f-0b6e8b5d6f21",
-    notBefore: now,
-    expiresAt: now + dayMs,
-    retainUntil: now + 7 * dayMs,
-  });
-  expect(
-    scheduleNotice({ notice: Notice.cases.GmailForwardingVerified.make({ digest }), stagedAt: now })
-  ).toEqual({
+  expect(scheduleNotice({ notice: gmail, stagedAt })).toEqual({
     naturalKey: digest,
-    notBefore: now,
-    expiresAt: now + 7 * dayMs,
-    retainUntil: now + 7 * dayMs,
+    notBefore: stagedAt,
+    expiresAt: stagedAt + 7 * day,
+    retainUntil: stagedAt + 7 * day,
   });
-  expect(scheduleNotice({ notice: Notice.cases.Welcome.make({}), stagedAt: now }).naturalKey).toBe(
-    ""
+  expect(scheduleNotice({ notice: welcome, stagedAt }).naturalKey).toBe("");
+});
+
+it.each([
+  ["unsupported senders", unsupported, 3],
+  ["Gmail verifications", gmail, 5],
+  ["photo outcomes", photo, 64],
+] as const)("limits %s in any 24 hours", (_kind, notice, cap) => {
+  const earlier = Array.from({ length: cap - 1 }, () => now);
+
+  const admit = (oldest: number, repeated: boolean): string =>
+    decideNoticeAdmission({ notice, now, repeated, staged: [oldest, ...earlier] });
+
+  expect(admit(now - day, false)).toBe("staged");
+  expect(admit(now - day + 1, false)).toBe("limited");
+  expect(admit(now - day + 1, true)).toBe("repeated");
+});
+
+it("does not limit other Notices", () => {
+  const staged = Array.from({ length: 100 }, () => now);
+
+  for (const notice of [welcome, connected, forwarding, forwardOutcome, reminder]) {
+    expect(decideNoticeAdmission({ notice, now, repeated: false, staged })).toBe("staged");
+  }
+});
+
+it("sends a forwarding address alone and fixed copy for the welcome and the connection", () => {
+  const copies = [
+    "Texto del aviso",
+    "¡Listo! Ya tienes tu cuenta en Fidy. Cuéntame tus gastos como se los contarías a un amigo y yo los registro.\n\nPrueba: *almuerzo 25 mil*",
+    "¡Listo! Este WhatsApp ya está conectado a tu cuenta de Fidy. Escríbeme tus gastos cuando quieras, por ejemplo: *almuerzo 25 mil*",
+  ];
+
+  expect([forwarding, welcome, connected].map(composeNoticeMessage)).toStrictEqual(
+    copies.map((copy) => NoticeMessage.Text({ text: TranscriptText.make(copy) }))
   );
 });
 
-it("caps unsupported senders at three, Gmail verifications at five and photos at 64 in any 24 hours", () => {
-  const unsupported = Notice.cases.UnsupportedSender.make({
-    digest: Sha256Digest.make("c".repeat(64)),
-    text: outcome,
-  });
+it("settles a Notice with one of seven outcomes", () => {
+  const outcomes = [
+    "accepted",
+    "rejected",
+    "ambiguous",
+    "window_closed",
+    "withdrawn",
+    "unreachable",
+    "expired",
+  ];
 
-  const verified = Notice.cases.GmailForwardingVerified.make({
-    digest: Sha256Digest.make("d".repeat(64)),
-  });
-
-  const recent = (count: number): ReadonlyArray<number> =>
-    Array.from({ length: count }, (_, index) => now - index * hourMs);
-
-  const cap = { now, repeated: false };
-
-  expect(decideNoticeAdmission({ ...cap, notice: unsupported, staged: recent(2) })).toBe("staged");
-  expect(decideNoticeAdmission({ ...cap, notice: unsupported, staged: recent(3) })).toBe("limited");
-  expect(
-    decideNoticeAdmission({ ...cap, notice: unsupported, staged: [...recent(2), now - dayMs] })
-  ).toBe("staged");
-  expect(decideNoticeAdmission({ ...cap, notice: verified, staged: recent(4) })).toBe("staged");
-  expect(decideNoticeAdmission({ ...cap, notice: verified, staged: recent(5) })).toBe("limited");
-
-  const photo = Notice.cases.PhotoOutcome.make({
-    message: "wamid.photo",
-    text: TranscriptText.make("Ya usaste tus fotos."),
-  });
-
-  expect(
-    decideNoticeAdmission({ ...cap, notice: photo, staged: Array.from({ length: 63 }, () => now) })
-  ).toBe("staged");
-  expect(
-    decideNoticeAdmission({ ...cap, notice: photo, staged: Array.from({ length: 64 }, () => now) })
-  ).toBe("limited");
-  expect(decideNoticeAdmission({ ...cap, notice: facts().notice, staged: recent(40) })).toBe(
-    "staged"
-  );
-  expect(
-    decideNoticeAdmission({ now, repeated: true, notice: unsupported, staged: recent(3) })
-  ).toBe("repeated");
-});
-
-it("sends the Forwarding address alone and Fidy's own welcome and connection copy as window text", () => {
-  const address = TranscriptText.make("0a1b2c@fidymail.com");
-
-  const forwarding = Notice.cases.ForwardingAddress.make({
-    enablement: "2b0e6a8e-0d1f-4d63-8f5b-6a7c1d2e3f40",
-    address,
-  });
-
-  expect(composeNoticeMessage(forwarding)).toEqual(NoticeMessage.Text({ text: address }));
-  expect(composeNoticeMessage(Notice.cases.Welcome.make({}))).toEqual(
-    NoticeMessage.Text({
-      text: TranscriptText.make(
-        "¡Listo! Ya tienes tu cuenta en Fidy. Cuéntame tus gastos como se los contarías a un amigo y yo los registro.\n\nPrueba: *almuerzo 25 mil*"
-      ),
-    })
-  );
-  expect(composeNoticeMessage(Notice.cases.WhatsAppConnected.make({}))).toEqual(
-    NoticeMessage.Text({
-      text: TranscriptText.make(
-        "¡Listo! Este WhatsApp ya está conectado a tu cuenta de Fidy. Escríbeme tus gastos cuando quieras, por ejemplo: *almuerzo 25 mil*"
-      ),
-    })
-  );
-});
-
-it("retries an unreachable User with growing backoff and settles it unreachable at expiry", () => {
-  expect(decideNotice(facts({ reachable: false, attempts: 0 }))).toEqual(
-    NoticeDecision.Defer({ until: now + 1000 })
-  );
-  expect(decideNotice(facts({ reachable: false, attempts: 3 }))).toEqual(
-    NoticeDecision.Defer({ until: now + 8000 })
-  );
-  expect(decideNotice(facts({ reachable: false, attempts: 40 }))).toEqual(
-    NoticeDecision.Defer({ until: now + hourMs })
-  );
-  expect(decideNotice(facts({ reachable: false, expiresAt: now }))).toEqual(
-    NoticeDecision.Drop({ outcome: "unreachable" })
-  );
+  expect([...outcomes, "delivered", ""].filter(Schema.is(NoticeOutcome))).toEqual(outcomes);
 });

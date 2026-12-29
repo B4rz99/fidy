@@ -1,70 +1,53 @@
+import { it } from "@effect/vitest";
 import { Duration, Effect, Option } from "effect";
-import { expect, it } from "vitest";
+import { expect } from "vitest";
 import {
   appendSnapshotTimings,
   reportedSqlDuration,
 } from "~/canonical-admission/internal/response-timing";
 
-it("reports native SQL execution separately from storage waiting and preserves the response", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const sql = reportedSqlDuration([
-        { timings: { sql_duration_ms: 0.125 }, query: "must not enter headers" },
-        { timings: { sql_duration_ms: 0.25 }, params: ["must not enter headers"] },
-      ]);
+it("reports the summed SQL duration only when every statement measured one", () => {
+  const measured = { timings: { sql_duration_ms: 1.25 } };
 
-      expect(sql).toEqual(Option.some(0.375));
+  expect(
+    Option.getOrNull(reportedSqlDuration([measured, { timings: { sql_duration_ms: 2.5 } }]))
+  ).toBe(3.75);
+  expect(Option.getOrNull(reportedSqlDuration([{ timings: { sql_duration_ms: 0 } }]))).toBe(0);
+  expect(Option.isNone(reportedSqlDuration([]))).toBe(true);
 
-      const response = appendSnapshotTimings({
-        response: new Response("complete response", {
-          status: 202,
-          headers: {
-            "cache-control": "no-store",
-            "fidy-canonical-remaining": "12",
-            "server-timing": "upstream;dur=2",
-          },
-        }),
-        duration: Duration.millis(20),
-        timings: { storage: 15, presentation: 3, sql },
-      });
-
-      expect(response.status).toBe(202);
-      expect(response.headers.get("cache-control")).toBe("no-store");
-      expect(response.headers.get("fidy-canonical-remaining")).toBe("12");
-      expect(response.headers.get("server-timing")).toBe(
-        "upstream;dur=2, canonical-total;dur=20.000, canonical-storage;dur=15.000, canonical-present;dur=3.000, canonical-other;dur=2.000, canonical-sql;dur=0.375"
-      );
-      expect(yield* Effect.tryPromise(() => response.text())).toBe("complete response");
-    })
-  ));
-
-it.each([
-  { metadata: [] },
-  { metadata: [{}] },
-  { metadata: [{ timings: {} }] },
-  { metadata: [{ timings: { sql_duration_ms: -1 } }] },
-  { metadata: [{ timings: { sql_duration_ms: Number.NaN } }] },
-  { metadata: [{ timings: { sql_duration_ms: Number.POSITIVE_INFINITY } }] },
-  { metadata: [{ timings: { sql_duration_ms: "0.25" } }] },
-  { metadata: [{ timings: { sql_duration_ms: 0.25 } }, {}] },
-])("does not invent SQL duration from incomplete or malformed metadata %j", ({ metadata }) => {
-  expect(reportedSqlDuration(metadata)).toEqual(Option.none());
-});
-
-it("distinguishes an unavailable SQL measurement from a measured zero", () => {
-  const make = (sql: Option.Option<number>): string =>
-    Option.getOrThrow(
-      Option.fromNullishOr(
-        appendSnapshotTimings({
-          response: new Response(null),
-          duration: Duration.millis(2),
-          timings: { storage: 1, presentation: 1, sql },
-        }).headers.get("server-timing")
-      )
+  for (const invalid of [
+    {},
+    { timings: {} },
+    ...[-1, Number.NaN, Number.POSITIVE_INFINITY, "1"].map((sql_duration_ms) => ({
+      timings: { sql_duration_ms },
+    })),
+  ]) {
+    expect(Option.isNone(reportedSqlDuration([measured, invalid])), JSON.stringify(invalid)).toBe(
+      true
     );
-
-  expect(make(Option.none())).not.toContain("canonical-sql");
-  expect(make(reportedSqlDuration([{ timings: { sql_duration_ms: 0 } }]))).toContain(
-    "canonical-sql;dur=0.000"
-  );
+  }
 });
+
+it.effect.each([
+  { sql: Option.none<number>(), phase: "" },
+  { sql: Option.some(0), phase: ", canonical-sql;dur=0.000" },
+  { sql: Option.some(1.5), phase: ", canonical-sql;dur=1.500" },
+])("appends the timing phases to an otherwise unchanged response$phase", ({ sql, phase }) =>
+  Effect.gen(function* () {
+    const response = appendSnapshotTimings({
+      response: new Response("retained", {
+        status: 201,
+        headers: { "server-timing": "edge;dur=1", "x-retained": "yes" },
+      }),
+      duration: Duration.millis(10.75),
+      timings: { storage: 4.25, presentation: 2, sql },
+    });
+
+    expect(response.headers.get("server-timing")).toBe(
+      `edge;dur=1, canonical-total;dur=10.750, canonical-storage;dur=4.250, canonical-present;dur=2.000, canonical-other;dur=4.500${phase}`
+    );
+    expect(response.status).toBe(201);
+    expect(response.headers.get("x-retained")).toBe("yes");
+    expect(yield* Effect.tryPromise(() => response.text())).toBe("retained");
+  })
+);

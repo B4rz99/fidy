@@ -1,343 +1,426 @@
-import type { Miniflare } from "miniflare";
-import { SampleReviewResult } from "./model.pure";
 import { it } from "@effect/vitest";
-import { NodeFileSystem } from "@effect/platform-node";
-import { Effect, Schema } from "effect";
-import { expect } from "vitest";
-import { alice, seed } from "~/test-support/financial-user-store.test-fixture";
-import { native, nativeBrowserPlatform, settledRows } from "~/test-support/user-store.test-fixture";
+import { Clock, Effect, Option, Schema } from "effect";
+import { SignJWT, exportJWK, generateKeyPair } from "jose";
+import { afterEach, expect, vi } from "vitest";
+import { productionTopology } from "~/runtime/runtime-contract";
+import { manualForward } from "./forwarding-journey.test-fixture";
+import { type InProcessUser, type Journey, startJourney } from "./in-process-user.test-fixture";
+import { SampleReviewResult } from "./model.pure";
 
-const scenario = Effect.fn(function* () {
-  const runtime = yield* (yield* nativeBrowserPlatform)();
-  const owner = yield* seed(runtime, alice, false);
-  const id = "10000000-0000-4000-8000-000000000096";
-  const receipt = "10000000-0000-4000-8000-000000000097";
-  yield* owner.exec(
-    "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms) VALUES('grant',?,'processing_grant',?)",
-    alice.user,
-    owner.now
-  );
-  yield* owner.exec(
-    "INSERT INTO forwarded_email_receipts(id,user_id,received_at_ms,expires_at_ms) VALUES(?,?,?,?)",
-    receipt,
-    alice.user,
-    owner.now,
-    owner.now + 7776000000
-  );
-  const structure = '{"table":1,"tr":1,"td":2,"p":1,"span":0,"div":0}';
-  yield* owner.exec(
-    "INSERT INTO ingest_sample_candidates VALUES(?,?,?,1,'CO','notification-email','cloudflare-email','cloudflare-mime-v1','structural-tags-v1',?,?)",
-    id,
-    alice.user,
-    receipt,
-    structure,
-    owner.now + 7776000000
-  );
+const minuteMs = 60_000;
 
-  const { FIXTURE_PROVIDER: signer } = yield* native(() =>
-    runtime.getBindings<{ FIXTURE_PROVIDER: Fetcher }>("core")
-  );
+const retentionMs = 90 * 86_400_000;
 
-  const token = yield* native(() =>
-    signer.fetch("https://fixture.invalid/reviewer-assertion").then((res) => res.text())
-  );
+const issuer = "https://sample-review-tests.cloudflareaccess.com";
 
-  const post = (body: unknown): Effect.Effect<Awaited<ReturnType<Miniflare["dispatchFetch"]>>> =>
-    native(() =>
-      runtime.dispatchFetch("https://api.fidyapp.com/internal/sample-review", {
+const audience = "fixture-sample-review";
+
+const reviewer = "reviewer@example.com";
+
+const operator = "reviewer-subject";
+
+const deployment = {
+  CLOUDFLARE_ACCESS_ISSUER: issuer,
+  SAMPLE_REVIEW_AUDIENCE: audience,
+  SAMPLE_REVIEWER_EMAIL: reviewer,
+};
+
+const artifact = {
+  serviceMarket: "CO",
+  sourceFormat: "notification-email",
+  sourceProvider: "cloudflare-email",
+  parserRevision: "cloudflare-mime-v1",
+  anonymizationRevision: "structural-tags-v1",
+  structure: { table: 1, tr: 1, td: 2, p: 0, span: 0, div: 2 },
+};
+
+const stored = JSON.stringify(artifact);
+
+const promised = <Value>(run: () => Promise<Value>): Effect.Effect<Value> =>
+  Effect.orDie(Effect.tryPromise(run));
+
+const signingKey = Effect.runSync(
+  promised(() => generateKeyPair("RS256", { extractable: true })).pipe(Effect.cached)
+);
+
+const assertionOf = Effect.fn(function* (claims: Readonly<Record<string, string | number>> = {}) {
+  const { privateKey } = yield* signingKey;
+  const issued = Math.floor((yield* Clock.currentTimeMillis) / 1000);
+
+  return yield* promised(() =>
+    new SignJWT({
+      iss: issuer,
+      aud: audience,
+      type: "app",
+      sub: operator,
+      email: reviewer,
+      iat: issued,
+      exp: issued + 600,
+      ...claims,
+    })
+      .setProtectedHeader({ alg: "RS256", kid: "fixture" })
+      .sign(privateKey)
+  );
+});
+
+const start = Effect.fn(function* (overrides: Readonly<Record<string, string>> = {}) {
+  const journey = startJourney({ ...deployment, ...overrides });
+  const { publicKey } = yield* signingKey;
+  const jwk = yield* promised(() => exportJWK(publicKey));
+
+  const outbound = (input: string | URL | Request, init?: RequestInit): Promise<Response> =>
+    new Request(input, init).url === issuer + "/cdn-cgi/access/certs"
+      ? Promise.resolve(Response.json({ keys: [{ ...jwk, kid: "fixture", alg: "RS256" }] }))
+      : journey.outbound(input, init);
+
+  vi.stubGlobal("fetch", outbound);
+
+  return journey;
+});
+
+const post = Effect.fn(function* (
+  { request }: Journey,
+  { path, assertion }: Readonly<{ path: string; assertion: Option.Option<string> }>,
+  command: unknown
+) {
+  const headers = new Headers({ "content-type": "application/json" });
+  Option.map(assertion, (value) => headers.set("cf-access-jwt-assertion", value));
+
+  return yield* promised(() =>
+    request(
+      new Request(`https://${productionTopology.ingress.hostname}/internal/${path}`, {
         method: "POST",
-        headers: { "content-type": "application/json", "cf-access-jwt-assertion": token },
-        body: JSON.stringify(body),
+        headers,
+        body: JSON.stringify(command),
       })
+    )
+  );
+});
+
+const review = Effect.fn(function* (journey: Journey, command: unknown) {
+  const assertion = Option.some(yield* assertionOf());
+
+  return yield* post(journey, { path: "sample-review", assertion }, command);
+});
+
+const statusOf = (journey: Journey, command: unknown): Effect.Effect<number> =>
+  Effect.map(review(journey, command), ({ status }) => status);
+
+const answerOf = Effect.fn(function* (journey: Journey, command: unknown) {
+  const response = yield* review(journey, command);
+  expect(response.status).toBe(200);
+  const body = yield* promised(() => response.json());
+
+  return yield* Schema.decodeUnknownEffect(SampleReviewResult, { onExcessProperty: "error" })(body);
+});
+
+const sampleIdOf = Effect.fn(function* (journey: Journey, command: unknown) {
+  const answer = yield* answerOf(journey, command);
+
+  if (!("sampleId" in answer)) return yield* Effect.die(new Error("Expected a sample"));
+  expect(answer.status).toBe("published");
+
+  return answer.sampleId;
+});
+
+const Disclosed = Schema.Struct({
+  data: Schema.Struct({ address: Schema.Struct({ address: Schema.String }) }),
+});
+
+const contribute = Effect.fn(function* (
+  journey: Journey,
+  options: Parameters<Journey["join"]>[0] = {}
+) {
+  const user = yield* journey.join(options);
+  const call = options.carrier === "browser" ? user.browser : user.app;
+  const response = yield* call("/ingestion/email-forwarding");
+  const body = yield* promised(() => response.json());
+  const { address } = (yield* Schema.decodeUnknownEffect(Disclosed)(body)).data.address;
+  const html = "<table><tr><td>Ana Pérez</td><td>$8.000</td></tr></table>";
+  const quotedSender = "DAVIbankInforma@davibank.com";
+  yield* user.sendEmail(address, manualForward({ to: address, quotedSender, html }));
+  yield* journey.settle;
+
+  return { ...user, preview: { action: "preview", userId: user.user } };
+});
+
+const previewed = Effect.fn(function* (
+  journey: Journey,
+  options: Parameters<typeof contribute>[1] = {}
+) {
+  const user = yield* contribute(journey, options);
+  const preview = yield* answerOf(journey, user.preview);
+
+  if (!("digest" in preview)) return yield* Effect.die(new Error("Expected a candidate"));
+  const { candidateId, revision, digest } = preview;
+  const approve = { action: "approve", userId: user.user, candidateId, revision, digest };
+
+  return { user, preview, approve, reject: { ...approve, action: "reject" } };
+});
+
+const decisionsOf = (user: InProcessUser): ReturnType<InProcessUser["rows"]> =>
+  user.rows("SELECT phase,artifact,operator,issuer,sample_id FROM ingest_sample_decisions");
+
+const candidatesOf = (user: InProcessUser): ReturnType<InProcessUser["rows"]> =>
+  user.rows("SELECT id FROM ingest_sample_candidates");
+
+const reservationsOf = (user: InProcessUser): ReturnType<InProcessUser["rows"]> =>
+  user.rows("SELECT nonce FROM ingest_sample_reservations");
+
+const at = (now: number): void => {
+  vi.useFakeTimers({ toFake: ["Date"], now });
+};
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+const supportAudience = "fixture-support";
+
+const both = "reviewer@example.com,second@example.com";
+
+it.live("opens the review only to the one assigned reviewer", () =>
+  Effect.gen(function* () {
+    const journey = yield* start();
+    const user = yield* contribute(journey);
+    const reviewAssertion = Option.some(yield* assertionOf());
+    const supportAssertion = Option.some(yield* assertionOf({ aud: supportAudience }));
+
+    const refused = yield* Effect.forEach(
+      [
+        Option.none<string>(),
+        supportAssertion,
+        Option.some(yield* assertionOf({ email: both })),
+        Option.some(yield* assertionOf({ email: "second@example.com" })),
+        Option.some(yield* assertionOf({ iss: "https://another-org.cloudflareaccess.com" })),
+      ],
+      (assertion) => post(journey, { path: "sample-review", assertion }, user.preview)
     );
 
-  return { runtime, owner, id, receipt, structure, post };
-});
+    expect(refused.map(({ status }) => status)).toEqual([401, 401, 401, 401, 401]);
+    expect(user.rows("SELECT 1 FROM ingest_sample_previews")).toEqual([]);
+    expect(yield* statusOf(journey, user.preview)).toBe(200);
 
-const previewCandidate = Effect.fn(function* (
-  post: Effect.Success<ReturnType<typeof scenario>>["post"]
-) {
-  const preview = yield* post({ action: "preview", userId: alice.user });
-  expect(preview.status).toBe(200);
-
-  const view = yield* Schema.decodeUnknownEffect(SampleReviewResult, {
-    onExcessProperty: "error",
-  })(yield* native(() => preview.json()));
-
-  if (view.status !== "preview") return yield* Effect.die("Expected preview");
-
-  return view;
-});
-
-type Owner = Effect.Success<ReturnType<typeof scenario>>["owner"];
-
-const resumeSample = Effect.fn(function* (
-  owner: Owner,
-  users: Awaited<ReturnType<Miniflare["getDurableObjectNamespace"]>>
-) {
-  yield* owner.exec("UPDATE ingest_sample_decisions SET due_ms=0 WHERE due_ms IS NOT NULL");
-  yield* native(() =>
-    users.getByName(alice.user).fetch("https://owner.internal/work/check", { method: "POST" })
-  );
-});
-
-const waitPhase = Effect.fn(function* (owner: Owner, expected: string) {
-  return yield* settledRows(
-    owner.user,
-    "SELECT phase FROM ingest_sample_decisions WHERE (SELECT phase FROM ingest_sample_decisions LIMIT 1)=?",
-    expected
-  );
-});
-
-it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
-  test.effect("requires the dedicated human reviewer Access capability at public ingress", () =>
-    Effect.gen(function* () {
-      const runtime = yield* (yield* nativeBrowserPlatform)();
-
-      const { FIXTURE_PROVIDER: signer } = yield* native(() =>
-        runtime.getBindings<{ FIXTURE_PROVIDER: Fetcher }>("core")
-      );
-
-      const signed = yield* native(() => signer.fetch("https://fixture.invalid/support-assertion"));
-      const token = yield* native(() => signed.text());
-
-      const denied = yield* native(() =>
-        runtime.dispatchFetch("https://api.fidyapp.com/internal/sample-review", {
-          method: "POST",
-          headers: { "content-type": "application/json", "cf-access-jwt-assertion": token },
-        })
-      );
-
-      expect(denied.status).toBe(401);
-
-      const reviewer = yield* native(() =>
-        signer.fetch("https://fixture.invalid/reviewer-assertion")
-      );
-
-      const assertion = yield* native(() => reviewer.text());
-
-      const recovery = yield* native(() =>
-        runtime.dispatchFetch("https://api.fidyapp.com/internal/support-recovery", {
-          method: "POST",
-          headers: { "content-type": "application/json", "cf-access-jwt-assertion": assertion },
-        })
-      );
-
-      expect(recovery.status).toBe(401);
-
-      const unauthenticated = yield* native(() =>
-        runtime.dispatchFetch("https://api.fidyapp.com/internal/sample-review", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-        })
-      );
-
-      expect(unauthenticated.status).toBe(401);
-    })
-  );
-
-  const invalidReviewClaims = ["multiple", "organization", "unassigned"];
-
-  const testInvalidReviewClaim = (invalidClaim: (typeof invalidReviewClaims)[number]): void => {
-    test.effect(`refuses a signed review assertion with ${invalidClaim} authority`, () =>
-      Effect.gen(function* () {
-        const runtime = yield* (yield* nativeBrowserPlatform)();
-
-        const { FIXTURE_PROVIDER: signer } = yield* native(() =>
-          runtime.getBindings<{ FIXTURE_PROVIDER: Fetcher }>("core")
-        );
-
-        const signed = yield* native(() =>
-          signer.fetch("https://fixture.invalid/reviewer-assertion?scenario=" + invalidClaim)
-        );
-
-        const assertion = yield* native(() => signed.text());
-
-        const refused = yield* native(() =>
-          runtime.dispatchFetch("https://api.fidyapp.com/internal/sample-review", {
-            method: "POST",
-            headers: { "cf-access-jwt-assertion": assertion },
-          })
-        );
-
-        expect(refused.status).toBe(401);
-      })
+    const recovery = yield* Effect.forEach([reviewAssertion, supportAssertion], (assertion) =>
+      post(journey, { path: "support-recovery", assertion }, {})
     );
-  };
 
-  invalidReviewClaims.forEach(testInvalidReviewClaim);
+    expect(recovery.map(({ status }) => status)).toEqual([401, 400]);
+  })
+);
 
-  test.effect(
-    "reviews and publishes only an exact structural revision from the originating User",
-    () =>
-      Effect.gen(function* () {
-        const { runtime, owner, id, receipt, structure, post } = yield* scenario();
-        const view = yield* previewCandidate(post);
-        expect(view).toMatchObject({
-          status: "preview",
-          candidateId: id,
-          revision: 1,
-          artifact: { structure: { table: 1, tr: 1, td: 2, p: 1, span: 0, div: 0 } },
-        });
-        expect(
-          yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(view)
-        ).not.toContain(receipt);
+it.live.each<readonly [string, string]>([
+  ["nobody", ""],
+  ["several people", both],
+])("refuses every reviewer while %s is assigned", ([, assigned]) =>
+  Effect.gen(function* () {
+    const journey = yield* start({ SAMPLE_REVIEWER_EMAIL: assigned });
+    const user = yield* contribute(journey);
 
-        const approve = {
-          action: "approve",
-          userId: alice.user,
-          candidateId: id,
-          revision: 1,
-          digest: view.digest,
-        };
+    const refused = yield* Effect.forEach([reviewer, assigned], (email) =>
+      Effect.flatMap(assertionOf({ email }), (assertion) =>
+        post(journey, { path: "sample-review", assertion: Option.some(assertion) }, user.preview)
+      )
+    );
 
-        expect((yield* post({ ...approve, revision: 2 })).status).toBe(409);
-        yield* owner.exec(
-          "UPDATE ingest_sample_candidates SET structure=?",
-          structure.replace("2", "3")
-        );
-        expect((yield* post(approve)).status).toBe(409);
-        yield* owner.exec("UPDATE ingest_sample_candidates SET structure=?", structure);
-        yield* owner.exec(
-          "CREATE TRIGGER lost_sample_ack BEFORE UPDATE OF phase ON ingest_sample_decisions WHEN NEW.phase='published' BEGIN SELECT RAISE(ABORT,'fixture_lost_ack'); END"
-        );
-        expect((yield* post(approve)).status).toBe(503);
+    expect(refused.map(({ status }) => status)).toEqual([401, 401]);
+  })
+);
 
-        const [intent] = yield* owner.exec(
-          "SELECT sample_id,phase,operator,issuer,artifact FROM ingest_sample_decisions"
-        );
+it.live("previews only structure and publishes exactly the previewed version", () =>
+  Effect.gen(function* () {
+    const journey = yield* start();
+    const { samples } = journey.buckets;
+    const { user, preview, approve } = yield* previewed(journey);
+    const [candidate] = candidatesOf(user);
+    const digest = new Bun.CryptoHasher("sha256").update(stored).digest("hex");
+    expect(preview).toEqual({
+      status: "preview",
+      candidateId: candidate?.["id"],
+      revision: 1,
+      digest,
+      artifact,
+    });
 
-        expect(intent).toMatchObject({
-          phase: "approved",
-          operator: "fixture-operator",
-          issuer: "https://fixture.cloudflareaccess.com",
-        });
-        const bucket = yield* native(() => runtime.getR2Bucket("SAMPLE_BUCKET", "core"));
+    expect(yield* statusOf(journey, { ...approve, revision: 2 })).toBe(409);
+    user.rows("UPDATE ingest_sample_candidates SET structure=json_set(structure,'$.p',7)");
+    expect(yield* statusOf(journey, approve)).toBe(409);
+    user.rows("UPDATE ingest_sample_candidates SET structure=json_set(structure,'$.p',0)");
+    user.rows("UPDATE ingest_sample_candidates SET revision=2");
+    expect(yield* statusOf(journey, approve)).toBe(409);
+    expect([decisionsOf(user), samples.objects.size]).toEqual([[], 0]);
 
-        const uncertain = yield* native(() =>
-          bucket.get("samples/" + Schema.decodeUnknownSync(Schema.String)(intent?.sample_id))
-        );
+    user.rows("UPDATE ingest_sample_candidates SET revision=1");
+    const sampleId = yield* sampleIdOf(journey, approve);
+    const receipts = user.rows("SELECT id FROM forwarded_email_receipts");
+    expect([...receipts, candidate].map((row) => row?.["id"])).not.toContain(sampleId);
+    const published = samples.objects.get("samples/" + sampleId);
+    expect(samples.objects.size).toBe(1);
+    expect(samples.text("samples/" + sampleId)).toEqual(Option.some(stored));
+    expect(published?.customMetadata).toEqual({ purpose: "anonymous-ingest-sample" });
+    expect(candidatesOf(user)).toEqual([]);
+    expect(yield* sampleIdOf(journey, approve)).toBe(sampleId);
+    expect(samples.objects.get("samples/" + sampleId)).toBe(published);
 
-        if (uncertain === null) return yield* Effect.die("Expected uncertain R2 object");
-        const firstVersion = uncertain.version;
-        expect(yield* native(() => uncertain.text())).toBe(intent?.artifact);
-        yield* owner.exec("DROP TRIGGER lost_sample_ack");
-        const accepted = yield* post(approve);
-        expect(accepted.status).toBe(200);
+    expect(yield* answerOf(journey, { action: "withdraw", sampleId })).toEqual({
+      status: "withdrawn",
+    });
+    expect(samples.objects.size).toBe(0);
+    expect(yield* statusOf(journey, approve)).toBe(409);
+    expect(samples.objects.size).toBe(0);
+  })
+);
 
-        const result = yield* Schema.decodeUnknownEffect(SampleReviewResult)(
-          yield* native(() => accepted.json())
-        );
+it.live("resumes a publication whose acknowledgements were lost without writing it again", () =>
+  Effect.gen(function* () {
+    const journey = yield* start();
+    const { samples } = journey.buckets;
+    const { user, approve } = yield* previewed(journey);
+    samples.onPut((write) =>
+      write().then(() => Promise.reject(new Error("The acknowledgement was lost")))
+    );
+    expect(yield* statusOf(journey, approve)).toBe(503);
+    expect(Array.from(samples.objects.values(), ({ customMetadata }) => customMetadata)).toEqual([
+      { purpose: "sample-placeholder", nonce: reservationsOf(user)[0]?.["nonce"] },
+    ]);
 
-        if (!("sampleId" in result)) return yield* Effect.die("Expected sample identity");
-        expect(result.sampleId).not.toBe(id);
-        expect(result.sampleId).toBe(intent?.sample_id);
-        const object = yield* native(() => bucket.get("samples/" + result.sampleId));
-        expect(object?.version).toBe(firstVersion);
-        expect(object?.customMetadata).toEqual({ purpose: "anonymous-ingest-sample" });
+    expect(yield* statusOf(journey, approve)).toBe(503);
+    const [decision] = decisionsOf(user);
+    expect(decision).toMatchObject({ phase: "approved", artifact: stored, operator, issuer });
+    const written = Array.from(samples.objects.values());
+    expect(written.map(({ key }) => key)).toEqual([
+      "samples/" + (yield* Schema.decodeUnknownEffect(Schema.String)(decision?.["sample_id"])),
+    ]);
 
-        if (object === null) return yield* Effect.die("Expected shared sample");
-        expect(yield* native(() => object.text())).toBe(
-          yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(view.artifact)
-        );
-        const replay = yield* post(approve);
-        expect(yield* native(() => replay.json())).toEqual({
-          status: "published",
-          sampleId: result.sampleId,
-        });
-        expect((yield* post({ action: "withdraw", sampleId: result.sampleId })).status).toBe(200);
-        expect(yield* native(() => bucket.head("samples/" + result.sampleId))).toBeNull();
-        expect((yield* post(approve)).status).toBe(409);
-      })
-  );
+    expect(yield* sampleIdOf(journey, approve)).toBe(decision?.["sample_id"]);
+    expect(Array.from(samples.objects.values())).toEqual(written);
+    expect(samples.text(written[0]?.key ?? "")).toEqual(Option.some(stored));
+    expect(decisionsOf(user)).toMatchObject([{ phase: "published", artifact: null }]);
+  })
+);
 
-  test.effect(
-    "rejects the reviewed version, refuses identifying fields and enforces original expiry",
-    () =>
-      Effect.gen(function* () {
-        const { owner, post, structure, id } = yield* scenario();
-        yield* owner.exec(
-          "UPDATE ingest_sample_candidates SET structure=?",
-          structure.replace("}", ',"sender":"private@example.test"}')
-        );
-        const invalid = yield* post({ action: "preview", userId: alice.user });
-        expect(invalid.status).toBe(503);
-        expect(yield* native(() => invalid.text())).not.toContain("private@example.test");
-        yield* owner.exec("UPDATE ingest_sample_candidates SET structure=?", structure);
-        const view = yield* previewCandidate(post);
+it.live("neither previews nor repeats an identifying field", () =>
+  Effect.gen(function* () {
+    const journey = yield* start();
+    const user = yield* contribute(journey);
+    user.rows(
+      "UPDATE ingest_sample_candidates SET structure=json_set(structure,'$.titular','Ana')"
+    );
+    const response = yield* review(journey, user.preview);
+    expect(response.status).toBe(503);
+    expect(yield* promised(() => response.text())).not.toMatch(/titular|Ana/u);
+    expect(user.rows("SELECT 1 FROM ingest_sample_previews")).toEqual([]);
+  })
+);
 
-        const reject = {
-          action: "reject",
-          userId: alice.user,
-          candidateId: id,
-          revision: view.revision,
-          digest: view.digest,
-        };
+it.live("decides a candidate only while its original lives", () =>
+  Effect.gen(function* () {
+    const now = yield* Clock.currentTimeMillis;
+    at(now);
+    const journey = yield* start();
+    const timely = yield* previewed(journey);
+    const late = yield* previewed(journey);
+    at(now + retentionMs - 1);
+    expect(yield* statusOf(journey, timely.approve)).toBe(200);
+    at(now + retentionMs);
+    expect(yield* statusOf(journey, late.approve)).toBe(409);
+    expect(yield* statusOf(journey, late.reject)).toBe(409);
+    expect(decisionsOf(late.user)).toEqual([]);
+    expect(journey.buckets.samples.objects.size).toBe(1);
+  })
+);
 
-        yield* owner.exec("UPDATE forwarded_email_receipts SET expires_at_ms=0");
-        expect((yield* post(reject)).status).toBe(409);
-        yield* owner.exec(
-          "UPDATE forwarded_email_receipts SET expires_at_ms=?",
-          owner.now + 7776000000
-        );
-        expect((yield* post(reject)).status).toBe(200);
-        expect((yield* post({ ...reject, action: "approve" })).status).toBe(409);
-        expect(
-          yield* owner.exec("SELECT phase,artifact,sample_id,operator FROM ingest_sample_decisions")
-        ).toEqual([
-          { phase: "rejected", artifact: null, sample_id: null, operator: "fixture-operator" },
-        ]);
-        expect(yield* owner.exec("SELECT id FROM ingest_sample_candidates")).toEqual([]);
-      })
-  );
-  test.effect("retires a lost completion only after closing its recorded multipart upload", () =>
-    Effect.gen(function* () {
-      const { runtime, owner, post, id } = yield* scenario();
-      const view = yield* previewCandidate(post);
-      yield* owner.exec(
-        "CREATE TRIGGER stop_sample_reservation BEFORE DELETE ON ingest_sample_reservations BEGIN SELECT RAISE(ABORT,'fixture_lost_reply'); END"
-      );
+it.live("rejects a candidate for good", () =>
+  Effect.gen(function* () {
+    const journey = yield* start();
+    const { user, approve, reject } = yield* previewed(journey);
+    expect(yield* answerOf(journey, reject)).toEqual({ status: "rejected" });
+    expect(candidatesOf(user)).toEqual([]);
+    expect(decisionsOf(user)).toEqual([
+      { phase: "rejected", artifact: null, operator, issuer, sample_id: null },
+    ]);
+    expect(yield* statusOf(journey, approve)).toBe(409);
+    expect(yield* answerOf(journey, reject)).toEqual({ status: "rejected" });
+    expect(journey.buckets.samples.objects.size).toBe(0);
+  })
+);
 
-      const decision = {
-        action: "approve",
-        userId: alice.user,
-        candidateId: id,
-        revision: view.revision,
-        digest: view.digest,
-      };
+it.live("withdraws an approval overtaken by erasure and cancels its reservation", () =>
+  Effect.gen(function* () {
+    const journey = yield* start();
+    const { samples } = journey.buckets;
+    const { user, approve } = yield* previewed(journey, { carrier: "browser" });
+    const landing: Array<Parameters<Parameters<typeof samples.onPut>[0]>[0]> = [];
+    samples.onPut((write) => {
+      landing.push(write);
 
-      expect((yield* post(decision)).status).toBe(503);
+      return Promise.reject(new Error("The write has no known outcome"));
+    });
+    expect(yield* statusOf(journey, approve)).toBe(503);
+    expect(decisionsOf(user)).toMatchObject([{ phase: "approved" }]);
+    expect(reservationsOf(user)).toHaveLength(1);
 
-      const [claim] = yield* owner.exec(
-        "SELECT sample_id,nonce,upload_id FROM ingest_sample_reservations"
-      );
+    const erasure = yield* user.browser("/web/privacy/erasure", { body: { confirm: true } });
+    expect(erasure.status).toBe(202);
+    expect(yield* statusOf(journey, approve)).toBe(403);
+    yield* promised(() => journey.user(user.user).runAlarm());
+    expect(decisionsOf(user)).toMatchObject([{ phase: "withdrawn", artifact: null }]);
+    expect(reservationsOf(user)).toEqual([]);
 
-      const writer = yield* Schema.decodeUnknownEffect(
-        Schema.Struct({
-          sample_id: Schema.String,
-          nonce: Schema.String,
-          upload_id: Schema.NonEmptyString,
-        })
-      )(claim);
+    const late = yield* promised(() => Promise.allSettled(landing.map((land) => land())));
+    expect(late.map(({ status }) => status)).toEqual(["rejected"]);
+    expect(samples.objects.size).toBe(0);
+  })
+);
 
-      const key = "samples/" + writer.sample_id;
-      const bucket = yield* native(() => runtime.getR2Bucket("SAMPLE_BUCKET", "core"));
-      yield* native(() => bucket.delete(key));
-      yield* owner.exec(
-        "INSERT INTO erasure_requests(id,user_id,state) VALUES('synthetic-erasure',?,'Draining')",
-        alice.user
-      );
-      yield* owner.exec("DROP TRIGGER stop_sample_reservation");
-      expect((yield* post(decision)).status).toBe(403);
-      const users = yield* native(() => runtime.getDurableObjectNamespace("USER_STORE", "core"));
-      yield* resumeSample(owner, users);
-      yield* waitPhase(owner, "withdrawn");
-      expect(yield* native(() => bucket.head(key))).toBeNull();
-      const closed = bucket.resumeMultipartUpload(key, writer.upload_id);
-      expect(yield* Effect.isFailure(Effect.tryPromise(() => closed.uploadPart(1, "late")))).toBe(
-        true
-      );
-      expect(yield* owner.exec("SELECT nonce FROM ingest_sample_reservations")).toEqual([]);
-    })
-  );
-});
+it.live("publishes an approval again a minute after its reservation stalled", () =>
+  Effect.gen(function* () {
+    const now = yield* Clock.currentTimeMillis;
+    at(now);
+    const journey = yield* start();
+    const { samples } = journey.buckets;
+    const { user, approve } = yield* previewed(journey);
+    const stalled: Array<Parameters<Parameters<typeof samples.onPut>[0]>[0]> = [];
+    samples.onPut((write) => {
+      stalled.push(write);
+
+      return Promise.reject(new Error("The write has no known outcome"));
+    });
+    expect(yield* statusOf(journey, approve)).toBe(503);
+    samples.onPut((write) => write());
+
+    at(now + minuteMs - 1);
+    expect(yield* answerOf(journey, approve)).toMatchObject({ status: "approved" });
+    expect(samples.objects.size).toBe(0);
+    at(now + minuteMs);
+    const sampleId = yield* sampleIdOf(journey, approve);
+    expect(reservationsOf(user)).toEqual([]);
+
+    const late = yield* promised(() => Promise.allSettled(stalled.map((land) => land())));
+    expect(late.map(({ status }) => status)).toEqual(["rejected"]);
+    expect(samples.text("samples/" + sampleId)).toEqual(Option.some(stored));
+  })
+);
+
+it.live("keeps a payload written before erasure from landing after it", () =>
+  Effect.gen(function* () {
+    const journey = yield* start();
+    const { samples } = journey.buckets;
+    const { user, approve } = yield* previewed(journey, { carrier: "browser" });
+    const landing: Array<Parameters<Parameters<typeof samples.onPut>[0]>[0]> = [];
+    samples.onPut((write) => {
+      if (samples.objects.size === 0) return write();
+      landing.push(write);
+
+      return Promise.reject(new Error("The write has no known outcome"));
+    });
+    expect(yield* statusOf(journey, approve)).toBe(503);
+    expect(landing).toHaveLength(1);
+    yield* user.browser("/web/privacy/erasure", { body: { confirm: true } });
+    yield* promised(() => journey.user(user.user).runAlarm());
+    expect(decisionsOf(user)).toMatchObject([{ phase: "withdrawn" }]);
+    const landed = yield* promised(() => Promise.all(landing.map((land) => land())));
+    expect(landed).toEqual([Option.none()]);
+    expect(samples.objects.size).toBe(0);
+  })
+);
