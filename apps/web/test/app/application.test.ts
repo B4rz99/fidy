@@ -594,7 +594,7 @@ it.live("registers a first Transaction from an empty dashboard and confirms it e
     yield* press("nav a", "Tablero");
     yield* reactRendered(() => expectText(container, ["No hay presupuesto para este mes"]));
     yield* press("nav a", "Transacciones");
-    yield* reactRendered(() => control("h1", "Transacciones"));
+    yield* reactRendered(() => control("button", "Gasto; Ver transacción Tienda"));
     const remaining = yield* shownToasts;
     expect(remaining).toHaveLength(1);
     expect(remaining[0]).toBe(confirmation);

@@ -12,7 +12,7 @@ const freshReads = new WeakMap<object, FreshRead>();
 
 type FreshOptions<R, ER, A, E> = Readonly<{
   runtime: Atom.AtomRuntime<R, ER>;
-  load: Effect.Effect<A, E, R>;
+  load: Effect.Effect<A, E, R | AtomRegistry.AtomRegistry>;
 }> &
   (Readonly<{}> | Readonly<{ decorate: (query: Query<A, E | ER>) => Query<A, E | ER> }>);
 
