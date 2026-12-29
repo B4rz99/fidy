@@ -1,3 +1,4 @@
+import { settleStatementReview } from "./statement-settlement";
 import { localReviewEditConfirmation } from "./oauth-review";
 import { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
 import { Effect, Option, Predicate, Schema } from "effect";
@@ -11,11 +12,7 @@ import {
   validationRejection,
 } from "~/canonical-admission/canonical-admission-contract";
 import { prepareSourcedCapture } from "~/transactions/transactions";
-import {
-  mayReclaimFreeStatement,
-  reclaimFreeStatement,
-  releaseFreeStatement,
-} from "./local-document";
+import { mayReclaimFreeStatement, reclaimFreeStatement } from "./local-document";
 import { reviewDraftJson } from "./review-store";
 import { readOwnedDetail, result } from "./local-review-snapshot";
 
@@ -88,33 +85,24 @@ const reviewStatements = Effect.fn(function* (
   );
 });
 
-const completeReviewStatements = Effect.fnUntraced(function* (
-  statements: Iterable<string>,
-  user: UserId,
-  current: number
-) {
-  const sql = yield* SqliteClient;
-
-  yield* Effect.forEach(
-    statements,
-    Effect.fnUntraced(function* (id) {
-      yield* sql`UPDATE statement_backfill SET consumed_at_ms=coalesce(consumed_at_ms,${current}) WHERE user_id=${user} AND submission_id=${id}`;
-      yield* sql`UPDATE statement_submissions SET clarification_state='completed',clarification_ended_at_ms=${current} WHERE user_id=${user} AND id=${id} AND clarification_state='awaiting' AND NOT EXISTS(SELECT 1 FROM ingestion_review_items WHERE statement_submission_id=${id} AND coalesce(workspace_state,'pending')='pending')`;
-    }),
-    { discard: true }
-  );
-});
-
 const settleStatements = Effect.fnUntraced(function* (
   command: ReviewCommand,
   statements: ReadonlySet<string>,
   { user, current }: Editor
 ) {
-  if (Predicate.isTagged(command, "Create")) {
-    yield* completeReviewStatements(statements, user, current);
+  if (Predicate.isTagged(command, "Create") || Predicate.isTagged(command, "Skip")) {
+    yield* Effect.forEach(
+      statements,
+      (id) =>
+        settleStatementReview({
+          user,
+          id,
+          current,
+          captured: Predicate.isTagged(command, "Create"),
+        }),
+      { discard: true }
+    );
   }
-
-  if (Predicate.isTagged(command, "Skip")) yield* releaseFreeStatement(current);
 
   if (Predicate.isTagged(command, "Restore")) {
     yield* reclaimFreeStatement({ statements, user, current });

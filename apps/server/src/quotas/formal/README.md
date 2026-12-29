@@ -20,3 +20,14 @@ QT-08 is conditional. Release retries require retained local responsibility
 and a working Directory. Expiry permits reuse. Reachability witnesses show
 progress is possible, not that outages must end. The model assumes successful
 writes persist and ignores wall-clock scheduling and physical store pressure.
+
+QT-11 and QT-12 use StatementReview. A Free statement starts with two
+pending rows and no automatic captures. Decisions on either surface share
+one atomic transition. QT-11 (Reserved) holds the allowance while any row
+is pending or recorded, releasing it on the last skip only if nothing was
+recorded. QT-12 (Exclusive) prevents a restore from taking the allowance
+from a second statement. The competing reservation stays active within
+this model. A witness reaches completion after restoration and capture.
+Adapter tests cover live and expired documents, actual revisions and
+mixed app and tool decisions. The model excludes tier changes, expiry,
+authorization, and release of the competing statement.

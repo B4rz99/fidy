@@ -1,14 +1,26 @@
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import { Effect } from "effect";
 
+const incompleteMarkers = (): Cloudflare.R2.BucketLifecycleRule[] => [
+  {
+    id: "abort-incomplete-markers",
+    enabled: true,
+    prefix: "",
+    abortMultipartUploadsTransition: { condition: { type: "Age", maxAge: 86_400 } },
+  },
+];
+
 export const nativeBuckets = Effect.all({
   STATEMENT_STAGING_BUCKET: Cloudflare.R2.Bucket("StatementStagingBucket", {
+    lifecycleRules: incompleteMarkers(),
     name: "fidy-native-statement-staging",
   }),
   SAMPLE_BUCKET: Cloudflare.R2.Bucket("ApprovedIngestSamples", {
+    lifecycleRules: incompleteMarkers(),
     name: "fidy-native-approved-ingest-samples",
   }),
   EMAIL_BUCKET: Cloudflare.R2.Bucket("ForwardedEmailBucket", {
+    lifecycleRules: incompleteMarkers(),
     name: "fidy-native-forwarded-email",
   }),
 });

@@ -286,6 +286,12 @@ it.live("shows a WebSession the unclear rows of a WhatsApp statement and records
     ]);
     expect(items(user)).toMatchObject([{ state: "created", revision: 1 }, { state: null }]);
     expect(submissions(user)).toEqual([{ id, status: "completed", clarification: "awaiting" }]);
+    const [, second = ""] = itemIds(user);
+    const skip = Edit.Skip({ items: [{ id: second, revision: 0 }] });
+    expect(yield* statusOf(user.app("/ingestion/review-workspace/edits", { body: skip }))).toBe(
+      200
+    );
+    expect(submissions(user)).toEqual([{ id, status: "completed", clarification: "completed" }]);
     expect(freeStatement(user)).toEqual([{ id, consumed: 1 }]);
   })
 );
@@ -788,5 +794,40 @@ it.live("retains review evidence up to exactly 5000 live items", () =>
       { evidence: "retained", original: 1, rows: 40, first: 2, last: 41 },
       { evidence: "expired", original: 0, rows: 24, first: 42, last: 65 },
     ]);
+  })
+);
+
+it.live("reclaims and consumes a Free statement after the app and WhatsApp skip its two rows", () =>
+  Effect.gen(function* () {
+    const journey = startJourney();
+    const user = yield* journey.join({ phone: true });
+    keepJsonSubtypes(journey, user);
+    expect(yield* file(user, "media_statement_123")).toBe(202);
+    yield* journey.settle;
+    const [submission] = submissions(user);
+    const id = text(submission?.id);
+    const [first = "", second = ""] = itemIds(user);
+
+    const edit = (body: typeof ReviewCommand.Encoded): Effect.Effect<number> =>
+      statusOf(user.app("/ingestion/review-workspace/edits", { body }));
+
+    expect(yield* edit(Edit.Skip({ items: [{ id: first, revision: 0 }] }))).toBe(200);
+    expect(freeStatement(user)).toEqual([{ id, consumed: 0 }]);
+
+    const say = Effect.fnUntraced(function* (body: string) {
+      expect(yield* statusOf(user.whatsApp({ type: "text", text: { body } }))).toBe(202);
+      yield* journey.settle;
+    });
+
+    yield* deliverAnswer(journey, user);
+    yield* say("Omite la fila-prueba " + second);
+    const [confirmation] = user.rows("SELECT command FROM hosted_confirmations");
+    yield* deliverAnswer(journey, user);
+    yield* say(text(confirmation?.command));
+    expect(freeStatement(user)).toEqual([]);
+    expect(yield* edit(Edit.Restore({ items: [{ id: first, revision: 1 }] }))).toBe(200);
+    expect(freeStatement(user)).toEqual([{ id, consumed: 0 }]);
+    expect(yield* edit(Edit.Create({ id: first, revision: 2, extraction: facts }))).toBe(200);
+    expect(freeStatement(user)).toEqual([{ id, consumed: 1 }]);
   })
 );

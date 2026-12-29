@@ -392,7 +392,7 @@ describe("a statement from the app", () => {
 });
 
 describe("the Free statement", () => {
-  it.live("follows the pending rows of a statement whose document expired", () =>
+  it.live.each(["live", "expired"])("releases on the last skip with a %s document", (state) =>
     Effect.gen(function* () {
       const { journey, user } = yield* joined();
       const id = newId();
@@ -400,7 +400,8 @@ describe("the Free statement", () => {
       expect((yield* upload(user, id, twoUnclear)).status).toBe(202);
       yield* journey.settle;
       const [first, second] = items(user, id);
-      pass("24 hours");
+
+      if (state === "expired") pass("24 hours");
 
       expect((yield* edit(user, "Skip", [first])).status).toBe(200);
       expect(holds(user)).toEqual([id]);

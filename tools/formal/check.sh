@@ -556,3 +556,16 @@ cp "$model.tla" original
 verify 0 '(^| )5 distinct states found, 0 states left on queue'
 sed 's/(~failed .*)/TRUE/' original > "$model.tla"
 verify 13 'Temporal propert.*violated'
+
+model=StatementReview
+cp "$model.tla" original
+verify 0 '(^| )20 distinct states found, 0 states left on queue'
+sed 's/THEN 0 ELSE 1/THEN 1 ELSE 1/' original > "$model.tla"
+verify 12 'Invariant Reserved is violated'
+sed "s/recorded' = {} THEN/TRUE THEN/" original > "$model.tla"
+verify 12 'Invariant Reserved is violated'
+sed 's/holder # 2/TRUE/' original > "$model.tla"
+verify 12 'Invariant Exclusive is violated'
+cp original "$model.tla"
+echo 'INVARIANT Witness' >> "$model.cfg"
+verify 12 'Invariant Witness is violated'
