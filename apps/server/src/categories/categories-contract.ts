@@ -1,4 +1,4 @@
-import { CategoryId, CategoryKeyword, KeywordRuleId } from "./model.pure";
+import { type CategoryId, CategoryKeyword, CategoryReference, KeywordRuleId } from "./model.pure";
 
 import { Data, type Option, Schema } from "effect";
 
@@ -18,10 +18,10 @@ export type CaptureCategoryInput = Readonly<{
 }>;
 
 export const KeywordRuleChange = Schema.TaggedStruct("KeywordRule", {
-  operation: Schema.Literals(["categories.createKeywordRule", "categories.updateKeywordRule"]),
+  operation: Schema.Literal("categories.updateKeywordRule"),
   ruleId: KeywordRuleId,
   keyword: CategoryKeyword,
-  categoryId: CategoryId,
+  category: CategoryReference,
 });
 
 export const KeywordRuleRemoval = Schema.TaggedStruct("KeywordRule", {

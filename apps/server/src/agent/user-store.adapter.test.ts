@@ -172,6 +172,8 @@ it.effect("shows every child of an atomic batch and commits them together in ord
           "budgets.createBudget",
           { payload: { categoryId: salud, cap: { amount: "320000", currency: "COP" } } },
         ],
+        ["categories.createKeywordRule", { payload: { keyword: "taxi", categoryId: transporte } }],
+        ["memory.remember", { payload: { text: "Voy en taxi los lunes" } }],
       ])
     );
 
@@ -181,6 +183,8 @@ it.effect("shows every child of an atomic batch and commits them together in ord
       "2. Inicializar el Dashboard predeterminado.",
       "3. Registrar un gasto de 18.500 pesos, del 7 de diciembre de 2026, con «Taxi Libre», nota «Al aeropuerto», en Transporte.",
       "4. Crear el presupuesto de Salud: 320.000 pesos.",
+      "5. Crear una regla: clasificar los próximos registros que incluyan «taxi» como Transporte. Los gastos ya guardados se conservan.",
+      "6. Recordar «Voy en taxi los lunes».",
     ]);
 
     const written = {
@@ -188,6 +192,7 @@ it.effect("shows every child of an atomic batch and commits them together in ord
       dashboards: "SELECT kind FROM user_documents",
       transactions: "SELECT amount,counterparty FROM transactions",
       budgets: "SELECT cap FROM budgets",
+      rules: "SELECT keyword,category_id FROM keyword_rules",
     };
 
     const state = (): Record<string, ReadonlyArray<unknown>> =>
@@ -198,22 +203,26 @@ it.effect("shows every child of an atomic batch and commits them together in ord
       dashboards: [],
       transactions: [],
       budgets: [],
+      rules: [],
     });
 
     const { text: outcome, turnId } = yield* turns.converse(command);
 
     expect(outcome).toBe(confirmed);
     expect(state()).toEqual({
-      memories: [],
+      memories: [{ text: "Voy en taxi los lunes" }],
       dashboards: [{ kind: "dashboard" }],
       transactions: [{ amount: "18500", counterparty: "Taxi Libre" }],
       budgets: [{ cap: "320000" }],
+      rules: [{ keyword: "taxi", category_id: transporte }],
     });
     expect(children(turns, turnId)).toEqual([
       { operation: "memory.forget", outcome: "success" },
       { operation: "dashboard.initializeDashboard", outcome: "success" },
       { operation: "transactions.createTransaction", outcome: "success" },
       { operation: "budgets.createBudget", outcome: "success" },
+      { operation: "categories.createKeywordRule", outcome: "success" },
+      { operation: "memory.remember", outcome: "success" },
     ]);
   })
 );
@@ -302,6 +311,50 @@ it.effect("moves a reviewed Budget to its new Category and caps only the named m
     expect(
       turns.exec("SELECT budget_id,month,cap FROM budget_month_plan_records WHERE kind='cap'")
     ).toEqual([{ budget_id: budget, month: "2027-02", cap: "650000" }]);
+  })
+);
+
+it.effect("names the Categories of a reviewed keyword rule, including one never used before", () =>
+  Effect.gen(function* () {
+    const turns = yield* hostedTurns();
+    const params = { id: "22460000-0000-4000-8000-000000000060" };
+    turns.exec(
+      "INSERT INTO keyword_rules(id,user_id,keyword,category_id,category_revision,created_at_ms,updated_at_ms) VALUES(?,?,'farmacia',?,'co-1',?,?)",
+      params.id,
+      alice.user,
+      otros,
+      turnInstant,
+      turnInstant
+    );
+
+    const reviewed = Effect.fn(function* (call: FixtureCall) {
+      const { text, command } = yield* requested(turns, call);
+      expect((yield* turns.converse(command)).text).toBe(confirmed);
+
+      return { text, rules: turns.exec("SELECT keyword,category_id FROM keyword_rules") };
+    });
+
+    const change = (keyword: string): FixtureCall => ({
+      name: "categories__updateKeywordRule",
+      arguments: { params, payload: { keyword, categoryId: salud } },
+    });
+
+    const kept = "Solo afecta los próximos registros; los ya guardados no cambian.";
+
+    expect(yield* reviewed(change("farmacia"))).toEqual({
+      text: `Cambiar la regla de "farmacia": pasa de Otros a Salud. ${kept}`,
+      rules: [{ keyword: "farmacia", category_id: salud }],
+    });
+    expect(yield* reviewed(change("drogueria"))).toEqual({
+      text: `Cambiar la regla de "farmacia" por "drogueria": sigue en Salud. ${kept}`,
+      rules: [{ keyword: "drogueria", category_id: salud }],
+    });
+    expect(
+      yield* reviewed({ name: "categories__deleteKeywordRule", arguments: { params } })
+    ).toEqual({
+      text: `Eliminar la regla de "drogueria", que clasifica en Salud. ${kept}`,
+      rules: [],
+    });
   })
 );
 
