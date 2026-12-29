@@ -144,7 +144,8 @@ a Transaction, finding, correcting and deleting one in Movimientos, reviewing a 
 unlock, staying locked and unlocking through the real screens with Maestro; on a simulator the
 system sheet opens the local fixture provider. On iOS it resets the simulator's keychain and enrolls
 Face ID. On Android it sets the PIN `1111` and enrolls a fingerprint through the system settings,
-then removes both. Simulators have no WhatsApp, so its button opens the browser; the flow returns to
+then removes both. A third argument runs one part, `session`, `ledger` or `unlock`; each part starts signed
+out, and CI runs them on three emulators at once. Simulators have no WhatsApp, so its button opens the browser; the flow returns to
 the app and approves the code on screen through the fixture server.
 
 The CLI listens on `127.0.0.1:4178`; the app's bridge connects to it, runs the command and replies

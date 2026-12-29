@@ -1,0 +1,9 @@
+appId: ${APP_ID}
+name: Start signed out on Android
+---
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - clearState
+      - runFlow: launch.yaml

@@ -1,6 +1,7 @@
 appId: ${APP_ID}
 name: Login refused, login and Inicio
 ---
+- runFlow: start.yaml
 - runFlow: login-refused.yaml
 - runFlow: login.yaml
 - runFlow: inicio.yaml

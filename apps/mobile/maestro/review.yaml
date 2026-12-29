@@ -1,0 +1,7 @@
+appId: ${APP_ID}
+name: Leaving Ajustes and reviewing the waiting movements
+---
+- runFlow: left-settings.yaml
+- evalScript: '${output.seeded = http.post("http://127.0.0.1:4177/seed", { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ as: "alice", reviews: "full" }) })}'
+- assertTrue: ${output.seeded.ok}
+- runFlow: needs-review.yaml

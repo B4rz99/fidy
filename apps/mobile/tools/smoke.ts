@@ -9,6 +9,10 @@ const Platform = Schema.Literals(["ios", "android"]);
 
 type Platform = typeof Platform.Type;
 
+const Part = Schema.Literals(["session", "ledger", "unlock"]);
+
+type Part = typeof Part.Type;
+
 const devServer = "http%3A%2F%2F127.0.0.1%3A8081";
 
 type SmokeServices = ChildProcessSpawner.ChildProcessSpawner | Path.Path;
@@ -122,7 +126,7 @@ const sensors: Readonly<Record<Platform, PhoneSensor>> = {
   },
 };
 
-const smoke = Effect.fn("smoke")(function* (platform: Platform) {
+const smoke = Effect.fn("smoke")(function* (platform: Platform, parts: ReadonlyArray<Part>) {
   const appId = appIds[platform];
 
   const maestro = (flow: string): ReadonlyArray<string> =>
@@ -137,49 +141,64 @@ const smoke = Effect.fn("smoke")(function* (platform: Platform) {
       step(`sensor ${answer}`, command, args)
     ).pipe(Effect.asVoid);
 
+  const logout = step("logout", process.execPath, app(["--remote", "logout"]));
+
+  const session = Effect.gen(function* () {
+    yield* step("session", "maestro", maestro("maestro/session.yaml"));
+    yield* step("state", process.execPath, app(["--remote", "state"]));
+    yield* step("open Ajustes", process.execPath, app(["--remote", "open", "ajustes"]));
+    yield* step("leave Ajustes", process.execPath, app(["--remote", "open", "inicio"]));
+    yield* step("review", "maestro", maestro("maestro/review.yaml"));
+    yield* logout;
+    yield* step("WhatsApp login", "maestro", maestro("maestro/login-whatsapp.yaml"));
+    yield* logout;
+    yield* step("signup", "maestro", maestro("maestro/signup.yaml"));
+    yield* logout;
+  });
+
+  const ledger = Effect.gen(function* () {
+    yield* step("ledger", "maestro", maestro("maestro/ledger.yaml"));
+    yield* logout;
+  });
+
+  const unlock = Effect.gen(function* () {
+    if (platform === "android") yield* step("start", "maestro", maestro("maestro/start.yaml"));
+
+    yield* sense("enroll");
+    yield* step("unlock offer", "maestro", maestro("maestro/unlock-offer.yaml"));
+    yield* sense("match");
+    yield* step("unlock setting", "maestro", maestro("maestro/unlock-reopen.yaml"));
+    yield* step("locked state", process.execPath, app(["--remote", "state"]));
+    yield* sense("mismatch");
+    yield* step("locked", "maestro", maestro("maestro/unlock-locked.yaml"));
+    yield* sense("match");
+    yield* step("unlocked", "maestro", maestro("maestro/unlock-opened.yaml"));
+    yield* logout;
+    yield* sense("forget");
+  });
+
   yield* sense("forget");
   yield* step("seed", process.execPath, app(["seed", "--as", "alice", "--ledger", "full"]));
 
-  if (platform === "android") {
-    yield* step("launch and session", "maestro", maestro("maestro/android.yaml"));
-  } else {
+  if (platform === "ios") {
     yield* step("launch", "maestro", maestro("maestro/launch.yaml"));
-    yield* step("logout", process.execPath, app(["--remote", "logout"]));
-    yield* step("session", "maestro", maestro("maestro/session.yaml"));
+    yield* logout;
   }
 
-  yield* step("state", process.execPath, app(["--remote", "state"]));
-  yield* step("open Ajustes", process.execPath, app(["--remote", "open", "ajustes"]));
-  yield* step("leave Ajustes", process.execPath, app(["--remote", "open", "inicio"]));
-  yield* step("left Ajustes", "maestro", maestro("maestro/left-settings.yaml"));
-  yield* step("quick record", "maestro", maestro("maestro/quick-record.yaml"));
-  yield* step("history", "maestro", maestro("maestro/history.yaml"));
-  yield* step(
-    "seed reviews",
-    process.execPath,
-    app(["seed", "--as", "alice", "--reviews", "full"])
-  );
-  yield* step("needs review", "maestro", maestro("maestro/needs-review.yaml"));
-  yield* step("logout again", process.execPath, app(["--remote", "logout"]));
-  yield* step("WhatsApp login", "maestro", maestro("maestro/login-whatsapp.yaml"));
-  yield* step("WhatsApp logout", process.execPath, app(["--remote", "logout"]));
-  yield* step("signup", "maestro", maestro("maestro/signup.yaml"));
-  yield* sense("enroll");
-  yield* step("signup logout", process.execPath, app(["--remote", "logout"]));
-  yield* step("unlock offer", "maestro", maestro("maestro/unlock-offer.yaml"));
-  yield* sense("match");
-  yield* step("unlock setting", "maestro", maestro("maestro/unlock-reopen.yaml"));
-  yield* step("locked state", process.execPath, app(["--remote", "state"]));
-  yield* sense("mismatch");
-  yield* step("locked", "maestro", maestro("maestro/unlock-locked.yaml"));
-  yield* sense("match");
-  yield* step("unlocked", "maestro", maestro("maestro/unlock-opened.yaml"));
-  yield* step("unlock logout", process.execPath, app(["--remote", "logout"]));
-  yield* sense("forget");
+  const flows = { session, ledger, unlock };
+
+  yield* Effect.forEach(parts, (part) => flows[part], { discard: true });
 });
 
-Schema.decodeUnknownEffect(Platform)(Bun.argv[2] ?? "ios").pipe(
-  Effect.flatMap(smoke),
+const requested = Effect.all([
+  Schema.decodeUnknownEffect(Platform)(Bun.argv[2] ?? "ios"),
+  Bun.argv[3] === undefined
+    ? Effect.succeed(Part.literals)
+    : Effect.map(Schema.decodeUnknownEffect(Part)(Bun.argv[3]), (part) => [part]),
+]);
+
+requested.pipe(
+  Effect.flatMap(([platform, parts]) => smoke(platform, parts)),
   Effect.provide(BunServices.layer),
   BunRuntime.runMain
 );

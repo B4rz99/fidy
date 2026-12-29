@@ -1,6 +1,0 @@
-appId: ${APP_ID}
-name: Fresh Android session
----
-- clearState
-- runFlow: launch.yaml
-- runFlow: session.yaml
