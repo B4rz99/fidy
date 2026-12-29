@@ -311,9 +311,9 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       ).toBe("ExternalPending");
     })
   );
-  test.effect(
-    "retains an ambiguous refund through repeated erasure checks without a second submission",
-    () =>
+  test.effect.each([422, 503] as const)(
+    "retains a refund after HTTP %i through repeated erasure checks without a second submission",
+    (status) =>
       Effect.gen(function* () {
         const runtime = yield* (yield* nativeBillingPlatform)();
         const owner = yield* paidOwner(runtime);
@@ -327,10 +327,11 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
 
         yield* native(() =>
           provider.exec(
-            "CREATE TABLE refund_requests(reference TEXT NOT NULL,amount INTEGER NOT NULL); CREATE TABLE refund_unavailable(id INTEGER)"
+            "CREATE TABLE refund_requests(reference TEXT NOT NULL,amount INTEGER NOT NULL); CREATE TABLE refund_unavailable(status INTEGER)"
           )
         );
 
+        yield* native(() => provider.exec("INSERT INTO refund_unavailable VALUES(?)", status));
         const response = yield* submitTo(users)(alice.user, owner.now + 600000);
         expect(response.status).toBe(202);
 
