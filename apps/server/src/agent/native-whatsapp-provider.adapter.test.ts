@@ -363,8 +363,50 @@ it.effect("flattens a receipt's untrusted text in a review inside a batch", () =
     ]);
 
     expect(sent.map(({ text }) => text)).toStrictEqual([
-      `Revisa estos cambios. Se aplicarán juntos.\n1. ${reviewText(shownName)}\n2. Inicializar el Dashboard predeterminado.`,
+      `Revisa estos cambios. Se aplicarán juntos.\n1. ${reviewText(shownName)}\n2. Preparar tu tablero inicial. Si ya tienes uno, conservará tus cambios.`,
     ]);
+  })
+);
+
+it.effect("sends a review too long for a button in full, then the button that confirms it", () =>
+  Effect.gen(function* () {
+    const turns = yield* whatsAppConversation();
+    turns.exec("UPDATE forwarding_addresses SET route_registered=1");
+    const facts = ["a", "b", "c"].map((letter) => letter.repeat(480));
+
+    const sent = yield* turns.ask("Recuerda estas tres cosas", [
+      {
+        name: "operations__executeAtomicBatch",
+        arguments: {
+          payload: {
+            calls: facts.map((text, index) => ({
+              callId: "27480000-0000-4000-8000-00000000003" + index,
+              operation: "memory.remember",
+              input: { payload: { text } },
+            })),
+          },
+        },
+      },
+    ]);
+
+    const review = `Revisa estos cambios. Se aplicarán juntos.\n${facts.map((text, index) => `${index + 1}. Recordar «${text}».`).join("\n")}`;
+    const command = sent[1]?.buttons[0]?.id ?? "";
+
+    expect(sent).toStrictEqual([
+      plain(review),
+      {
+        recipient: whatsappSender.bsuid,
+        text: `Revisa arriba el detalle completo. ¿Confirmas estos cambios?\n\n${review.slice(0, 200)}…`,
+        buttons: [{ id: command, title: "Confirmar" }],
+      },
+    ]);
+    yield* turns.deliver("wamid.outbound-2");
+    const answered = yield* turns.ask(command, []);
+
+    expect(answered.slice(2)).toStrictEqual([plain("Se confirmó y completó la operación.")]);
+    expect(turns.exec("SELECT text FROM memories ORDER BY text")).toStrictEqual(
+      facts.map((text) => ({ text }))
+    );
   })
 );
 

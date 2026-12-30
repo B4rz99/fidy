@@ -29,7 +29,7 @@ import { UnknownJsonString } from "~/schema-codecs/declarations";
 import { classifyKapsoMetaFailureCode } from "./kapso-failure";
 import { confirmationNumberButtonId } from "./confirmation-number-button";
 
-const maximumReplyButtonBodyLength = 1024;
+export const maximumReplyButtonBodyLength = 1024;
 
 const kapsoRequestTimeoutMilliseconds = 14_000;
 

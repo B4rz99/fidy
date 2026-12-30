@@ -4,10 +4,11 @@ import { DateTime, Effect, Option, Schema } from "effect";
 import type { UserId } from "~/identity/model.pure";
 import {
   DeliveryAttemptId,
-  DeliveryEvidenceInput,
+  type DeliveryEvidenceInput,
   InsightDeliveryAttempt,
   InsightEvent,
   type InsightEventId,
+  type InsightKind,
   ReminderSchedule,
   type ReminderScheduleEdit,
   ScheduleVersion,
@@ -19,6 +20,7 @@ import {
   notFoundRejection,
   validationRejection,
 } from "~/canonical-admission/canonical-admission-contract";
+import { formatWhatsAppLocalDate } from "~/whatsapp/operations";
 import { newId } from "~/secret-material/secret-material";
 import { prepareLocalWrite } from "~/canonical-admission/canonical-admission";
 import { preserveStoreAlarm } from "~/runtime/sqlite/sqlite";
@@ -40,6 +42,32 @@ const success = (data: Schema.Json): LocalMutationResult => ({
 const missing = (): CanonicalRejection => notFoundRejection("Insight unavailable.");
 
 const invalid = (): CanonicalRejection => validationRejection("Insight transition unavailable.");
+
+const kindText: Readonly<Record<InsightKind, string>> = {
+  "budget-threshold": "presupuesto",
+  "new-recurring-series": "cobro recurrente",
+  "weekly-summary": "resumen semanal",
+  "manual-entry-reminder": "recordatorio",
+};
+
+const transitionText = {
+  delivered: "Marcar como enviado",
+  read: "Marcar como leído",
+  dismissed: "Descartar",
+} as const;
+
+const dayText = (date: DateTime.Utc, timeZone: string): string =>
+  Option.match(formatWhatsAppLocalDate({ date, timeZone }), {
+    onNone: () => "",
+    onSome: (day) => ` del ${day}`,
+  });
+
+const evidenceText = Effect.fnUntraced(function* (
+  { channel, provider, providerMessageId, sentAt }: DeliveryEvidenceInput,
+  timeZone: string
+) {
+  return ` Envío${dayText(sentAt, timeZone)} por ${yield* jsonText(channel)} con ${yield* jsonText(provider)}, mensaje ${yield* jsonText(providerMessageId)}.`;
+});
 
 type Transition = { id: InsightEventId } & (
   | { target: "delivered"; evidence: DeliveryEvidenceInput }
@@ -75,17 +103,13 @@ export const prepareTransition = Effect.fn(function* (edit: Transition, user: Us
   const revision = yield* jsonText({ event: observed, receipt });
 
   const evidence =
-    edit.target === "delivered"
-      ? yield* Schema.encodeEffect(
-          DeliveryEvidenceInput.pipe(Schema.toCodecJson, Schema.fromJsonString)
-        )(edit.evidence)
-      : "";
+    edit.target === "delivered" ? yield* evidenceText(edit.evidence, event.timeZone) : "";
 
   return prepareLocalWrite({
     targets: [`insight:${edit.id}`],
     review: Effect.succeed({
       revision,
-      effect: `Cambiar el InsightEvent ${edit.id} de ${event.lifecycleState} a ${edit.target}. Evento y entrega: ${revision}. Evidencia: ${evidence}`,
+      effect: `${transitionText[edit.target]} el aviso de ${kindText[event.kind]}${dayText(event.scheduledAt, event.timeZone)}.${evidence}`,
     }),
     commit: Effect.gen(function* () {
       const insight = yield* Schema.encodeEffect(eventCodec)({

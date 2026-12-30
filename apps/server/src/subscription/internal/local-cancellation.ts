@@ -12,6 +12,7 @@ import { type OutboundHttpService } from "~/outbound-http/operations";
 import { verifyVoidedSource } from "./source-cancellation";
 import { UserId } from "~/identity/model.pure";
 import { BillingAttemptId, SubscriptionCancellation } from "~/subscription/model.pure";
+import { formatWhatsAppLocalDate } from "~/whatsapp/operations";
 
 const Cancelled = Schema.Struct({
   source_cancellation_state: SubscriptionCancellation.fields.sourceCancellation,
@@ -237,10 +238,11 @@ export const cancellationReview = Effect.fn(function* (user: string) {
   const sql = yield* SqliteClient;
 
   const [row] =
-    yield* sql`SELECT a.id AS attempt,src.id AS source,src.method,MIN(a.paid_ends_at_ms,COALESCE((SELECT MIN(r.access_ends_at_ms) FROM refund_attempts r WHERE r.billing_attempt_id=a.id),a.paid_ends_at_ms)) AS paid FROM subscriptions s JOIN billing_attempts a ON a.id=s.current_paid_attempt_id AND a.subscription_id=s.id JOIN payment_sources src ON src.id=a.payment_source_id AND src.subscription_id=s.id WHERE s.user_id=${user} AND a.paid_starts_at_ms IS NOT NULL`;
+    yield* sql`SELECT u.time_zone,a.id AS attempt,src.id AS source,src.method,MIN(a.paid_ends_at_ms,COALESCE((SELECT MIN(r.access_ends_at_ms) FROM refund_attempts r WHERE r.billing_attempt_id=a.id),a.paid_ends_at_ms)) AS paid FROM subscriptions s JOIN users u ON u.id=s.user_id JOIN billing_attempts a ON a.id=s.current_paid_attempt_id AND a.subscription_id=s.id JOIN payment_sources src ON src.id=a.payment_source_id AND src.subscription_id=s.id WHERE s.user_id=${user} AND a.paid_starts_at_ms IS NOT NULL`;
 
-  const value = yield* Schema.decodeUnknownEffect(
+  const { time_zone: timeZone, ...value } = yield* Schema.decodeUnknownEffect(
     Schema.Struct({
+      time_zone: Schema.String,
       attempt: Schema.String,
       source: Schema.String,
       method: Schema.String,
@@ -248,8 +250,10 @@ export const cancellationReview = Effect.fn(function* (user: string) {
     })
   )(row);
 
+  const paidUntil = formatWhatsAppLocalDate({ date: DateTime.makeUnsafe(value.paid), timeZone });
+
   return {
     revision: yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(value),
-    effect: `Cancelar futuras renovaciones de Pro. Conservar acceso pagado hasta ${DateTime.formatIso(DateTime.makeUnsafe(value.paid))}. Desvincular el medio de pago reutilizable.`,
+    effect: `Cancelar las próximas renovaciones de Pro. Conservas el acceso que ya pagaste${Option.match(paidUntil, { onNone: () => "", onSome: (day) => ` hasta el ${day}` })} y se desvincula tu medio de pago. No incluye un reembolso.`,
   };
 });

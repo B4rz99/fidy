@@ -20,6 +20,7 @@ import {
   type CanonicalToolOutcome,
   ToolCallId,
   type TranscriptEntry,
+  TranscriptText,
 } from "~/agent/model.pure";
 import type { HostedContinuationEvent, HostedTextToolCall } from "~/hosted-inference/declarations";
 import type { ConsentSubject } from "~/consent/declarations";
@@ -164,14 +165,12 @@ const describeChange = Effect.fnUntraced(function* (
     describeConfirmation({ context: { timeZone: user.timeZone, read }, operation, input });
 });
 
-const reviewEditOperation = "ingestion.applyReviewEdit";
-
 const confirmationFacts = Effect.fnUntraced(function* (
   facts: LocalReviewFacts,
   { operation, params }: Readonly<{ operation: string; params: unknown }>,
   { action, now }: { action: Action; now: number }
 ) {
-  if (operation !== reviewEditOperation) return facts;
+  if (operation === atomicBatchOperation) return facts;
   const describe = yield* describeChange(action, now);
 
   const text = yield* describe(
@@ -182,23 +181,29 @@ const confirmationFacts = Effect.fnUntraced(function* (
   return { ...facts, effect: Option.getOrElse(text, () => facts.effect) };
 });
 
+const isPresentable = Schema.is(TranscriptText);
+
 const approve = Effect.fn(function* (
   plan: LocalMutationPlan,
   tool: HostedTextToolCall,
   { action, now, required }: { action: Action; now: number; required: boolean }
 ) {
-  if (!required) return true;
+  if (!required) return Option.none();
 
-  if (Option.isNone(plan.review)) return false;
+  if (Option.isNone(plan.review)) return Option.some("user_action_required");
   const fresh = yield* confirmationFacts(yield* plan.review.value, tool, { action, now });
 
   if (action.confirmed !== undefined) {
-    return action.confirmed.effect === fresh.effect && action.confirmed.revision === fresh.revision;
+    return action.confirmed.effect === fresh.effect && action.confirmed.revision === fresh.revision
+      ? Option.none()
+      : Option.some("user_action_required");
   }
+
+  if (!isPresentable(fresh.effect)) return Option.some("confirmation_too_long");
 
   yield* stageChallenge(action.turn, tool, fresh);
 
-  return false;
+  return Option.some("user_action_required");
 });
 
 const ownerForTool = Effect.fnUntraced(function* (
@@ -309,15 +314,13 @@ const executeOwner = Effect.fn(function* (
 
   if (Option.isNone(prepared.plan)) return failure("unavailable");
 
-  if (
-    !(yield* approve(prepared.plan.value, tool, {
-      action,
-      now,
-      required: operation.policy.agentConfirmation === "required",
-    }))
-  ) {
-    return failure("user_action_required");
-  }
+  const withheld = yield* approve(prepared.plan.value, tool, {
+    action,
+    now,
+    required: operation.policy.agentConfirmation === "required",
+  });
+
+  if (Option.isSome(withheld)) return failure(withheld.value);
 
   const result = yield* settleLocalPlan(prepared.plan.value);
 
