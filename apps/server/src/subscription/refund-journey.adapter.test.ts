@@ -328,7 +328,7 @@ it.layer(billing, { excludeTestServices: true })((test) => {
   );
 
   test.effect(
-    "keeps erasure draining until a held refund settles and a recheck confirms a lost void",
+    "waits across restart for a held refund, a lost void and the matching original writer",
     () =>
       Effect.gen(function* () {
         const runtime = yield* Billing;
@@ -364,6 +364,12 @@ it.layer(billing, { excludeTestServices: true })((test) => {
           "SELECT 1 FROM refund_requests WHERE reference=?",
           held
         );
+        const key = "users/" + alice.user + "/late";
+        const email = yield* native(() => runtime.getR2Bucket("EMAIL_BUCKET", "core"));
+        yield* owner.exec(
+          "INSERT INTO original_writers(nonce,bucket,object_key) VALUES('writer','email',?)",
+          key
+        );
         expect(yield* startErasure(runtime, alice)).toBe(202);
         const erasure = yield* erasureOf(runtime, alice);
         expect(yield* erasure.next).toBe("Draining");
@@ -397,6 +403,10 @@ it.layer(billing, { excludeTestServices: true })((test) => {
           { id: refundedCharge },
         ]);
         expect(yield* refundState(owner, voided)).toStrictEqual([{ ...unconfirmed, checks: 8 }]);
+        yield* native(() =>
+          runtime.unsafeEvictDurableObject("core", "UserStore", { name: alice.user })
+        );
+        expect(yield* owner.deliver(voided, 0)).toBe(204);
         expect(yield* erasure.next).toBe("Draining");
 
         yield* native(() => query(`UPDATE card_void_control SET amount=${chargedCents}`));
@@ -406,10 +416,19 @@ it.layer(billing, { excludeTestServices: true })((test) => {
         expect(yield* refundState(owner, voided)).toStrictEqual([
           { status: "succeeded", progress: "outcome-unknown", checks: 8 },
         ]);
+        expect(yield* erasure.next).toBe("Draining");
+        yield* native(() => email.put(key, "alice", { customMetadata: { writer: "earlier" } }));
+        expect(yield* erasure.next).toBe("Draining");
+        yield* native(() => email.put(key, "alice", { customMetadata: { writer: "writer" } }));
         expect(yield* erasure.next).toBe("Sealing");
         expect(yield* owner.recheck(voided, voidedCharge)).toBe(404);
         expect(yield* erasure.next).toBe("Erasing");
-        expect(yield* erasure.next).toBe("ExternalPending");
+        expect(
+          yield* erasure.next.pipe(
+            Effect.repeat({ until: (state) => state === "ExternalPending", times: 12 })
+          )
+        ).toBe("ExternalPending");
+        expect(yield* native(() => email.head(key))).toBeNull();
       })
   );
 
