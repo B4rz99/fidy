@@ -431,12 +431,17 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       expect(yield* spent).toBe("120.5");
       yield* refill(db, alice);
 
+      const revision = rows("SELECT fact_revision AS revision FROM transaction_projection_state");
+
       const correct = Effect.fn(function* (
         id: string,
         expectedRevision: number,
         changes: typeof UpdateTransactionInput.Encoded.changes
       ) {
+        const before = yield* revision;
         const { status } = yield* send("PUT", "/transactions/" + id, { expectedRevision, changes });
+
+        expect(yield* revision).not.toEqual(before);
 
         return { status, spent: yield* spent };
       });

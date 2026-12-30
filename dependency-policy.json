@@ -22,12 +22,6 @@
   ],
   "deferredUpdates": [
     {
-      "name": "react-native-worklets",
-      "manifest": "apps/mobile/package.json",
-      "reason": "Worklets 0.15.0 requires WORKLETS_STABLE_API_TARGET. Reanimated 4.8.1 still uses WORKLETS_STABLE_API_VERSION and lists only 0.14.x in compatibility.json. Android assembleDebug failed in job 162066238777. Upgrade together when Reanimated supports 0.15.x.",
-      "until": "2027-01-15T00:00:00Z"
-    },
-    {
       "name": "eslint-plugin-ai-guard",
       "manifest": "package.json",
       "reason": "1.4.10 no longer counts assertions inside test helpers declared with Effect.fn or Effect.fnUntraced, so no-assertionless-test reports 83 false positives across 28 unchanged server and infra test files (for example `() => expiredConfirmationJourney()` in apps/server/src/agent/user-store.adapter.test.ts). Reproduced on 2026-12-13 with oxlint 1.94.0. Revisit when ai-guard recognises Effect generator helpers again, then rerun lint before updating.",
@@ -71,8 +65,14 @@
     {
       "name": "react-native-worklets",
       "manifest": "apps/mobile/package.json",
-      "reason": "react-native-reanimated 4.8.1, the latest release past the install delay on 2026-12-29, declares react-native-worklets 0.14.x as its peer, so 0.15.0 is an unsupported native combination. Update both together once a react-native-reanimated release accepts 0.15 and is past the install delay.",
-      "until": "2027-01-16T00:00:00Z"
+      "reason": "Reanimated 4.9.0 requires Worklets 0.15.x. Expo Modules Core 58.2.4 fails to compile its Worklets bridge with 0.15.0 because WORKLETS_STABLE_API_TARGET is missing (Android job 163339186532). Retry both together when Expo supports the new native API and verify all three emulator builds in #2801.",
+      "until": "2027-01-15T00:00:00Z"
+    },
+    {
+      "name": "react-native-reanimated",
+      "manifest": "apps/mobile/package.json",
+      "reason": "Reanimated 4.9.0 requires Worklets 0.15.x. Expo Modules Core 58.2.4 fails to compile its Worklets bridge with 0.15.0 because WORKLETS_STABLE_API_TARGET is missing (Android job 163339186532). Retry both together when Expo supports the new native API and verify all three emulator builds in #2801.",
+      "until": "2027-01-15T00:00:00Z"
     }
   ],
   "acceptedVulnerabilities": [
@@ -146,6 +146,60 @@
       "cve": "CVE-2026-161164",
       "path": "bun.lock",
       "reason": "Temporary acceptance for Expo’s transitive node-forge 1.4.4 in #2760. Upgrade to 1.5.0 or later once the seven-day install delay ends on 2027-01-03 at 18:29:26 UTC, then remove this entry and the matching scanner exclusion.",
+      "until": "2027-01-04T00:00:00Z"
+    },
+    {
+      "cve": "CVE-2026-159083",
+      "path": "bun.lock",
+      "reason": "Temporary acceptance for #2799 during the seven-day install delay. Upgrade node-forge 1.4.5 to 1.5.0 or later after 2027-01-03 18:29:26 UTC (#2765), then remove this entry and its matching scanner exclusion.",
+      "until": "2027-01-04T00:00:00Z"
+    },
+    {
+      "cve": "CVE-2026-159085",
+      "path": "bun.lock",
+      "reason": "Temporary acceptance for #2799 during the seven-day install delay. Upgrade node-forge 1.4.5 to 1.5.0 or later after 2027-01-03 18:29:26 UTC (#2765), then remove this entry and its matching scanner exclusion.",
+      "until": "2027-01-04T00:00:00Z"
+    },
+    {
+      "cve": "CVE-2026-161283",
+      "path": "bun.lock",
+      "reason": "Temporary acceptance for #2799 during the seven-day install delay. Upgrade node-forge 1.4.5 to 1.5.0 or later after 2027-01-03 18:29:26 UTC (#2765), then remove this entry and its matching scanner exclusion.",
+      "until": "2027-01-04T00:00:00Z"
+    },
+    {
+      "cve": "CVE-2026-161284",
+      "path": "bun.lock",
+      "reason": "Temporary acceptance for #2799 during the seven-day install delay. Upgrade node-forge 1.4.5 to 1.5.0 or later after 2027-01-03 18:29:26 UTC (#2765), then remove this entry and its matching scanner exclusion.",
+      "until": "2027-01-04T00:00:00Z"
+    },
+    {
+      "cve": "CVE-2026-161285",
+      "path": "bun.lock",
+      "reason": "Temporary acceptance for #2799 during the seven-day install delay. Upgrade node-forge 1.4.5 to 1.5.0 or later after 2027-01-03 18:29:26 UTC (#2765), then remove this entry and its matching scanner exclusion.",
+      "until": "2027-01-04T00:00:00Z"
+    },
+    {
+      "cve": "CVE-2026-161286",
+      "path": "bun.lock",
+      "reason": "Temporary acceptance for #2799 during the seven-day install delay. Upgrade node-forge 1.4.5 to 1.5.0 or later after 2027-01-03 18:29:26 UTC (#2765), then remove this entry and its matching scanner exclusion.",
+      "until": "2027-01-04T00:00:00Z"
+    },
+    {
+      "cve": "CVE-2026-161287",
+      "path": "bun.lock",
+      "reason": "Temporary acceptance for #2799 during the seven-day install delay. Upgrade node-forge 1.4.5 to 1.5.0 or later after 2027-01-03 18:29:26 UTC (#2765), then remove this entry and its matching scanner exclusion.",
+      "until": "2027-01-04T00:00:00Z"
+    },
+    {
+      "cve": "CVE-2026-162207",
+      "path": "bun.lock",
+      "reason": "Temporary acceptance for #2799 during the seven-day install delay. Upgrade minimatch 11.0.10 to 11.0.25 or later after 2027-01-01 21:29:14 UTC, then remove this entry and its matching scanner exclusion.",
+      "until": "2027-01-04T00:00:00Z"
+    },
+    {
+      "cve": "CVE-2026-162207",
+      "path": "tools/mutation/bun.lock",
+      "reason": "Temporary acceptance for #2799 during the seven-day install delay. Upgrade minimatch 11.0.10 to 11.0.25 or later after 2027-01-01 21:29:14 UTC, then remove this entry and its matching scanner exclusion.",
       "until": "2027-01-04T00:00:00Z"
     }
   ]

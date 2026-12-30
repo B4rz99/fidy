@@ -327,6 +327,19 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
     })
   );
 
+  test.effect("checks the original session again after a paired browser recovers", () =>
+    Effect.gen(function* () {
+      const { approve, pair, web, rotate, user } = yield* support;
+      const pairing = yield* pair;
+
+      expect(yield* approve(pairing.publicCode)).toBe(approved);
+      expect((yield* web.post("/web/pairings/redeem", pairing)).status).toBe(200);
+      expect((yield* rotate()).status).toBe(200);
+      yield* user("UPDATE web_sessions SET revoked_at_ms=created_at_ms");
+      expect((yield* rotate()).status).toBe(401);
+    })
+  );
+
   test.effect("binds no pairing for an invalid assertion or a replaced recovery code", () =>
     Effect.gen(function* () {
       const { approve, code, directory, pair, rotated } = yield* support;
