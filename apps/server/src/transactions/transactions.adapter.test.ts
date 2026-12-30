@@ -1810,6 +1810,10 @@ it.live("counts the keyword rules a batch deletes and creates against capacity",
       [[...others, rules.create("uno"), rules.create("dos")], 3, rejected(full)],
     ]);
     yield* commits(user, ...swap);
+    yield* refusesBatches(user, [
+      [[rules.create("tres"), rules.remove(transactionId(701))], 0, rejected(full)],
+    ]);
+    yield* commits(user, rules.remove(transactionId(701)), rules.create("tres"));
     expect(user.rows("SELECT count(*) AS rules FROM keyword_rules")).toStrictEqual([
       { rules: 100 },
     ]);

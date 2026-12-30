@@ -18,6 +18,7 @@ import type { ErrorCode } from "~/public-http/declarations";
 
 export type Context = { user: UserId; current: number; storage: DurableObjectStorage } & Partial<{
   hostedTurn: string;
+  earlierOperations: ReadonlyArray<string>;
 }>;
 
 export type Prepare = (
@@ -104,7 +105,10 @@ export const prepareChildren = Effect.fn(function* (
     children,
     Effect.fnUntraced(function* (child) {
       const plan = yield* child
-        .prepare(child.input, context)
+        .prepare(child.input, {
+          ...context,
+          earlierOperations: plans.map(({ child: earlier }) => earlier.operation.id),
+        })
         .pipe(
           Effect.catchTag("CanonicalRejection", (rejection) =>
             Effect.fail(childFailure(child, rejection))

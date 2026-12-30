@@ -163,7 +163,29 @@ it.each([
 ])("validates a keyword rule change: %s", (...validation) => {
   const [, rules, change, expected] = validation;
 
-  expect(Effect.runSync(validateKeywordRuleChange({ rules, change }))).toStrictEqual(expected);
+  expect(
+    Effect.runSync(validateKeywordRuleChange({ rules, change, earlierOperations: [] }))
+  ).toStrictEqual(expected);
+});
+
+const creation = "categories.createKeywordRule";
+
+const deletion = "categories.deleteKeywordRule";
+
+it.each([
+  [100, [deletion], true],
+  [100, [deletion, creation], false],
+  [100, ["categories.updateKeywordRule", "memory.forget"], false],
+  [99, [creation], false],
+  [98, [creation], true],
+])("with %i rules, after %j in the same batch, one more fits: %s", (...batch) => {
+  const [count, earlierOperations, fits] = batch;
+  const rules = manyRules(count);
+  const change = create(200, "uber");
+
+  expect(
+    Option.isNone(Effect.runSync(validateKeywordRuleChange({ rules, change, earlierOperations })))
+  ).toBe(fits);
 });
 
 it("freezes every level of the current taxonomy release", () => {

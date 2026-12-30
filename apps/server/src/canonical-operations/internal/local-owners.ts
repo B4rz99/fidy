@@ -73,6 +73,7 @@ import {
 
 type Context = { user: UserId; current: number; storage: DurableObjectStorage } & Partial<{
   hostedTurn: string;
+  earlierOperations: ReadonlyArray<string>;
   accountability: { turnId: string; sessionId: string };
   commercial: { origin: string; offers: Option.Option<Schema.Json> };
 }>;
@@ -411,25 +412,22 @@ export const localBatchOwners = new Map<string, Prepare>([
   owner("dashboard.applyDashboardEdit", ({ payload }, { user }) =>
     prepareLocalDashboard(user, Option.some(payload))
   ),
-  owner("categories.createKeywordRule", ({ payload }, { user, current }) =>
+  owner("categories.createKeywordRule", ({ payload }, context) =>
     prepareLocalKeywordRule(
       { operation: "categories.createKeywordRule", ruleId: newKeywordRuleId(), payload },
-      user,
-      current
+      context
     )
   ),
-  owner("categories.updateKeywordRule", ({ params, payload }, { user, current }) =>
+  owner("categories.updateKeywordRule", ({ params, payload }, context) =>
     prepareLocalKeywordRule(
       { operation: "categories.updateKeywordRule", ruleId: params.id, payload },
-      user,
-      current
+      context
     )
   ),
-  owner("categories.deleteKeywordRule", ({ params }, { user, current }) =>
+  owner("categories.deleteKeywordRule", ({ params }, context) =>
     prepareLocalKeywordRule(
       { operation: "categories.deleteKeywordRule", ruleId: params.id },
-      user,
-      current
+      context
     )
   ),
   owner("subscription.cancelSubscription", (_input, { user, current, storage }) =>
