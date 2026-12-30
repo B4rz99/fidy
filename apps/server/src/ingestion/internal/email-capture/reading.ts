@@ -1,5 +1,5 @@
 import { PrivateObjectKey } from "~/private-objects/private-objects-contract";
-import type {
+import {
   NotificationEmailInterpretationEvidence,
   NotificationEmailModelEvidence,
 } from "~/ingestion/declarations";
@@ -24,9 +24,12 @@ export const Receipt = Schema.Struct({
 
 export type Receipt = typeof Receipt.Type;
 
-export type EmailEvidence =
-  | NotificationEmailInterpretationEvidence
-  | NotificationEmailModelEvidence;
+export const EmailEvidence = Schema.Union([
+  NotificationEmailInterpretationEvidence,
+  NotificationEmailModelEvidence,
+]);
+
+export type EmailEvidence = typeof EmailEvidence.Type;
 
 export type EmailReading = Data.TaggedEnum<{
   Extracted: {

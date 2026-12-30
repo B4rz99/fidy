@@ -206,6 +206,15 @@ const runtimeOf = (
       Promise.resolve({ fetch: name === "financial-client" ? client : core }),
     getDurableObjectNamespace: (binding: keyof Bindings) => Promise.resolve(environment[binding]),
     unsafeGetDurableObjectStorage: storageOf(objects),
+    unsafeEvictDurableObject: (
+      _worker: string,
+      type: keyof Objects,
+      { name }: Readonly<{ name: string }>
+    ) => {
+      const instance = objects[type].getByName(name);
+
+      return instance.settled().then(() => instance.evict());
+    },
   });
 
 const routeEgress = (provider: Send): Effect.Effect<void, never, Scope.Scope> =>

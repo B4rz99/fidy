@@ -390,14 +390,19 @@ const fullReceiptBody = Effect.fn(function* ({
   return parts.map((row) => row.part).join("");
 });
 
-export const replay = Effect.fn(function* (call: Call, invocation: Invocation) {
+export const replay = Effect.fn(function* (
+  call: Call,
+  invocation: Invocation,
+  mode: "exact" | "rejectConflict" = "rejectConflict"
+) {
   if (Option.isNone(invocation.digest)) return Option.none<Response>();
   const sql = yield* SqliteClient;
   const { operation, current, subject } = call;
 
   const [stored] =
     yield* sql`SELECT r.operation,r.input_digest,r.status,coalesce(a.body,r.body) AS body FROM canonical_request_receipts r LEFT JOIN agent_operation_receipt_bodies a ON a.user_id=r.user_id AND a.retry_key_digest=r.retry_key_digest
-    WHERE r.user_id=${subject.userId} AND r.retry_key_digest=${invocation.digest.value} AND r.accepted_at_ms>${current - canonicalRetryLifetimeMs}`;
+    WHERE r.user_id=${subject.userId} AND r.retry_key_digest=${invocation.digest.value} AND r.accepted_at_ms>${current - canonicalRetryLifetimeMs}
+    AND (${mode}='rejectConflict' OR (r.operation=${operation.id} AND r.input_digest=${invocation.inputHash}))`;
 
   if (stored === undefined) return Option.none<Response>();
   const receipt = yield* Schema.decodeUnknownEffect(Receipt)(stored);
