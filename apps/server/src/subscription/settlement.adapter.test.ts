@@ -527,7 +527,7 @@ SELECT ?,subscription_id,payment_source_id,?,amount,currency,billing_period,time
           id,
           `fidy-${id}`,
           at,
-          id === first ? "rejected" : "sent",
+          "sent",
           id === first ? "failed" : "pending",
           paidThrough,
           end,
