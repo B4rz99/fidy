@@ -272,6 +272,8 @@ const openOwner = Effect.gen(function* () {
     posts,
     callback,
     collect: ownerRequest(collectUserBillingUrl, work),
+    recollect: (id: string): Effect.Effect<number> =>
+      ownerRequest(collectUserBillingUrl, { ...work, attemptId: BillingAttemptId.make(id) }),
     collectAt: (name: string): Effect.Effect<number> =>
       ownerRequest(collectUserBillingUrl, work, (id) => id === name),
     observe: (changed: Partial<Changed> = {}, name: string = alice): Effect.Effect<number> =>
@@ -501,5 +503,73 @@ it.effect.each(["ABORT,'refused'", "IGNORE"])(
       expect(yield* owner.observe()).toBe(204);
       expect(owner.attempt()).toStrictEqual([settled]);
       expect(owner.audit()).toStrictEqual(settlementAudit);
+    })
+);
+
+it.effect.each([false, true])(
+  "retains both renewal approvals with one paid period across restart (retry first %s)",
+  (retryFirst) =>
+    Effect.gen(function* () {
+      const owner = yield* openOwner;
+      owner.markSent();
+      expect(yield* owner.observe()).toBe(204);
+      const end = Date.parse("2027-01-17T10:00:00.000Z");
+      const first = "30000000-0000-4000-8000-000000000002";
+      const retry = "30000000-0000-4000-8000-000000000003";
+      const day = 86_400_000;
+      yield* TestClock.setTime(paidThrough + day + 60000);
+
+      for (const id of [first, retry]) {
+        const at = id === first ? paidThrough : paidThrough + day;
+        owner.owner.store.storage.sql.exec(
+          `INSERT INTO billing_attempts(id,subscription_id,payment_source_id,wompi_reference,amount,currency,billing_period,time_zone,wompi_environment,created_at_ms,collection_state,status,price_terms,previous_paid_attempt_id,period_starts_at_ms,period_ends_at_ms,calendar_anchor_ms,renewal_attempt_number,collection_sent_at_ms)
+SELECT ?,subscription_id,payment_source_id,?,amount,currency,billing_period,time_zone,wompi_environment,?,?,?,price_terms,id,?,?,?, ?,? FROM billing_attempts WHERE id=?`,
+          id,
+          `fidy-${id}`,
+          at,
+          id === first ? "rejected" : "sent",
+          id === first ? "failed" : "pending",
+          paidThrough,
+          end,
+          finalizedAt,
+          id === first ? 1 : 2,
+          at,
+          attemptId
+        );
+      }
+
+      const approval = (id: string): Partial<Changed> => ({
+        attemptId: id,
+        reference: `fidy-${id}`,
+        transactionId: id === first ? "12345-1700000000-12346" : "12345-1700000000-12347",
+        finalizedAt: paidThrough + day + 30000,
+      });
+
+      const winner = retryFirst ? retry : first;
+      expect(yield* owner.observe(approval(winner))).toBe(204);
+      owner.owner.store = yield* owner.owner.store.restart;
+      expect(yield* owner.observe(approval(retryFirst ? first : retry))).toBe(204);
+      expect(yield* owner.recollect(first)).toBe(204);
+      expect(yield* owner.recollect(retry)).toBe(204);
+      expect(yield* owner.observe(approval(first))).toBe(204);
+      expect(yield* owner.observe(approval(retry))).toBe(204);
+      expect(owner.posts).toStrictEqual([]);
+      expect(owner.evidence()).toHaveLength(3);
+      expect(
+        owner.owner.store.storage.sql
+          .exec(
+            "SELECT id,paid_starts_at_ms AS starts,paid_ends_at_ms AS ends,followup_due_at_ms AS due,(SELECT current_paid_attempt_id FROM subscriptions) AS current FROM billing_attempts WHERE status='succeeded' ORDER BY id"
+          )
+          .toArray()
+      ).toStrictEqual([
+        { id: attemptId, starts: finalizedAt, ends: paidThrough, due: null, current: winner },
+        ...[first, retry].map((id) => ({
+          id,
+          starts: paidThrough,
+          ends: end,
+          due: id === winner ? end : null,
+          current: winner,
+        })),
+      ]);
     })
 );
