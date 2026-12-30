@@ -46,6 +46,7 @@ type CaptureSource = Readonly<{ context: UserContext; revision: string }> &
         reviewId: string;
         statementId: Option.Option<string>;
         mediaId: Option.Option<string>;
+        interpretation: Option.Option<string>;
       }
     | {
         kind: "statement-line";
@@ -84,6 +85,7 @@ const sourceFields = Effect.fnUntraced(function* (
         review_item_id: value.reviewId,
         statement_submission_id: Option.getOrNull(value.statementId),
         media_submission_id: Option.getOrNull(value.mediaId),
+        interpretation_json: Option.getOrNull(value.interpretation),
         user_provided_fields: yield* Schema.encodeEffect(
           Schema.String.pipe(Schema.Array, Schema.fromJsonString)
         )(captureDecisionKeys(input)),

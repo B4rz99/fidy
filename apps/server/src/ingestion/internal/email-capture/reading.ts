@@ -52,7 +52,7 @@ export type EmailOutcome = Data.TaggedEnum<{
     readonly extraction: TransactionExtraction;
     readonly transactionId: TransactionId;
   };
-  Uncategorized: { readonly extraction: TransactionExtraction };
+  Uncategorized: { readonly extraction: TransactionExtraction; readonly evidence: EmailEvidence };
   NeedsReview: { readonly reason: EmailReviewReason };
 }>;
 
@@ -74,7 +74,7 @@ export const decideEmailOutcome = ({
         onSome: (transactionId) => EmailOutcome.Duplicate({ extraction, transactionId }),
         onNone: () =>
           Option.match(category, {
-            onNone: () => EmailOutcome.Uncategorized({ extraction }),
+            onNone: () => EmailOutcome.Uncategorized({ extraction, evidence }),
             onSome: (categoryId) => EmailOutcome.Captured({ extraction, evidence, categoryId }),
           }),
       }),

@@ -25,6 +25,7 @@ const ReviewOrigin = Schema.Struct({
   ...UserContext.fields,
   statementId: Schema.OptionFromNullOr(Schema.String),
   mediaId: Schema.OptionFromNullOr(Schema.String),
+  interpretation: Schema.OptionFromNullOr(Schema.String),
 });
 
 const reviewCapture = Effect.fn(function* (command: ReviewCommand, user: UserId, current: number) {
@@ -33,9 +34,9 @@ const reviewCapture = Effect.fn(function* (command: ReviewCommand, user: UserId,
   if (!Predicate.isTagged(command, "Create")) return Option.none();
 
   const [owner] =
-    yield* sql`SELECT service_market AS serviceMarket,locale,time_zone AS timeZone,statement_submission_id AS statementId,media_submission_id AS mediaId FROM ingestion_review_items WHERE user_id=${user} AND id=${command.id}`;
+    yield* sql`SELECT service_market AS serviceMarket,locale,time_zone AS timeZone,statement_submission_id AS statementId,media_submission_id AS mediaId,interpretation_json AS interpretation FROM ingestion_review_items WHERE user_id=${user} AND id=${command.id}`;
 
-  const { statementId, mediaId, ...context } =
+  const { statementId, mediaId, interpretation, ...context } =
     yield* Schema.decodeUnknownEffect(ReviewOrigin)(owner);
 
   return Option.some(
@@ -49,6 +50,7 @@ const reviewCapture = Effect.fn(function* (command: ReviewCommand, user: UserId,
         reviewId: command.id,
         statementId,
         mediaId,
+        interpretation,
       }
     )
   );

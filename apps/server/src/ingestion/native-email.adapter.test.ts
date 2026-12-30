@@ -977,3 +977,53 @@ it.live("records the visible facts of a complete BBVA card purchase and which ca
     expect(asked(journey, "email")).toEqual([]);
   })
 );
+
+const Finish = Data.taggedEnum<
+  Data.TaggedEnum<{
+    Create: Readonly<{ id: unknown; revision: number; categoryId: string; extraction: unknown }>;
+  }>
+>();
+
+it.live("keeps which card paid when the User finishes the email in Por revisar", () =>
+  Effect.gen(function* () {
+    const now = yield* Clock.currentTimeMillis;
+    at(now);
+    const { journey, mailbox } = yield* start();
+    journey.replies("category", [{ confidence: "uncertain", category: "Restaurantes" }]);
+    expect(yield* mailbox.receive(bbvaPurchase)).toBe(204);
+    yield* journey.settle;
+
+    const interpretation =
+      '{"formatId":"bbva-card-purchase","currencyBasis":"format-cop-default-v1","accountHints":{"cardLastFour":"0056"},"revision":"bbva-card-purchase-v3"}';
+
+    const reviewed = (): ReturnType<InProcessUser["rows"]> =>
+      mailbox.rows("SELECT id,interpretation_json FROM ingestion_review_items");
+
+    const [item] = reviewed();
+    expect(item).toMatchObject({ interpretation_json: interpretation });
+
+    const response = yield* mailbox.app("/ingestion/review-workspace/edits", {
+      body: Finish.Create({
+        id: item?.["id"],
+        revision: 0,
+        categoryId: restaurants,
+        extraction: {
+          money: { amount: "36900", currency: "COP" },
+          direction: "outflow",
+          counterparty: "Comercio ficticio*dl",
+          occurredAt: "2026-01-19T23:45:00.000Z",
+        },
+      }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(attestationsOf(mailbox)).toMatchObject([
+      { kind: "manual", interpretation_json: interpretation },
+    ]);
+
+    at(now + retentionMs);
+    yield* promised(() => journey.user(mailbox.user).runAlarm());
+    expect(reviewed()).toMatchObject([{ interpretation_json: null }]);
+    expect(attestationsOf(mailbox)).toMatchObject([{ interpretation_json: interpretation }]);
+  })
+);

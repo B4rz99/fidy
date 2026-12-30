@@ -1563,6 +1563,11 @@ export const userStoreHistory: BaselinedStoreHistory = {
         budgetSchema.firstOffer,
       ],
     },
+    {
+      version: 62,
+      id: "reviewed-email-interpretation",
+      statements: ["ALTER TABLE ingestion_review_items ADD COLUMN interpretation_json TEXT"],
+    },
   ],
 };
 

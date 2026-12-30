@@ -109,7 +109,12 @@ export const findPriorCapture = Effect.fn(function* (user: UserId, reading: Emai
   )(original).pipe(Effect.map(Option.map(({ id }) => id)));
 });
 
-type EmailReview = Readonly<{ reason: EmailReviewReason; suggestion: Option.Option<ReviewDraft> }>;
+const evidenceJson = EmailEvidence.pipe(Schema.toCodecJson, Schema.fromJsonString);
+
+type EmailReview = Readonly<{
+  reason: EmailReviewReason;
+  suggestion: Option.Option<Readonly<{ draft: ReviewDraft; evidence: EmailEvidence }>>;
+}>;
 
 const reviewEmail = Effect.fn(function* (
   { user, receipt, current }: Readonly<{ user: UserId; receipt: Receipt; current: number }>,
@@ -118,16 +123,18 @@ const reviewEmail = Effect.fn(function* (
   const sql = yield* SqliteClient;
   const review = newId();
 
-  const suggestions = yield* Option.match(suggestion, {
-    onNone: () => Effect.succeed(null),
-    onSome: (draft) => Schema.encodeEffect(reviewDraftJson)(draft),
+  const suggested = yield* Option.match(suggestion, {
+    onNone: () => Effect.succeed({ draft: null, evidence: null }),
+    onSome: ({ draft, evidence }) =>
+      Effect.all({
+        draft: Schema.encodeEffect(reviewDraftJson)(draft),
+        evidence: Schema.encodeEffect(evidenceJson)(evidence),
+      }),
   });
 
-  yield* sql`INSERT INTO ingestion_review_items(id,user_id,source_kind,email_receipt_id,reason,created_at_ms,evidence_expires_at_ms,service_market,locale,time_zone,suggestions_json) VALUES(${review},${user},'email',${receipt.id},${reason},${current},${receipt.expires_at_ms},'CO','es-CO',${receipt.time_zone},${suggestions})`;
+  yield* sql`INSERT INTO ingestion_review_items(id,user_id,source_kind,email_receipt_id,reason,created_at_ms,evidence_expires_at_ms,service_market,locale,time_zone,suggestions_json,interpretation_json) VALUES(${review},${user},'email',${receipt.id},${reason},${current},${receipt.expires_at_ms},'CO','es-CO',${receipt.time_zone},${suggested.draft},${suggested.evidence})`;
   yield* sql`UPDATE forwarded_email_receipts SET outcome='needs-review',outcome_review_id=${review} WHERE id=${receipt.id}`;
 });
-
-const evidenceJson = EmailEvidence.pipe(Schema.toCodecJson, Schema.fromJsonString);
 
 const captureEmail = Effect.fn(function* (
   { user, receipt, current }: Readonly<{ user: UserId; receipt: Receipt; current: number }>,
@@ -202,10 +209,10 @@ export const settleEmail = Effect.fn(function* (
 
   yield* EmailOutcome.$match(outcome, {
     NeedsReview: ({ reason }) => reviewEmail(recorded, { reason, suggestion: Option.none() }),
-    Uncategorized: ({ extraction }) =>
+    Uncategorized: ({ extraction, evidence }) =>
       reviewEmail(recorded, {
         reason: "category-uncertain",
-        suggestion: Option.some(reviewSuggestion(extraction)),
+        suggestion: Option.some({ draft: reviewSuggestion(extraction), evidence }),
       }),
     Duplicate: ({ transactionId }) =>
       sql`UPDATE forwarded_email_receipts SET outcome='duplicate',outcome_transaction_id=${transactionId} WHERE id=${receipt.id}`.pipe(
