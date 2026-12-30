@@ -2,6 +2,8 @@
 
 - **Amended:** 2026-12-01 by [ADR 0064](0064-whatsapp-first-onboarding-and-email-capture.md): emails without a deterministic format get a model fallback over model-safe text.
 - **Amended:** 2026-12-28 by [ADR 0028](0028-statement-bytes-are-staged-outside-atomic-batches.md): a statement or receipt photo that names no Currency is also in COP.
+- **Amended:** 2026-12-30 — the BBVA card-purchase format also retains the card's last four digits, so
+  that a User can later see which card or account a purchase belongs to.
 
 Notification-email interpretation uses one deterministic, in-process interface over bounded email
 content and captured interpretation context. Independently authored, evidence-backed format modules

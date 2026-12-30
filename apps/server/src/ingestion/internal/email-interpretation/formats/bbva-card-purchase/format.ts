@@ -1,7 +1,7 @@
 import { Option, Schema } from "effect";
 import { InterpretationRevision } from "~/interpretation-evidence/model.pure";
 import { Currency } from "~/kernel/money.pure";
-import { Counterparty, NotificationFormatId } from "~/transactions/model.pure";
+import { type AccountHints, Counterparty, NotificationFormatId } from "~/transactions/model.pure";
 import type { EmailDocument } from "~/ingestion/internal/email-interpretation/document";
 import {
   type NotificationEmailFormat,
@@ -22,12 +22,13 @@ const labels = [
 ];
 
 const detailsPattern =
-  /(?:^| )detalles de la operación: tarjeta terminada en: \*[0-9]{4} fecha de la operación: (.+?) establecimiento: (.+?) valor: (.+?) hora: (\S+)(?: |$)/iu;
+  /(?:^| )detalles de la operación: tarjeta terminada en: \*([0-9]{4}) fecha de la operación: (.+?) establecimiento: (.+?) valor: (.+?) hora: (\S+)(?: |$)/iu;
 
 const occurrences = (text: string, label: string): number =>
   ` ${text}`.split(` ${label}`).length - 1;
 
 type Details = Readonly<{
+  accountHints: AccountHints;
   dateText: string;
   amountText: string;
   timeText: string;
@@ -43,7 +44,7 @@ const readDetails = (document: EmailDocument): Option.Option<Details> => {
   const match = detailsPattern.exec(readableText);
 
   if (match === null) return Option.none();
-  const [, dateText, counterpartyText, amountText, timeText] = match;
+  const [, cardLastFour, dateText, counterpartyText, amountText, timeText] = match;
 
   if (
     dateText === undefined ||
@@ -54,28 +55,34 @@ const readDetails = (document: EmailDocument): Option.Option<Details> => {
     throw new Error("BBVA card purchase pattern captures every field");
   }
 
-  return Option.map(Schema.decodeOption(Counterparty)(counterpartyText), (counterparty) => ({
-    dateText,
-    amountText,
-    timeText,
-    counterparty: Option.some(counterparty),
-  }));
+  return Option.map(
+    Option.all({
+      accountHints: decodeAccountHints({ cardLastFour }),
+      counterparty: Schema.decodeOption(Counterparty)(counterpartyText),
+    }),
+    ({ accountHints, counterparty }) => ({
+      accountHints,
+      dateText,
+      amountText,
+      timeText,
+      counterparty: Option.some(counterparty),
+    })
+  );
 };
 
 export const format: NotificationEmailFormat = {
   id: NotificationFormatId.make("bbva-card-purchase"),
-  revision: InterpretationRevision.make("bbva-card-purchase-v2"),
+  revision: InterpretationRevision.make("bbva-card-purchase-v3"),
   routingAnchors: ["tarjeta terminada en"],
   read: (document, context) =>
     readClaimed({
       claimed: document.text.normalized.includes("tarjeta terminada en:"),
       interpret: () =>
-        Option.all({ details: readDetails(document), accountHints: decodeAccountHints({}) }).pipe(
-          Option.flatMap(({ details, accountHints }) =>
+        readDetails(document).pipe(
+          Option.flatMap((details) =>
             makeInterpretation({
               ...details,
               document,
-              accountHints,
               amountStyle: "comma-grouped-decimal",
               dateStyle: "dash",
               context,
