@@ -99,7 +99,7 @@ it.effect("forgets a reviewed Memory once, only when its issued command arrives 
     const command = review.confirmation?.command ?? "no confirmation";
 
     expect(review.text).toBe(
-      `Eliminar definitivamente la memoria ${rent}: "El arriendo vence el día 5".`
+      "Olvidar el recuerdo «El arriendo vence el día 5». Se borrará definitivamente."
     );
     expect(command).toMatch(/^CONFIRMAR [a-f0-9]{64}$/u);
     expect((yield* turns.post("", { text: command })).status).toBe(409);
@@ -182,8 +182,8 @@ it.effect("shows every child of an atomic batch and commits them together in ord
 
     expect(text.split("\n")).toEqual([
       "Revisa estos cambios. Se aplicarán juntos.",
-      `1. Eliminar definitivamente la memoria ${rent}: "El arriendo vence el día 5".`,
-      "2. Inicializar el Dashboard predeterminado.",
+      "1. Olvidar el recuerdo «El arriendo vence el día 5». Se borrará definitivamente.",
+      "2. Preparar tu tablero inicial. Si ya tienes uno, conservará tus cambios.",
       "3. Registrar un gasto de 18.500 pesos, del 7 de diciembre de 2026, con «Taxi Libre», nota «Al aeropuerto», en Transporte.",
       "4. Crear el presupuesto de Salud: 320.000 pesos.",
       "5. Crear una regla: clasificar los próximos registros que incluyan «taxi» como Transporte. Los gastos ya guardados se conservan.",
@@ -309,7 +309,7 @@ it.effect("moves a reviewed Budget to its new Category and caps only the named m
     });
 
     expect(text).toBe(
-      `Cambiar el presupuesto ${budget}, categoría Otros, límite actual 500.000 pesos. Nuevo presupuesto: Transporte, de 650.000 pesos para febrero de 2027`
+      "Cambiar el presupuesto de Otros, de 500.000 pesos. Quedará en Transporte: 650.000 pesos para febrero de 2027."
     );
     expect((yield* turns.converse(command)).text).toBe(confirmed);
     expect(turns.exec("SELECT id,category_id,cap FROM budgets")).toEqual([
@@ -387,7 +387,7 @@ it.effect("creates a reviewed recurring plan, then changes it from a date forwar
     );
 
     expect(creation.text).toBe(
-      "Crear el compromiso recurrente «Gimnasio»: gasto, 89.000 pesos, cada mes, hora de Bogota, desde el 15 de diciembre de 2026, con «Club Norte». No hará pagos por ti."
+      "Crear el compromiso recurrente «Gimnasio»: gasto, 89.000 pesos, cada mes, hora de Bogotá, desde el 15 de diciembre de 2026, con «Club Norte». No hará pagos por ti."
     );
     expect((yield* turns.converse(creation.command)).text).toBe(confirmed);
 
@@ -417,7 +417,7 @@ it.effect("creates a reviewed recurring plan, then changes it from a date forwar
     );
 
     expect(change.text).toBe(
-      "Cambiar «Gimnasio» a partir de el 15 de febrero de 2027. Nuevos datos: «Gimnasio y piscina»: gasto, 120.000 pesos, cada tres meses, hora de Bogota, desde el 15 de febrero de 2027, con «Club Norte»."
+      "Cambiar «Gimnasio» a partir del 15 de febrero de 2027. Nuevos datos: «Gimnasio y piscina»: gasto, 120.000 pesos, cada tres meses, hora de Bogotá, desde el 15 de febrero de 2027, con «Club Norte»."
     );
     expect((yield* turns.converse(change.command)).text).toBe(confirmed);
     expect(yield* read(turns, "/recurring-plans?month=2026-12")).toMatchObject({
@@ -463,6 +463,169 @@ it.effect("dismisses a reviewed recurring suggestion without claiming to cancel 
     expect(yield* read(turns, "/recurring-plans?month=2026-12")).toMatchObject({
       data: { document: { suggestions: [{ seriesId: series, disposition: "dismissed" }] } },
     });
+  })
+);
+
+const taxi = "22460000-0000-4000-8000-000000000070";
+
+const coffee = "22460000-0000-4000-8000-000000000071";
+
+const reminder = "22460000-0000-4000-8000-000000000080";
+
+const spend = (
+  { exec }: Turns,
+  { id, amount, counterparty }: Readonly<Record<"id" | "amount" | "counterparty", string>>
+): void => {
+  exec(
+    "INSERT INTO transactions(id,user_id,amount,currency,direction,counterparty,category_id,category_revision,occurred_at_ms,created_at_ms) VALUES(?,?,?,'COP','outflow',?,?,'co-1',?,?)",
+    id,
+    alice.user,
+    amount,
+    counterparty,
+    otros,
+    turnInstant,
+    turnInstant
+  );
+};
+
+const seedPro = ({ exec }: Turns): void => {
+  exec("INSERT INTO subscriptions(id,user_id) VALUES('subscription',?)", alice.user);
+  exec(
+    "INSERT INTO payment_sources(id,subscription_id,method,wompi_source_id,wompi_environment) VALUES('source','subscription','card',78001,'sandbox')"
+  );
+  exec(
+    "INSERT INTO billing_attempts(id,subscription_id,payment_source_id,wompi_environment,status,paid_starts_at_ms,paid_ends_at_ms) VALUES('22460000-0000-4000-8000-000000000090','subscription','source','sandbox','succeeded',?,?)",
+    turnInstant,
+    Date.parse("2027-01-10T03:00:00Z")
+  );
+  exec("UPDATE subscriptions SET current_paid_attempt_id='22460000-0000-4000-8000-000000000090'");
+};
+
+const seedReminder = ({ exec }: Turns): void => {
+  exec(
+    "INSERT INTO insight_events(user_id,id,schedule_id,revision,scheduled_ms,event_json) VALUES(?,?,?,1,?,?)",
+    alice.user,
+    reminder,
+    plan,
+    turnInstant,
+    json({
+      id: reminder,
+      kind: "manual-entry-reminder",
+      scheduleId: plan,
+      scheduleVersion: 1,
+      serviceMarket: "CO",
+      locale: "es-CO",
+      timeZone: "America/Bogota",
+      scheduledAt: "2026-12-10T02:00:00.000Z",
+      moneyGroups: [],
+      lifecycleState: "pending",
+    })
+  );
+};
+
+const correctTogether = (ids: ReadonlyArray<string>): FixtureCall => ({
+  name: "transactions__updateTransactions",
+  arguments: {
+    payload: {
+      transactions: ids.map((id) => ({ id, expectedRevision: 0 })),
+      changes: { categoryId: salud },
+    },
+  },
+});
+
+const reviews: ReadonlyArray<Readonly<{ change: string; call: FixtureCall; review: string }>> = [
+  {
+    change: "one corrected Transaction",
+    call: {
+      name: "transactions__updateTransaction",
+      arguments: {
+        params: { id: taxi },
+        payload: {
+          expectedRevision: 0,
+          changes: { money: { amount: "19500", currency: "COP" }, notes: "Con Ana" },
+        },
+      },
+    },
+    review:
+      "Corregir el gasto de 18.500 pesos en Otros, del 10 de diciembre de 2026, con «Taxi Libre». Cambios: importe 19.500 pesos; nota «Con Ana».",
+  },
+  {
+    change: "Transactions corrected together",
+    call: correctTogether([taxi, coffee]),
+    review:
+      "Corregir juntos 2 registros. Cambios: categoría Salud. Se guardan todos o ninguno:\n- gasto de 18.500 pesos en Otros, del 10 de diciembre de 2026, con «Taxi Libre»\n- gasto de 9.000 pesos en Otros, del 10 de diciembre de 2026, con «Café Uno»",
+  },
+  {
+    change: "one deleted Transaction",
+    call: { name: "transactions__deleteTransaction", arguments: { params: { id: coffee } } },
+    review:
+      "Eliminar el gasto de 9.000 pesos en Otros, del 10 de diciembre de 2026, con «Café Uno». Se borrará definitivamente de tu historial.",
+  },
+  {
+    change: "a widget for a User without a Dashboard",
+    call: {
+      name: "dashboard__applyDashboardEdit",
+      arguments: {
+        payload: {
+          op: "add-widget",
+          widget: { id: plan, type: "spending-chart", groupBy: "day", period: "this-month" },
+          at: "bottom",
+        },
+      },
+    },
+    review:
+      "Preparar tu tablero inicial. Añadir gráfica de este mes, agrupada por día al final del tablero.",
+  },
+  {
+    change: "one dismissed Insight",
+    call: { name: "insights__dismissInsight", arguments: { params: { id: reminder } } },
+    review: "Descartar el aviso de recordatorio del 9 de diciembre de 2026.",
+  },
+  {
+    change: "a cancelled Subscription",
+    call: { name: "subscription__cancelSubscription", arguments: {} },
+    review:
+      "Cancelar las próximas renovaciones de Pro. Conservas el acceso que ya pagaste hasta el 9 de enero de 2027 y se desvincula tu medio de pago. No incluye un reembolso.",
+  },
+];
+
+it.effect.each(reviews)(
+  "reviews $change in the User's own terms, then applies it",
+  ({ call, review }) =>
+    Effect.gen(function* () {
+      const turns = yield* hostedTurns();
+      spend(turns, { id: taxi, amount: "18500", counterparty: "Taxi Libre" });
+      spend(turns, { id: coffee, amount: "9000", counterparty: "Café Uno" });
+      seedReminder(turns);
+      seedPro(turns);
+      const { text, command } = yield* requested(turns, call);
+
+      expect(text).toBe(review);
+      expect((yield* turns.converse(command)).text).toBe(confirmed);
+    })
+);
+
+it.effect("asks for a smaller change when its review would not fit one message", () =>
+  Effect.gen(function* () {
+    const turns = yield* hostedTurns();
+
+    const ids = Array.from(
+      { length: 250 },
+      (_, index) => "22460000-0000-4000-8000-000000001" + String(index).padStart(3, "0")
+    );
+
+    for (const id of ids) spend(turns, { id, amount: "18500", counterparty: "Taxi Libre" });
+    yield* turns.modelCalls([correctTogether(ids)]);
+    const { confirmation, turnId } = yield* turns.converse("Pasa mis taxis a Salud.");
+
+    expect(confirmation).toBeUndefined();
+    expect(turns.exec("SELECT command FROM hosted_confirmations")).toEqual([]);
+    expect(
+      turns.exec(
+        "SELECT entry_json->>'$.outcome.failure.error.code' AS code FROM hosted_transcript WHERE entry_json->>'$.turnId'=? AND entry_json->>'$._tag'='CanonicalToolResultEntry'",
+        turnId
+      )
+    ).toEqual([{ code: "confirmation_too_long" }]);
   })
 );
 

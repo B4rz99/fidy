@@ -497,23 +497,82 @@ describe("Kapso message sending", () => {
     })
   );
 
-  it.effect("refuses a confirmation review over 1,024 characters before any request", () =>
-    Effect.gen(function* () {
-      const transport = kapso();
+  describe("a confirmation review around the 1,024 characters a button allows", () => {
+    const Review = Schema.Struct({
+      text: Schema.optionalKey(Schema.Struct({ body: Schema.String })),
+      interactive: Schema.optionalKey(
+        Schema.Struct({ body: Schema.Struct({ text: Schema.String }) })
+      ),
+      biz_opaque_callback_data: Schema.optionalKey(Schema.String),
+    });
 
-      const confirm = (length: number): Effect.Effect<Exit.Exit<WhatsAppSentMessage, unknown>> =>
+    const words = (value: string): ReadonlyArray<string> => value.split(/\s/u);
+
+    const lengthOf = (value: string): number => value.length;
+
+    const review = (length: number): TranscriptText =>
+      TranscriptText.make("Quitar taxi 😀 ya\n".repeat(length).slice(0, length - 1) + ".");
+
+    const confirm = Effect.fn(function* (length: number, answer?: Answer) {
+      const transport = kapso(answer);
+
+      const exit = yield* Effect.exit(
         hostedSend(transport, {
-          text: TranscriptText.make("r".repeat(length)),
+          text: review(length),
           confirmation: Option.some({ command }),
-        }).pipe(Effect.exit, Effect.map(settle));
+        })
+      );
 
-      const refused = yield* confirm(1_025);
+      const sent = yield* Schema.decodeUnknownEffect(Schema.Array(Review))(bodies(transport));
 
-      expect([Exit.isFailure(refused), transport.requests.length]).toStrictEqual([true, 0]);
-      expect([Exit.isSuccess(yield* confirm(1_024)), transport.requests.length]).toStrictEqual([
-        true,
-        1,
-      ]);
-    })
-  );
+      return {
+        exit: settle(exit),
+        plain: sent.flatMap(({ text: message }) => (message === undefined ? [] : [message.body])),
+        buttons: sent.flatMap(({ interactive }) =>
+          interactive === undefined ? [] : [interactive.body.text]
+        ),
+        tokens: sent.map((message) => message.biz_opaque_callback_data ?? "none"),
+      };
+    });
+
+    it.effect("is the button's own text up to the limit", () =>
+      Effect.gen(function* () {
+        expect(yield* confirm(1_024)).toMatchObject({
+          plain: [],
+          buttons: [review(1_024)],
+          tokens: [hostedToken],
+        });
+      })
+    );
+
+    it.effect.each([[1_025, 1] as const, [4_096, 1] as const, [16_000, 4] as const])(
+      "precedes the button in full at %i characters",
+      ([length, messages]) =>
+        Effect.gen(function* () {
+          const { exit, plain, buttons, tokens } = yield* confirm(length);
+
+          expect(Exit.isSuccess(exit)).toBe(true);
+          expect(plain.flatMap(words)).toStrictEqual(words(review(length)));
+          expect(plain).toHaveLength(messages);
+          expect(Math.max(...plain.map(lengthOf))).toBeLessThanOrEqual(4_096);
+          expect(buttons).toHaveLength(1);
+          expect(buttons[0]).toMatch(
+            /^Revisa arriba el detalle completo\. ¿Confirmas estos cambios\?\n\nQuitar taxi/u
+          );
+          expect(buttons[0]?.length).toBeLessThanOrEqual(1_024);
+          expect([tokens.length, tokens.indexOf(hostedToken)]).toStrictEqual([
+            messages + 1,
+            messages,
+          ]);
+        })
+    );
+
+    it.effect("offers no button when Kapso refuses the detail", () =>
+      Effect.gen(function* () {
+        const { exit, plain, buttons } = yield* confirm(1_025, repliedJson(400, {}));
+
+        expect([Exit.isFailure(exit), plain.length, buttons]).toStrictEqual([true, 1, []]);
+      })
+    );
+  });
 });

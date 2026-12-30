@@ -155,6 +155,9 @@ export const formatWhatsAppLocalDate = ({
     Option.map((local) => local.pipe(DateTime.formatIsoDate, formatWhatsAppDate))
   );
 
+export const formatWhatsAppTimeZone = (zone: string): string =>
+  zone === "America/Bogota" ? "Bogotá" : (zone.split("/").at(-1)?.replaceAll("_", " ") ?? zone);
+
 const echoedCounterpartyLength = 40;
 
 const linkLike = /:\/\/|^www\.|@|[\p{L}\p{N}-]\.\p{L}{2,}/iu;

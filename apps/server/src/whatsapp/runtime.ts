@@ -13,7 +13,10 @@ import { buildInsightTemplateSender } from "~/whatsapp/internal/insight-template
 import { buildNoticeTemplateSender } from "~/whatsapp/internal/notice-template";
 import { type E164PhoneNumber, type WhatsAppBusinessScopedUserId } from "~/identity/model.pure";
 import { TranscriptText } from "~/agent/model.pure";
-import { makeWhatsAppDelivery } from "~/whatsapp/internal/kapso-client";
+import {
+  makeWhatsAppDelivery,
+  maximumReplyButtonBodyLength,
+} from "~/whatsapp/internal/kapso-client";
 import { OutboundHttp, makeKapsoOutboundHttp } from "~/outbound-http/operations";
 import {
   type HostedDeliveryCorrelationToken,
@@ -93,6 +96,15 @@ export const makeDeliveryVerifier = (
   });
 };
 
+const longText = /\S[^]{0,4095}(?=\s|$)|\S[^]{0,4094}[^\uD800-\uDBFF]/g;
+
+const excerpt = /^[^]{1,200}/u;
+
+const longReviewPrompt = (review: TranscriptText): TranscriptText =>
+  TranscriptText.make(
+    `Revisa arriba el detalle completo. ¿Confirmas estos cambios?\n\n${review.match(excerpt)?.[0].trimEnd() ?? ""}…`
+  );
+
 export const makeHostedSender = ({
   apiKey,
   httpClient,
@@ -123,12 +135,30 @@ export const makeHostedSender = ({
     confirmation: Parameters<WhatsAppDelivery["sendText"]>[0]["confirmation"];
     correlationToken: HostedDeliveryCorrelationToken;
   }>): ReturnType<WhatsAppDelivery["sendText"]> =>
-    client.sendText({
-      businessPhoneNumberId,
-      destination: { recipient, sandboxPhone },
-      text,
-      opaqueCallbackData: Option.some(correlationToken),
-      confirmation,
+    Effect.gen(function* () {
+      const contact = { businessPhoneNumberId, destination: { recipient, sandboxPhone } };
+      const isLong = Option.isSome(confirmation) && text.length > maximumReplyButtonBodyLength;
+
+      if (isLong) {
+        yield* Effect.forEach(
+          text.match(longText) ?? [],
+          (part) =>
+            client.sendText({
+              ...contact,
+              text: TranscriptText.make(part),
+              opaqueCallbackData: Option.none(),
+              confirmation: Option.none(),
+            }),
+          { discard: true }
+        );
+      }
+
+      return yield* client.sendText({
+        ...contact,
+        text: isLong ? longReviewPrompt(text) : text,
+        opaqueCallbackData: Option.some(correlationToken),
+        confirmation,
+      });
     });
 };
 
