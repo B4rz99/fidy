@@ -106,19 +106,24 @@ const signing = Effect.gen(function* () {
     generateKeyPair("RS256", { extractable: true })
   );
 
-  const identity = new SignJWT({ openbanking_intent_id: "consent-1" })
-    .setProtectedHeader({ alg: "RS256", kid: "bank-key" })
-    .setIssuer(issuer)
-    .setSubject("customer")
-    .setAudience(clientId)
-    .setIssuedAt(seconds)
-    .setExpirationTime(seconds + 300);
+  const identityFor = (consentId: string): Effect.Effect<string, Cause.UnknownError> =>
+    Effect.tryPromise(() =>
+      new SignJWT({ openbanking_intent_id: consentId })
+        .setProtectedHeader({ alg: "RS256", kid: "bank-key" })
+        .setIssuer(issuer)
+        .setSubject("customer")
+        .setAudience(clientId)
+        .setIssuedAt(seconds)
+        .setExpirationTime(seconds + 300)
+        .sign(privateKey)
+    );
 
   return {
     publicKey,
     pem: yield* Effect.tryPromise(() => exportPKCS8(privateKey)),
     jwk: yield* Effect.tryPromise(() => exportJWK(publicKey)),
-    identity: yield* Effect.tryPromise(() => identity.sign(privateKey)),
+    identity: yield* identityFor("consent-1"),
+    foreignIdentity: yield* identityFor("consent-2"),
   };
 }).pipe(Effect.orDie, Effect.cached, Effect.runSync);
 
@@ -598,6 +603,43 @@ it.effect("retains the exchanged grant before reading every Account as the custo
         .filter(({ step }) => step.startsWith("accounts"))
         .map(({ headers }) => headers.get("authorization"))
     ).toEqual(["Bearer customer-access", "Bearer customer-access"]);
+  })
+);
+
+it.effect("reads no Account when the bank answers for another consent", () =>
+  Effect.gen(function* () {
+    const { foreignIdentity } = yield* signing;
+
+    const foreignAnswers: ReadonlyArray<Answers> = [
+      { exchange: amend({ id_token: foreignIdentity }) },
+      {
+        "read consent": reply(200, {
+          Data: { ConsentId: "consent-2", Status: "Authorised", Permissions: permissions },
+        }),
+      },
+    ];
+
+    yield* Effect.forEach(
+      foreignAnswers,
+      Effect.fnUntraced(function* (answers) {
+        const { client, steps } = yield* bank(answers);
+
+        expectRefused(
+          yield* activateBancolombiaSandbox({
+            ...client,
+            ...returned,
+            retainGrant: () => Effect.void,
+          }).pipe(
+            Effect.provideService(SecureRandom.SecureRandom, client.secureRandom),
+            Effect.exit
+          ),
+          "customer-access"
+        );
+        expect(steps).toContain("exchange");
+        expect(steps.filter((step) => step.startsWith("accounts"))).toEqual([]);
+      }),
+      { discard: true }
+    );
   })
 );
 

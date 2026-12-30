@@ -222,7 +222,10 @@ type ReplacementJourney = Readonly<{
   verify: (candidateEmail: string, combinedCode: string) => Effect.Effect<Reply>;
 }>;
 
-const replacementOf = (runtime: Miniflare, subject: NativeSubject): ReplacementJourney => {
+export const replacementOf = ({
+  runtime,
+  subject,
+}: Readonly<{ runtime: Miniflare; subject: NativeSubject }>): ReplacementJourney => {
   const send = postOf(
     exchangeOf(runtime, {
       cookie: `__Host-fidy_session=${subject.bearer}`,
@@ -284,7 +287,7 @@ export const loginUser = Effect.fn(function* (
     ...stores,
     ...observationsOf(stores),
     ...journeyOf({ runtime, stores, address, deliver }),
-    ...replacementOf(runtime, subject),
+    ...replacementOf({ runtime, subject }),
     pair: Effect.orDie(browser(runtime).pair),
     address,
     now: owner.now,

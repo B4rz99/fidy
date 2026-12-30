@@ -1,11 +1,12 @@
 import { it } from "@effect/vitest";
-import { Effect } from "effect";
+import { Effect, Option, Schema } from "effect";
 import { expect, vi } from "vitest";
 import { localIdentityCommitUrl } from "~/directory/directory-contract";
 import {
   capturedLogs,
   loginWorld,
   printed,
+  replacementOf,
   secondLoginUser,
   withWrongSecret,
 } from "./native-login.test-fixture";
@@ -107,6 +108,31 @@ it.live.each([
       }),
       { discard: true }
     );
+  })
+);
+
+it.live("accepts the code only from the session that asked for the replacement", () =>
+  Effect.gen(function* () {
+    const { world, user, code } = yield* requested;
+    const { cookie } = yield* user.redeem(yield* user.approve);
+    const [pair = ""] = Option.getOrThrow(cookie).split(";");
+
+    const { binding } = yield* Schema.decodeUnknownEffect(
+      Schema.Struct({ binding: Schema.String })
+    )((yield* user.binding(pair)).body);
+
+    const second = replacementOf({
+      runtime: world.runtime,
+      subject: {
+        user: user.subject.user,
+        session: binding,
+        bearer: pair.slice(pair.indexOf("=") + 1),
+      },
+    });
+
+    expect((yield* second.verify(candidate, code)).status).toBe(invalid);
+    expect(yield* user.mailbox).toEqual([{ address: user.address, revision: 1 }]);
+    expect((yield* user.verify(candidate, code)).status).toBe(200);
   })
 );
 

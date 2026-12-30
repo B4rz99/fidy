@@ -115,8 +115,12 @@ export const webOf =
     };
   };
 
-export const seedWebSession = Effect.fn(function* (fidy: Fidy, userId: string) {
-  const session: WebSession = { bearer: "1".repeat(bearerLength), binding: newId() };
+export const seedWebSession = Effect.fn(function* (
+  fidy: Fidy,
+  userId: string,
+  bearer: string = "1".repeat(bearerLength)
+) {
+  const session: WebSession = { bearer, binding: newId() };
   const now = yield* Clock.currentTimeMillis;
 
   const digest = yield* native(() =>

@@ -78,19 +78,34 @@ const publicClient = Effect.fn(function* (runtime: Miniflare, scopes: ReadonlyAr
   return { start, client_id, verifier };
 });
 
+const consentingOwner = Effect.fn(function* (runtime: Miniflare) {
+  const owner = yield* seed(runtime, alice);
+  const other = yield* seed(runtime, bob);
+
+  yield* Effect.forEach(
+    [
+      [owner, alice.user],
+      [other, bob.user],
+    ] as const,
+    ([store, user]) =>
+      store.exec(
+        "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms) VALUES(?,?,'processing_grant',?)",
+        "consent-test",
+        user,
+        store.now
+      ),
+    { discard: true }
+  );
+
+  return owner;
+});
+
 const approved = Effect.fn(function* (
   runtime: Miniflare,
   start: Awaited<ReturnType<Miniflare["dispatchFetch"]>>,
   scopes: ReadonlyArray<string>
 ) {
-  const owner = yield* seed(runtime, alice);
-  yield* seed(runtime, bob);
-  yield* owner.exec(
-    "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms) VALUES(?,?,'processing_grant',?)",
-    "consent-test",
-    alice.user,
-    owner.now
-  );
+  const owner = yield* consentingOwner(runtime);
 
   const session = (path: string, subject: typeof alice, payload?: unknown): NativeResponse =>
     native(() =>
@@ -125,6 +140,14 @@ const approved = Effect.fn(function* (
   const foreign = yield* session(oauthPaths.connect, bob, choice);
   expect(foreign.status).toBe(status.invalid);
   yield* native(() => foreign.text());
+
+  const wider = yield* session(oauthPaths.connect, alice, {
+    ...choice,
+    scopes: [...scopes, "write"],
+  });
+
+  expect(wider.status).toBe(status.invalid);
+  yield* native(() => wider.text());
   const connect = yield* session(oauthPaths.connect, alice, choice);
   expect(connect.status).toBe(status.ok);
 

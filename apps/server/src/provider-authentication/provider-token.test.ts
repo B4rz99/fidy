@@ -118,6 +118,8 @@ const google: JWTPayload = {
   email: "ana@example.test",
 };
 
+const googleForTwoClients: JWTPayload = { ...google, aud: [clientId, "another-client"] };
+
 const microsoft: JWTPayload = {
   ...google,
   iss: microsoftIssuer(tenant),
@@ -141,6 +143,12 @@ describe("Google ID tokens", () => {
   it.effect.each([
     ["a wrong signature", google, "altered signature", "signature_invalid"],
     ["another audience", { ...google, aud: "another-client" }, "none", "audience_mismatch"],
+    [
+      "a second audience without an authorized party",
+      googleForTwoClients,
+      "none",
+      "authorized_party_mismatch",
+    ],
     ["another issuer", { ...google, iss: "https://invalid.example" }, "none", "issuer_mismatch"],
     ["another nonce", { ...google, nonce: "wrong" }, "none", "nonce_mismatch"],
     ["an expiry at the current second", { ...google, exp: nowSeconds }, "none", "token_expired"],

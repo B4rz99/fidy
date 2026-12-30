@@ -11,7 +11,7 @@ const instant = 1_700_000_000_000;
 
 const issuedAt = instant / 1000;
 
-const lifetime = 600;
+const lifetime = 900;
 
 const audience = "support";
 
@@ -88,7 +88,8 @@ const fetching = (answer: Effect.Effect<Response>): typeof globalThis.fetch =>
 
 const scene = Effect.fn(function* (
   keys: (published: Response) => Effect.Effect<Response>,
-  body: BodyInit = payload
+  body: BodyInit = payload,
+  expiresAt: number = issuedAt + lifetime
 ) {
   yield* TestClock.setTime(instant);
   const { privateKey, keys: published } = yield* signing;
@@ -104,7 +105,7 @@ const scene = Effect.fn(function* (
       .setAudience(audience)
       .setSubject("operator")
       .setIssuedAt(issuedAt)
-      .setExpirationTime(issuedAt + lifetime)
+      .setExpirationTime(expiresAt)
       .sign(privateKey)
   );
 
@@ -155,6 +156,15 @@ it.effect("approves once with an assertion that only the supplied Clock finds cu
 
     expect((yield* answer).status).toBe(200);
     expect(decisions).toEqual(["admit operator", "approve operator ABCD-2345"]);
+  })
+);
+
+it.effect("refuses an assertion that lives longer than 15 minutes before any admission", () =>
+  Effect.gen(function* () {
+    const { answer, decisions } = yield* scene(Effect.succeed, payload, issuedAt + lifetime + 1);
+
+    yield* expectUnauthorized(yield* answer);
+    expect(decisions).toEqual([]);
   })
 );
 

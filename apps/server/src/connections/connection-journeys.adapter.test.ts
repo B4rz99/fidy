@@ -6,6 +6,7 @@ import { alice, bob, seedNativePAT } from "~/test-support/financial-user-store.t
 import { admitPurge } from "~/test-support/erasure-purge.test-fixture";
 import type { InProcessObject } from "~/test-support/in-process-objects.test-fixture";
 import { erasureRegistryName } from "~/erasure/erasure-contract";
+import { seedWebSession } from "~/onboarding/offer-journey.test-fixture";
 import { native } from "~/test-support/user-store.test-fixture";
 import {
   askBank,
@@ -382,6 +383,11 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       expect(yield* callback(bob, { code: "fixture", state })).toBe(303);
       expect(fidy.grants()).toStrictEqual([]);
       expect(user(bob.user).rows("SELECT 1 FROM connection_grants")).toStrictEqual([]);
+
+      const { bearer, binding } = yield* seedWebSession(fidy, alice.user, "3".repeat(43));
+      const second = { user: alice.user, session: binding, bearer };
+      expect(yield* callback(second, { code: "fixture", state })).toBe(303);
+      expect(fidy.grants()).toStrictEqual([]);
 
       expect(yield* callback(alice, { code: "fixture", state })).toBe(303);
       const active = { ...connection, state: "Active" };

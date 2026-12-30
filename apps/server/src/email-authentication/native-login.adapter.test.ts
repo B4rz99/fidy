@@ -357,6 +357,17 @@ it.live("closes a pairing after five wrong verifiers, before and after approval"
   })
 );
 
+it.live("lets only the newest of two approved pairings sign in", () =>
+  Effect.gen(function* () {
+    const { user } = yield* loginWorld;
+    const older = yield* user.approve;
+    const newest = yield* user.approve;
+
+    expect(yield* user.redeem(older)).toMatchObject({ status: 400, cookie: Option.none() });
+    expect((yield* user.redeem(newest)).status).toBe(200);
+  })
+);
+
 it.live("slows eager polling down until the code is accepted", () =>
   Effect.gen(function* () {
     const { user } = yield* loginWorld;

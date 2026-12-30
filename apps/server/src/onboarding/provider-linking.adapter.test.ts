@@ -219,7 +219,7 @@ it.live("releases every reservation when the User cannot commit the link", () =>
 );
 
 it.live(
-  "links nothing for a stale session, a wrong proof, another origin or a login completion",
+  "links nothing for a stale session, a wrong proof, a login attempt, another origin or a login completion",
   () =>
     Effect.gen(function* () {
       const journey = yield* openOfferJourney(15);
@@ -245,6 +245,10 @@ it.live(
         400
       );
 
+      const login = yield* loginOnlyBrowser(fidy.runtime).verified("unlinked");
+      expect((yield* link(journey, session, { body: login.proof })).status).toBe(400);
+      expect(linksOf(journey)).toEqual(nothingLinked);
+
       const foreign = yield* webOf(fidy)(session).post({
         path: linkGoogle,
         body: proof,
@@ -259,6 +263,9 @@ it.live(
         body: { status: "stale" },
       });
       expect(linksOf(journey)).toEqual(nothingLinked);
-      expect(attemptsOf(journey)).toEqual(attempts);
+      expect(attemptsOf(journey)).toEqual([
+        ...attempts,
+        { state: "verified", intent: "login", user_id: null },
+      ]);
     })
 );

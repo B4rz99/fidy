@@ -291,6 +291,26 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
     })
   );
 
+  test.effect("issues a manual PAT only within ten minutes of its review", () =>
+    Effect.gen(function* () {
+      const { browser, sql } = yield* world();
+      const now = yield* Clock.currentTimeMillis;
+
+      const reviewedAgo = (age: number): Answer =>
+        browser({
+          path: "/pats",
+          method: "POST",
+          body: { requestId: newId(), grant: { ...grant, reviewExpiresAt: iso(now + week - age) } },
+        });
+
+      const late = yield* reviewedAgo(reviewWindow + 1);
+      expect(late.status).toBe(422);
+      expect(late.text).not.toContain("fin_");
+      expect(yield* sql("SELECT id FROM pats")).toEqual([]);
+      expect((yield* reviewedAgo(reviewWindow / 2)).status).toBe(200);
+    })
+  );
+
   test.effect(
     "issues from a batch only as a whole, for a live session and within twelve routes",
     () =>
