@@ -1,5 +1,5 @@
 import { OperationAccessCaller, OperationAccessDecision } from "~/canonical-policy/declarations";
-import { confirmLocalOAuth } from "~/oauth-confirmation/oauth-confirmation";
+import { acceptedNativeResponse, confirmLocalOAuth } from "~/oauth-confirmation/oauth-confirmation";
 import {
   type Audit,
   type Child,
@@ -338,10 +338,53 @@ const applyChildren = Effect.fn(function* (call: Call, children: ReadonlyArray<C
   );
 });
 
+const confirmedReceipt = Effect.fn(function* (call: Call, invocation: Invocation) {
+  if (!("oauth" in call.subject) || Option.isNone(invocation.digest)) {
+    return Option.none<Invocation>();
+  }
+
+  const { subject, admission } = call.subject.oauth;
+  const decision = admission.confirmation;
+
+  if (decision?._tag !== "Decision" || !acceptedNativeResponse(decision.response)) {
+    return Option.none<Invocation>();
+  }
+
+  const inputHash = yield* cryptoHash(
+    yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Json))([
+      "confirmed-batch-v1",
+      subject.oauthConnectionId,
+      decision.reference,
+      invocation.inputHash,
+    ])
+  );
+
+  return Option.some({ ...invocation, inputHash });
+});
+
 const batchConfirmation = Effect.fn(function* (call: Call) {
   return "oauth" in call.subject
     ? yield* confirmLocalOAuth(call.subject.oauth, call.current, charge(call))
     : { paid: false, consume: Effect.void };
+});
+
+const authorizeBatch = Effect.fn(function* (call: Call, invocation: Invocation) {
+  const bound = yield* confirmedReceipt(call, invocation);
+
+  if (Option.isSome(bound)) {
+    const saved = yield* replay(call, bound.value, "exact");
+
+    if (Option.isSome(saved)) return saved.value;
+  }
+
+  const confirmation = yield* batchConfirmation(call);
+
+  if (isResponse(confirmation)) return attachStanding({ ...call, response: confirmation });
+
+  return {
+    ...confirmation,
+    receipt: confirmation.paid ? Option.getOrElse(bound, () => invocation) : invocation,
+  };
 });
 
 const resolveBatchChildren = <E, R>(
@@ -382,9 +425,9 @@ const commitAuthorizedBatch = Effect.fn(function* <E, R, ReserveE, ReserveR>(
   const denied = yield* childAccess(call, children);
 
   if (Option.isSome(denied)) return denied.value;
-  const confirmation = yield* batchConfirmation(call);
+  const confirmation = yield* authorizeBatch(call, invocation);
 
-  if (isResponse(confirmation)) return attachStanding({ ...call, response: confirmation });
+  if (isResponse(confirmation)) return confirmation;
   yield* sweepLocalReceipts(call.current);
   const prior = yield* replay(call, invocation);
 
@@ -403,7 +446,7 @@ const commitAuthorizedBatch = Effect.fn(function* <E, R, ReserveE, ReserveR>(
 
   if (outcome.status < firstFailureStatus) yield* confirmation.consume;
 
-  return yield* complete(call, invocation, {
+  return yield* complete(call, confirmation.receipt, {
     ...outcome,
     retain: children.every((child) => replayableBatchChild(child.operation.id)),
   });
