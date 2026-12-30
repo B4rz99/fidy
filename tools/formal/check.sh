@@ -676,8 +676,10 @@ echo 'INVARIANT Witness' >> "$model.cfg"
 verify 12 'Invariant Witness is violated'
 model=ReplyRace
 cp "$model.tla" original
-verify 0 '(^| )20 distinct states found, 0 states left on queue'
+verify 0 '(^| )15 distinct states found, 0 states left on queue'
 sed 's|Commit == /\\ session|Commit == /\\ TRUE|' original > "$model.tla"
+verify 12 'Invariant Once is violated'
+sed "/^Recover ==/s/session' = FALSE/session' = session/" original > "$model.tla"
 verify 12 'Invariant Once is violated'
 cp original "$model.tla"
 echo 'INVARIANT Witness' >> "$model.cfg"

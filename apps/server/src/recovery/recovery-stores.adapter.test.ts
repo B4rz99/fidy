@@ -327,16 +327,43 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
     })
   );
 
-  test.effect("checks the original session again after a paired browser recovers", () =>
+  test.effect("revokes prior sessions only when the recovery pairing is redeemed", () =>
     Effect.gen(function* () {
       const { approve, pair, web, rotate, user } = yield* support;
       const pairing = yield* pair;
 
+      const active = user(
+        "SELECT pairing_id AS pairing FROM web_sessions WHERE revoked_at_ms IS NULL"
+      );
+
+      const original = yield* active;
+
+      expect(original).toHaveLength(1);
       expect(yield* approve(pairing.publicCode)).toBe(approved);
+      expect(yield* active).toEqual(original);
       expect((yield* web.post("/web/pairings/redeem", pairing)).status).toBe(200);
-      expect((yield* rotate()).status).toBe(200);
-      yield* user("UPDATE web_sessions SET revoked_at_ms=created_at_ms");
+      expect(yield* active).toEqual([{ pairing: pairing.pairingId }]);
       expect((yield* rotate()).status).toBe(401);
+    })
+  );
+
+  test.effect("rolls back recovery when a previous session cannot be revoked", () =>
+    Effect.gen(function* () {
+      const { approve, pair, web, user } = yield* support;
+      const pairing = yield* pair;
+      const active = user("SELECT id FROM web_sessions WHERE revoked_at_ms IS NULL");
+      const original = yield* active;
+
+      expect(yield* approve(pairing.publicCode)).toBe(approved);
+      yield* user(
+        "CREATE TRIGGER refuse_revoke BEFORE UPDATE OF revoked_at_ms ON web_sessions BEGIN SELECT RAISE(IGNORE); END"
+      );
+      const failed = yield* web.post("/web/pairings/redeem", pairing);
+
+      expect(failed.headers.get("set-cookie")).toBeNull();
+      expect(yield* active).toEqual(original);
+      yield* user("DROP TRIGGER refuse_revoke");
+      expect((yield* web.post("/web/pairings/redeem", pairing)).status).toBe(200);
     })
   );
 
