@@ -412,6 +412,13 @@
       "id": "cancelled-signups",
       "checksum": "a1f06bdd19c4b0e02e975fa551960f563769389eccab1fd075d4a4f2c55a1eaa",
       "layout": "6df16eb95f4ee76faaa865467b14c0dc119c14436099347519e8ee8f06bd8179"
+    },
+    {
+      "owner": "user",
+      "version": 60,
+      "id": "waiting-whatsapp-messages",
+      "checksum": "c87c91203d80b3a9b69f7cd9d4e1c568dac7454b63184374832198a1c3e3aca4",
+      "layout": "77a0800e5056fd746fcc2a7fb4dd647e883d2f3372c915441ea9ad1f2d3d9e66"
     }
   ],
   "statements": [
@@ -541,6 +548,7 @@
     "CREATE TABLE whatsapp_notices(id TEXT PRIMARY KEY NOT NULL,user_id TEXT NOT NULL REFERENCES users(id),\n  kind TEXT NOT NULL CHECK(kind IN('Welcome','WhatsAppConnected','ForwardingAddress','ManualForwardOutcome','PhotoOutcome','UnsupportedSender','GmailForwardingVerified','ProviderLinkReminder')),\n  natural_key TEXT NOT NULL,notice_json TEXT,correlation TEXT NOT NULL UNIQUE,staged_ms INTEGER NOT NULL,not_before_ms INTEGER NOT NULL,\n  expires_ms INTEGER NOT NULL,retain_until_ms INTEGER NOT NULL,due_ms INTEGER,attempts INTEGER NOT NULL DEFAULT 0,started_ms INTEGER,\n  outcome TEXT CHECK(outcome IN('accepted','rejected','ambiguous','window_closed','withdrawn','unreachable','expired')),\n  UNIQUE(user_id,kind,natural_key),CHECK((outcome IS NULL)=(due_ms IS NOT NULL)),CHECK(outcome IS NULL OR notice_json IS NULL)) STRICT",
     "CREATE TABLE card_void_rechecks(request_id TEXT PRIMARY KEY,refund_id TEXT NOT NULL REFERENCES refund_attempts(id),operator_id TEXT NOT NULL,claimed_at_ms INTEGER NOT NULL) STRICT",
     "CREATE TABLE cancelled_signups(exchange TEXT PRIMARY KEY NOT NULL) STRICT",
+    "CREATE TABLE hosted_whatsapp_waiting(user_id TEXT NOT NULL REFERENCES users(id),portfolio TEXT NOT NULL,message TEXT NOT NULL,bsuid TEXT NOT NULL,endpoint TEXT NOT NULL,occurred_ms INTEGER NOT NULL,kept_ms INTEGER NOT NULL,reply_to TEXT,sandbox_phone TEXT,text TEXT NOT NULL,turn_id TEXT REFERENCES hosted_turns(id) ON DELETE CASCADE,PRIMARY KEY(user_id,portfolio,message)) STRICT",
     "CREATE UNIQUE INDEX single_user ON users((1))",
     "CREATE VIEW reconciled_transactions AS SELECT COALESCE(reconciliation_row_ref,'member:'||id) AS rowid,user_id,id AS transaction_id,reconciliation_first_id AS first_transaction_id,reconciliation_second_id AS second_transaction_id FROM transactions WHERE reconciliation_first_id IS NOT NULL",
     "CREATE INDEX transaction_projection_leaf_recent ON transaction_projection_leaf\n  (user_id, occurred_at_ms DESC, created_at_ms DESC, id DESC)",
@@ -727,6 +735,7 @@
     "CREATE INDEX whatsapp_notice_caps ON whatsapp_notices(user_id,kind,staged_ms)",
     "CREATE INDEX media_reading_work ON media_submissions(work_published_at_ms) WHERE work_published_at_ms IS NOT NULL",
     "CREATE INDEX card_void_rechecks_latest ON card_void_rechecks(refund_id,claimed_at_ms)",
-    "CREATE INDEX original_writer_target ON original_writers(bucket,object_key,checked_ms)"
+    "CREATE INDEX original_writer_target ON original_writers(bucket,object_key,checked_ms)",
+    "CREATE INDEX hosted_whatsapp_waiting_turn ON hosted_whatsapp_waiting(turn_id,occurred_ms)"
   ]
 }

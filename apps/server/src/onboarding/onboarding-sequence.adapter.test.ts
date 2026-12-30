@@ -20,8 +20,6 @@ const noticeSpendLimit = 64;
 
 const disclosureLimit = 8;
 
-const settlementMs = 120_000;
-
 const enableForwarding = [{ name: "ingestion__enableEmailForwarding", arguments: "{}" }];
 
 const readForwarding = [{ name: "ingestion__getEmailForwarding", arguments: "{}" }];
@@ -74,11 +72,11 @@ it.live("repeats a rejected email offer and sends the Forwarding address alone o
     yield* journey.admit("almuerzo 25 mil", [expense("25000")]);
     yield* journey.control("/kapso-reject");
     yield* journey.work;
-    expect(yield* journey.answer).toContain(emailOffer);
+    expect(journey.user.rows("SELECT state FROM hosted_turns ORDER BY rowid DESC LIMIT 1")).toEqual(
+      [{ state: "failed" }]
+    );
     expect(yield* journey.sent).not.toContainEqual(expect.stringContaining(emailOffer));
 
-    yield* journey.fidy.advance(settlementMs);
-    yield* journey.work;
     expect(yield* journey.answerTo("hola")).toBe("Listo.\n\n" + emailOffer);
 
     yield* journey.control("/kapso-accept");

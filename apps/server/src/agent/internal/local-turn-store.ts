@@ -7,6 +7,7 @@ import { Clock, Data, DateTime, Effect, Option, Schema } from "effect";
 import { Hex } from "effect/encoding";
 import {
   AgentIteration,
+  type FailedTurnTranscriptEntry,
   HostedAgentSessionId,
   TranscriptEntry,
   TranscriptEntryId,
@@ -98,27 +99,27 @@ export const entryIdentity =
 
 export const finishTurn = Effect.fn(function* (
   { turnId, user }: { turnId: TranscriptTurnId; user: string },
-  reason: "interrupted" | "failed",
+  ending: "interrupted" | FailedTurnTranscriptEntry["reason"],
   now: number
 ) {
   const sql = yield* SqliteClient;
 
   const marked =
-    yield* sql`UPDATE hosted_turns SET state=${reason},terminal_ms=${now},receipt_digest=NULL,receipt_value=NULL,answer=NULL WHERE id=${turnId} AND user_id=${user} AND state IN ('queued','running','proposed') RETURNING session_id`;
+    yield* sql`UPDATE hosted_turns SET state=${ending === "interrupted" ? ending : "failed"},terminal_ms=${now},receipt_digest=NULL,receipt_value=NULL,answer=NULL WHERE id=${turnId} AND user_id=${user} AND state IN ('queued','running','proposed') RETURNING session_id`;
 
   if (marked.length === 0) return;
   const session = yield* Schema.decodeUnknownEffect(HostedAgentSessionId)(marked[0]?.session_id);
   const identity = entryIdentity(turnId)(now);
   yield* appendEntry(
     session,
-    reason === "interrupted"
+    ending === "interrupted"
       ? Entry.InterruptedTurnTranscriptEntry(identity)
-      : Entry.FailedTurnTranscriptEntry({ ...identity, reason: "HostedInferenceFailed" })
+      : Entry.FailedTurnTranscriptEntry({ ...identity, reason: ending })
   );
   yield* sql`UPDATE hosted_agent_sessions SET active_ms=${now} WHERE id=${session}`;
 });
 
-const basisFor = Effect.fn(function* (user: UserId) {
+export const basisFor = Effect.fn(function* (user: UserId) {
   const guard = protectConsentStatement({
     statement: {
       sql: "SELECT id,disclosure_json FROM consent_history WHERE user_id=? AND record_type='processing_grant'",

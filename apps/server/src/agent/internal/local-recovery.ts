@@ -7,6 +7,7 @@ import { CanonicalOperationId } from "~/canonical-operations/model.pure";
 import { type LocalTurn, Turn, turnChannel } from "./local-turn";
 import { finishTurn, propose } from "./local-turn-store";
 import { executeTurn } from "./local-inference";
+import { startWaitingTurn } from "./local-waiting";
 import { unfinishedAnswer } from "./tool-reply";
 import type { TurnSettlement } from "./turn-settlement";
 
@@ -16,6 +17,7 @@ export const inspectTurns = Effect.fn(function* (current: number, storage: Durab
   const [active] = yield* sql`SELECT min(at) AS at FROM (
    SELECT CASE WHEN state='queued' THEN min(deadline_ms,max(${current},coalesce((SELECT offer_ms FROM hosted_whatsapp_inbound i WHERE i.turn_id=t.id),0))) ELSE deadline_ms END AS at FROM hosted_turns t WHERE state IN ('queued','running','proposed')
    UNION ALL SELECT min(i.offer_ms) FROM hosted_whatsapp_inbound i JOIN hosted_turns t ON t.id=i.turn_id AND t.user_id=i.user_id WHERE t.state='proposed' AND NOT EXISTS(SELECT 1 FROM whatsapp_deliveries w WHERE w.user_id=t.user_id AND w.family='hosted' AND w.operation_id=t.id AND w.started_ms IS NOT NULL)
+   UNION ALL SELECT ${current} FROM hosted_whatsapp_waiting WHERE turn_id IS NULL AND NOT EXISTS(SELECT 1 FROM hosted_turns WHERE state IN ('queued','running','proposed'))
  )`;
 
   const [retention] = yield* sql`SELECT min(at) AS at FROM (
@@ -45,6 +47,7 @@ const expirePersonalTurnContent = Effect.fn(function* (now: number) {
       const id = yield* Schema.decodeUnknownEffect(Schema.String)(row.id);
       yield* sql`DELETE FROM hosted_transcript WHERE turn_id=${id}`;
       yield* sql`DELETE FROM hosted_whatsapp_inbound WHERE turn_id=${id}`;
+      yield* sql`DELETE FROM hosted_whatsapp_waiting WHERE turn_id=${id}`;
       yield* sql`DELETE FROM hosted_confirmations WHERE issued_turn=${id}`;
       yield* sql`UPDATE hosted_turns SET request_text='',answer=NULL,receipt_digest=NULL,receipt_value=NULL,proposal_iteration=NULL WHERE id=${id}`;
     }),
@@ -93,6 +96,7 @@ const claim = Effect.fn(function* (storage: DurableObjectStorage, owns: (id: str
     yield* sql`SELECT * FROM hosted_turns WHERE state IN ('queued','running','proposed') LIMIT 1`;
 
   if (pending === undefined) {
+    yield* startWaitingTurn(storage, current);
     yield* inspectTurns(current, storage);
 
     return RecoveredTurn.Idle();
@@ -132,7 +136,7 @@ const answerUnfinished = Effect.fn(function* (turn: LocalTurn, storage: DurableO
 
 const settleUnfinished = Effect.fn(function* (
   turn: LocalTurn,
-  reason: "interrupted" | "failed",
+  ending: "interrupted" | "HostedInferenceFailed",
   storage: DurableObjectStorage
 ) {
   const sql = yield* SqliteClient;
@@ -157,7 +161,7 @@ const settleUnfinished = Effect.fn(function* (
 
   if (answered) return;
   const current = yield* Clock.currentTimeMillis;
-  yield* finishTurn({ turnId: turn.id, user: turn.user_id }, reason, current).pipe(
+  yield* finishTurn({ turnId: turn.id, user: turn.user_id }, ending, current).pipe(
     withStoreCapacity("required")
   );
   yield* inspectTurns(current, storage);
@@ -198,7 +202,7 @@ export const recoverTurns = Effect.fn(function* (
         operation: "executeTurn",
         channel: turnChannel(turn),
         outcome: Cause.isTimeoutError(failure) ? "deadline_exceeded" : "failed",
-      }).pipe(Effect.andThen(settleUnfinished(turn, "failed", storage)))
+      }).pipe(Effect.andThen(settleUnfinished(turn, "HostedInferenceFailed", storage)))
     ),
     Effect.ensuring(settlement.announce)
   );

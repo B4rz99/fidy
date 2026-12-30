@@ -19,6 +19,7 @@ import {
   turnProof,
   unavailable,
 } from "./local-turn-store";
+import { inspectTurns } from "./local-recovery";
 import { type TurnSettlement, settledRead } from "./turn-settlement";
 
 const turnBody = Schema.decodeSync(RequestBodyPolicy)({
@@ -95,6 +96,8 @@ export const browserHosted = Effect.fn(
       }
 
       const reply = yield* observeTurn(actor.value, command.value, now);
+
+      if ("receipt" in command.value) yield* inspectTurns(now, storage);
 
       return {
         reply,

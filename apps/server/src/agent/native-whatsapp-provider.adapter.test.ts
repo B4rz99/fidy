@@ -18,6 +18,8 @@ const ReviewWire = Data.taggedEnum<typeof ReviewCommand.Encoded>();
 
 const accepted = 202;
 
+const conflict = 409;
+
 const apology = "No pude completar tu solicitud en este momento. Inténtalo más tarde.";
 
 const deadlineMs = 135_000;
@@ -102,7 +104,10 @@ const whatsAppConversation = Effect.fn(function* (held: boolean = false) {
     return yield* sent;
   });
 
-  const deliver = Effect.fn(function* (message: string) {
+  const deliver = Effect.fn(function* (
+    message: string,
+    outcome: "delivered" | "failed" = "delivered"
+  ) {
     const [offer] = turns.exec(
       "SELECT operation_id AS operationId,correlation FROM whatsapp_deliveries WHERE provider_message_id=?",
       message
@@ -125,7 +130,7 @@ const whatsAppConversation = Effect.fn(function* (held: boolean = false) {
             correlationToken: correlation,
             businessPhoneNumberId: whatsappSender.endpoint,
             providerMessageId: message,
-            outcome: "delivered",
+            outcome,
             occurredAtMs: turnInstant,
             receivedAtMs: turnInstant,
           }),
@@ -472,4 +477,219 @@ it.effect.each([
         { operation: "memory.recall", outcome: "Succeeded" },
       ]);
     })
+);
+
+const waited = ({ exec }: Conversation): ReadonlyArray<unknown> =>
+  exec("SELECT text FROM hosted_whatsapp_waiting ORDER BY rowid");
+
+const requests = ({ exec }: Conversation): ReadonlyArray<unknown> =>
+  exec("SELECT request_text AS text,state FROM hosted_turns ORDER BY rowid");
+
+const withdraw = ({ exec }: Conversation): void => {
+  exec(
+    "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms) VALUES('withdrawn',?,'processing_withdrawal',?)",
+    alice.user,
+    turnInstant
+  );
+};
+
+const respond = (turns: Conversation): Effect.Effect<void> =>
+  turns.control("kapso-accept").pipe(Effect.andThen(turns.runAlarm), Effect.andThen(turns.settle));
+
+it.effect("answers together the messages that arrive during a Turn, each read once", () =>
+  Effect.gen(function* () {
+    const turns = yield* whatsAppConversation();
+    const taxi = { message: "wamid.taxi", at: turnInstant + 2000 };
+    const coffee = { message: "wamid.coffee", at: turnInstant + 1000 };
+    const together = { text: "Café 8 mil\nTaxi 15 mil\nMercado 90 mil", state: "proposed" };
+
+    expect(yield* turns.ask("Almuerzo 20 mil", [])).toStrictEqual([plain("Listo.")]);
+
+    const statuses = yield* Effect.forEach(
+      [
+        turns.receiveWhatsApp("Taxi 15 mil", taxi),
+        turns.receiveWhatsApp("Café 8 mil", coffee),
+        turns.receiveWhatsApp("Café 8 mil", coffee),
+        turns.receiveWhatsApp("Café 9 mil", coffee),
+      ],
+      Effect.map(({ status }) => status)
+    );
+
+    expect(statuses).toStrictEqual([accepted, accepted, accepted, conflict]);
+    yield* respond(turns);
+    expect(yield* turns.sent).toHaveLength(1);
+
+    yield* turns.deliver("wamid.outbound-1");
+    yield* turns.receiveWhatsApp("Mercado 90 mil", { at: turnInstant + 3000 });
+    yield* respond(turns);
+
+    expect(yield* turns.sent).toStrictEqual([plain("Listo."), plain("Listo.")]);
+    expect(requests(turns).slice(1)).toStrictEqual([together]);
+
+    yield* turns.deliver("wamid.outbound-2");
+    expect((yield* turns.receiveWhatsApp("Café 8 mil", coffee)).status).toBe(accepted);
+    expect((yield* turns.receiveWhatsApp("Taxi 15 mil", taxi)).status).toBe(accepted);
+    yield* respond(turns);
+    expect(requests(turns).slice(1)).toStrictEqual([{ ...together, state: "completed" }]);
+
+    vi.setSystemTime(turnInstant + retentionMs + 1);
+    yield* turns.runAlarm;
+    expect(waited(turns)).toStrictEqual([]);
+  })
+);
+
+it.effect(
+  "redeems a confirmation tapped before its delivery apart from the messages around it",
+  () =>
+    Effect.gen(function* () {
+      const turns = yield* whatsAppConversation();
+      const memory = "27480000-0000-4000-8000-000000000031";
+      turns.exec(
+        "INSERT INTO memories VALUES(?,?,'Pago el arriendo el 5',0,0)",
+        memory,
+        alice.user
+      );
+
+      const [review] = yield* turns.ask("Olvida lo del arriendo", [
+        { name: "memory__forget", arguments: { params: { id: memory } } },
+      ]);
+
+      const command = review?.buttons[0]?.id ?? "";
+      yield* turns.receiveWhatsApp("Un momento", { at: turnInstant + 1000 });
+      yield* turns.receiveWhatsApp(command, { at: turnInstant + 2000 });
+      yield* turns.receiveWhatsApp("Gracias", { at: turnInstant + 3000 });
+      yield* turns.modelCalls([]);
+      yield* turns.deliver("wamid.outbound-1");
+      yield* respond(turns);
+      yield* turns.deliver("wamid.outbound-2");
+      yield* respond(turns);
+
+      expect((yield* turns.sent).at(-1)).toStrictEqual(
+        plain("Se confirmó y completó la operación.")
+      );
+      expect(turns.exec("SELECT id FROM memories")).toStrictEqual([]);
+
+      yield* turns.deliver("wamid.outbound-3");
+      yield* respond(turns);
+      expect(requests(turns).slice(1)).toStrictEqual([
+        { text: "Un momento", state: "completed" },
+        { text: command, state: "completed" },
+        { text: "Gracias", state: "proposed" },
+      ]);
+    })
+);
+
+it.effect.each([
+  { refusal: "refuses the answer", control: "kapso-reject", failed: [] },
+  { refusal: "reports it undelivered", control: "kapso-accept", failed: ["wamid.outbound-1"] },
+])("answers the next message at once when WhatsApp $refusal", ({ control, failed }) =>
+  Effect.gen(function* () {
+    const turns = yield* whatsAppConversation();
+    yield* turns.receiveWhatsApp("Almuerzo 20 mil");
+    yield* turns.receiveWhatsApp("¿Lo registraste?");
+    yield* turns.control(control);
+    yield* turns.settle;
+    yield* Effect.forEach(failed, (message) => turns.deliver(message, "failed"));
+    expect(yield* native(() => turns.user.storage.getAlarm())).toBe(turnInstant);
+    yield* respond(turns);
+
+    expect(requests(turns)).toStrictEqual([
+      { text: "Almuerzo 20 mil", state: "failed" },
+      { text: "¿Lo registraste?", state: "proposed" },
+    ]);
+    expect((yield* turns.sent).at(-1)).toStrictEqual(plain("Listo."));
+  })
+);
+
+it.effect("answers a message that arrived during a web Turn once the browser has its answer", () =>
+  Effect.gen(function* () {
+    const turns = yield* whatsAppConversation();
+    const { turnId, receipt } = yield* turns.answer();
+    expect((yield* turns.receiveWhatsApp("Almuerzo 20 mil")).status).toBe(accepted);
+    yield* respond(turns);
+    expect(yield* turns.sent).toStrictEqual([]);
+
+    yield* turns.post("/delivery", { turnId, receipt });
+    expect(yield* native(() => turns.user.storage.getAlarm())).toBe(turnInstant);
+    yield* respond(turns);
+
+    expect(yield* turns.sent).toStrictEqual([plain("Listo.")]);
+  })
+);
+
+it.effect.each([
+  {
+    reason: "Processing Consent was withdrawn meanwhile, even if granted again",
+    change: (turns: Conversation): void => {
+      withdraw(turns);
+      turns.exec(
+        "INSERT INTO consent_history(id,user_id,record_type,withdrawal_id,occurred_at_ms) VALUES('renewed',?,'processing_renewal','withdrawn',?)",
+        alice.user,
+        turnInstant + 1
+      );
+    },
+  },
+  {
+    reason: "another WhatsAppIdentity took its place",
+    change: ({ exec }: Conversation): void => {
+      exec("UPDATE users SET whatsapp_bsuid='CO.Other'");
+    },
+  },
+  {
+    reason: "the User asked for Erasure",
+    change: ({ exec }: Conversation): void => {
+      exec(
+        "INSERT INTO erasure_requests(id,user_id,state) VALUES('erase',?,'Draining')",
+        alice.user
+      );
+    },
+  },
+  {
+    reason: "it is a day old",
+    change: (): void => {
+      vi.setSystemTime(turnInstant + dayMs);
+    },
+  },
+])("forgets a waiting message when $reason", ({ change }) =>
+  Effect.gen(function* () {
+    const turns = yield* whatsAppConversation();
+    yield* turns.ask("Almuerzo 20 mil", []);
+    yield* turns.receiveWhatsApp("Taxi 15 mil");
+    change(turns);
+    yield* turns.advance(deadlineMs);
+    yield* respond(turns);
+
+    expect(waited(turns)).toStrictEqual([]);
+    expect(requests(turns)).toHaveLength(1);
+    expect(yield* turns.sent).toHaveLength(1);
+  })
+);
+
+it.effect("keeps no message it could not answer", () =>
+  Effect.gen(function* () {
+    const turns = yield* whatsAppConversation();
+
+    const status = (text: string): Effect.Effect<number> =>
+      turns.receiveWhatsApp(text).pipe(Effect.map((response) => response.status));
+
+    yield* turns.receiveWhatsApp("Almuerzo 20 mil");
+    expect(yield* status("a".repeat(8000))).toBe(accepted);
+    expect(yield* status("b".repeat(8000))).toBe(conflict);
+    expect(yield* status("b".repeat(7999))).toBe(accepted);
+
+    turns.exec("DELETE FROM hosted_whatsapp_waiting");
+    turns.exec(
+      "WITH RECURSIVE n(value) AS (SELECT 1 UNION ALL SELECT value+1 FROM n WHERE value<8) INSERT INTO hosted_turns(id,user_id,session_id,start_ms,deadline_ms,request_text,state,terminal_ms) SELECT 'past-'||value,user_id,session_id,start_ms,start_ms,'Hola','completed',start_ms FROM hosted_turns,n"
+    );
+    expect(yield* status("Décima pregunta")).toBe(accepted);
+    turns.exec("UPDATE hosted_whatsapp_waiting SET turn_id='past-1'");
+    turns.exec(
+      "INSERT INTO hosted_turns(id,user_id,session_id,start_ms,deadline_ms,request_text,state,terminal_ms) SELECT 'past-9',user_id,session_id,start_ms,start_ms,'Hola','completed',start_ms FROM hosted_turns LIMIT 1"
+    );
+    expect(yield* status("Undécima pregunta")).toBe(429);
+
+    withdraw(turns);
+    expect(yield* status("Taxi 15 mil")).toBe(403);
+    expect(waited(turns)).toStrictEqual([{ text: "Décima pregunta" }]);
+  })
 );

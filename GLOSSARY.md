@@ -376,7 +376,9 @@ Interrupted when abandoned work is recovered. Completed, Failed, and Interrupted
 terminal Turn may participate in a contiguous Compaction prefix; a Failed or Interrupted Turn
 contributes its exact User entry and a fixed metadata-only terminal marker. Turn identity remains
 unique across Hosted Agent Sessions, and retained Transcript entries carry one sequence that is
-authoritative across Turns rather than restarting per Hosted Agent Session.
+authoritative across Turns rather than restarting per Hosted Agent Session. WhatsApp text that
+arrives while a Turn is Pending waits up to one day and joins the next Turn's single request; a
+confirmation command always gets its own Turn, and withdrawal discards text that still waits.
 _Avoid_: Message, model round, tool call, request.
 
 **Memory**:

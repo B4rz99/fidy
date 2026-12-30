@@ -1392,6 +1392,45 @@ export class UserStore extends DurableObject<UserStoreEnvironment> {
     );
   }
 
+  private deliveryRequest(
+    request: Request,
+    owns: (id: string) => boolean
+  ): Option.Option<Promise<Response>> {
+    if (
+      ![claimDeliveryUrl, reserveDeliveryUrl, replyDeliveryUrl, statusDeliveryUrl].includes(
+        request.url
+      )
+    ) {
+      return Option.none();
+    }
+
+    return Option.some(
+      this.runtime.runPromise(
+        nativeDeliveryRequest(request, this.env, owns).pipe(
+          Effect.tap(() =>
+            request.url === statusDeliveryUrl
+              ? Effect.flatMap(Clock.currentTimeMillis, (now) =>
+                  repairLocalReminderAlarm(now, this.ctx.storage, {
+                    category: this.env.PROACTIVITY_ENABLED === "enabled",
+                    weekly: this.env.WEEKLY_SUMMARY_ENABLED === "enabled",
+                  })
+                )
+              : Effect.void
+          ),
+          Effect.tap(() =>
+            [statusDeliveryUrl, replyDeliveryUrl].includes(request.url)
+              ? Effect.flatMap(Clock.currentTimeMillis, (now) =>
+                  repairLocalHostedAlarm(now, this.ctx.storage)
+                )
+              : Effect.void
+          ),
+          Effect.tapCause(Effect.logDebug),
+          Effect.catchCause(() => Effect.succeed(canonicalAdmissionUnavailable()))
+        )
+      )
+    );
+  }
+
   private registeredRequest(request: Request, registered: boolean): Promise<Response> {
     const owns = (userId: string): boolean => registered && this.owns(userId);
 
@@ -1405,36 +1444,13 @@ export class UserStore extends DurableObject<UserStoreEnvironment> {
         );
       }
 
-      const ingestion = this.inboxRequest(request, owns).pipe(
+      const accepted = this.inboxRequest(request, owns).pipe(
         Option.orElse(() => this.ingestionRequest(request, owns)),
-        Option.orElse(() => this.emailCaptureRequest(request, owns))
+        Option.orElse(() => this.emailCaptureRequest(request, owns)),
+        Option.orElse(() => this.deliveryRequest(request, owns))
       );
 
-      if (Option.isSome(ingestion)) return ingestion.value;
-    }
-
-    if (
-      request.method === "POST" &&
-      [claimDeliveryUrl, reserveDeliveryUrl, replyDeliveryUrl, statusDeliveryUrl].includes(
-        request.url
-      )
-    ) {
-      return this.runtime.runPromise(
-        nativeDeliveryRequest(request, this.env, owns).pipe(
-          Effect.tap(() =>
-            request.url === statusDeliveryUrl
-              ? Effect.flatMap(Clock.currentTimeMillis, (now) =>
-                  repairLocalReminderAlarm(now, this.ctx.storage, {
-                    category: this.env.PROACTIVITY_ENABLED === "enabled",
-                    weekly: this.env.WEEKLY_SUMMARY_ENABLED === "enabled",
-                  })
-                )
-              : Effect.void
-          ),
-          Effect.tapCause(Effect.logDebug),
-          Effect.catchCause(() => Effect.succeed(canonicalAdmissionUnavailable()))
-        )
-      );
+      if (Option.isSome(accepted)) return accepted.value;
     }
 
     if (

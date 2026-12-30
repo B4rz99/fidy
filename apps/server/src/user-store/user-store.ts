@@ -1500,6 +1500,14 @@ export const userStoreHistory: BaselinedStoreHistory = {
       id: "cancelled-signups",
       statements: ["CREATE TABLE cancelled_signups(exchange TEXT PRIMARY KEY NOT NULL) STRICT"],
     },
+    {
+      version: 60,
+      id: "waiting-whatsapp-messages",
+      statements: [
+        "CREATE TABLE hosted_whatsapp_waiting(user_id TEXT NOT NULL REFERENCES users(id),portfolio TEXT NOT NULL,message TEXT NOT NULL,bsuid TEXT NOT NULL,endpoint TEXT NOT NULL,occurred_ms INTEGER NOT NULL,kept_ms INTEGER NOT NULL,reply_to TEXT,sandbox_phone TEXT,text TEXT NOT NULL,turn_id TEXT REFERENCES hosted_turns(id) ON DELETE CASCADE,PRIMARY KEY(user_id,portfolio,message)) STRICT",
+        "CREATE INDEX hosted_whatsapp_waiting_turn ON hosted_whatsapp_waiting(turn_id,occurred_ms)",
+      ],
+    },
   ],
 };
 
