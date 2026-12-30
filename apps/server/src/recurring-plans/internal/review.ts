@@ -3,6 +3,7 @@ import {
   formatWhatsAppCategory,
   formatWhatsAppDate,
   formatWhatsAppMoney,
+  formatWhatsAppTimeZone,
 } from "~/whatsapp/operations";
 import { RecurringSeriesPage } from "~/recurring/model.pure";
 import {
@@ -17,8 +18,6 @@ const quote = (text: string): string => `«${text}»`;
 
 const categoryLabel = (id: string): string =>
   Option.getOrElse(formatWhatsAppCategory(id), () => id);
-
-const timeZoneName = (zone: string): string => zone.split("/").at(-1)?.replaceAll("_", " ") ?? zone;
 
 const frequencyText: Readonly<Record<RecurringPlanInput["frequency"], string>> = {
   weekly: "cada semana",
@@ -58,7 +57,7 @@ const amountText = (plan: RecurringPlanInput): string =>
     : `${plan.amountMode === "estimated" ? "aproximadamente " : ""}${formatWhatsAppMoney(plan.money)}`;
 
 const scheduleText = (plan: RecurringPlanInput): string =>
-  `hora de ${timeZoneName(plan.timeZone)}, desde el ${formatWhatsAppDate(plan.firstDate)}${plan.endDate === undefined ? "" : ` hasta el ${formatWhatsAppDate(plan.endDate)}`}${plan.monthDays === undefined ? "" : `, los días ${plan.monthDays.map((day) => (day === "last" ? "último" : day)).join(" y ")}`}`;
+  `hora de ${formatWhatsAppTimeZone(plan.timeZone)}, desde el ${formatWhatsAppDate(plan.firstDate)}${plan.endDate === undefined ? "" : ` hasta el ${formatWhatsAppDate(plan.endDate)}`}${plan.monthDays === undefined ? "" : `, los días ${plan.monthDays.map((day) => (day === "last" ? "último" : day)).join(" y ")}`}`;
 
 const planDetailText = (plan: RecurringPlanInput): string =>
   `${plan.categoryId === undefined ? "" : `, en ${categoryLabel(plan.categoryId)}`}${plan.counterparty === undefined ? "" : `, con ${quote(plan.counterparty)}`}${plan.cardPayment === true ? ", pago de tarjeta" : ""}${plan.accountId === undefined ? "" : ", cuenta vinculada"}`;
@@ -110,7 +109,7 @@ const changeText = (
   base: RecurringDocument,
   edit: Extract<RecurringEdit, { kind: "edit" }>
 ): string =>
-  `Cambiar ${quote(planName(base, edit.planId, edit.date))} ${edit.scope === "once" ? "solo para" : "a partir de"} el ${formatWhatsAppDate(edit.date)}. Nuevos datos: ${planText(edit.plan)}.`;
+  `Cambiar ${quote(planName(base, edit.planId, edit.date))} ${edit.scope === "once" ? "solo para el" : "a partir del"} ${formatWhatsAppDate(edit.date)}. Nuevos datos: ${planText(edit.plan)}.`;
 
 const lifecycleText = (
   base: RecurringDocument,
