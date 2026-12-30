@@ -268,14 +268,14 @@ it("reads a text-only bank email by its format, angle brackets included", () => 
 
   expect(read("", { html: Option.none(), text: Option.some(text) })).toStrictEqual({
     formatId: "bbva-card-purchase",
-    revision: "bbva-card-purchase-v2",
+    revision: "bbva-card-purchase-v3",
     amount: "36900.5",
     currency: "COP",
     basis: "format-cop-default-v1",
     direction: "outflow",
     occurredAt: "2026-01-19T23:45:00.000Z",
     counterparty: "CAFE <LA 14> &amp; CO",
-    accountHints: {},
+    accountHints: { cardLastFour: "0056" },
   });
 });
 

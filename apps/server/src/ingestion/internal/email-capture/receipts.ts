@@ -19,6 +19,7 @@ import { newId } from "~/secret-material/secret-material";
 import { prepareSourcedCapture } from "~/transactions/transactions";
 import { stageManualForwardOutcome } from "./notices";
 import {
+  EmailEvidence,
   EmailOutcome,
   EmailReading,
   Receipt,
@@ -126,6 +127,8 @@ const reviewEmail = Effect.fn(function* (
   yield* sql`UPDATE forwarded_email_receipts SET outcome='needs-review',outcome_review_id=${review} WHERE id=${receipt.id}`;
 });
 
+const evidenceJson = EmailEvidence.pipe(Schema.toCodecJson, Schema.fromJsonString);
+
 const captureEmail = Effect.fn(function* (
   { user, receipt, current }: Readonly<{ user: UserId; receipt: Receipt; current: number }>,
   outcome: Data.TaggedEnum.Value<EmailOutcome, "Captured">
@@ -148,9 +151,7 @@ const captureEmail = Effect.fn(function* (
       receiptId: receipt.id,
       sha256: receipt.delivery_digest,
       format: "notification-email",
-      interpretation: yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(
-        outcome.evidence
-      ),
+      interpretation: yield* Schema.encodeEffect(evidenceJson)(outcome.evidence),
     }
   );
 

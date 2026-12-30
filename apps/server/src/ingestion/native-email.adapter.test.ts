@@ -951,7 +951,7 @@ const bbvaPurchase = `<html><head><style>.valor{color:#072146}</style></head><bo
 <li><b>Establecimiento:</b> Comercio ficticio*dl</li><li><b>Valor:</b> $36,900.00</li><li><b>Hora:</b> 18:45</li></ul>
 <p>L&iacute;nea BBVA: 601 401 0000 - 01 8000 912227. <a href="https://track.bbva.example/baja">Cancelar</a></p></body></html>`;
 
-it.live("records the visible facts of a complete BBVA card purchase", () =>
+it.live("records the visible facts of a complete BBVA card purchase and which card paid", () =>
   Effect.gen(function* () {
     const { journey, mailbox } = yield* start();
     journey.replies("email", [movement]);
@@ -968,7 +968,11 @@ it.live("records the visible facts of a complete BBVA card purchase", () =>
       },
     ]);
     expect(attestationsOf(mailbox)).toMatchObject([
-      { interpretation_revision: "bbva-card-purchase-v2" },
+      {
+        interpretation_revision: "bbva-card-purchase-v3",
+        interpretation_json:
+          '{"formatId":"bbva-card-purchase","currencyBasis":"format-cop-default-v1","accountHints":{"cardLastFour":"0056"},"revision":"bbva-card-purchase-v3"}',
+      },
     ]);
     expect(asked(journey, "email")).toEqual([]);
   })
