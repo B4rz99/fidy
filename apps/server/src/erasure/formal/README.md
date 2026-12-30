@@ -45,12 +45,12 @@ decision in #2203 exclude live data restoration, including historical
 imports. A future restore design must reapply erasure before serving
 restored data. Code rollback and retention deadlines do not prove that.
 
-## ER-16 and ER-17 · RefundDrain
+## ER-16, ER-17 and RF-04–06 · RefundDrain
 
-One sandbox refund or card void races erasure. Submit represents the durable
-claim authorizing a POST. The fence excludes unclaimed work from scheduling
-and claiming without rewriting its status. A claimed pending correction
-keeps its reservation and blocks sealing. During Draining an exact late
+One accepted sandbox refund or card void races erasure. Submit represents the durable
+claim authorizing a POST. The fence prevents new admissions (PaymentRace). Existing unclaimed work
+remains eligible for its first submission during Draining. Every pending
+correction keeps its reservation and blocks sealing. During Draining an exact late
 response can settle it once. Only a claimed card void permits further
 read-only lookups. Two model lookups represent the runtime budget of eight.
 The witness reaches sealing after a lookup during drain. The model abstracts

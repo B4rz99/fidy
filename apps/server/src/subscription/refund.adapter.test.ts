@@ -690,45 +690,44 @@ it.effect.each<Readonly<{ title: string; status: number; changes: RefundEvidence
     })
 );
 
-it.effect(
-  "settles a posted refund while erasure drains, not from sealing on, and posts no other",
-  () =>
-    Effect.gen(function* () {
-      const store = yield* chargedStore();
-      const posted = yield* accept(store, partial("10000.50"));
-      const waiting = yield* accept(store, partial("1"), requestId(2));
+it.effect("drains previously accepted refunds once and stops at sealing", () =>
+  Effect.gen(function* () {
+    const store = yield* chargedStore();
+    const posted = yield* accept(store, partial("10000.50"));
+    const waiting = yield* accept(store, partial("1"), requestId(2));
 
-      yield* deliver(
-        store,
-        wompi(() => {
-          beginErasure(store);
+    yield* deliver(
+      store,
+      wompi(() => {
+        beginErasure(store);
 
-          return refundAnswer(posted);
-        }),
-        { work: workOf(posted) }
-      );
-      expect(refund(store, posted)).toMatchObject([{ status: "succeeded", provider: "91" }]);
+        return refundAnswer(posted);
+      }),
+      { work: workOf(posted) }
+    );
+    expect(refund(store, posted)).toMatchObject([{ status: "succeeded", provider: "91" }]);
 
-      const late = wompi(() => refundAnswer(waiting, { amount_in_cents: 100 }));
-      expect((yield* offer(store, now + minute)).sent).toStrictEqual([]);
-      yield* deliver(store, late, { work: workOf(waiting) });
-      expect(late.requests).toStrictEqual([]);
-      expect(refund(store, waiting)).toStrictEqual([pendingRow]);
+    const late = wompi(() => refundAnswer(waiting, { id: 92, amount_in_cents: 100 }));
+    expect((yield* offer(store, now + minute)).sent).toStrictEqual([workOf(waiting)]);
+    yield* deliver(store, late, { work: workOf(waiting) });
+    yield* deliver(store, late, { work: workOf(waiting) });
+    expect(late.requests).toHaveLength(1);
+    expect(refund(store, waiting)).toMatchObject([{ status: "succeeded", provider: "92" }]);
 
-      const sealed = yield* chargedStore();
-      const id = yield* accept(sealed, partial("10000.50"));
+    const sealed = yield* chargedStore();
+    const id = yield* accept(sealed, partial("10000.50"));
 
-      const sealing = wompi(() => {
-        beginErasure(sealed, "Sealing");
+    const sealing = wompi(() => {
+      beginErasure(sealed, "Sealing");
 
-        return refundAnswer(id);
-      });
+      return refundAnswer(id);
+    });
 
-      expect(yield* Effect.exit(deliver(sealed, sealing, { work: workOf(id) }))).toStrictEqual(
-        Exit.die(new RefundWorkFailure({ reason: "unavailable" }))
-      );
-      expect(refund(sealed, id)).toStrictEqual([{ ...pendingRow, progress: "verifying" }]);
-    })
+    expect(yield* Effect.exit(deliver(sealed, sealing, { work: workOf(id) }))).toStrictEqual(
+      Exit.die(new RefundWorkFailure({ reason: "unavailable" }))
+    );
+    expect(refund(sealed, id)).toStrictEqual([{ ...pendingRow, progress: "verifying" }]);
+  })
 );
 
 it.effect("voids a card charge once and confirms it only from exact evidence", () =>

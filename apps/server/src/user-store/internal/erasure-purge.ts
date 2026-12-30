@@ -176,7 +176,7 @@ export const drainLocalUser = Effect.fn(function* (
       AND NOT EXISTS(SELECT 1 FROM ingest_sample_decisions WHERE phase IN('approved','removing') OR (phase='published' AND sample_id>erasure_requests.sample_cursor))
       AND NOT EXISTS(SELECT 1 FROM whatsapp_deliveries d WHERE d.started_ms IS NOT NULL AND d.state NOT IN('delivered','rejected') AND NOT EXISTS(SELECT 1 FROM whatsapp_delivery_status s WHERE s.user_id=d.user_id AND s.family=d.family AND s.operation_id=d.operation_id AND s.outcome IN('delivered','failed')))
       AND NOT EXISTS(SELECT 1 FROM billing_attempts WHERE collection_state='sent' AND status='pending' AND no_charge_confirmed_at_ms IS NULL)
-      AND NOT EXISTS(SELECT 1 FROM refund_attempts WHERE status='pending' AND submission_claimed_at_ms IS NOT NULL)
+      AND NOT EXISTS(SELECT 1 FROM refund_attempts WHERE status='pending')
       AND NOT EXISTS(SELECT 1 FROM subscription_cancellations WHERE source_cancellation_state='void-pending' AND void_started_at_ms IS NOT NULL)
       AND NOT EXISTS(SELECT 1 FROM payment_enrollments WHERE source_creation='issued' AND deadline_ms>${now - sourceRequestLimitMs})
       AND NOT EXISTS(SELECT 1 FROM login_email_proofs WHERE state='sending')

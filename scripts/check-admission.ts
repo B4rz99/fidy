@@ -377,10 +377,12 @@ await fc.assert(
     if (sent) assert.equal(claimRefund.all(start, 1).length, 1);
 
     if (draining) db.exec("INSERT INTO erasure_requests VALUES(1,'Draining')");
-    assert.equal(due.all().length, Number(sent || !draining));
-    assert.equal(clear.all().length, Number(!sent));
+    assert.equal(due.all().length, 1);
+    assert.equal(clear.all().length, 0);
 
-    if (sent) assert.equal(claimRefund.all(start, 1).length, 0);
+    assert.equal(claimRefund.all(start, 1).length, Number(!sent));
+    assert.equal(claimRefund.all(start, 1).length, 0);
+    assert.equal(clear.all().length, 0);
     db.exec("UPDATE refund_attempts SET status='succeeded'");
     assert.equal(clear.all().length, 1);
   }),
