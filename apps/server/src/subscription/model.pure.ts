@@ -94,8 +94,8 @@ type OfferIdentityAndPeriod = Readonly<{
 const authoritativeOfferSet = Schema.makeFilter<
   readonly [OfferIdentityAndPeriod, OfferIdentityAndPeriod, OfferIdentityAndPeriod]
 >((offers) => {
-  for (const [index, expectedPeriod] of subscriptionOfferPeriodOrder.entries()) {
-    if (offers[index]?.billingPeriod !== expectedPeriod) {
+  for (const [index, offer] of offers.entries()) {
+    if (offer.billingPeriod !== subscriptionOfferPeriodOrder[index]) {
       return {
         path: [index, "billingPeriod"],
         issue: `Subscription offers must be ordered ${subscriptionOfferPeriodOrder.join(", ")}`,
