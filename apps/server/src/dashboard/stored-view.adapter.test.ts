@@ -133,10 +133,10 @@ const listedIds = (
 
 it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
   test.effect(
-    "finds a Transaction by its current notes whatever the case of its plain and accented letters",
+    "finds a Transaction by its current notes whatever the case and accents of their letters",
     () =>
       Effect.gen(function* () {
-        const searches = ["Ñ", "É", "fé", "CAFÉ CON PIÑA"];
+        const searches = ["Ñ", "FÉ", "CAFÉ CON PIÑA", "cafe con pina"];
 
         const { call, view } = yield* opened(
           total,
@@ -145,10 +145,11 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
 
         const id = yield* capture(call, { notes: "Café con piña" });
         yield* capture(call, { notes: "Arepa" });
-        expect((yield* view).slice(1)).toMatchObject(
-          searches.map(() => ({ transactions: [{ id }] }))
-        );
-        yield* correct(call, id, [0, { notes: "Almuerzo" }]);
+        const found = searches.map(() => ({ transactions: [{ id }] }));
+        expect((yield* view).slice(1)).toMatchObject(found);
+        yield* correct(call, id, [0, { notes: "Cafe con pina" }]);
+        expect((yield* view).slice(1)).toMatchObject(found);
+        yield* correct(call, id, [1, { notes: "Almuerzo" }]);
         expect((yield* view).slice(1)).toMatchObject(searches.map(() => ({ transactions: [] })));
       })
   );

@@ -215,8 +215,8 @@ const unaccented = (text: string): string =>
     text
   );
 
-const containsText = (column: "counterparty" | "notes"): string =>
-  `instr(lower(${unaccented(column)}), lower(${unaccented("?")})) > 0`;
+export const containsText = (text: string): string =>
+  `instr(lower(${unaccented(text)}), lower(${unaccented("?")})) > 0`;
 
 const recordedFrom = `id IN (SELECT coalesce(decision.visible_transaction_id, source.transaction_id)
   FROM source_attestations source LEFT JOIN transaction_reconciliation_decisions decision
