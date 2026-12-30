@@ -19,7 +19,7 @@ import { CanonicalAdmissionUnavailable } from "~/canonical-admission/canonical-a
 import { preserveStoreAlarm, withStoreCapacity } from "~/runtime/sqlite/sqlite";
 import { newId } from "~/secret-material/secret-material";
 import {
-  availableCapacity,
+  capacityRefusal,
   holdFreeStatement,
   insertSubmission,
   newStatementKey,
@@ -53,9 +53,6 @@ const refuse = (status: keyof typeof refusals): Response =>
     { error: refusals[status], next: [] },
     { status, headers: { "cache-control": "no-store" } }
   );
-
-const refusedCapacity = (response: Response): Response =>
-  response.status === paymentRequired ? refuse(paymentRequired) : rateLimited();
 
 const Reservation = Schema.Struct({
   key: Schema.String,
@@ -111,9 +108,13 @@ const answerRetained = Effect.fn(function* (upload: Upload) {
 });
 
 const refuseSpentAllowance = Effect.fn(function* ({ user, kind }: Upload, current: number) {
-  const budget = yield* availableCapacity(user, current, kind);
+  const refusal = yield* capacityRefusal(user, current, kind);
 
-  if ("refused" in budget) return Option.some(refusedCapacity(budget.refused));
+  if (Option.isSome(refusal)) {
+    return Option.some(
+      refusal.value === "free-statement-used" ? refuse(paymentRequired) : rateLimited()
+    );
+  }
 
   if (kind === "statement") return Option.none<Response>();
   const standing = yield* photoStanding({ user, current, sentAt: current });

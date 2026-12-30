@@ -61,9 +61,14 @@ const rowSchema = Schema.Struct({
 
 type Document = typeof NativeStatementDocument.Type;
 
+export type CapacityRefusal = "free-statement-used" | "too-many-files";
+
 type Origin = (
-  doc: Document,
-  storage: DurableObjectStorage
+  arrival: Readonly<{
+    doc: Document;
+    refusal: Option.Option<CapacityRefusal>;
+    storage: DurableObjectStorage;
+  }>
 ) => Effect.Effect<Option.Option<Response>, CanonicalAdmissionUnavailable, SqliteClient>;
 
 const live = Effect.fn(function* (doc: Document, current: number) {
@@ -119,7 +124,7 @@ const resumeDocument = Effect.fn(function* (
   return submission === undefined ? row : new Response(null, { status: 202 });
 });
 
-export const availableCapacity = Effect.fn(function* (
+export const capacityRefusal = Effect.fn(function* (
   userId: UserId,
   current: number,
   kind: "statement" | "photo" = "statement"
@@ -144,17 +149,13 @@ export const availableCapacity = Effect.fn(function* (
   )(admission);
 
   if (kind === "statement" && budget.pro === 0 && budget.reserved === 1) {
-    return { refused: new Response(null, { status: 402 }) };
+    return Option.some<CapacityRefusal>("free-statement-used");
   }
 
-  if (
-    budget.recent >= maximumStatementSubmissionsPerHour ||
+  return budget.recent >= maximumStatementSubmissionsPerHour ||
     budget.pending >= maximumOutstandingStatementSubmissions
-  ) {
-    return { refused: new Response(null, { status: 429 }) };
-  }
-
-  return budget;
+    ? Option.some<CapacityRefusal>("too-many-files")
+    : Option.none<CapacityRefusal>();
 });
 
 export const holdFreeStatement = Effect.fn(function* ({
@@ -223,6 +224,42 @@ export const releaseFreeStatement = Effect.fn(function* (current: number) {
   yield* sql`DELETE FROM statement_backfill WHERE consumed_at_ms IS NULL AND NOT EXISTS(SELECT 1 FROM statement_documents WHERE id=submission_id AND expires_at_ms>${current}) AND NOT EXISTS(SELECT 1 FROM ingestion_review_items r WHERE r.statement_submission_id=submission_id AND coalesce(r.workspace_state,'pending')='pending' AND r.evidence_expires_at_ms>${current})`;
 });
 
+const holdDocument = Effect.fn(function* (
+  doc: Document,
+  { current, attemptedAt }: Readonly<{ current: number; attemptedAt: number }>,
+  storage: DurableObjectStorage
+) {
+  const sql = yield* SqliteClient;
+
+  const id = newId(),
+    expires = doc.occurredAt + statementStagingLifetimeMilliseconds,
+    key = newStatementKey(UserId.make(doc.userId));
+
+  yield* sql`INSERT INTO statement_documents VALUES(${id},${doc.userId},${doc.portfolio},${doc.bsuid},${doc.message},${doc.endpoint},${doc.mediaId},${doc.occurredAt},${doc.receivedAt},${expires},${key},${attemptedAt},0,0,'statement',0)`;
+
+  yield* holdFreeStatement({ id, user: UserId.make(doc.userId), current });
+  yield* preserveStoreAlarm(storage, Math.min(expires, attemptedAt + stageRetryMs));
+
+  return {
+    id,
+    object_key: key,
+    unsupported: 0,
+    disposition: 0,
+    expires_at_ms: expires,
+    media_id: doc.mediaId,
+    endpoint: doc.endpoint,
+    occurred_at_ms: doc.occurredAt,
+  };
+});
+
+export const holdWaitingDocument = Effect.fn(function* (
+  doc: Document,
+  current: number,
+  storage: DurableObjectStorage
+) {
+  yield* holdDocument(doc, { current, attemptedAt: current - stageRetryMs }, storage);
+});
+
 const reserve = Effect.fn(function* (
   doc: Document,
   current: number,
@@ -239,34 +276,13 @@ const reserve = Effect.fn(function* (
     return yield* resumeDocument(yield* Schema.decodeUnknownEffect(rowSchema)(prior), doc, current);
   }
 
-  const budget = yield* availableCapacity(UserId.make(doc.userId), current);
-
-  if ("refused" in budget) return budget.refused;
-
   if (Option.isNone(origin)) return new Response(null, { status: conflict });
-  const refused = yield* origin.value(doc, storage);
+  const refusal = yield* capacityRefusal(UserId.make(doc.userId), current);
+  const answered = yield* origin.value({ doc, refusal, storage });
 
-  if (Option.isSome(refused)) return refused.value;
-
-  const id = newId(),
-    expires = doc.occurredAt + statementStagingLifetimeMilliseconds,
-    key = newStatementKey(UserId.make(doc.userId));
-
-  yield* sql`INSERT INTO statement_documents VALUES(${id},${doc.userId},${doc.portfolio},${doc.bsuid},${doc.message},${doc.endpoint},${doc.mediaId},${doc.occurredAt},${doc.receivedAt},${expires},${key},${current},0,0,'statement',0)`;
-
-  yield* holdFreeStatement({ id, user: UserId.make(doc.userId), current });
-  yield* preserveStoreAlarm(storage, Math.min(expires, current + stageRetryMs));
-
-  return {
-    id,
-    object_key: key,
-    unsupported: 0,
-    disposition: 0,
-    expires_at_ms: expires,
-    media_id: doc.mediaId,
-    endpoint: doc.endpoint,
-    occurred_at_ms: doc.occurredAt,
-  };
+  return Option.isSome(answered)
+    ? answered.value
+    : yield* holdDocument(doc, { current, attemptedAt: current }, storage);
 });
 
 const storedMaterial = Schema.Struct({

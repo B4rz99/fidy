@@ -2,8 +2,12 @@ import { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
 import { Clock, Effect, Option, Schema } from "effect";
 import { TranscriptText } from "~/agent/model.pure";
 import { UserId } from "~/identity/model.pure";
+import { holdWaitingStatementDocument, statementCapacityRefusal } from "~/ingestion/ingestion";
+import { NativeStatementDocument } from "~/ingestion/ingestion-contract";
 import { newId } from "~/secret-material/secret-material";
 import { isHostedConfirmationAttempt } from "./hosted-confirmation";
+import { refuseDocument, retainOrigin } from "./local-document-reply";
+import type { LocalTurn } from "./local-turn";
 import {
   basisFor,
   beginTurn,
@@ -35,9 +39,11 @@ const Waiting = Schema.Struct({
   message: Schema.String,
   endpoint: Schema.String,
   occurredAt: Schema.Int,
+  receivedAt: Schema.Int,
   text: TranscriptText,
   reply: Schema.OptionFromNullOr(Schema.String),
   phone: Schema.OptionFromNullOr(Schema.String),
+  media: Schema.OptionFromNullOr(Schema.String),
 });
 
 const joined = (texts: ReadonlyArray<string>): string => texts.join("\n");
@@ -83,13 +89,13 @@ const keepWaiting = Effect.fn(function* (event: Inbound) {
     return channelReply(channelStatus.conflict)({ status: "awaiting_delivery" });
   }
 
-  yield* sql`INSERT INTO hosted_whatsapp_waiting(user_id,portfolio,bsuid,message,endpoint,occurred_ms,kept_ms,reply_to,sandbox_phone,text) VALUES(${user},${event.portfolio},${event.bsuid},${event.message},${event.endpoint},${event.occurredAt},${now},${Option.getOrNull(event.reply)},${Option.getOrNull(event.phone)},${event.text})`;
+  yield* sql`INSERT INTO hosted_whatsapp_waiting(user_id,portfolio,bsuid,message,endpoint,occurred_ms,kept_ms,reply_to,sandbox_phone,media_id,text) VALUES(${user},${event.portfolio},${event.bsuid},${event.message},${event.endpoint},${event.occurredAt},${now},${Option.getOrNull(event.reply)},${Option.getOrNull(event.phone)},${Option.getOrNull(event.media)},${event.text})`;
 
   return channelReply(channelStatus.accepted)({ status: "waiting" });
 });
 
 export const receiveInbound = Effect.fn(function* (event: Inbound, storage: DurableObjectStorage) {
-  return Option.isNone(event.media) && (yield* mustWait(event.userId))
+  return (yield* mustWait(event.userId))
     ? yield* keepWaiting(event)
     : yield* startInboundTurn(event, storage);
 });
@@ -102,16 +108,46 @@ const dropUnanswerable = Effect.fn(function* (now: number) {
     OR EXISTS(SELECT 1 FROM consent_history c WHERE c.user_id=w.user_id AND c.record_type='processing_withdrawal' AND c.occurred_at_ms>=w.kept_ms))`;
 });
 
+const isText = ({ media }: typeof Waiting.Type): boolean => Option.isNone(media);
+
+const needsOwnTurn = (waiting: typeof Waiting.Type): boolean =>
+  !isText(waiting) || isHostedConfirmationAttempt(waiting.text);
+
+const refusedStatement = Effect.fn(function* (
+  [first]: ReadonlyArray<typeof Waiting.Type>,
+  now: number
+) {
+  return first === undefined || isText(first)
+    ? Option.none()
+    : yield* statementCapacityRefusal(UserId.make(first.userId), now);
+});
+
+const startStatement = Effect.fn(function* (
+  turn: LocalTurn,
+  { media, ...waiting }: typeof Waiting.Type,
+  { now, storage }: Readonly<{ now: number; storage: DurableObjectStorage }>
+) {
+  const doc = yield* Schema.decodeUnknownEffect(NativeStatementDocument)({
+    ...waiting,
+    mediaId: Option.getOrNull(media),
+  });
+
+  yield* retainOrigin(turn, doc);
+  yield* holdWaitingStatementDocument(doc, now, storage);
+});
+
 export const startWaitingTurn = Effect.fn(function* (storage: DurableObjectStorage, now: number) {
   yield* dropUnanswerable(now);
   const sql = yield* SqliteClient;
 
   const waiting = yield* Schema.decodeUnknownEffect(Schema.Array(Waiting))(
-    yield* sql`SELECT user_id AS userId,portfolio,bsuid,message,endpoint,occurred_ms AS occurredAt,text,reply_to AS reply,sandbox_phone AS phone FROM hosted_whatsapp_waiting WHERE turn_id IS NULL ORDER BY occurred_ms,rowid`
+    yield* sql`SELECT user_id AS userId,portfolio,bsuid,message,endpoint,occurred_ms AS occurredAt,kept_ms AS receivedAt,text,reply_to AS reply,sandbox_phone AS phone,media_id AS media FROM hosted_whatsapp_waiting WHERE turn_id IS NULL ORDER BY occurred_ms,rowid`
   );
 
-  const command = waiting.findIndex(({ text }) => isHostedConfirmationAttempt(text));
-  const together = command === -1 ? waiting : waiting.slice(0, Math.max(1, command));
+  const refusal = yield* refusedStatement(waiting, now);
+
+  const next = waiting.findIndex(Option.isSome(refusal) ? isText : needsOwnTurn);
+  const together = next === -1 ? waiting : waiting.slice(0, Math.max(1, next));
   const newest = together.at(-1);
 
   if (newest === undefined) return;
@@ -121,7 +157,6 @@ export const startWaitingTurn = Effect.fn(function* (storage: DurableObjectStora
       ...newest,
       text: TranscriptText.make(joined(together.map(({ text }) => text))),
       reply: Option.firstSomeOf(together.map(({ reply }) => reply).toReversed()),
-      media: Option.none(),
     },
     storage
   );
@@ -135,4 +170,11 @@ export const startWaitingTurn = Effect.fn(function* (storage: DurableObjectStora
   yield* isResponse(turn)
     ? sql`DELETE FROM hosted_whatsapp_waiting WHERE ${read}`
     : sql`UPDATE hosted_whatsapp_waiting SET turn_id=${turn.id} WHERE ${read}`;
+
+  if (isResponse(turn) || isText(newest)) return;
+
+  yield* Option.match(refusal, {
+    onNone: () => startStatement(turn, newest, { now, storage }),
+    onSome: (reason) => refuseDocument(turn, reason, storage),
+  });
 });

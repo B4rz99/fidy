@@ -144,6 +144,18 @@ const abandonment = (id: string): Parameters<typeof batch>[1] => ({
   input: { params: { id } },
 });
 
+const attached = "Adjunté un estado de cuenta para procesar.";
+
+const unreadable = "No se pudo procesar el archivo adjunto.";
+
+const startTrial = (user: InProcessUser, now: number): void => {
+  user.rows(
+    "UPDATE users SET trial_started_at_ms=?,trial_ends_at_ms=?",
+    now,
+    now + Duration.toMillis("7 days")
+  );
+};
+
 const lineAttestation = (
   submission: string,
   record: number
@@ -204,7 +216,7 @@ it.live("resumes a WhatsApp statement whose original was never stored under the 
     expect(others).toEqual([]);
     expect(
       user.rows(
-        "SELECT hosted_session_id AS session,hosted_turn_id AS id,hosted_expires_at_ms-(SELECT occurred_at_ms FROM statement_documents) AS lasts FROM statement_submissions"
+        "SELECT hosted_session_id AS session,hosted_turn_id AS id,hosted_expires_at_ms-(SELECT start_ms FROM hosted_turns) AS lasts FROM statement_submissions"
       )
     ).toEqual([{ ...turn, lasts: Duration.toMillis("15 minutes") }]);
     expect(user.rows("SELECT turn_id AS id,operation,outcome FROM hosted_tool_calls")).toEqual([
@@ -595,7 +607,7 @@ const keepJsonSubtypes = (journey: Journey, user: InProcessUser): void => {
 
 const deliverAnswer = Effect.fnUntraced(function* (journey: Journey, user: InProcessUser) {
   const [held] = user.rows(
-    "SELECT correlation FROM whatsapp_deliveries WHERE family='hosted' AND state='ambiguous'"
+    "SELECT correlation,operation_id AS turn FROM whatsapp_deliveries WHERE family='hosted' AND state='ambiguous'"
   );
 
   const id = "wamid." + newId();
@@ -632,7 +644,9 @@ const deliverAnswer = Effect.fnUntraced(function* (journey: Journey, user: InPro
 
   expect(status).toBe(200);
   yield* journey.settle;
-  expect(user.rows("SELECT 1 FROM hosted_turns WHERE state<>'completed'")).toEqual([]);
+  expect(user.rows("SELECT state FROM hosted_turns WHERE id=?", text(held?.turn))).toEqual([
+    { state: "completed" },
+  ]);
 });
 
 it.live.each([
@@ -767,8 +781,102 @@ it.live("refuses a PDF every time and keeps nothing of it", () =>
     expect(yield* deliver).toBe(422);
     expect([submissions(user), freeStatement(user)]).toEqual([[], []]);
     expect(Array.from(journey.buckets.statements.objects.keys())).toEqual([]);
-    expect(yield* file(user, "media_statement_123")).toBe(409);
-    expect(journey.messages()).toEqual(["No se pudo procesar el archivo adjunto."]);
+    expect(journey.messages()).toEqual([unreadable]);
+  })
+);
+
+const answerTurn = Effect.fnUntraced(function* (journey: Journey, user: InProcessUser) {
+  vi.setSystemTime((yield* Clock.currentTimeMillis) + Duration.toMillis("15 seconds"));
+  yield* wait(() => journey.user(user.user).runAlarm());
+  yield* journey.settle;
+  yield* deliverAnswer(journey, user);
+});
+
+const turnRequests = (user: InProcessUser): ReadonlyArray<unknown> =>
+  user.rows("SELECT request_text FROM hosted_turns ORDER BY rowid").map((row) => row.request_text);
+
+it.live("reads the statements sent together one Turn each, in the order they came", () =>
+  Effect.gen(function* () {
+    const now = yield* Clock.currentTimeMillis;
+    vi.useFakeTimers({ toFake: ["Date"], now });
+    const journey = startJourney();
+    const user = yield* journey.join({ phone: true });
+    startTrial(user, now);
+    const pdf = yield* message(user);
+
+    const statuses = [
+      yield* file(user, "media_statement_mixed"),
+      yield* statusOf(user.whatsApp({ type: "text", text: { body: "Van dos más" } })),
+      yield* pdf("media_statement_pdf"),
+      yield* pdf("media_statement_pdf"),
+      yield* pdf("media_statement_bank"),
+      yield* file(user, "media_statement_123"),
+    ];
+
+    expect(statuses).toEqual([202, 202, 202, 202, 409, 202]);
+    yield* Effect.replicateEffect(answerTurn(journey, user), 4);
+
+    expect(turnRequests(user)).toEqual([attached, "Van dos más", attached, attached]);
+    const [first, , third, fourth] = journey.messages();
+    expect([first, third, fourth]).toEqual([
+      expect.stringContaining("Para la fila 3,"),
+      unreadable,
+      expect.stringContaining("Para la fila 2,"),
+    ]);
+    expect(submissions(user)).toHaveLength(2);
+    expect(
+      user.rows(
+        "SELECT hosted_expires_at_ms-start_ms AS lasts FROM statement_submissions s JOIN hosted_turns t ON t.id=s.hosted_turn_id AND t.session_id=s.hosted_session_id"
+      )
+    ).toEqual([1, 2].map(() => ({ lasts: Duration.toMillis("15 minutes") })));
+  })
+);
+
+it.live("tells a Free User once that the other statements sent together need Pro", () =>
+  Effect.gen(function* () {
+    const now = yield* Clock.currentTimeMillis;
+    vi.useFakeTimers({ toFake: ["Date"], now });
+    const journey = startJourney();
+    const user = yield* journey.join({ phone: true });
+    const spent = "Ya usaste tu extracto gratis. Para enviarme más, pasa a Pro.";
+    const media = ["media_statement_mixed", "media_statement_bank", "media_statement_123"];
+    expect(yield* Effect.forEach(media, (id) => file(user, id))).toEqual([202, 202, 202]);
+    yield* Effect.replicateEffect(answerTurn(journey, user), 2);
+
+    expect(turnRequests(user)).toEqual([attached, `${attached}\n${attached}`]);
+    expect(journey.messages().slice(1)).toEqual([spent]);
+    expect(submissions(user)).toHaveLength(1);
+    expect(freeStatement(user)).toHaveLength(1);
+
+    const deliver = (yield* message(user))("media_statement_bank");
+    expect([yield* deliver, yield* deliver]).toEqual([202, 202]);
+    yield* journey.settle;
+    yield* deliverAnswer(journey, user);
+    expect(yield* deliver).toBe(202);
+    yield* journey.settle;
+    expect(journey.messages().slice(1)).toEqual([spent, spent]);
+    expect(submissions(user)).toHaveLength(1);
+  })
+);
+
+it.live("tells the User when five statements are still unfinished", () =>
+  Effect.gen(function* () {
+    const now = yield* Clock.currentTimeMillis;
+    const journey = startJourney();
+    const user = yield* journey.join({ phone: true });
+    startTrial(user, now);
+    user.rows(
+      "WITH RECURSIVE n(value) AS (SELECT 1 UNION ALL SELECT value+1 FROM n WHERE value<5) INSERT INTO statement_documents(id,user_id,occurred_at_ms,received_at_ms,expires_at_ms,object_key,last_stage_attempt_at_ms,kind) SELECT 'held-'||value,?1,?2,?2,?3,'held-'||value,?2,'statement' FROM n",
+      user.user,
+      now,
+      now + Duration.toMillis("1 day")
+    );
+    expect(yield* file(user, "media_statement_mixed")).toBe(202);
+    yield* journey.settle;
+    expect(journey.messages()).toEqual([
+      "Por ahora no puedo recibir más extractos. Inténtalo de nuevo en una hora.",
+    ]);
+    expect(submissions(user)).toEqual([]);
   })
 );
 

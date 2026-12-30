@@ -433,6 +433,13 @@
       "id": "reviewed-email-interpretation",
       "checksum": "df0f29f68953a5bc82c2cdf97f85165ab9c3d2bb3a91bf960955d7bffcccc22b",
       "layout": "f0dd07a25e55adc10f268985980e61ecaad447673685a219888a49ad3ed266de"
+    },
+    {
+      "owner": "user",
+      "version": 63,
+      "id": "waiting-whatsapp-statements",
+      "checksum": "9c90b45fe5d7e83ae0556843785e5d34438d48c5357bcd6671c7f109a0cff722",
+      "layout": "c2b9cb3455ce9797bfeb8d154d23d47f16a21677f2ef3f6aa2b115cc05c443b2"
     }
   ],
   "statements": [
@@ -560,7 +567,7 @@
     "CREATE TABLE whatsapp_notices(id TEXT PRIMARY KEY NOT NULL,user_id TEXT NOT NULL REFERENCES users(id),\n  kind TEXT NOT NULL CHECK(kind IN('Welcome','WhatsAppConnected','ForwardingAddress','ManualForwardOutcome','PhotoOutcome','UnsupportedSender','GmailForwardingVerified','ProviderLinkReminder')),\n  natural_key TEXT NOT NULL,notice_json TEXT,correlation TEXT NOT NULL UNIQUE,staged_ms INTEGER NOT NULL,not_before_ms INTEGER NOT NULL,\n  expires_ms INTEGER NOT NULL,retain_until_ms INTEGER NOT NULL,due_ms INTEGER,attempts INTEGER NOT NULL DEFAULT 0,started_ms INTEGER,\n  outcome TEXT CHECK(outcome IN('accepted','rejected','ambiguous','window_closed','withdrawn','unreachable','expired')),\n  UNIQUE(user_id,kind,natural_key),CHECK((outcome IS NULL)=(due_ms IS NOT NULL)),CHECK(outcome IS NULL OR notice_json IS NULL)) STRICT",
     "CREATE TABLE card_void_rechecks(request_id TEXT PRIMARY KEY,refund_id TEXT NOT NULL REFERENCES refund_attempts(id),operator_id TEXT NOT NULL,claimed_at_ms INTEGER NOT NULL) STRICT",
     "CREATE TABLE cancelled_signups(exchange TEXT PRIMARY KEY NOT NULL) STRICT",
-    "CREATE TABLE hosted_whatsapp_waiting(user_id TEXT NOT NULL REFERENCES users(id),portfolio TEXT NOT NULL,message TEXT NOT NULL,bsuid TEXT NOT NULL,endpoint TEXT NOT NULL,occurred_ms INTEGER NOT NULL,kept_ms INTEGER NOT NULL,reply_to TEXT,sandbox_phone TEXT,text TEXT NOT NULL,turn_id TEXT REFERENCES hosted_turns(id) ON DELETE CASCADE,PRIMARY KEY(user_id,portfolio,message)) STRICT",
+    "CREATE TABLE hosted_whatsapp_waiting(user_id TEXT NOT NULL REFERENCES users(id),portfolio TEXT NOT NULL,message TEXT NOT NULL,bsuid TEXT NOT NULL,endpoint TEXT NOT NULL,occurred_ms INTEGER NOT NULL,kept_ms INTEGER NOT NULL,reply_to TEXT,sandbox_phone TEXT,text TEXT NOT NULL,turn_id TEXT REFERENCES hosted_turns(id) ON DELETE CASCADE, media_id TEXT,PRIMARY KEY(user_id,portfolio,message)) STRICT",
     "CREATE TABLE budgets (\n          id TEXT PRIMARY KEY NOT NULL,\n          user_id TEXT NOT NULL REFERENCES users(id),\n          category_id TEXT NOT NULL REFERENCES categories(id),\n          category_revision TEXT NOT NULL,\n          currency TEXT NOT NULL,cap TEXT NOT NULL,created_at_ms INTEGER NOT NULL,updated_at_ms INTEGER NOT NULL,\n          group_name TEXT NOT NULL,starts_month TEXT,\n          UNIQUE(user_id,id)\n        ) STRICT",
     "CREATE TABLE budget_month_plan_records (\n          kind TEXT NOT NULL CHECK(kind IN ('cap','plan','currency')),\n          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,\n          month TEXT NOT NULL,budget_id TEXT,cap TEXT,currency TEXT,\n          FOREIGN KEY(user_id,budget_id) REFERENCES budgets(user_id,id) ON DELETE CASCADE,\n          CHECK((kind='plan')=(budget_id IS NULL) AND (kind='cap')=(cap IS NOT NULL) AND (kind='currency')=(currency IS NOT NULL))\n        ) STRICT",
     "CREATE UNIQUE INDEX single_user ON users((1))",

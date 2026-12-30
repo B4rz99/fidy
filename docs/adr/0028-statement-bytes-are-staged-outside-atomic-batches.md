@@ -250,7 +250,10 @@ Free submission of the month it was sent in, so concurrent photos cannot exceed 
 refused in WhatsApp for a spent allowance stays refused.
 
 Each User may submit twenty statements an hour, with five unfinished, counting WhatsApp and the app
-together. Photos from the app have the same limits, counted apart. The shared media pool bounds only WhatsApp photos, because those are downloaded from Kapso.
+together. A statement that WhatsApp sends during a Turn waits for its own Turn. Until then Fidy keeps the
+message and its media id but not the file, and it does not count as unfinished. A statement refused in WhatsApp, for the Free
+allowance or for these limits, is answered in its Turn; refused statements that waited one after another
+share one answer. Photos from the app have the same limits, counted apart. The shared media pool bounds only WhatsApp photos, because those are downloaded from Kapso.
 
 A timeout, malformed output or unavailable admission is tried again, and only the last attempt sends a
 statement to review or apologizes for a photo. A lasting refusal, such as a spent budget, ends at once.

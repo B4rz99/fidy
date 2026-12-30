@@ -11,15 +11,13 @@ import { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
 import { Clock, Context, Effect, Layer, Option, Predicate, Redacted, Schema } from "effect";
 import { HttpClient } from "effect/http";
 import { TranscriptText } from "~/agent/model.pure";
-import { hostedSessionIdleMilliseconds } from "~/agent/decisions.pure";
-import { UserId } from "~/identity/model.pure";
 import type { NativeStatementDocument } from "~/ingestion/ingestion-contract";
-import { retainLocalStatementDocumentOrigin } from "~/ingestion/ingestion";
+import type { StatementCapacityRefusal } from "~/ingestion/ingestion";
 import { WhatsAppTurnAdmission } from "~/whatsapp/whatsapp-contract";
 import { withStoreCapacity } from "~/runtime/sqlite/sqlite";
-import { AgentUnavailable } from "~/agent/agent-contract";
 import { channelReply, channelStatus, isResponse, unavailable } from "./local-turn-store";
 import { type Inbound, dayMs, receiveInbound } from "./local-waiting";
+import { documentRequest, refuseDocument, retainOrigin } from "./local-document-reply";
 import { challengeOpen } from "./local-challenge";
 
 const futureToleranceMs = 300000,
@@ -45,7 +43,7 @@ const accept = Effect.fn(function* (
 
   const [prior] = yield* sql`SELECT max(exact) AS exact FROM (
       SELECT (i.bsuid=${event.bsuid} AND i.endpoint=${event.endpoint} AND i.occurred_ms=${event.occurredAt} AND i.media_id IS ${Option.getOrNull(event.media)} AND i.sandbox_phone IS ${Option.getOrNull(event.phone)} AND i.reply_to IS ${Option.getOrNull(event.reply)} AND t.request_text=${event.text}) AS exact FROM hosted_whatsapp_inbound i JOIN hosted_turns t ON t.id=i.turn_id AND t.user_id=i.user_id WHERE i.user_id=${event.userId} AND i.portfolio=${event.portfolio} AND i.message=${event.message}
-      UNION ALL SELECT (w.bsuid=${event.bsuid} AND w.endpoint=${event.endpoint} AND w.occurred_ms=${event.occurredAt} AND w.sandbox_phone IS ${Option.getOrNull(event.phone)} AND w.reply_to IS ${Option.getOrNull(event.reply)} AND w.text=${event.text}) FROM hosted_whatsapp_waiting w WHERE w.user_id=${event.userId} AND w.portfolio=${event.portfolio} AND w.message=${event.message})`;
+      UNION ALL SELECT (w.bsuid=${event.bsuid} AND w.endpoint=${event.endpoint} AND w.occurred_ms=${event.occurredAt} AND w.media_id IS ${Option.getOrNull(event.media)} AND w.sandbox_phone IS ${Option.getOrNull(event.phone)} AND w.reply_to IS ${Option.getOrNull(event.reply)} AND w.text=${event.text}) FROM hosted_whatsapp_waiting w WHERE w.user_id=${event.userId} AND w.portfolio=${event.portfolio} AND w.message=${event.message})`;
 
   if (Predicate.isNumber(prior?.exact)) {
     return channelReply(prior.exact === 1 ? channelStatus.accepted : channelStatus.conflict)({
@@ -57,11 +55,19 @@ const accept = Effect.fn(function* (
 });
 
 export const hostedDocument = Effect.fn(
-  function* (doc: typeof NativeStatementDocument.Type, storage: DurableObjectStorage) {
+  function* ({
+    doc,
+    refusal,
+    storage,
+  }: Readonly<{
+    doc: typeof NativeStatementDocument.Type;
+    refusal: Option.Option<StatementCapacityRefusal>;
+    storage: DurableObjectStorage;
+  }>) {
     const turn = yield* accept(
       {
         ...doc,
-        text: TranscriptText.make("Adjunté un estado de cuenta para procesar."),
+        text: documentRequest,
         media: Option.some(doc.mediaId),
         reply: Option.none(),
         phone: Option.none(),
@@ -71,18 +77,13 @@ export const hostedDocument = Effect.fn(
 
     if (isResponse(turn)) return Option.some(turn);
 
-    if (
-      !(yield* retainLocalStatementDocumentOrigin({
-        user: UserId.make(doc.userId),
-        sessionId: turn.session_id,
-        turnId: turn.id,
-        message: doc.message,
-        occurredAt: doc.occurredAt,
-        expiresAt: doc.occurredAt + hostedSessionIdleMilliseconds,
-      }))
-    ) {
-      return yield* new AgentUnavailable();
+    if (Option.isSome(refusal)) {
+      yield* refuseDocument(turn, refusal.value, storage);
+
+      return Option.some(channelReply(channelStatus.accepted)({ status: "refused" }));
     }
+
+    yield* retainOrigin(turn, doc);
 
     return Option.none<Response>();
   },

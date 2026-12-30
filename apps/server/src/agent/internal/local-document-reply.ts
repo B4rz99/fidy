@@ -1,7 +1,15 @@
 import { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
 import { Clock, Effect, Option, Predicate, Schema } from "effect";
 import { CanonicalOperationId } from "~/canonical-operations/model.pure";
+import { AgentUnavailable } from "~/agent/agent-contract";
+import { hostedSessionIdleMilliseconds } from "~/agent/decisions.pure";
 import { TranscriptText } from "~/agent/model.pure";
+import { UserId } from "~/identity/model.pure";
+import {
+  type StatementCapacityRefusal,
+  retainLocalStatementDocumentOrigin,
+} from "~/ingestion/ingestion";
+import type { NativeStatementDocument } from "~/ingestion/ingestion-contract";
 import { applyTool } from "./local-tool";
 import { type HostedCatalog, type LocalTurn } from "./local-turn";
 import { liveTurn, propose } from "./local-turn-store";
@@ -30,6 +38,43 @@ export const waitForDocument = Effect.fn(function* (
   yield* preserveStoreAlarm(storage, next);
 
   return true;
+});
+
+export const documentRequest = TranscriptText.make("Adjunté un estado de cuenta para procesar.");
+
+const refusalText: Readonly<Record<StatementCapacityRefusal, TranscriptText>> = {
+  "free-statement-used": TranscriptText.make(
+    "Ya usaste tu extracto gratis. Para enviarme más, pasa a Pro."
+  ),
+  "too-many-files": TranscriptText.make(
+    "Por ahora no puedo recibir más extractos. Inténtalo de nuevo en una hora."
+  ),
+};
+
+export const refuseDocument = Effect.fn(function* (
+  turn: LocalTurn,
+  refusal: StatementCapacityRefusal,
+  storage: DurableObjectStorage
+) {
+  const sql = yield* SqliteClient;
+  yield* sql`UPDATE hosted_turns SET state='running' WHERE id=${turn.id} AND user_id=${turn.user_id} AND state='queued'`;
+  yield* preserveStoreAlarm(storage, yield* propose(turn, refusalText[refusal], 1));
+});
+
+export const retainOrigin = Effect.fn(function* (
+  turn: LocalTurn,
+  { message, occurredAt }: Pick<typeof NativeStatementDocument.Type, "message" | "occurredAt">
+) {
+  const retained = yield* retainLocalStatementDocumentOrigin({
+    user: UserId.make(turn.user_id),
+    sessionId: turn.session_id,
+    turnId: turn.id,
+    message,
+    occurredAt,
+    expiresAt: turn.start_ms + hostedSessionIdleMilliseconds,
+  });
+
+  if (!retained) return yield* new AgentUnavailable();
 });
 
 const publication = Schema.Struct({

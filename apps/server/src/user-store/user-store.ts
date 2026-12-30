@@ -1568,6 +1568,11 @@ export const userStoreHistory: BaselinedStoreHistory = {
       id: "reviewed-email-interpretation",
       statements: ["ALTER TABLE ingestion_review_items ADD COLUMN interpretation_json TEXT"],
     },
+    {
+      version: 63,
+      id: "waiting-whatsapp-statements",
+      statements: ["ALTER TABLE hosted_whatsapp_waiting ADD COLUMN media_id TEXT"],
+    },
   ],
 };
 

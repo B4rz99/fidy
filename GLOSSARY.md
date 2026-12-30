@@ -378,8 +378,8 @@ terminal Turn may participate in a contiguous Compaction prefix; a Failed or Int
 contributes its exact User entry and a fixed metadata-only terminal marker. Turn identity remains
 unique across Hosted Agent Sessions, and retained Transcript entries carry one sequence that is
 authoritative across Turns rather than restarting per Hosted Agent Session. WhatsApp text that
-arrives while a Turn is Pending waits up to one day and joins the next Turn's single request; a
-confirmation command always gets its own Turn, and withdrawal discards text that still waits.
+arrives while a Turn is Pending waits up to one day and joins the next Turn's single request. A
+confirmation command or a statement always gets its own Turn, and withdrawal discards what still waits.
 _Avoid_: Message, model round, tool call, request.
 
 **Memory**:
