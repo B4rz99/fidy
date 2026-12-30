@@ -20,8 +20,9 @@ generated Astro output and test artifacts because root-relative ignore rules do 
 
 Run Astro checking against the tool's isolated TypeScript 6 install because Astro needs
 the JavaScript compiler API that TypeScript 7 does not expose. The isolated JavaScript
-lint plugin uses the classic compiler to keep Fidy's Effect diagnostics out of foreign
-AST callbacks. Stryker also uses Node for Babel instrumentation and the classic compiler API.
+lint plugin uses the unpatched compiler to keep Fidy's Effect diagnostics out of foreign
+AST callbacks. Dependency-cruiser runs on Node because the TypeScript 7 API hangs or finds no
+modules under Bun. Stryker also uses Node for Babel instrumentation.
 
 Source scan partitions use only the runners selected by the ordinary change plan. Assign the
 complete source scope across those runners so a change-based split cannot hide untouched files

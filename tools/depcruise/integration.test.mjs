@@ -189,7 +189,7 @@ await test("server: names the rule and both files of every refused import", asyn
 await test("refuses an empty, an incomplete and an unresolved graph", async () => {
   await assert.rejects(inspect(createApplication("empty", "server", [["scripts/run.ts"]])), {
     message:
-      "dependency-cruiser cruised 0 modules; install tools/depcruise with its classic TypeScript compiler API",
+      "dependency-cruiser cruised 0 modules; install tools/depcruise with its TypeScript compiler API",
   });
 
   const omitted = createApplication("omitted", "mobile", [["src/runtime.ts"], ["dist/bundle.ts"]]);

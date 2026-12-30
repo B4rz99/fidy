@@ -2,9 +2,9 @@
   "name": "fidy-depcruise-tools",
   "version": "0.0.0",
   "private": true,
-  "description": "Dependency-cruiser with the classic TypeScript compiler API, isolated from the workspace tsgo compiler.",
+  "description": "Dependency-cruiser with the unpatched TypeScript compiler, isolated from the workspace tsgo compiler. Run it on Node: under Bun 1.4.5 the TypeScript 7 API hangs or cruises zero modules.",
   "devDependencies": {
     "dependency-cruiser": "18.9.1",
-    "typescript": "6.0.3"
+    "typescript": "7.1.2"
   }
 }

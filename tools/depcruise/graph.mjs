@@ -61,7 +61,7 @@ const graphSources = (packageRoot, roots) => {
 const assertCruisedSomething = (report) => {
   if (report.summary.totalCruised === 0) {
     throw new Error(
-      "dependency-cruiser cruised 0 modules; install tools/depcruise with its classic TypeScript compiler API"
+      "dependency-cruiser cruised 0 modules; install tools/depcruise with its TypeScript compiler API"
     );
   }
 };

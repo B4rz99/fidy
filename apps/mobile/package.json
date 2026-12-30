@@ -10,7 +10,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "bun --bun vitest run",
-    "lint:deps": "bun ../../tools/depcruise/run.mjs . src cli test",
+    "lint:deps": "node ../../tools/depcruise/run.mjs . src cli test",
     "check:store-bundle": "bun tools/check-store-bundle.ts",
     "bundle:dev": "bun tools/bundle-dev.ts",
     "smoke": "bun tools/smoke.ts"

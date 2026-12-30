@@ -115,7 +115,7 @@
     "test:cloudflare:watchdog-measure": "FIDY_MEASURE_WATCHDOG=1 bun --bun vitest run --config tools/cloudflare/vitest.config.ts --testTimeout=65000 --coverage.enabled=false src/maintenance/watchdog-traversal.adapter.test.ts",
     "test:mutation": "node ../../tools/mutation/run.mjs",
     "check:browser-client": "bun scripts/check-browser-client.ts",
-    "lint:deps": "bun scripts/check-module-layout.ts && bun ../../tools/depcruise/run.mjs . src scripts tools",
+    "lint:deps": "bun scripts/check-module-layout.ts && node ../../tools/depcruise/run.mjs . src scripts tools",
     "check:lint-guards": "bun scripts/check-lint-guards.ts"
   },
   "dependencies": {
