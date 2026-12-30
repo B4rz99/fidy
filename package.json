@@ -8,7 +8,7 @@
   ],
   "type": "module",
   "scripts": {
-    "formal:check": "bash tools/formal/check.sh && node scripts/check-claims.ts && node scripts/check-transactions.ts && node scripts/check-projections.ts",
+    "formal:check": "bash tools/formal/check.sh && node scripts/check-claims.ts && node scripts/check-transactions.ts && node scripts/check-projections.ts && node scripts/check-admission.ts",
     "lint:ui": "oxlint --deny-warnings --config .oxlintrc.ui.json apps/web/src",
     "lint": "bun run lint:comments && oxlint --config .oxlintrc.json .",
     "lint:type-aware": "bun install --cwd tools/astro --frozen-lockfile && bun install --cwd tools/depcruise --frozen-lockfile && bun install --cwd tools/mcp-inspector --frozen-lockfile && bun install --cwd tools/mutation --frozen-lockfile && bun run --cwd apps/docs sync && GOGC=50 GOMAXPROCS=1 oxlint --config .oxlintrc.json --type-aware --threads=1 .",

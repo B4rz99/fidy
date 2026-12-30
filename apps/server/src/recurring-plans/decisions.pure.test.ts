@@ -1,5 +1,5 @@
 import { expect, it } from "@effect/vitest";
-import { BigDecimal, DateTime, Effect, Exit, Option } from "effect";
+import { BigDecimal, DateTime, Effect, Exit, Option, Schema } from "effect";
 import { IanaTimeZone } from "~/kernel/context.pure";
 import type { ReadonlyMoney } from "~/kernel/money.pure";
 import {
@@ -1171,3 +1171,21 @@ it("summarizes completed, remaining, estimated and unknown amounts by kind and C
     ["expense", "COP", "150 COP", "0 COP", "0 COP", 1],
   ]);
 });
+
+it.prop(
+  "clamps both late dates to one February occurrence without drifting in March",
+  { year: Schema.Int.check(Schema.isBetween({ minimum: 1900, maximum: 2200 })) },
+  ({ year }) => {
+    const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+
+    const schedule = plan({
+      frequency: "twice-monthly",
+      monthDays: [30, "last"],
+      firstDate: `${year}-01-30`,
+    });
+
+    expect(
+      projectDates({ plan: schedule, from: `${year}-02-01`, through: `${year}-03-31` })
+    ).toStrictEqual([`${year}-02-${leap ? 29 : 28}`, `${year}-03-30`, `${year}-03-31`]);
+  }
+);

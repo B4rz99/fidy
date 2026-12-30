@@ -112,3 +112,27 @@ it.effect.each([
     })
   );
 });
+
+it.effect.prop(
+  "emits crossings exactly once across arbitrary spending revisions",
+  { revisions: Schema.Array(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 20000 }))) },
+  ({ revisions }) =>
+    Effect.gen(function* () {
+      let latch: BudgetMonthLatch = { budgetId: budget.id, period, highestReached: 0 };
+      const emitted: number[] = [];
+      let peak = 0;
+
+      yield* Effect.forEach(
+        revisions,
+        Effect.fnUntraced(function* (cents) {
+          const spent = Money.make({ amount: BigDecimal.make(BigInt(cents), 2), currency: "USD" });
+          const result = yield* advanceBudgetLatch({ budget, latch, spent });
+          latch = result.latch;
+          emitted.push(...result.newlyReached);
+          peak = Math.max(peak, cents);
+          expect(emitted).toStrictEqual([80, 100].filter((level) => peak * 100 >= 12555 * level));
+        }),
+        { concurrency: 1, discard: true }
+      );
+    })
+);

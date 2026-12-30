@@ -4,6 +4,11 @@ root=$PWD
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 model=Synchronization
+cp apps/server/src/recovery/formal/*.{tla,cfg} "$dir/"
+cp apps/server/src/canonical-admission/formal/*.{tla,cfg} "$dir/"
+cp apps/server/src/recurring/formal/*.{tla,cfg} "$dir/"
+cp apps/server/src/recurring-plans/formal/*.{tla,cfg} "$dir/"
+cp apps/server/src/budgets/formal/*.{tla,cfg} "$dir/"
 cp apps/server/src/subscription/formal/*.{tla,cfg} "$dir/"
 cp apps/server/src/transactions/formal/*.{tla,cfg} "$dir/"
 cp apps/server/src/connections/formal/*.{tla,cfg} "$dir/"
@@ -592,6 +597,64 @@ cp "$model.tla" original
 verify 0 '(^| )144 distinct states found, 0 states left on queue'
 sed 's|phase = "armed" /\\ day < 3|phase = "armed"|' original > "$model.tla"
 verify 12 'Invariant Boundary is violated'
+cp original "$model.tla"
+echo 'INVARIANT Witness' >> "$model.cfg"
+verify 12 'Invariant Witness is violated'
+model=BudgetMonth
+cp "$model.tla" original
+verify 0 '(^| )27 distinct states found, 0 states left on queue'
+sed 's|rank > latch|rank # latch|' original > "$model.tla"
+verify 12 'Invariant Once is violated'
+cp original "$model.tla"
+echo 'INVARIANT Witness' >> "$model.cfg"
+verify 12 'Invariant Witness is violated'
+model=Occurrence
+cp "$model.tla" original
+verify 0 '(^| )66 distinct states found, 0 states left on queue'
+sed 's|t \\in effective|TRUE|' original > "$model.tla"
+verify 12 'Invariant Owner is violated'
+cp original "$model.tla"
+echo 'INVARIANT Witness' >> "$model.cfg"
+verify 12 'Invariant Witness is violated'
+model=SeriesConfirmation
+cp "$model.tla" original
+verify 0 '(^| )9 distinct states found, 0 states left on queue'
+sed 's|fresh == snapshot = 0|fresh == TRUE|' original > "$model.tla"
+verify 12 'Invariant Once is violated'
+sed 's|IN /\\ owner = 1|IN /\\ TRUE|' original > "$model.tla"
+verify 12 'Invariant Frozen is violated'
+cp original "$model.tla"
+echo 'INVARIANT Witness' >> "$model.cfg"
+verify 12 'Invariant Witness is violated'
+model=ConfirmedBatch
+cp "$model.tla" original
+verify 0 '(^| )12 distinct states found, 0 states left on queue'
+sed 's|receipt = body|TRUE|' original > "$model.tla"
+verify 12 'Invariant Authority is violated'
+sed 's|Commit == /\\ token = "live"|Commit == /\\ TRUE|' original > "$model.tla"
+verify 12 'Invariant Authority is violated'
+cp original "$model.tla"
+echo 'INVARIANT Witness' >> "$model.cfg"
+verify 12 'Invariant Witness is violated'
+model=RecoveryCode
+cp "$model.tla" original
+verify 0 '(^| )16 distinct states found, 0 states left on queue'
+sed 's|reserved = revision /\\ valid|reserved = revision /\\ TRUE|' original > "$model.tla"
+verify 12 'Invariant Authority is violated'
+sed 's|~spent|TRUE|' original > "$model.tla"
+verify 12 'Invariant Once is violated'
+cp original "$model.tla"
+echo 'INVARIANT Witness' >> "$model.cfg"
+verify 12 'Invariant Witness is violated'
+model=Settlement
+cp "$model.tla" original
+verify 0 '(^| )288 distinct states found, 0 states left on queue'
+sed 's|terms\[1\]|price|' original > "$model.tla"
+verify 12 'Invariant Snapshot is violated'
+sed 's|IF approved .* THEN "paid"|IF approved THEN "paid"|' original > "$model.tla"
+verify 12 'Invariant Standing is violated'
+sed 's|~Paid|TRUE|' original > "$model.tla"
+verify 12 'Invariant Fence is violated'
 cp original "$model.tla"
 echo 'INVARIANT Witness' >> "$model.cfg"
 verify 12 'Invariant Witness is violated'

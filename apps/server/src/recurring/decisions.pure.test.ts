@@ -403,3 +403,18 @@ it("keeps a RecurringSeries page through a round trip", () => {
   expect(Option.isNone(decoded.cursor)).toBe(true);
   expect(Schema.encodeSync(RecurringSeriesPage)(decoded)).toStrictEqual(page);
 });
+
+it.prop(
+  "suppresses backfill even outside the cold start window",
+  { elapsed: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 365 })) },
+  ({ elapsed }) => {
+    const dates = { firstCapturedAt: 0, confirmedAt: elapsed * 86400000 };
+    expect(decideAnnouncement({ ...dates, backfill: true })).toStrictEqual({
+      kind: "suppressed",
+      reason: "backfill",
+    });
+    expect(decideAnnouncement({ ...dates, backfill: false }).kind).toBe(
+      elapsed < 30 ? "suppressed" : "eligible"
+    );
+  }
+);
