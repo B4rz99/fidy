@@ -67,9 +67,12 @@ export type KeywordRuleChange =
 export const validateKeywordRuleChange = ({
   rules,
   change,
-}: Readonly<{ rules: ReadonlyArray<KeywordRule>; change: KeywordRuleChange }>): Effect.Effect<
-  Option.Option<CategoryFailure>
-> =>
+  earlierOperations,
+}: Readonly<{
+  rules: ReadonlyArray<KeywordRule>;
+  change: KeywordRuleChange;
+  earlierOperations: ReadonlyArray<string>;
+}>): Effect.Effect<Option.Option<CategoryFailure>> =>
   Effect.gen(function* () {
     if (
       change.operation !== "categories.createKeywordRule" &&
@@ -94,7 +97,7 @@ export const validateKeywordRuleChange = ({
 
     if (
       change.operation === "categories.createKeywordRule" &&
-      !(yield* canCreateKeywordRule(rules))
+      !(yield* canCreateKeywordRule({ rules, earlierOperations }))
     ) {
       return Option.some(new KeywordRuleLimitReached({ maximum: maximumKeywordRulesPerUser }));
     }

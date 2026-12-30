@@ -194,8 +194,11 @@ const changeReview = (
 
 export const prepareLocalKeywordRule = Effect.fn(function* (
   command: Command,
-  user: UserId,
-  current: number
+  {
+    user,
+    current,
+    earlierOperations = [],
+  }: { user: UserId; current: number } & Partial<{ earlierOperations: ReadonlyArray<string> }>
 ) {
   const suggestionCaller = yield* CurrentCaller;
   const { operation, ruleId } = command;
@@ -204,7 +207,7 @@ export const prepareLocalKeywordRule = Effect.fn(function* (
 
   const change = normalizedCommand(command);
 
-  const failure = yield* validateKeywordRuleChange({ rules, change });
+  const failure = yield* validateKeywordRuleChange({ rules, change, earlierOperations });
 
   if (Option.isSome(failure)) return yield* refusal(failure.value, suggestionCaller);
 
