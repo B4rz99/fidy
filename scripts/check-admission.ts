@@ -4,21 +4,23 @@ import { NodeFileSystem } from "@effect/platform-node";
 import { Effect, FileSystem, Option } from "effect";
 import * as fc from "fast-check";
 
-const [billing, oauth, access, settlement, planning, refunds, purge] = await Effect.runPromise(
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
+const [billing, oauth, access, settlement, planning, refunds, purge, recovery] =
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
 
-    return yield* Effect.all([
-      fs.readFileString("apps/server/src/subscription/internal/local-billing-work.ts"),
-      fs.readFileString("apps/server/src/oauth-confirmation/internal/local.ts"),
-      fs.readFileString("apps/server/src/subscription/internal/query-sql.ts"),
-      fs.readFileString("apps/server/src/subscription/internal/billing-settlement.ts"),
-      fs.readFileString("apps/server/src/budgets/internal/sqlite-planning.ts"),
-      fs.readFileString("apps/server/src/subscription/internal/native-refund-work.ts"),
-      fs.readFileString("apps/server/src/user-store/internal/erasure-purge.ts"),
-    ]);
-  }).pipe(Effect.provide(NodeFileSystem.layer))
-);
+      return yield* Effect.all([
+        fs.readFileString("apps/server/src/subscription/internal/local-billing-work.ts"),
+        fs.readFileString("apps/server/src/oauth-confirmation/internal/local.ts"),
+        fs.readFileString("apps/server/src/subscription/internal/query-sql.ts"),
+        fs.readFileString("apps/server/src/subscription/internal/billing-settlement.ts"),
+        fs.readFileString("apps/server/src/budgets/internal/sqlite-planning.ts"),
+        fs.readFileString("apps/server/src/subscription/internal/native-refund-work.ts"),
+        fs.readFileString("apps/server/src/user-store/internal/erasure-purge.ts"),
+        fs.readFileString("apps/server/src/recovery/internal/local-support.ts"),
+      ]);
+    }).pipe(Effect.provide(NodeFileSystem.layer))
+  );
 
 const statement = (source: string, prefix: string): string => {
   const matches = source
@@ -387,6 +389,59 @@ await fc.assert(
     assert.equal(clear.all().length, 1);
   }),
   { seed: 2795, numRuns: 100 }
+);
+
+db.exec(`
+CREATE TABLE backup_recovery_credentials(user_id,code_digest,revision,consumed_at_ms);
+CREATE TABLE browser_handoffs(pairing_id);
+`);
+
+const redeem = db.prepare(
+  bind(statement(recovery, "UPDATE backup_recovery_credentials SET consumed_at_ms="))
+);
+
+const consumeRecovery = (variant: string): number =>
+  redeem.all(
+    start,
+    variant === "owner" ? 2 : 1,
+    variant === "digest" ? "CD" : "AB",
+    variant === "revision" ? 2 : 3,
+    variant === "pairing" ? 2 : 1
+  ).length;
+
+await fc.assert(
+  fc.property(
+    fc.boolean(),
+    fc.array(fc.constantFrom("valid", "owner", "digest", "revision", "pairing"), {
+      minLength: 1,
+      maxLength: 10,
+    }),
+    (erasing, attempts) => {
+      db.exec(
+        "DELETE FROM erasure_requests; DELETE FROM backup_recovery_credentials; INSERT INTO backup_recovery_credentials VALUES(1,unhex('AB'),3,NULL); DELETE FROM browser_handoffs; INSERT INTO browser_handoffs VALUES(2)"
+      );
+
+      if (erasing) db.exec("INSERT INTO erasure_requests VALUES(1,'Draining')");
+      let consumed = false;
+
+      for (const variant of [...attempts, "valid", "valid"]) {
+        const accepted: boolean = !erasing && !consumed && variant === "valid";
+
+        assert.equal(consumeRecovery(variant), Number(accepted));
+        consumed ||= accepted;
+      }
+
+      assert.equal(
+        db
+          .prepare(
+            "SELECT count(*) AS n FROM backup_recovery_credentials WHERE consumed_at_ms IS NOT NULL"
+          )
+          .get()?.n,
+        Number(!erasing)
+      );
+    }
+  ),
+  { seed: 2791, numRuns: 200 }
 );
 
 db.close();
