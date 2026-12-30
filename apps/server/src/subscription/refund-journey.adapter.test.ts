@@ -254,6 +254,40 @@ const finished = (
   });
 
 it.layer(billing, { excludeTestServices: true })((test) => {
+  test.effect("retains an accepted refund across erasure and restart before its first offer", () =>
+    Effect.gen(function* () {
+      const runtime = yield* Billing;
+      const query = yield* providerStorage(runtime);
+
+      const subject = {
+        user: "10000000-0000-4000-8000-000000000055",
+        session: "10000000-0000-4000-8000-000000000065",
+        bearer: "5".repeat(43),
+      };
+
+      const owner = yield* chargedUser(runtime, subject);
+      yield* owner.exec(
+        "CREATE TRIGGER defer_offer AFTER INSERT ON refund_attempts BEGIN UPDATE refund_attempts SET dispatch_last_attempt_at_ms=4102444800000 WHERE id=NEW.id; END"
+      );
+      const id = yield* accept(owner, refundedCharge, partial("28900"));
+      yield* owner.exec("DROP TRIGGER defer_offer");
+
+      expect(yield* startErasure(runtime, subject)).toBe(202);
+      const erasure = yield* erasureOf(runtime, subject);
+      expect(yield* erasure.next).toBe("Draining");
+      expect(yield* refundsPosted(query, id)).toStrictEqual([]);
+      yield* native(() =>
+        runtime.unsafeEvictDurableObject("core", "UserStore", { name: subject.user })
+      );
+      yield* owner.exec("UPDATE refund_attempts SET dispatch_last_attempt_at_ms=1");
+      yield* native(() => owner.user.fetch(ownerCheckUrl, { method: "POST", body: "" }));
+      yield* finished(runtime, owner, `${id}-0`);
+      expect(yield* refundState(owner, id)).toMatchObject([{ status: "succeeded" }]);
+      expect(yield* refundsPosted(query, id)).toStrictEqual([{ amount: chargedCents }]);
+      expect(yield* erasure.next).toBe("Sealing");
+    })
+  );
+
   test.effect("accepts two identical requests as one refund that reaches Wompi once", () =>
     Effect.gen(function* () {
       const runtime = yield* Billing;

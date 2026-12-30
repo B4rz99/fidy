@@ -18,7 +18,7 @@ const pageSize = 32;
 const Due = Schema.Struct({ user_id: UserId, id: RefundAttemptId, verification: Schema.Int });
 
 const eligibility =
-  "intent_json IS NOT NULL AND status='pending' AND NOT EXISTS(SELECT 1 FROM erasure_requests WHERE state<>'Draining') AND ((submission_claimed_at_ms IS NULL AND NOT EXISTS(SELECT 1 FROM erasure_requests)) OR (submission_claimed_at_ms IS NOT NULL AND kind='card-void' AND verification_attempts<8))";
+  "intent_json IS NOT NULL AND status='pending' AND NOT EXISTS(SELECT 1 FROM erasure_requests WHERE state<>'Draining') AND (submission_claimed_at_ms IS NULL OR (submission_claimed_at_ms IS NOT NULL AND kind='card-void' AND verification_attempts<8))";
 
 const due =
   "max(coalesce(dispatch_last_attempt_at_ms,created_at_ms-60000),coalesce(last_verification_at_ms,created_at_ms-60000))+60000";
@@ -99,7 +99,7 @@ const claim = Effect.fnUntraced(function* (
 
   const [held] =
     yield* sql`SELECT r.id,r.kind,r.transaction_id,r.amount_in_cents,r.original_cents,a.wompi_reference,s.wompi_source_id FROM refund_attempt_context r JOIN billing_attempt_context a ON a.id=r.billing_attempt_id JOIN payment_source_context s ON s.id=a.payment_source_id AND s.user_id=a.user_id WHERE r.user_id=${work.userId} AND r.id=${work.refundAttemptId} AND r.status='pending' AND a.status='succeeded' AND a.wompi_environment='sandbox'
-  AND NOT EXISTS(SELECT 1 FROM erasure_requests WHERE user_id=r.user_id AND (state<>'Draining' OR ${work.verification}=0)) AND (SELECT count(*) FROM billing_provider_transactions WHERE attempt_id=a.id AND status='APPROVED')=1`;
+  AND NOT EXISTS(SELECT 1 FROM erasure_requests WHERE user_id=r.user_id AND state<>'Draining') AND (SELECT count(*) FROM billing_provider_transactions WHERE attempt_id=a.id AND status='APPROVED')=1`;
 
   if (held === undefined) return Option.none();
   const data = submission(yield* Schema.decodeUnknownEffect(RefundSubmissionSnapshot)(held));

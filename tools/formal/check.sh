@@ -433,13 +433,13 @@ done
 
 model=RefundDrain
 cp "$model.tla" original
-verify 0 '(^| )32 distinct states found, 0 states left on queue'
+verify 0 '(^| )30 distinct states found, 0 states left on queue'
 sed '/^Seal ==/,/^Next ==/s/phase = "drain".*/phase = "drain"/' original > "$model.tla"
 verify 12 'Invariant Recoverable is violated'
 sed '/^Submit ==/,/^Fence ==/s/posts = 0/posts <= 1/' original > "$model.tla"
 verify 12 'Invariant Exact is violated'
-sed '/^Submit ==/,/^Fence ==/s/phase = "live"/phase # "sealed"/' original > "$model.tla"
-verify 12 'Invariant Exact is violated'
+sed '/^Submit ==/,/^Fence ==/s/phase # "sealed"/phase = "live"/' original > "$model.tla"
+verify 12 'Invariant Dispatch is violated'
 sed 's/token = "exact"/TRUE/' original > "$model.tla"
 verify 12 'Invariant Exact is violated'
 sed '/^Reply(token)/,/^Seal ==/s/settled = 0/settled <= 1/' original > "$model.tla"
@@ -660,8 +660,10 @@ echo 'INVARIANT Witness' >> "$model.cfg"
 verify 12 'Invariant Witness is violated'
 model=PaymentRace
 cp "$model.tla" original
-verify 0 '(^| )144 distinct states found, 0 states left on queue'
-sed 's|refund # "unknown" /\\ erase|TRUE /\\ erase|' original > "$model.tla"
+verify 0 '(^| )180 distinct states found, 0 states left on queue'
+sed '/^Purge ==/s/{"none","verified"}/{"none","ready","verified"}/' original > "$model.tla"
+verify 12 'Invariant Custody is violated'
+sed '/^Accept ==/s/erase = "open"/erase # "gone"/' original > "$model.tla"
 verify 12 'Invariant Custody is violated'
 cp original "$model.tla"
 echo 'INVARIANT Witness' >> "$model.cfg"
