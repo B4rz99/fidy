@@ -147,6 +147,60 @@
       "path": "bun.lock",
       "reason": "Temporary acceptance for Expo’s transitive node-forge 1.4.4 in #2760. Upgrade to 1.5.0 or later once the seven-day install delay ends on 2027-01-03 at 18:29:26 UTC, then remove this entry and the matching scanner exclusion.",
       "until": "2027-01-04T00:00:00Z"
+    },
+    {
+      "cve": "CVE-2026-159083",
+      "path": "bun.lock",
+      "reason": "Temporary acceptance for #2799 during the seven-day install delay. Upgrade node-forge 1.4.5 to 1.5.0 or later after 2027-01-03 18:29:26 UTC (#2765), then remove this entry and its matching scanner exclusion.",
+      "until": "2027-01-04T00:00:00Z"
+    },
+    {
+      "cve": "CVE-2026-159085",
+      "path": "bun.lock",
+      "reason": "Temporary acceptance for #2799 during the seven-day install delay. Upgrade node-forge 1.4.5 to 1.5.0 or later after 2027-01-03 18:29:26 UTC (#2765), then remove this entry and its matching scanner exclusion.",
+      "until": "2027-01-04T00:00:00Z"
+    },
+    {
+      "cve": "CVE-2026-161283",
+      "path": "bun.lock",
+      "reason": "Temporary acceptance for #2799 during the seven-day install delay. Upgrade node-forge 1.4.5 to 1.5.0 or later after 2027-01-03 18:29:26 UTC (#2765), then remove this entry and its matching scanner exclusion.",
+      "until": "2027-01-04T00:00:00Z"
+    },
+    {
+      "cve": "CVE-2026-161284",
+      "path": "bun.lock",
+      "reason": "Temporary acceptance for #2799 during the seven-day install delay. Upgrade node-forge 1.4.5 to 1.5.0 or later after 2027-01-03 18:29:26 UTC (#2765), then remove this entry and its matching scanner exclusion.",
+      "until": "2027-01-04T00:00:00Z"
+    },
+    {
+      "cve": "CVE-2026-161285",
+      "path": "bun.lock",
+      "reason": "Temporary acceptance for #2799 during the seven-day install delay. Upgrade node-forge 1.4.5 to 1.5.0 or later after 2027-01-03 18:29:26 UTC (#2765), then remove this entry and its matching scanner exclusion.",
+      "until": "2027-01-04T00:00:00Z"
+    },
+    {
+      "cve": "CVE-2026-161286",
+      "path": "bun.lock",
+      "reason": "Temporary acceptance for #2799 during the seven-day install delay. Upgrade node-forge 1.4.5 to 1.5.0 or later after 2027-01-03 18:29:26 UTC (#2765), then remove this entry and its matching scanner exclusion.",
+      "until": "2027-01-04T00:00:00Z"
+    },
+    {
+      "cve": "CVE-2026-161287",
+      "path": "bun.lock",
+      "reason": "Temporary acceptance for #2799 during the seven-day install delay. Upgrade node-forge 1.4.5 to 1.5.0 or later after 2027-01-03 18:29:26 UTC (#2765), then remove this entry and its matching scanner exclusion.",
+      "until": "2027-01-04T00:00:00Z"
+    },
+    {
+      "cve": "CVE-2026-162207",
+      "path": "bun.lock",
+      "reason": "Temporary acceptance for #2799 during the seven-day install delay. Upgrade minimatch 11.0.10 to 11.0.25 or later after 2027-01-01 21:29:14 UTC, then remove this entry and its matching scanner exclusion.",
+      "until": "2027-01-04T00:00:00Z"
+    },
+    {
+      "cve": "CVE-2026-162207",
+      "path": "tools/mutation/bun.lock",
+      "reason": "Temporary acceptance for #2799 during the seven-day install delay. Upgrade minimatch 11.0.10 to 11.0.25 or later after 2027-01-01 21:29:14 UTC, then remove this entry and its matching scanner exclusion.",
+      "until": "2027-01-04T00:00:00Z"
     }
   ]
 }
