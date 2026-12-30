@@ -1,6 +1,6 @@
 import { NodeFileSystem } from "@effect/platform-node";
 import { it } from "@effect/vitest";
-import { Clock, Effect, Exit, Schema } from "effect";
+import { Clock, Effect, Exit, Fiber, Schema } from "effect";
 import { Hex } from "effect/encoding";
 import { afterAll, expect, vi } from "vitest";
 import { DisclosureSnapshot } from "~/consent/model.pure";
@@ -8,9 +8,11 @@ import { webSignupDisclosure } from "~/consent/operations";
 import { browser } from "~/test-support/browser-bootstrap.test-fixture";
 import {
   closeSharedNativeRuntimes,
+  history,
   makeNativeTransactionJourney,
   makeSharedNativeTransactionJourney,
   nativeBrowserWrite,
+  receivedStatus,
   sharedNativeTransactionJourney,
 } from "~/test-support/financial-user-store.test-fixture";
 import {
@@ -345,6 +347,77 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       expect(yield* active).toEqual([{ pairing: pairing.pairingId }]);
       expect((yield* rotate()).status).toBe(401);
     })
+  );
+
+  test.effect(
+    "revokes both old sessions before a reserved rotation can commit after recovery",
+    () =>
+      Effect.gen(function* () {
+        const { approve, pair, web, rotate, user, directory, db, subject, credential } =
+          yield* support;
+
+        const other = {
+          ...subject,
+          session: "10000000-0000-4000-8000-000000000099",
+          bearer: "z".repeat(43),
+        };
+
+        const digest = yield* digestOf(other.bearer);
+        yield* user(
+          "INSERT INTO web_sessions(id,pairing_id,user_id,token_digest,created_at_ms,fresh_until_ms,idle_expires_at_ms,hard_expires_at_ms) SELECT ?,?,user_id,unhex(?),created_at_ms,fresh_until_ms,idle_expires_at_ms,hard_expires_at_ms FROM web_sessions WHERE id=?",
+          other.session,
+          other.session,
+          digest,
+          subject.session
+        );
+        yield* directory(
+          "INSERT INTO session_routes(token_digest,user_id,session_id,reservation_id,hard_expires_at_ms) SELECT unhex(?),user_id,?,?,hard_expires_at_ms FROM session_routes WHERE session_id=?",
+          digest,
+          other.session,
+          other.session,
+          subject.session
+        );
+
+        const status = (who: typeof subject): ReturnType<typeof receivedStatus> =>
+          receivedStatus(history(db.runtime, who));
+
+        expect(yield* status(other)).toBe(200);
+        const pairing = yield* pair;
+        yield* approve(pairing.publicCode);
+        expect(yield* approve(pairing.publicCode)).toBe(notApproved);
+        expect(yield* approve((yield* pair).publicCode)).toBe(notApproved);
+        const before = yield* credential;
+        const held = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<Rows>();
+        yield* afterDecision(db, "reserve", () => {
+          held.resolve();
+
+          return release.promise;
+        });
+        const rotation = yield* rotate().pipe(Effect.forkChild);
+        yield* native(() => held.promise);
+
+        const redeemed = yield* web
+          .post("/web/pairings/redeem", pairing)
+          .pipe(Effect.ensuring(Effect.sync(() => release.resolve([]))));
+
+        expect(redeemed.status).toBe(200);
+        expect((yield* Fiber.join(rotation)).status).toBe(401);
+        expect(yield* credential).toEqual(before);
+        expect(yield* status(subject)).toBe(401);
+        expect(yield* status(other)).toBe(401);
+        expect(yield* status(db.subjects[1])).toBe(200);
+
+        const [active] = yield* Schema.decodeUnknownEffect(
+          Schema.Tuple([Schema.Struct({ id: Schema.String })])
+        )(yield* user("SELECT id FROM web_sessions WHERE revoked_at_ms IS NULL"));
+
+        const bearer = redeemed.headers.get("set-cookie")?.split(";")[0]?.split("=")[1] ?? "";
+        expect(yield* status({ ...subject, session: active.id, bearer })).toBe(200);
+        expect(yield* user("SELECT count(*) AS total FROM support_recovery_cases")).toEqual([
+          { total: 1 },
+        ]);
+      })
   );
 
   test.effect("rolls back recovery when a previous session cannot be revoked", () =>
