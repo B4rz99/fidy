@@ -234,6 +234,12 @@ const layoutCases: ReadonlyArray<
   ],
   ["ignores the removal of an unknown Widget", stack, [removal("X")], draw(stack)],
   ["ignores a move of an unknown Widget", stack, [move("X", "top")], draw(stack)],
+  [
+    "keeps a Widget in place when its new neighbor is missing",
+    stack,
+    [move("A", beside("X", "row", "after"))],
+    draw(stack),
+  ],
   ["ignores a swap from an unknown Widget", stack, [swap("X", "A")], draw(stack)],
   ["ignores a swap with an unknown Widget", stack, [swap("A", "X")], draw(stack)],
   ["ignores a resize of an unknown Widget", stack, [weigh(["X"], 2)], draw(stack)],
