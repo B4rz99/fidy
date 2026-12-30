@@ -9,53 +9,54 @@ export type ValidWrite =
   | Readonly<{ type: "create"; input: CanonicalInput<"budgets.createBudget"> }>
   | Readonly<{ type: "update"; input: CanonicalInput<"budgets.updateBudget"> }>;
 
+type Budget = Option.Option.Value<BudgetEdit["target"]["budget"]>;
+
+type Update = Extract<ValidWrite, { type: "update" }>["input"]["payload"];
+
+const updated = (
+  { edit, month, currency }: Readonly<{ edit: BudgetEdit; month: string; currency: Currency }>,
+  budget: Budget
+): Option.Option<Update> => {
+  const { amount, groupName: name, target } = edit;
+
+  if (Option.isSome(target.wholeGroup)) {
+    const from = target.wholeGroup.value;
+
+    return Option.some({
+      month,
+      group: currency === budget.cap.currency ? { from, name } : { from, name, currency },
+    });
+  }
+
+  return Option.map(parseMoneyInput({ text: amount, currency }), (cap) =>
+    name === budget.groupName ? { month, cap } : { month, cap, groupName: name }
+  );
+};
+
 export const validatedWrite = ({
   edit,
   month,
 }: Readonly<{ edit: BudgetEdit; month: string }>): Option.Option<ValidWrite> => {
-  const currency = Schema.decodeUnknownOption(Currency)(edit.currency);
+  const { target, amount, groupName } = edit;
 
-  if (Option.isNone(currency)) return Option.none();
+  return Option.gen(function* () {
+    const currency = yield* Schema.decodeUnknownOption(Currency)(edit.currency);
 
-  const cap = parseMoneyInput({
-    text: edit.amount,
-    currency:
-      Option.isSome(edit.groupCurrency) && Option.isSome(edit.target.budget)
-        ? edit.target.budget.value.cap.currency
-        : currency.value,
+    if (Option.isSome(target.budget)) {
+      const { id } = target.budget.value;
+      const payload = yield* updated({ edit, month, currency }, target.budget.value);
+      const input = { params: { id }, payload };
+
+      return yield* Option.liftPredicate({ type: "update" as const, input }, () =>
+        isCanonicalInput("budgets.updateBudget", input)
+      );
+    }
+
+    const cap = yield* parseMoneyInput({ text: amount, currency });
+    const input = { payload: { categoryId: target.category.id, cap, month, groupName } };
+
+    return yield* Option.liftPredicate({ type: "create" as const, input }, () =>
+      isCanonicalInput("budgets.createBudget", input)
+    );
   });
-
-  if (Option.isNone(cap)) return Option.none();
-
-  const payload = {
-    categoryId: edit.target.category.id,
-    cap: cap.value,
-    month,
-    groupName: edit.groupName,
-    ...Option.match(edit.groupCurrency, {
-      onNone: () => ({}),
-      onSome: () => ({ groupCurrency: currency.value }),
-    }),
-    ...Option.match(edit.target.groupCategoryIds, {
-      onNone: () => ({}),
-      onSome: (groupCategoryIds) => ({ groupCategoryIds }),
-    }),
-  };
-
-  if (Option.isSome(edit.target.budget)) {
-    const input: CanonicalInput<"budgets.updateBudget"> = {
-      params: { id: edit.target.budget.value.id },
-      payload,
-    };
-
-    return isCanonicalInput("budgets.updateBudget", input)
-      ? Option.some({ type: "update", input })
-      : Option.none();
-  }
-
-  const input: CanonicalInput<"budgets.createBudget"> = { payload };
-
-  return isCanonicalInput("budgets.createBudget", input)
-    ? Option.some({ type: "create", input })
-    : Option.none();
 };

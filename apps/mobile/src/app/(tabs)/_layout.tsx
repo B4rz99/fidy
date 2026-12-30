@@ -3,6 +3,7 @@ import { useIsFocused } from "expo-router";
 import { NativeTabs, type NativeTabsProps } from "expo-router/native-tabs";
 import { type JSX, useState } from "react";
 import { Platform } from "react-native";
+import { BudgetToastFeature } from "@/features/budgets/feature";
 import { ReviewToastFeature, WaitingCount } from "@/features/needs-review/feature";
 import { RecordingToastFeature } from "@/features/quick-record/feature";
 import { CorrectionToastFeature } from "@/features/transactions/feature";
@@ -21,6 +22,7 @@ const Toasts = (): JSX.Element => (
   <>
     <RecordingToastFeature />
     <CorrectionToastFeature />
+    <BudgetToastFeature />
     <UploadToastFeature />
     {useIsFocused() ? <ReviewToastFeature /> : null}
   </>

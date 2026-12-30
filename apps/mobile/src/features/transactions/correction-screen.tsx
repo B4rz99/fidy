@@ -88,6 +88,7 @@ const QuestionPopup = ({
           title="¿Descartar los cambios?"
           body={Option.none()}
           accept="Descartar"
+          kind="destructive"
           busy={false}
           failure={Option.none()}
           covered={covered}
@@ -98,6 +99,7 @@ const QuestionPopup = ({
           title="¿Eliminar este movimiento?"
           body={Option.some(warning)}
           accept="Eliminar"
+          kind="destructive"
           busy={asked === "Deleting"}
           failure={Option.fromUndefinedOr(deletionFailures[asked])}
           covered={covered}

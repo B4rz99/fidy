@@ -30,7 +30,12 @@ import {
   prepareLocalPair,
   readLocalTransactionTotals,
 } from "~/transactions/transactions";
-import { prepareLocalBudget, prepareLocalBudgetDeletion, readLocalBudget } from "~/budgets/budgets";
+import {
+  prepareBudgetChange,
+  prepareBudgetCreation,
+  prepareLocalBudgetDeletion,
+  readLocalBudget,
+} from "~/budgets/budgets";
 import {
   prepareLocalRecurringEdit,
   readLocalRecurringWorkspace,
@@ -395,13 +400,13 @@ export const localBatchOwners = new Map<string, Prepare>([
     })
   ),
   owner("budgets.createBudget", ({ payload }, { user, current }) =>
-    prepareLocalBudget({ input: payload, id: Option.none() }, user, current)
+    prepareBudgetCreation(payload, user, current)
   ),
   owner("budgets.updateBudget", ({ params, payload }, { user, current }) =>
-    prepareLocalBudget({ input: payload, id: Option.some(params.id) }, user, current)
+    prepareBudgetChange({ id: params.id, input: payload }, user, current)
   ),
-  owner("budgets.deleteBudget", ({ params }, { user }) =>
-    prepareLocalBudgetDeletion(params.id, user)
+  owner("budgets.deleteBudget", ({ params }, { user, current }) =>
+    prepareLocalBudgetDeletion(params.id, user, current)
   ),
   owner("recurringPlans.applyRecurringEdit", ({ payload }, { user, current }) =>
     prepareLocalRecurringEdit(payload, user, current)

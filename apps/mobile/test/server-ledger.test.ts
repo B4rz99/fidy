@@ -6,6 +6,8 @@ import { Headers, HttpClient, HttpClientRequest } from "effect/http";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { type AppState, Login, State } from "@/commands/catalog";
 import { postToFixture } from "@/commands/login-approval.fixture";
+import { BudgetsSignedOut } from "@/features/budgets/contract";
+import { noBudgetEditing } from "@/features/budgets/state";
 import { choosingLogin } from "@/features/authentication/contract";
 import {
   DashboardSignedOut,
@@ -116,6 +118,11 @@ const signedOutState: AppState = {
   feedRows: [],
   dayHeadings: [],
   corrections: noCorrections,
+  budgets: BudgetsSignedOut.make({}),
+  budgetView: Option.none(),
+  budgetEditorView: Option.none(),
+  budgetGroupDraftView: Option.none(),
+  budgetEditing: noBudgetEditing,
   needsReview: {
     loading: "Idle",
     opening: "Idle",

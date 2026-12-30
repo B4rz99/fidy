@@ -627,7 +627,8 @@
           "categoryId",
           "cap",
           "createdAt",
-          "updatedAt"
+          "updatedAt",
+          "groupName"
         ],
         "type": "object"
       },
@@ -1236,6 +1237,9 @@
             "minLength": 1,
             "type": "string"
           },
+          "id": {
+            "$ref": "#/components/schemas/BudgetId"
+          },
           "month": {
             "type": "string"
           }
@@ -1256,13 +1260,17 @@
             "minLength": 1,
             "type": "string"
           },
+          "id": {
+            "$ref": "#/components/schemas/BudgetId"
+          },
           "month": {
             "type": "string"
           }
         },
         "required": [
           "categoryId",
-          "cap"
+          "cap",
+          "month"
         ],
         "type": "object"
       },
@@ -14411,21 +14419,41 @@
         "additionalProperties": false,
         "properties": {
           "cap": {
-            "$ref": "#/components/schemas/Money"
+            "additionalProperties": false,
+            "description": "A non-negative exact decimal amount together with its ISO 4217 Currency. Currency precision is enforced and no conversion is implied.",
+            "properties": {
+              "amount": {
+                "description": "A non-negative exact amount as plain decimal text. Responses remove insignificant trailing zeros and never use exponent or locale notation.",
+                "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$",
+                "type": "string"
+              },
+              "currency": {
+                "$ref": "#/components/schemas/CurrencyPartial"
+              }
+            },
+            "type": "object"
           },
           "categoryId": {
             "$ref": "#/components/schemas/CategoryId"
           },
-          "groupCategoryIds": {
-            "items": {
-              "$ref": "#/components/schemas/CategoryId"
+          "group": {
+            "additionalProperties": false,
+            "properties": {
+              "currency": {
+                "$ref": "#/components/schemas/CurrencyPartial_1"
+              },
+              "from": {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "name": {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              }
             },
-            "maxItems": 128,
-            "minItems": 1,
-            "type": "array"
-          },
-          "groupCurrency": {
-            "$ref": "#/components/schemas/CurrencyPartial_1"
+            "type": "object"
           },
           "groupName": {
             "maxLength": 64,
@@ -14442,21 +14470,49 @@
         "additionalProperties": false,
         "properties": {
           "cap": {
-            "$ref": "#/components/schemas/Money_2"
+            "additionalProperties": false,
+            "description": "A non-negative exact decimal amount together with its ISO 4217 Currency. Currency precision is enforced and no conversion is implied.",
+            "properties": {
+              "amount": {
+                "description": "A non-negative exact amount as plain decimal text. Responses remove insignificant trailing zeros and never use exponent or locale notation.",
+                "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$",
+                "type": "string"
+              },
+              "currency": {
+                "$ref": "#/components/schemas/Currency"
+              }
+            },
+            "required": [
+              "amount",
+              "currency"
+            ],
+            "type": "object"
           },
           "categoryId": {
             "$ref": "#/components/schemas/CategoryId"
           },
-          "groupCategoryIds": {
-            "items": {
-              "$ref": "#/components/schemas/CategoryId"
+          "group": {
+            "additionalProperties": false,
+            "properties": {
+              "currency": {
+                "$ref": "#/components/schemas/Currency"
+              },
+              "from": {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "name": {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              }
             },
-            "maxItems": 128,
-            "minItems": 1,
-            "type": "array"
-          },
-          "groupCurrency": {
-            "$ref": "#/components/schemas/Currency"
+            "required": [
+              "from",
+              "name"
+            ],
+            "type": "object"
           },
           "groupName": {
             "maxLength": 64,
@@ -14468,8 +14524,7 @@
           }
         },
         "required": [
-          "categoryId",
-          "cap"
+          "month"
         ],
         "type": "object"
       },
@@ -15229,7 +15284,7 @@
         "x-fidy-web-session-carriers": "browser-and-app"
       },
       "post": {
-        "description": "Create one positive Money cap for a stable Category and Currency. Supply month (YYYY-MM) to save a monthly plan and groupName to organize the view. Other saved months retain their amounts; new plans inherit previous amounts without rollover.",
+        "description": "Create one positive Money cap for a stable Category and Currency. month (YYYY-MM) is the first month of the plan. groupName organizes the view and defaults to the Category's usual group; the Currency must be the one the group has in that month, and the amount must fit the Currency of every later month it applies to. Supply id to choose the identity: when it already exists, that Budget is returned unchanged. Other saved months retain their amounts; new plans inherit previous amounts without rollover.",
         "operationId": "budgets.createBudget",
         "parameters": [],
         "requestBody": {
@@ -15650,7 +15705,7 @@
         "x-fidy-web-session-carriers": "browser-and-app"
       },
       "put": {
-        "description": "Replace a Budget's Category and positive cap. Supply month (YYYY-MM) to edit only that saved month and groupName to organize it. Supply groupCategoryIds with groupName to rename the caller-owned category collection across months. Currency is immutable; reached monthly alert marks remain latched.",
+        "description": "Change one Budget, or the whole Budget Group it belongs to, from month (YYYY-MM). For one Budget supply any of cap, in its current Currency and for that month's plan, categoryId, and groupName to move it to another group of the same Currency. For the whole group supply only group: from is its current name, name the one it will have in every month, which no other group may use, and currency the one its Budgets will have from that month until the group's next Currency change, without converting amounts. Every amount must fit the Currency of each month it applies to. Earlier months keep their Currency; reached monthly alert marks remain latched.",
         "operationId": "budgets.updateBudget",
         "parameters": [
           {

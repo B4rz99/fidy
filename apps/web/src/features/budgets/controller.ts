@@ -3,7 +3,17 @@ import { type ValidWrite, validatedWrite } from "./write-command";
 import { budgetStatusQuery } from "./queries";
 import { workspaceCategoriesQuery } from "@/transport/workspace-query";
 import { RegistryContext, useAtomRefresh, useAtomSet, useAtomValue } from "@effect/atom-react";
-import { BigDecimal, Cause, Data, Effect, Exit, Option, Predicate, Schema } from "effect";
+import {
+  Array as Arr,
+  BigDecimal,
+  Cause,
+  Data,
+  Effect,
+  Exit,
+  Option,
+  Predicate,
+  Schema,
+} from "effect";
 import { type Atom, type AtomRegistry, Reactivity } from "effect/reactivity";
 import { useContext, useRef, useState } from "react";
 import { Currency, type FidyClient } from "@/transport/client";
@@ -17,7 +27,6 @@ import {
   type GroupRecovery,
   type SaveState,
   type WorkspaceProps,
-  groupFor,
   rowDraft,
 } from "./model";
 import type { BudgetStatus, Category, CurrentUser } from "./presentation";
@@ -32,7 +41,7 @@ export type BudgetMonth = Data.TaggedEnum<{
 
 export const BudgetMonth = Data.taggedEnum<BudgetMonth>();
 
-type WriteOutcome = "saved" | "failed" | "uncertain" | "currencyChanged";
+type WriteOutcome = "saved" | "failed" | "uncertain";
 
 const deletionProjectionKeys = ["budgets", "dashboard"];
 
@@ -54,16 +63,9 @@ const makeBudgetWrite = (
 
         return "saved" as const;
       }).pipe(
-        Effect.catchTag("ValidationFailed", (failure) =>
-          Effect.succeed(
-            command.type === "update" &&
-              command.input.payload.groupCurrency !== undefined &&
-              failure.error.fields.some((field) => field.path === "cap.currency")
-              ? ("currencyChanged" as const)
-              : ("failed" as const)
-          )
+        Effect.catchTag(["ValidationFailed", "NotFound", "ResourceLimited"], () =>
+          Effect.succeed("failed" as const)
         ),
-        Effect.catchTag(["NotFound", "ResourceLimited"], () => Effect.succeed("failed" as const)),
         Effect.orElseSucceed(() => "uncertain" as const),
         Effect.catchCause((cause) =>
           Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.succeed("uncertain" as const)
@@ -217,6 +219,7 @@ type BudgetInteraction = Readonly<{
   groupRecovery: GroupRecovery;
   writeAction: "save" | "delete";
   draft: Option.Option<BudgetDraft>;
+  sentGroupName: Option.Option<string>;
   refreshVersion: number;
   inlineDraft: Option.Option<BudgetEdit>;
 }>;
@@ -226,6 +229,7 @@ const initialInteraction: BudgetInteraction = {
   groupRecovery: "idle",
   writeAction: "save",
   draft: Option.none(),
+  sentGroupName: Option.none(),
   refreshVersion: 0,
   inlineDraft: Option.none(),
 };
@@ -233,7 +237,7 @@ const initialInteraction: BudgetInteraction = {
 const deletionWrite = (draft: Option.Option<BudgetDraft>): Option.Option<ValidWrite> => {
   if (
     Option.isNone(draft) ||
-    Option.isSome(draft.value.groupCategoryIds) ||
+    Option.isSome(draft.value.wholeGroup) ||
     Option.isNone(draft.value.budget)
   ) {
     return Option.none();
@@ -423,16 +427,19 @@ type BudgetInteractionUpdate = (patch: Partial<BudgetInteraction>) => void;
 
 const budgetFailurePatch = (
   context: BudgetWriteContext,
-  outcome: Exclude<WriteOutcome, "saved">
-): Partial<BudgetInteraction> => {
-  const saveState = outcome === "currencyChanged" ? "failed" : outcome;
-
-  if (!Option.exists(context.draft, (draft) => Option.isSome(draft.groupCategoryIds))) {
-    return { saveState };
-  }
-
-  return { saveState, groupRecovery: outcome === "currencyChanged" ? "conflict" : "required" };
-};
+  saveState: Exclude<WriteOutcome, "saved">,
+  command: ValidWrite
+): Partial<BudgetInteraction> =>
+  Option.exists(context.draft, (draft) => Option.isSome(draft.wholeGroup))
+    ? {
+        saveState,
+        groupRecovery: "required",
+        sentGroupName:
+          saveState === "uncertain" && command.type === "update"
+            ? Option.fromUndefinedOr(command.input.payload.group?.name)
+            : Option.none(),
+      }
+    : { saveState };
 
 const budgetExecute =
   ({
@@ -464,7 +471,7 @@ const budgetExecute =
       if (Option.isNone(context)) return;
 
       if (outcome !== "saved") {
-        update(budgetFailurePatch(context.value, outcome));
+        update(budgetFailurePatch(context.value, outcome, command));
         navigation.reset();
 
         return;
@@ -519,7 +526,7 @@ const budgetGroupRefresh =
 
     if (Option.isNone(context) || read.pending()) return;
 
-    const { draft, groupRecovery } = context.value;
+    const { draft, groupRecovery, sentGroupName } = context.value;
 
     if (Option.isNone(draft) || !groupNeedsRefresh(groupRecovery)) return;
 
@@ -537,13 +544,19 @@ const budgetGroupRefresh =
         return;
       }
 
-      const refreshed = refreshedGroupTarget(draft.value, latest.value);
+      const refreshed = refreshedGroupTarget({
+        draft: draft.value,
+        data: latest.value,
+        sentGroupName,
+      });
+
       lifetime.reset();
       reset();
+      update({ saveState: "idle", sentGroupName: Option.none() });
       update(
         Option.isSome(refreshed)
-          ? { draft: refreshed, groupRecovery: "review", saveState: "idle" }
-          : { groupRecovery: "unavailable", saveState: "idle" }
+          ? { draft: refreshed, groupRecovery: "review" }
+          : { groupRecovery: "unavailable" }
       );
     };
 
@@ -637,8 +650,12 @@ const budgetEditWrite = ({
     if (Option.isNone(context) || Option.isNone(context.value.data)) return;
     const target = currentTarget(edit.target, context.value.data.value);
 
-    if (Option.isNone(target) && Option.isSome(edit.target.groupCategoryIds)) {
-      update({ saveState: "failed", writeAction: "save", groupRecovery: "conflict" });
+    if (Option.isNone(target) && Option.isSome(edit.target.wholeGroup)) {
+      update({
+        saveState: "failed",
+        writeAction: "save",
+        groupRecovery: "conflict",
+      });
 
       return;
     }
@@ -752,31 +769,17 @@ const closeBudgetEditor =
     update({ draft: Option.none(), groupRecovery: "idle", saveState: "idle" });
   };
 
-const currentGroup = (draft: BudgetDraft, data: MonthData): boolean => {
-  if (Option.isNone(draft.groupCategoryIds)) return true;
-  const ids = draft.groupCategoryIds.value;
-
-  const status = data.report.statuses.find(
-    (value) => value.budget.categoryId === draft.category.id
-  );
-
-  if (status === undefined) return false;
-  const group = groupFor({ status, categories: data.categories });
-
-  const members = data.report.statuses.filter(
-    (value) => groupFor({ status: value, categories: data.categories }) === group
-  );
-
-  return (
-    members.length === ids.length && members.every((value) => ids.includes(value.budget.categoryId))
-  );
-};
-
 const currentTarget = (draft: BudgetDraft, data: MonthData): Option.Option<BudgetDraft> => {
   const category = data.categories.find((value) => value.id === draft.category.id);
 
   if (category === undefined) return Option.none();
-  const budget = data.budgets.find((value) => value.categoryId === category.id);
+
+  const budget = data.budgets.find((value) =>
+    Option.match(draft.budget, {
+      onNone: () => value.categoryId === category.id,
+      onSome: ({ id }) => value.id === id,
+    })
+  );
 
   const matches = Option.match(draft.budget, {
     onNone: () => budget === undefined,
@@ -788,16 +791,19 @@ const currentTarget = (draft: BudgetDraft, data: MonthData): Option.Option<Budge
 
   if (!matches) return Option.none();
 
-  if (!currentGroup(draft, data)) return Option.none();
-
   return Option.some({
     category,
     budget: Option.fromUndefinedOr(budget),
-    groupCategoryIds: draft.groupCategoryIds,
+    wholeGroup: draft.wholeGroup,
   });
 };
 
-const refreshedGroupTarget = (draft: BudgetDraft, data: MonthData): Option.Option<BudgetDraft> => {
+const refreshedGroupTarget = ({
+  draft,
+  data,
+  sentGroupName,
+}: Readonly<{ draft: BudgetDraft; data: MonthData }> &
+  Pick<BudgetInteraction, "sentGroupName">): Option.Option<BudgetDraft> => {
   const category = data.categories.find((item) => item.id === draft.category.id);
 
   const budget = data.budgets.find(
@@ -806,11 +812,21 @@ const refreshedGroupTarget = (draft: BudgetDraft, data: MonthData): Option.Optio
       Option.exists(draft.budget, (previous) => previous.id === item.id)
   );
 
-  if (category === undefined || budget === undefined || !currentGroup(draft, data)) {
-    return Option.none();
-  }
+  if (category === undefined || budget === undefined) return Option.none();
 
-  return Option.some({ ...draft, category, budget: Option.some(budget) });
+  const isSplit = data.budgets.some(({ groupName }) =>
+    Option.contains(draft.wholeGroup, groupName)
+  );
+
+  const isRenamed = !isSplit && Option.contains(sentGroupName, budget.groupName);
+
+  if (!isRenamed && !Option.contains(draft.wholeGroup, budget.groupName)) return Option.none();
+
+  return Option.some({
+    category,
+    budget: Option.some(budget),
+    wholeGroup: Option.some(budget.groupName),
+  });
 };
 
 const inlineRowEdit = (
@@ -822,8 +838,7 @@ const inlineRowEdit = (
     target,
     amount,
     currency: status.budget.cap.currency,
-    groupCurrency: Option.none(),
-    groupName: groupFor({ status, categories: data.categories }),
+    groupName: status.budget.groupName,
   }));
 
 const budgetRowEditing = (
@@ -838,7 +853,7 @@ const budgetRowEditing = (
     Option.exists(
       writes.inlineDraft,
       (edit) =>
-        edit.target.category.id === status.budget.categoryId &&
+        Option.exists(edit.target.budget, ({ id }) => id === status.budget.id) &&
         Option.isSome(currentTarget(edit.target, data))
     );
 
@@ -893,21 +908,17 @@ const budgetEditing = (data: MonthData, writes: BudgetWrites): BudgetEditing => 
       budget: Option.fromUndefinedOr(
         data.budgets.find((budget) => budget.categoryId === category.id)
       ),
-      groupCategoryIds: Option.none(),
+      wholeGroup: Option.none(),
     }),
   configureCategory: (status: BudgetStatus) =>
     Option.map(rowDraft({ status, categories: data.categories }), writes.openEditor),
   configureGroup: (group: string): void => {
-    const statuses = data.report.statuses.filter(
-      (status) => groupFor({ status, categories: data.categories }) === group
-    );
-
-    Option.fromUndefinedOr(statuses[0]).pipe(
+    Arr.findFirst(data.report.statuses, ({ budget }) => budget.groupName === group).pipe(
       Option.flatMap((first) => rowDraft({ status: first, categories: data.categories })),
       Option.map((draft) =>
         writes.openEditor({
           ...draft,
-          groupCategoryIds: Option.some(statuses.map((status) => status.budget.categoryId)),
+          wholeGroup: Option.some(group),
         })
       )
     );

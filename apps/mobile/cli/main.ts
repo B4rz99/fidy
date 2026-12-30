@@ -62,6 +62,28 @@ import {
   RetryDisclosure,
 } from "@/features/authentication/contract";
 import {
+  BudgetChanges,
+  BudgetGroupChanges,
+  BudgetGroupKey,
+  BudgetKey,
+  BudgetWindow,
+  ChangeBudgetMonth,
+  CloseBudget,
+  DeleteBudget,
+  DeleteBudgetGroup,
+  EditBudget,
+  EditBudgetGroup,
+  HideBudgetFailure,
+  NewBudget,
+  OpenBudget,
+  OpenBudgetGroup,
+  OpenBudgetMovements,
+  OpenBudgetWindow,
+  RetryBudgetEdit,
+  SaveBudget,
+  SaveBudgetGroup,
+} from "@/features/budgets/contract";
+import {
   FocusBar,
   FocusedBar,
   MoreTransactions,
@@ -142,7 +164,7 @@ const usage = `Usage:
   fidy-app [--remote] category <CategoryId>
   fidy-app [--remote] more
   fidy-app [--remote] refresh
-  fidy-app [--remote] filter [--text <text>] [--period <period|all>]
+  fidy-app [--remote] filter [--text <text>] [--period <period|YYYY-MM|all>]
     [--direction <outflow|inflow|all>] [--category <CategoryId|all>]
   fidy-app [--remote] clear-filters
   fidy-app [--remote] panel <filters|search|close>
@@ -175,6 +197,27 @@ const usage = `Usage:
   fidy-app [--remote] retry-upload <StatementSubmissionId>
   fidy-app [--remote] dismiss-upload <StatementSubmissionId>
   fidy-app [--remote] hide-upload-failure <StatementSubmissionId>
+  fidy-app [--remote] budget-month <previous|next>
+  fidy-app [--remote] budget-group <name> <Currency>
+  fidy-app [--remote] budget-group close
+  fidy-app [--remote] budget <CategoryId> <Currency>
+  fidy-app [--remote] new-budget [--category <CategoryId>] [--group <name>]
+    [--currency <Currency>, needed with --category or --group]
+  fidy-app [--remote] budget-draft [--amount <45.000,50>] [--category <CategoryId>]
+    [--group <name> --currency <Currency>]
+  fidy-app [--remote] budget-window
+    <category|group|new-group|currency|delete-budget|close>
+  fidy-app [--remote] budget-window
+    <group-settings|currency|confirm-currency|delete-group|close>
+  fidy-app [--remote] save-budget
+  fidy-app [--remote] close-budget
+  fidy-app [--remote] budget-movements
+  fidy-app [--remote] delete-budget
+  fidy-app [--remote] budget-group-draft [--name <text>] [--currency <Currency>]
+  fidy-app [--remote] save-budget-group
+  fidy-app [--remote] delete-budget-group
+  fidy-app [--remote] retry-budget
+  fidy-app [--remote] hide-budget-failure <key>
   fidy-app [--remote] unlock
   fidy-app [--remote] offer <accept|decline>
   fidy-app [--remote] protection <on|off>
@@ -523,6 +566,126 @@ commandParsers.set("filter", (input) =>
     unset: unsetFilterValues,
   }).pipe(Option.map((changes) => ChangeFilters.make({ changes })))
 );
+
+const groupNamed = (input: ReadonlyArray<string>): Option.Option<BudgetGroupKey> =>
+  Option.all({ name: flagValue(input, "--group"), currency: flagValue(input, "--currency") }).pipe(
+    Option.flatMap((group) => argument(BudgetGroupKey, group))
+  );
+
+const hasOnlyFlags = ([, ...flags]: ReadonlyArray<string>, known: ReadonlyArray<string>): boolean =>
+  Arr.chunksOf(flags, 2).every(
+    ([flag = "", value]) => value !== undefined && [...known, "--socket"].includes(flag)
+  );
+
+const whenGiven = <A>(
+  input: ReadonlyArray<string>,
+  flag: string,
+  parsed: Option.Option<A>
+): Option.Option<Option.Option<A>> =>
+  Option.isNone(flagValue(input, flag))
+    ? Option.some(Option.none())
+    : Option.map(parsed, Option.some);
+
+const groupFlags = new Map<string, keyof BudgetGroupChanges>([
+  ["--name", "name"],
+  ["--currency", "currency"],
+]);
+
+const budgetParsers: ReadonlyArray<readonly [string, CommandParser]> = [
+  ["save-budget", always(SaveBudget.make({}))],
+  ["close-budget", always(CloseBudget.make({}))],
+  ["budget-movements", always(OpenBudgetMovements.make({}))],
+  ["delete-budget", always(DeleteBudget.make({}))],
+  ["delete-budget-group", always(DeleteBudgetGroup.make({}))],
+  ["retry-budget", always(RetryBudgetEdit.make({}))],
+  [
+    "hide-budget-failure",
+    ([, value]): Option.Option<AppCommand> =>
+      Option.map(Option.fromUndefinedOr(value), (key) => HideBudgetFailure.make({ key })),
+  ],
+  ["save-budget-group", always(SaveBudgetGroup.make({}))],
+  [
+    "budget-group-draft",
+    (input): Option.Option<AppCommand> =>
+      parseChanges(input, {
+        schema: BudgetGroupChanges,
+        fields: groupFlags,
+        unset: {},
+      }).pipe(Option.map((changes) => EditBudgetGroup.make({ changes }))),
+  ],
+  [
+    "budget-month",
+    ([, value]): Option.Option<AppCommand> =>
+      Option.map(argument(Schema.Literals(["previous", "next"]), value), (month) =>
+        ChangeBudgetMonth.make({ offset: month === "next" ? 1 : -1 })
+      ),
+  ],
+  [
+    "budget-group",
+    ([, name, currency]): Option.Option<AppCommand> =>
+      name === "close"
+        ? Option.some(OpenBudgetGroup.make({ group: Option.none() }))
+        : Option.map(argument(BudgetGroupKey, { name, currency }), (group) =>
+            OpenBudgetGroup.make({ group: Option.some(group) })
+          ),
+  ],
+  [
+    "budget",
+    ([, category, currency]): Option.Option<AppCommand> =>
+      Option.map(argument(BudgetKey, { category, currency }), (budget) =>
+        OpenBudget.make({ budget })
+      ),
+  ],
+  [
+    "budget-window",
+    ([, value]): Option.Option<AppCommand> =>
+      value === "close"
+        ? Option.some(OpenBudgetWindow.make({ window: Option.none() }))
+        : Option.map(argument(BudgetWindow, value), (window) =>
+            OpenBudgetWindow.make({ window: Option.some(window) })
+          ),
+  ],
+  [
+    "new-budget",
+    (input): Option.Option<AppCommand> =>
+      Option.all({
+        group: whenGiven(input, "--group", groupNamed(input)),
+        category: whenGiven(
+          input,
+          "--category",
+          Option.all({
+            category: flagValue(input, "--category"),
+            currency: flagValue(input, "--currency"),
+          }).pipe(Option.flatMap((budget) => argument(BudgetKey, budget)))
+        ),
+      }).pipe(
+        Option.filter(() => hasOnlyFlags(input, ["--group", "--category", "--currency"])),
+        Option.map((from) => NewBudget.make(from))
+      ),
+  ],
+  [
+    "budget-draft",
+    (input): Option.Option<AppCommand> =>
+      whenGiven(input, "--group", groupNamed(input)).pipe(
+        Option.filter(() =>
+          hasOnlyFlags(input, ["--amount", "--category", "--group", "--currency"])
+        ),
+        Option.flatMap((named) =>
+          argument(
+            BudgetChanges,
+            Object.fromEntries([
+              ...Option.toArray(flagValue(input, "--amount")).map((amount) => ["amount", amount]),
+              ...Option.toArray(flagValue(input, "--category")).map((id) => ["category", id]),
+              ...Option.toArray(named).map((group) => ["group", group]),
+            ])
+          )
+        ),
+        Option.map((changes) => EditBudget.make({ changes }))
+      ),
+  ],
+];
+
+budgetParsers.forEach(([name, parse]) => commandParsers.set(name, parse));
 
 const parseCommand = (input: ReadonlyArray<string>): Option.Option<AppCommand> =>
   Option.fromUndefinedOr(commandParsers.get(input[0] ?? "")).pipe(

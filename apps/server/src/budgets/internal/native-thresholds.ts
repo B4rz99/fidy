@@ -41,7 +41,7 @@ const currentCaps = Effect.fn(function* (user: UserId, now: DateTime.Utc) {
 
   const caps = yield* plannedBudgets(
     user,
-    Option.some(localMonth({ now, zone: context.timeZone })),
+    localMonth({ now, zone: context.timeZone }),
     Option.none()
   );
 

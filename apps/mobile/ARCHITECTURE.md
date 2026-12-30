@@ -103,6 +103,26 @@ bun run fidy-app upload photo --file <path>
 bun run fidy-app retry-upload <StatementSubmissionId>
 bun run fidy-app hide-upload-failure <StatementSubmissionId>
 bun run fidy-app upload camera --file deny
+bun run fidy-app open presupuestos
+bun run fidy-app budget-month next
+bun run fidy-app new-budget --category <CategoryId> --currency COP
+bun run fidy-app budget-draft --amount 120.000 --group Alimentación --currency COP
+bun run fidy-app budget-window group
+bun run fidy-app close-budget
+bun run fidy-app budget <CategoryId> COP
+bun run fidy-app budget-draft --amount 150.000
+bun run fidy-app save-budget
+bun run fidy-app retry-budget
+bun run fidy-app hide-budget-failure <key>
+bun run fidy-app budget <CategoryId> COP
+bun run fidy-app budget-movements
+bun run fidy-app delete-budget
+bun run fidy-app budget-group Alimentación COP
+bun run fidy-app budget-window group-settings
+bun run fidy-app budget-group-draft --name Comida --currency USD
+bun run fidy-app save-budget-group
+bun run fidy-app save-budget-group
+bun run fidy-app delete-budget-group
 bun run fidy-app logout
 bun run fidy-app recover
 bun run fidy-app intent signup
@@ -153,7 +173,7 @@ bun run fidy-app --remote state
 ```
 
 `bun run smoke ios` (or `android`) drives login, a refused login, Inicio, leaving Ajustes, recording
-a Transaction, finding, correcting and deleting one in Movimientos, reviewing a waiting movement, uploading a statement, WhatsApp login, a WhatsApp login refused with another number, signup, and turning on
+a Transaction, finding, correcting and deleting one in Movimientos, reviewing a waiting movement, uploading a statement, planning a Budget, WhatsApp login, a WhatsApp login refused with another number, signup, and turning on
 unlock, staying locked and unlocking through the real screens with Maestro; on a simulator the
 system sheet opens the local fixture provider. On iOS it resets the simulator's keychain and enrolls
 Face ID. On Android it sets the PIN `1111` and enrolls a fingerprint through the system settings,

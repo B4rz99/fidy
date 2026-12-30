@@ -1,8 +1,10 @@
 import {
+  BudgetMonth,
   CategoryId,
   DashboardPeriod,
   Direction,
   type Transaction,
+  budgetMonthPeriod,
   maximumSearchLength,
   minimumSearchLength,
   resolveDashboardPeriod,
@@ -11,9 +13,13 @@ import { DateTime, Option, Schema, Struct } from "effect";
 import { Atom } from "effect/reactivity";
 import type { SignedInUser } from "@/session/contract";
 
+export const HistoryPeriod = Schema.Union([DashboardPeriod, BudgetMonth]);
+
+export type HistoryPeriod = typeof HistoryPeriod.Type;
+
 export const HistoryFilters = Schema.Struct({
   text: Schema.String.check(Schema.isMaxLength(maximumSearchLength)),
-  period: Schema.OptionFromNullOr(DashboardPeriod),
+  period: Schema.OptionFromNullOr(HistoryPeriod),
   direction: Schema.OptionFromNullOr(Direction),
   category: Schema.OptionFromNullOr(CategoryId),
 });
@@ -49,25 +55,37 @@ export const appliedFilters = (filters: HistoryFilters): HistoryFilters => ({
   text: Option.getOrElse(searched(filters), () => ""),
 });
 
+type PeriodBounds = Readonly<{ from: DateTime.Utc; to: DateTime.Utc }>;
+
+type Moment = Readonly<{ timeZone: SignedInUser["timeZone"]; now: DateTime.Utc }>;
+
+const isDashboardPeriod = Schema.is(DashboardPeriod);
+
+export const periodBounds = ({
+  period,
+  timeZone,
+  now,
+}: Moment & Readonly<{ period: HistoryPeriod }>): PeriodBounds => {
+  if (!isDashboardPeriod(period)) return budgetMonthPeriod({ month: period, timeZone });
+
+  const { from, toExclusive } = resolveDashboardPeriod({ now, period, timeZone });
+
+  return { from, to: toExclusive };
+};
+
 export const matchesFilters = ({
   filters: { period, direction, category },
   timeZone,
   now,
-}: Readonly<{
-  filters: HistoryFilters;
-  timeZone: SignedInUser["timeZone"];
-  now: DateTime.Utc;
-}>): ((transaction: Transaction) => boolean) => {
-  const bounds = Option.map(period, (chosen) =>
-    resolveDashboardPeriod({ now, period: chosen, timeZone })
-  );
+}: Moment & Readonly<{ filters: HistoryFilters }>): ((transaction: Transaction) => boolean) => {
+  const bounds = Option.map(period, (chosen) => periodBounds({ period: chosen, timeZone, now }));
 
   return (transaction) =>
     Option.match(bounds, {
       onNone: () => true,
-      onSome: ({ from, toExclusive }) =>
+      onSome: ({ from, to }) =>
         DateTime.isGreaterThanOrEqualTo(transaction.occurredAt, from) &&
-        DateTime.isLessThan(transaction.occurredAt, toExclusive),
+        DateTime.isLessThan(transaction.occurredAt, to),
     }) &&
     Option.match(direction, {
       onNone: () => true,

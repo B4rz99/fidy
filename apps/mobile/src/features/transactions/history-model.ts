@@ -1,4 +1,3 @@
-import { resolveDashboardPeriod } from "@fidy/server/client";
 import {
   Context,
   DateTime,
@@ -47,6 +46,7 @@ import {
   historyFiltersAtom,
   historyPanelAtom,
   noFilters,
+  periodBounds,
   searched,
 } from "./filters";
 
@@ -83,9 +83,9 @@ const selectionOf = (
     ...Option.match(period, {
       onNone: () => ({}),
       onSome: (chosen) => {
-        const { from, toExclusive } = resolveDashboardPeriod({ now, period: chosen, timeZone });
+        const { from, to } = periodBounds({ period: chosen, timeZone, now });
 
-        return { from, to: toExclusive };
+        return { from, to };
       },
     }),
     ...Option.match(direction, {

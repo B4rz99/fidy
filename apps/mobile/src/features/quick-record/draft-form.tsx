@@ -1,5 +1,5 @@
 import type { Category, Currency } from "@fidy/server/client";
-import { Option } from "effect";
+import { Option, Struct } from "effect";
 import type { JSX, ReactNode } from "react";
 import { AccessibilityInfo, Platform, ScrollView, View, useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -182,54 +182,82 @@ const MissingMark = (): JSX.Element => {
   );
 };
 
-export const DetailRow = ({
-  label,
-  value,
-  missing,
-  onPress,
-}: Readonly<{
-  label: string;
-  value: string;
-  missing: boolean;
-  onPress: () => void;
-}>): JSX.Element => {
-  const palette = usePalette();
+type DetailRowProps = Readonly<{ label: string; value: string }> &
+  (
+    | Readonly<{ kind: "field" | "missing" | "link"; onPress: () => void }>
+    | Readonly<{ kind: "fixed" }>
+  );
+
+const DetailValue = ({ value, kind }: Pick<DetailRowProps, "value" | "kind">): JSX.Element => {
   const { fontScale } = useWindowDimensions();
   const stacked = useStacked();
   const singleLine = fontScale > 1 ? null : { numberOfLines: 1 };
 
+  if (kind === "missing") {
+    return (
+      <View style={stacked ? { alignItems: "flex-start" } : { flex: 1, alignItems: "flex-end" }}>
+        <MissingMark />
+      </View>
+    );
+  }
+
   return (
-    <Control
-      accessibilityRole="button"
-      accessibilityLabel={`${label}: ${missing ? "Falta" : value}`}
-      onPress={onPress}
-      style={({ pressed }) => ({
-        minHeight: control.minimumHeight,
-        flexDirection: stacked ? "column" : "row",
-        alignItems: stacked ? "stretch" : "center",
-        gap: stacked ? 0 : spacing.md,
-        borderTopWidth: 1,
-        borderColor: palette.border,
-        backgroundColor: pressed ? palette.secondaryPressed : "transparent",
-      })}
+    <Text
+      variant="body"
+      tone="primary"
+      {...singleLine}
+      style={[
+        stacked ? null : { flex: 1, textAlign: "right" },
+        kind === "link" ? { textDecorationLine: "underline" } : null,
+      ]}
     >
+      {value}
+    </Text>
+  );
+};
+
+export const DetailRow = (props: DetailRowProps): JSX.Element => {
+  const { label, value, kind } = props;
+  const palette = usePalette();
+  const stacked = useStacked();
+
+  const row = {
+    minHeight: control.minimumHeight,
+    flexDirection: stacked ? "column" : "row",
+    alignItems: stacked ? "stretch" : "center",
+    gap: stacked ? 0 : spacing.md,
+    borderTopWidth: 1,
+    borderColor: palette.border,
+  } as const;
+
+  const content = (
+    <>
       <Text variant="label" tone="primary">
         {label}
       </Text>
-      {missing ? (
-        <View style={stacked ? { alignItems: "flex-start" } : { flex: 1, alignItems: "flex-end" }}>
-          <MissingMark />
-        </View>
-      ) : (
-        <Text
-          variant="body"
-          tone="primary"
-          {...singleLine}
-          style={stacked ? null : { flex: 1, textAlign: "right" }}
-        >
-          {value}
-        </Text>
-      )}
+      <DetailValue value={value} kind={kind} />
+    </>
+  );
+
+  if (props.kind === "fixed") {
+    return (
+      <View accessible accessibilityLabel={`${label}: ${value}`} style={row}>
+        {content}
+      </View>
+    );
+  }
+
+  return (
+    <Control
+      accessibilityRole="button"
+      accessibilityLabel={`${label}: ${kind === "missing" ? "Falta" : value}`}
+      onPress={props.onPress}
+      style={({ pressed }) => ({
+        ...row,
+        backgroundColor: pressed ? palette.secondaryPressed : "transparent",
+      })}
+    >
+      {content}
     </Control>
   );
 };
@@ -321,7 +349,7 @@ const DetailRows = ({
           key={detail}
           label={detailLabels[detail]}
           value={value}
-          missing={false}
+          kind="field"
           onPress={() => onOpenDetail(Option.some(detail))}
         />
       ))}
@@ -329,16 +357,21 @@ const DetailRows = ({
   );
 };
 
+type AmountFormProps = Pick<DraftFormProps, "testID" | "header" | "missingAmount" | "submit"> &
+  Readonly<{
+    amount: string;
+    currency: Currency;
+    rows: ReactNode;
+    onType: (amount: string) => void;
+  }>;
+
 const AmountArea = ({
-  draft,
+  amount,
   currency,
   missingAmount: isMissing,
-}: Pick<DraftFormProps, "draft" | "currency" | "missingAmount">): JSX.Element => (
+}: Pick<AmountFormProps, "amount" | "currency" | "missingAmount">): JSX.Element => (
   <View style={{ flexGrow: 1, justifyContent: "center", gap: spacing.sm }}>
-    <DraftAmount
-      shown={amountShown({ amount: draft.amount, currency })}
-      isEmpty={draft.amount === ""}
-    />
+    <DraftAmount shown={amountShown({ amount, currency })} isEmpty={amount === ""} />
     {isMissing ? <MissingAmountError /> : null}
   </View>
 );
@@ -360,16 +393,23 @@ const SubmitBar = ({ submit }: Pick<DraftFormProps, "submit">): JSX.Element => {
   );
 };
 
-export const DraftForm = (props: DraftFormProps): JSX.Element => {
-  const { draft, currency, today, covered, onEdit, onOpenDetail } = props;
-  const { categories, categoriesFailed, offersAutomatic } = props;
+export const AmountForm = ({
+  testID,
+  header,
+  amount,
+  currency,
+  missingAmount: isMissing,
+  rows,
+  submit,
+  onType,
+}: AmountFormProps): JSX.Element => {
   const insets = useSafeAreaInsets();
   const { top, gap } = useSizes();
 
   return (
-    <View style={{ flex: 1, backgroundColor: usePalette().canvas }}>
+    <>
       <ScrollView
-        testID={props.testID}
+        testID={testID}
         contentInsetAdjustmentBehavior="never"
         alwaysBounceVertical={false}
         contentContainerStyle={{
@@ -379,19 +419,35 @@ export const DraftForm = (props: DraftFormProps): JSX.Element => {
           paddingHorizontal: screenPadding,
         }}
       >
-        {props.header}
-        <AmountArea draft={draft} currency={currency} missingAmount={props.missingAmount} />
-        <DetailRows {...{ draft, categories, today, onOpenDetail }} />
+        {header}
+        <AmountArea amount={amount} currency={currency} missingAmount={isMissing} />
+        {rows}
       </ScrollView>
       <View style={{ paddingTop: gap, paddingHorizontal: screenPadding }}>
         <Keypad
-          amount={draft.amount}
+          amount={amount}
           currency={currency}
-          announced={(amount) => amountShown({ amount, currency })}
-          onType={(amount) => onEdit({ amount })}
+          announced={(typed) => amountShown({ amount: typed, currency })}
+          onType={onType}
         />
       </View>
-      <SubmitBar submit={props.submit} />
+      <SubmitBar submit={submit} />
+    </>
+  );
+};
+
+export const DraftForm = (props: DraftFormProps): JSX.Element => {
+  const { draft, today, covered, onEdit, onOpenDetail } = props;
+  const { categories, categoriesFailed, offersAutomatic } = props;
+
+  return (
+    <View style={{ flex: 1, backgroundColor: usePalette().canvas }}>
+      <AmountForm
+        {...Struct.pick(props, ["testID", "header", "currency", "missingAmount", "submit"])}
+        amount={draft.amount}
+        rows={<DetailRows {...{ draft, categories, today, onOpenDetail }} />}
+        onType={(amount) => onEdit({ amount })}
+      />
       {Option.match(props.opened, {
         onNone: () => null,
         onSome: (detail) => (

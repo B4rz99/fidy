@@ -26,7 +26,8 @@ The route puts a `notice` above the list: the movements waiting for review, from
   Categories; it reports them missing only when that fails too.
 - A refresh that fails keeps the list and shows a retry above it. Returning to Movimientos when
   its list could not be loaded tries again; after a failed refresh the notice stays.
-- A Category bar in Inicio opens this list with its Category and period as the only filters. The
+- A Category bar in Inicio opens this list with its Category and period as the only filters, and
+  "Gastado" in a Budget with its Category and calendar month (`2026-12`). The
   filters live outside the route, so returning to the tab keeps them.
 
 ## Correcting

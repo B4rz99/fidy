@@ -1,19 +1,20 @@
 # Budgets
 
-One User-owned monthly cap for one Category and Currency. Budgets are managed through
-canonical operations (API, CLI and agents); there is no dedicated Budget management view.
-The Dashboard has a read-only Budget Widget.
+One User-owned monthly cap for one Category and Currency. Uniqueness holds month by month: once a
+Budget Group takes another Currency, its Categories can be planned again in the one it left. A Currency change holds until the group's next one. Budgets are managed through
+canonical operations (API, CLI and agents), which the Budget views of the web and mobile apps use too.
+The Dashboard has a read-only Budget Widget, which shows only the Budgets that have started.
 
-| Functionality                                              | Local verification                                                                                                         | Production verification, 2026-10-12                                                    |
-| ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| Create, list, read, revise and delete                      | Actual Worker/D1 CRUD and atomic rollback                                                                                  | Disposable Restaurant/COP Budget created, listed, read, revised and deleted            |
-| Positive cap, unique Category/Currency, immutable Currency | Validation and duplicate cases                                                                                             | Duplicate create and Currency change refused; retained cap verified                    |
-| Exact monthly spending and status                          | Under/reached/over, decimal precision, half-open IANA month, outflows only, Category/Currency filters                      | 80 COP against caps 100/80/70 returned 20 remaining/reached/10 over; 900 USD excluded  |
-| Ownership and access                                       | Foreign User and under-scoped PAT refusals; no disclosure or mutation                                                      | Not induced with real accounts                                                         |
-| Threshold alerts                                           | 80%/100% latch once, frozen crossing facts, backdated months, correction/concurrency, rollback and repair                  | Real proactive delivery not verified                                                   |
-| Alert delivery and Consent                                 | Separate category grants, decline/revoke/replay, frozen intent, Queue/Workflow redelivery and verified callback settlement | Blocked: available Kapso endpoint is sandbox; templates require a connected number     |
-| Capacity and unavailable state                             | More than 5,000 movements, shared admission limits and corrupt retained state                                              | Capacity/failure conditions not induced                                                |
-| Dashboard Budget Widget                                    | Rendered checks plus built browser → Ingress → Core/local D1 reload journey                                                | Under/reached/over and missing Budget survived full reload; currencies stayed separate |
+| Functionality                                                            | Local verification                                                                                                         | Production verification, 2026-10-12                                                    |
+| ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| Create, list, read, revise and delete                                    | Actual Worker/D1 CRUD and atomic rollback                                                                                  | Disposable Restaurant/COP Budget created, listed, read, revised and deleted            |
+| Positive cap, unique Category/Currency in each month, immutable Currency | Validation and duplicate cases                                                                                             | Duplicate create and Currency change refused; retained cap verified                    |
+| Exact monthly spending and status                                        | Under/reached/over, decimal precision, half-open IANA month, outflows only, Category/Currency filters                      | 80 COP against caps 100/80/70 returned 20 remaining/reached/10 over; 900 USD excluded  |
+| Ownership and access                                                     | Foreign User and under-scoped PAT refusals; no disclosure or mutation                                                      | Not induced with real accounts                                                         |
+| Threshold alerts                                                         | 80%/100% latch once, frozen crossing facts, backdated months, correction/concurrency, rollback and repair                  | Real proactive delivery not verified                                                   |
+| Alert delivery and Consent                                               | Separate category grants, decline/revoke/replay, frozen intent, Queue/Workflow redelivery and verified callback settlement | Blocked: available Kapso endpoint is sandbox; templates require a connected number     |
+| Capacity and unavailable state                                           | More than 5,000 movements, shared admission limits and corrupt retained state                                              | Capacity/failure conditions not induced                                                |
+| Dashboard Budget Widget                                                  | Rendered checks plus built browser → Ingress → Core/local D1 reload journey                                                | Under/reached/over and missing Budget survived full reload; currencies stayed separate |
 
 ## Evidence and reruns
 

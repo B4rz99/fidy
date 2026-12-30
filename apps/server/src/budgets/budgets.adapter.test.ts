@@ -36,9 +36,9 @@ const resultsIn = Schema.decodeUnknownEffect(
   })
 );
 
-type ChildOutput = Readonly<{ output: Readonly<{ data: BudgetInput | string }> }>;
+type ChildOutput = Readonly<{ output: Readonly<{ data: ReturnType<typeof saved> | string }> }>;
 
-const output = (data: BudgetInput | string): ChildOutput => ({
+const output = (data: ReturnType<typeof saved> | string): ChildOutput => ({
   output: { data },
 });
 
@@ -59,7 +59,18 @@ type BudgetInput = typeof CreateBudgetInput.Encoded;
 const budgetInput = (
   amount: string,
   currency: BudgetInput["cap"]["currency"] = "COP"
-): BudgetInput => ({ categoryId: category, cap: { amount, currency } });
+): BudgetInput => ({
+  categoryId: category,
+  cap: { amount, currency },
+  month: "2025-01",
+  groupName: currency,
+});
+
+const saved = (...input: Parameters<typeof budgetInput>): Omit<BudgetInput, "month"> => {
+  const { month: _month, ...budget } = budgetInput(...input);
+
+  return budget;
+};
 
 const answer = Effect.fn(function* (sent: Effect.Effect<Response>) {
   const response = yield* sent;
@@ -124,8 +135,11 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       const stranger = browserOf(db, bob);
       const exact = budgetInput("9007199254740993.15", "USD");
 
-      const created = yield* owner("POST", "/budgets", { ...exact, month: "2025-01" });
-      expect(created).toMatchObject({ status: 201, body: { data: exact } });
+      const created = yield* owner("POST", "/budgets", exact);
+      expect(created).toMatchObject({
+        status: 201,
+        body: { data: saved("9007199254740993.15", "USD") },
+      });
       const { data: budget } = yield* budgetIn(created.body);
       const path = "/budgets/" + budget.id;
 
@@ -202,7 +216,7 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       const [alice] = db.subjects;
       const rows = rowsOf(db, alice);
       const pat = yield* patOf(db, alice, { shortId: "budgetry", scopes: ["write"] });
-      const input = { ...budgetInput("40"), month: "2025-01" };
+      const input = budgetInput("40");
       const create = pat("create")("POST", "/budgets", input);
 
       const stored = rows(
@@ -219,7 +233,7 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       yield* rows("DROP TRIGGER refused_audit");
 
       const [created, repeated] = yield* Effect.all([create, create], { concurrency: 2 });
-      expect(created).toMatchObject({ status: 201, body: { data: budgetInput("40") } });
+      expect(created).toMatchObject({ status: 201, body: { data: saved("40") } });
       expect(repeated).toStrictEqual(created);
       expect(yield* stored).toStrictEqual([
         { budgets: 1, plans: 2, receipts: 1, charges: 1, calls: 2, admissions: 1 },
@@ -229,7 +243,7 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       const path = "/budgets/" + budget.id;
       const update = pat("update")("PUT", path, budgetInput("70"));
       const updated = yield* update;
-      expect(updated).toMatchObject({ status: 200, body: { data: budgetInput("70") } });
+      expect(updated).toMatchObject({ status: 200, body: { data: saved("70") } });
       expect(yield* update).toStrictEqual(updated);
       expect(yield* create).toStrictEqual(created);
       expect((yield* pat("update")("DELETE", path)).status).toBe(400);
@@ -272,7 +286,7 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
 
       expect(pair).toMatchObject({
         status: 200,
-        body: { data: { results: [budgetInput("40"), budgetInput("7", "USD")].map(output) } },
+        body: { data: { results: [saved("40"), saved("7", "USD")].map(output) } },
       });
       const [kept, dropped] = (yield* resultsIn(pair.body)).data.results;
       const params = { id: kept.output.data.id };
@@ -292,9 +306,7 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
         status: 200,
         body: {
           data: {
-            results: [budgetInput("9", "EUR"), budgetInput("55"), dropped.output.data.id].map(
-              output
-            ),
+            results: [saved("9", "EUR"), saved("55"), dropped.output.data.id].map(output),
           },
         },
       });
@@ -306,7 +318,9 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
         },
       });
 
-      const caps = rows("SELECT currency,cap FROM budgets WHERE cap<>'1' ORDER BY currency");
+      const caps = rows(
+        "SELECT b.currency,p.cap FROM budgets b JOIN budget_month_plan_records p ON p.kind='cap' AND p.budget_id=b.id ORDER BY b.currency"
+      );
 
       const committed = [
         { currency: "COP", cap: "55" },
@@ -323,7 +337,7 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
         "WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<16) INSERT INTO categories SELECT printf('10000000-0000-4000-8000-%012d',i),'Otros',100+i FROM seq WHERE true ON CONFLICT DO NOTHING"
       );
       yield* rows(
-        "INSERT INTO budgets(id,user_id,category_id,category_revision,currency,cap,created_at_ms,updated_at_ms) SELECT printf('40000000-0000-4000-8000-%012d',row_number() OVER ()),?,c.id,'co-1',k.value,'1',0,0 FROM categories c,json_each(?) k LIMIT 125",
+        "INSERT INTO budgets(id,user_id,category_id,category_revision,currency,cap,created_at_ms,updated_at_ms,group_name) SELECT printf('40000000-0000-4000-8000-%012d',row_number() OVER ()),?,c.id,'co-1',k.value,'1',0,0,k.value FROM categories c,json_each(?) k LIMIT 125",
         alice.user,
         '["AED","AUD","BRL","CAD","CHF","CLP","CNY","DKK"]'
       );
@@ -363,6 +377,29 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
         last.map(({ status }) => status).toSorted((left, right) => left - right)
       ).toStrictEqual([201, 400]);
       expect(yield* rows("SELECT count(*) AS count FROM budgets")).toStrictEqual([{ count: 128 }]);
+
+      const sameGroup = { ...budgetInput("8", "GBP"), groupName: "COP" };
+
+      const regrouped = [
+        "updateBudget",
+        {
+          params,
+          payload: { month: "2025-01", group: { from: "COP", name: "COP", currency: "GBP" } },
+        },
+      ] as const;
+
+      const unchanged = yield* caps;
+
+      const conflict = {
+        status: 400,
+        body: { error: { message: "Two children address the same retained target." } },
+      };
+
+      expect(yield* batch(regrouped, ["createBudget", { payload: sameGroup }])).toMatchObject(
+        conflict
+      );
+      expect(yield* batch(regrouped, update("70"))).toMatchObject(conflict);
+      expect(yield* caps).toStrictEqual(unchanged);
     })
   );
 

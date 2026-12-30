@@ -47,7 +47,7 @@ export const BudgetsGroup = HttpApiGroup.make("budgets")
     })
       .annotate(
         OpenApi.Description,
-        "Create one positive Money cap for a stable Category and Currency. Supply month (YYYY-MM) to save a monthly plan and groupName to organize the view. Other saved months retain their amounts; new plans inherit previous amounts without rollover."
+        "Create one positive Money cap for a stable Category and Currency. month (YYYY-MM) is the first month of the plan. groupName organizes the view and defaults to the Category's usual group; the Currency must be the one the group has in that month, and the amount must fit the Currency of every later month it applies to. Supply id to choose the identity: when it already exists, that Budget is returned unchanged. Other saved months retain their amounts; new plans inherit previous amounts without rollover."
       )
       .annotateMerge(additiveWrite)
   )
@@ -79,7 +79,7 @@ export const BudgetsGroup = HttpApiGroup.make("budgets")
     })
       .annotate(
         OpenApi.Description,
-        "Replace a Budget's Category and positive cap. Supply month (YYYY-MM) to edit only that saved month and groupName to organize it. Supply groupCategoryIds with groupName to rename the caller-owned category collection across months. Currency is immutable; reached monthly alert marks remain latched."
+        "Change one Budget, or the whole Budget Group it belongs to, from month (YYYY-MM). For one Budget supply any of cap, in its current Currency and for that month's plan, categoryId, and groupName to move it to another group of the same Currency. For the whole group supply only group: from is its current name, name the one it will have in every month, which no other group may use, and currency the one its Budgets will have from that month until the group's next Currency change, without converting amounts. Every amount must fit the Currency of each month it applies to. Earlier months keep their Currency; reached monthly alert marks remain latched."
       )
       .annotateMerge(destructiveWrite)
   )

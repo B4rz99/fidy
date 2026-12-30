@@ -27,6 +27,17 @@ export const deriveCurrentBudgetMonth = ({
   };
 };
 
+export const budgetMonthPeriod = ({
+  month,
+  timeZone,
+}: Readonly<{ month: string; timeZone: IanaTimeZone }>): AppliedBudgetMonth =>
+  deriveCurrentBudgetMonth({
+    now: DateTime.toUtc(
+      DateTime.makeZonedUnsafe(`${month}-01T00:00:00Z`, { timeZone, adjustForTimeZone: true })
+    ),
+    timeZone,
+  });
+
 type BudgetStatusInput = Readonly<{
   budget: Readonly<{
     id: Budget["id"];
@@ -34,6 +45,7 @@ type BudgetStatusInput = Readonly<{
     cap: ReadonlyMoney;
     createdAt: Budget["createdAt"];
     updatedAt: Budget["updatedAt"];
+    groupName: Budget["groupName"];
   }>;
   spent: ReadonlyMoney;
   period: Readonly<{

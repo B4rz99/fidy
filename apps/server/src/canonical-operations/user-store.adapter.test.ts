@@ -37,7 +37,7 @@ const calls = (
 
 const budget = (amount: string): readonly [string, Schema.Json] => [
   "budgets.createBudget",
-  { payload: { categoryId: category, cap: { amount, currency: "COP" } } },
+  { payload: { categoryId: category, cap: { amount, currency: "COP" }, month: "2026-09" } },
 ];
 
 const dashboard = ["dashboard.initializeDashboard", {}] as const;

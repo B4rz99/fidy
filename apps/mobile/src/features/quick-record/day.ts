@@ -59,6 +59,12 @@ const firstOfMonth = (day: Day): Day => `${day.slice(0, "YYYY-MM".length)}-01`;
 export const monthFrom = ({ day, months }: Readonly<{ day: Day; months: number }>): Day =>
   calendarDate(firstOfMonth(day)).pipe(DateTime.add({ months }), DateTime.formatIsoDateUtc);
 
+export const monthLabel = (day: Day): string => {
+  const label = formatted(day, { month: "long", year: "numeric" });
+
+  return `${label.slice(0, 1).toLocaleUpperCase(locale)}${label.slice(1)}`;
+};
+
 type CalendarMonth = Readonly<{
   title: string;
   blanks: number;
@@ -67,12 +73,11 @@ type CalendarMonth = Readonly<{
 
 export const calendarMonth = (shown: Day): CalendarMonth => {
   const first = firstOfMonth(shown);
-  const title = formatted(first, { month: "long", year: "numeric" });
 
   const length = calendarDate(first).pipe(DateTime.endOf("month"), DateTime.getPartUtc("day"));
 
   return {
-    title: `${title.slice(0, 1).toLocaleUpperCase(locale)}${title.slice(1)}`,
+    title: monthLabel(first),
     blanks: DateTime.getPartUtc(calendarDate(first), "weekDay"),
     days: Array.from({ length }, (_, index) => ({
       day: calendarDate(first).pipe(DateTime.add({ days: index }), DateTime.formatIsoDateUtc),

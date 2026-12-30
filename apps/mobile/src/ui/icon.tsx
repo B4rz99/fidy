@@ -50,6 +50,10 @@ const arrowLeft01 = ["M15 6C15 6 9.00001 10.4189 9 12C8.99999 13.5812 15 18 15 1
 
 const arrowRight01 = ["M9.00005 6C9.00005 6 15 10.4189 15 12C15 13.5812 9 18 9 18"];
 
+const pencil = ["M4 20L5 15.5L16 4.5L19.5 8L8.5 19ZM14 6.5L17.5 10"];
+
+const plusSignCircle = ["M12 8V16M16 12H8", "M2 12A10 10 0 1 0 22 12A10 10 0 1 0 2 12Z"];
+
 const backspace = [
   "M9 5H19C20.1 5 21 5.9 21 7V17C21 18.1 20.1 19 19 19H9L3 12L9 5ZM12 9.5L17 14.5M17 9.5L12 14.5",
 ];
@@ -153,6 +157,14 @@ export const ArrowLeftIcon = (props: IconProps): JSX.Element => (
 
 export const ArrowRightIcon = (props: IconProps): JSX.Element => (
   <OutlineIcon {...props} paths={arrowRight01} />
+);
+
+export const PencilIcon = (props: IconProps): JSX.Element => (
+  <OutlineIcon {...props} paths={pencil} />
+);
+
+export const AddIcon = (props: IconProps): JSX.Element => (
+  <OutlineIcon {...props} paths={plusSignCircle} />
 );
 
 export const BackspaceIcon = (props: IconProps): JSX.Element => (

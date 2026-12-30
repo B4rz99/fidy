@@ -2,7 +2,7 @@ import { BigDecimal, Data, DateTime, Schema, Struct } from "effect";
 import { IanaTimeZone, Locale, ServiceMarket } from "~/kernel/context.pure";
 import { Currency, Money, type ReadonlyMoney } from "~/kernel/money.pure";
 import { UtcTimestamp } from "~/kernel/time.pure";
-import { CategoryId } from "~/categories/model.pure";
+import { CategoryId, categoryIds } from "~/categories/model.pure";
 
 export const BudgetId = Schema.String.check(Schema.isUUID())
   .pipe(Schema.brand("BudgetId"))
@@ -10,9 +10,7 @@ export const BudgetId = Schema.String.check(Schema.isUUID())
 
 export type BudgetId = typeof BudgetId.Type;
 
-const maximumBudgetGroupNameLength = 64;
-
-const maximumBudgetGroupCategories = 128;
+export const maximumBudgetGroupNameLength = 64;
 
 export const BudgetMonth = Schema.String.check(Schema.isPattern(/^[2-9]\d{3}-(0[1-9]|1[0-2])$/));
 
@@ -21,6 +19,21 @@ export const BudgetGroupName = Schema.String.check(
   Schema.isMaxLength(maximumBudgetGroupNameLength),
   Schema.isPattern(/\S/)
 );
+
+const defaultGroups = new Map<CategoryId, string>([
+  [categoryIds.vivienda, "Hogar"],
+  [categoryIds.servicios, "Hogar"],
+  [categoryIds.restaurantes, "Alimentación"],
+  [categoryIds.domicilios, "Alimentación"],
+  [categoryIds.mercado, "Alimentación"],
+  [categoryIds.transporte, "Movilidad"],
+  [categoryIds.viajes, "Movilidad"],
+  [categoryIds.salud, "Bienestar"],
+  [categoryIds.educacion, "Bienestar"],
+]);
+
+export const defaultBudgetGroup = (categoryId: CategoryId): string =>
+  defaultGroups.get(categoryId) ?? "Otros gastos";
 
 const zero = BigDecimal.make(0n, 0);
 
@@ -41,7 +54,7 @@ export const Budget = Schema.Struct({
   cap: Money,
   createdAt: UtcTimestamp,
   updatedAt: UtcTimestamp,
-  groupName: Schema.optionalKey(BudgetGroupName),
+  groupName: BudgetGroupName,
 })
   .check(positiveBudgetCap)
   .annotate({ identifier: "Budget" });
@@ -49,49 +62,49 @@ export const Budget = Schema.Struct({
 export type Budget = typeof Budget.Type;
 
 export const CreateBudgetInput = Schema.Struct({
-  ...Budget.mapFields(Struct.pick(["categoryId", "cap", "groupName"])).fields,
-  month: Schema.optionalKey(BudgetMonth),
+  ...Budget.mapFields(Struct.pick(["categoryId", "cap"])).fields,
+  id: Schema.optionalKey(BudgetId),
+  month: BudgetMonth,
+  groupName: Schema.optionalKey(BudgetGroupName),
 })
   .check(positiveBudgetCap)
   .annotate({ identifier: "CreateBudgetInput" });
 
 export type CreateBudgetInput = typeof CreateBudgetInput.Type;
 
-const UpdateBudgetFields = Schema.Struct({
-  ...Budget.mapFields(Struct.pick(["categoryId", "cap", "groupName"])).fields,
-  month: Schema.optionalKey(BudgetMonth),
-  groupCurrency: Schema.optionalKey(Currency),
-  groupCategoryIds: Schema.optionalKey(
-    Schema.Array(CategoryId).check(
-      Schema.isMinLength(1),
-      Schema.isMaxLength(maximumBudgetGroupCategories)
-    )
-  ),
+const BudgetGroupChange = Schema.Struct({
+  from: BudgetGroupName,
+  name: BudgetGroupName,
+  currency: Schema.optionalKey(Currency),
 });
 
-type GroupSettings = {
-  readonly [
-    Key in keyof Omit<typeof UpdateBudgetFields.Type, "cap">
-  ]: Key extends "groupCategoryIds" ? ReadonlyArray<string> : string;
-};
+export type BudgetGroupChange = typeof BudgetGroupChange.Type;
 
-export const UpdateBudgetInput = UpdateBudgetFields.check(
-  positiveBudgetCap,
-  Schema.makeFilter<GroupSettings>((input) =>
-    input.groupCurrency === undefined ||
-    (input.groupCategoryIds !== undefined &&
-      input.groupCategoryIds.includes(input.categoryId) &&
-      input.groupName !== undefined &&
-      input.month !== undefined)
-      ? undefined
-      : "Group currency requires a selected collection, name, and month"
+const budgetFacts = ["categoryId", "cap", "groupName"];
+
+export const UpdateBudgetInput = Schema.Struct({
+  month: BudgetMonth,
+  categoryId: Schema.optionalKey(CategoryId),
+  cap: Schema.optionalKey(
+    Money.check(
+      Schema.makeFilter<ReadonlyMoney>(({ amount }) =>
+        BigDecimal.Order(amount, zero) === 1
+          ? undefined
+          : { path: ["amount"], issue: "Budget cap must be greater than zero" }
+      )
+    )
   ),
-  Schema.makeFilter<GroupSettings>((input) =>
-    input.groupCategoryIds === undefined || input.groupName !== undefined
-      ? undefined
-      : "A group rename requires groupName"
+  groupName: Schema.optionalKey(BudgetGroupName),
+  group: Schema.optionalKey(BudgetGroupChange),
+})
+  .check(
+    Schema.makeFilter<object>((input) =>
+      "group" in input === budgetFacts.some((fact) => fact in input)
+        ? "Change either a Budget's own facts or its whole group"
+        : undefined
+    )
   )
-).annotate({ identifier: "UpdateBudgetInput" });
+  .annotate({ identifier: "UpdateBudgetInput" });
 
 export type UpdateBudgetInput = typeof UpdateBudgetInput.Type;
 

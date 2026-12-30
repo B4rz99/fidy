@@ -28,6 +28,7 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       const cap = (amount: string): JsonFields => ({
         categoryId: category,
         cap: { amount, currency: "COP" },
+        month: "2023-11",
       });
 
       const budget = (method: string, path: string, body: Schema.Json): Effect.Effect<Response> =>

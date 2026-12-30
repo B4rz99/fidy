@@ -626,19 +626,9 @@ WHEN (NEW.id IS NOT OLD.id OR NEW.user_id IS NOT OLD.user_id OR NEW.amount IS NO
 BEGIN SELECT RAISE(ABORT, 'transaction_user_decision'); END`,
 ] as const;
 
-const budgetPlanningMigration = [
-  `ALTER TABLE canonical_request_receipts RENAME TO receipts_before_budgets`,
-  `CREATE TABLE canonical_request_receipts (
-    user_id TEXT NOT NULL REFERENCES users(id),retry_key_digest TEXT NOT NULL CHECK(length(retry_key_digest)=64),
-    operation TEXT NOT NULL,input_digest TEXT NOT NULL CHECK(length(input_digest)=64),
-    accepted_at_ms INTEGER NOT NULL,status INTEGER NOT NULL CHECK(status BETWEEN 200 AND 499),
-    body TEXT, PRIMARY KEY(user_id,retry_key_digest),
-    CHECK(body IS NULL OR (operation IN ('subscription.cancelSubscription','transactions.createTransaction','transactions.updateTransaction','transactions.linkTransactions','transactions.unlinkTransactions','budgets.createBudget','budgets.updateBudget','budgets.deleteBudget') AND json_valid(body)))
-  ) STRICT`,
-  `INSERT INTO canonical_request_receipts SELECT * FROM receipts_before_budgets`,
-  `DROP TABLE receipts_before_budgets`,
-  `CREATE INDEX canonical_receipt_expiry ON canonical_request_receipts(accepted_at_ms)`,
-  `CREATE TABLE budget_month_plan_records (
+const budgetSchema = {
+  records: [
+    `CREATE TABLE budget_month_plan_records (
  kind TEXT NOT NULL CHECK(kind IN ('cap','plan','currency')),
  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
  month TEXT NOT NULL,
@@ -651,13 +641,34 @@ const budgetPlanningMigration = [
  OR(kind='plan' AND budget_id IS NULL AND cap IS NULL AND group_name IS NULL AND currency IS NULL)
  OR(kind='currency' AND budget_id IS NULL AND cap IS NULL AND group_name IS NOT NULL AND currency IS NOT NULL))
 ) STRICT`,
-  `CREATE UNIQUE INDEX budget_month_cap_identity ON budget_month_plan_records(user_id,budget_id,month) WHERE kind='cap'`,
-  `CREATE UNIQUE INDEX budget_month_currency_identity ON budget_month_plan_records(user_id,group_name,month) WHERE kind='currency'`,
-  `CREATE UNIQUE INDEX budget_month_plan_identity ON budget_month_plan_records(user_id,month) WHERE kind='plan'`,
-  `CREATE INDEX budgets_by_user ON budgets(user_id, currency, category_id)`,
-  `CREATE TRIGGER budget_capacity BEFORE INSERT ON budgets
+    `CREATE UNIQUE INDEX budget_month_cap_identity ON budget_month_plan_records(user_id,budget_id,month) WHERE kind='cap'`,
+    `CREATE UNIQUE INDEX budget_month_currency_identity ON budget_month_plan_records(user_id,group_name,month) WHERE kind='currency'`,
+    `CREATE UNIQUE INDEX budget_month_plan_identity ON budget_month_plan_records(user_id,month) WHERE kind='plan'`,
+  ],
+  budgets: [
+    `CREATE INDEX budgets_by_user ON budgets(user_id, currency, category_id)`,
+    `CREATE TRIGGER budget_capacity BEFORE INSERT ON budgets
 WHEN (SELECT COUNT(*) FROM budgets WHERE user_id = NEW.user_id) >= 128
 BEGIN SELECT RAISE(ABORT, 'budget_capacity_limit'); END`,
+  ],
+  firstOffer:
+    "CREATE TRIGGER first_budget_offer AFTER INSERT ON budgets BEGIN INSERT OR IGNORE INTO category_opportunities(user_id,kind,source,next_ms) VALUES(NEW.user_id,'budget-threshold',NEW.id,(SELECT NEW.created_at_ms FROM insight_contacts c WHERE c.user_id=NEW.user_id)); END",
+} as const;
+
+const budgetPlanningMigration = [
+  `ALTER TABLE canonical_request_receipts RENAME TO receipts_before_budgets`,
+  `CREATE TABLE canonical_request_receipts (
+    user_id TEXT NOT NULL REFERENCES users(id),retry_key_digest TEXT NOT NULL CHECK(length(retry_key_digest)=64),
+    operation TEXT NOT NULL,input_digest TEXT NOT NULL CHECK(length(input_digest)=64),
+    accepted_at_ms INTEGER NOT NULL,status INTEGER NOT NULL CHECK(status BETWEEN 200 AND 499),
+    body TEXT, PRIMARY KEY(user_id,retry_key_digest),
+    CHECK(body IS NULL OR (operation IN ('subscription.cancelSubscription','transactions.createTransaction','transactions.updateTransaction','transactions.linkTransactions','transactions.unlinkTransactions','budgets.createBudget','budgets.updateBudget','budgets.deleteBudget') AND json_valid(body)))
+  ) STRICT`,
+  `INSERT INTO canonical_request_receipts SELECT * FROM receipts_before_budgets`,
+  `DROP TABLE receipts_before_budgets`,
+  `CREATE INDEX canonical_receipt_expiry ON canonical_request_receipts(accepted_at_ms)`,
+  ...budgetSchema.records,
+  ...budgetSchema.budgets,
 ] as const;
 
 const dashboardSchema = [
@@ -1332,7 +1343,7 @@ export const userStoreHistory: BaselinedStoreHistory = {
       statements: [
         "CREATE TABLE insight_contacts(user_id TEXT PRIMARY KEY REFERENCES users(id),portfolio TEXT NOT NULL,bsuid TEXT NOT NULL,endpoint TEXT NOT NULL,observed_ms INTEGER NOT NULL) STRICT",
         "CREATE TABLE category_opportunities(user_id TEXT NOT NULL REFERENCES users(id),kind TEXT NOT NULL CHECK(kind IN ('budget-threshold','new-recurring-series')),source TEXT NOT NULL,offer_id TEXT,next_ms INTEGER,closed_ms INTEGER,PRIMARY KEY(user_id,kind)) STRICT",
-        "CREATE TRIGGER first_budget_offer AFTER INSERT ON budgets BEGIN INSERT OR IGNORE INTO category_opportunities(user_id,kind,source,next_ms) VALUES(NEW.user_id,'budget-threshold',NEW.id,(SELECT NEW.created_at_ms FROM insight_contacts c WHERE c.user_id=NEW.user_id)); END",
+        budgetSchema.firstOffer,
         "INSERT INTO category_opportunities(user_id,kind,source) SELECT user_id,'budget-threshold',id FROM (SELECT user_id,id,row_number() OVER(PARTITION BY user_id ORDER BY created_at_ms,id) AS ordinal FROM budgets) WHERE ordinal=1",
       ],
     },
@@ -1506,6 +1517,50 @@ export const userStoreHistory: BaselinedStoreHistory = {
       statements: [
         "CREATE TABLE hosted_whatsapp_waiting(user_id TEXT NOT NULL REFERENCES users(id),portfolio TEXT NOT NULL,message TEXT NOT NULL,bsuid TEXT NOT NULL,endpoint TEXT NOT NULL,occurred_ms INTEGER NOT NULL,kept_ms INTEGER NOT NULL,reply_to TEXT,sandbox_phone TEXT,text TEXT NOT NULL,turn_id TEXT REFERENCES hosted_turns(id) ON DELETE CASCADE,PRIMARY KEY(user_id,portfolio,message)) STRICT",
         "CREATE INDEX hosted_whatsapp_waiting_turn ON hosted_whatsapp_waiting(turn_id,occurred_ms)",
+      ],
+    },
+    {
+      version: 61,
+      id: "budget-currency-by-month",
+      statements: [
+        "CREATE TABLE saved_budgets AS SELECT * FROM budgets",
+        "CREATE TABLE saved_budget_plans AS SELECT * FROM budget_month_plan_records",
+        "DROP TABLE budget_month_plan_records",
+        "DROP TABLE budgets",
+        `CREATE TABLE budgets (
+          id TEXT PRIMARY KEY NOT NULL,
+          user_id TEXT NOT NULL REFERENCES users(id),
+          category_id TEXT NOT NULL REFERENCES categories(id),
+          category_revision TEXT NOT NULL,
+          currency TEXT NOT NULL,cap TEXT NOT NULL,created_at_ms INTEGER NOT NULL,updated_at_ms INTEGER NOT NULL,
+          group_name TEXT NOT NULL,starts_month TEXT,
+          UNIQUE(user_id,id)
+        ) STRICT`,
+        `CREATE TABLE budget_month_plan_records (
+          kind TEXT NOT NULL CHECK(kind IN ('cap','plan','currency')),
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          month TEXT NOT NULL,budget_id TEXT,cap TEXT,currency TEXT,
+          FOREIGN KEY(user_id,budget_id) REFERENCES budgets(user_id,id) ON DELETE CASCADE,
+          CHECK((kind='plan')=(budget_id IS NULL) AND (kind='cap')=(cap IS NOT NULL) AND (kind='currency')=(currency IS NOT NULL))
+        ) STRICT`,
+        "CREATE UNIQUE INDEX budget_month_cap_identity ON budget_month_plan_records(user_id,budget_id,month) WHERE kind='cap'",
+        "CREATE UNIQUE INDEX budget_month_currency_identity ON budget_month_plan_records(user_id,budget_id,month) WHERE kind='currency'",
+        "CREATE UNIQUE INDEX budget_month_plan_identity ON budget_month_plan_records(user_id,month) WHERE kind='plan'",
+        `INSERT INTO budgets(id,user_id,category_id,category_revision,currency,cap,created_at_ms,updated_at_ms,group_name,starts_month)
+          SELECT id,user_id,category_id,category_revision,currency,cap,created_at_ms,updated_at_ms,COALESCE(group_name,CASE
+            WHEN category_id IN ('10000000-0000-4000-8000-000000000005','10000000-0000-4000-8000-000000000006') THEN 'Hogar'
+            WHEN category_id IN ('10000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000002','10000000-0000-4000-8000-000000000003') THEN 'Alimentación'
+            WHEN category_id IN ('10000000-0000-4000-8000-000000000004','10000000-0000-4000-8000-000000000011') THEN 'Movilidad'
+            WHEN category_id IN ('10000000-0000-4000-8000-000000000007','10000000-0000-4000-8000-000000000008') THEN 'Bienestar'
+            ELSE 'Otros gastos' END),starts_month FROM saved_budgets`,
+        `INSERT INTO budget_month_plan_records(kind,user_id,month,budget_id,cap,currency)
+          SELECT p.kind,p.user_id,p.month,COALESCE(p.budget_id,b.id),p.cap,p.currency FROM saved_budget_plans p
+          LEFT JOIN saved_budgets b ON p.kind='currency' AND b.user_id=p.user_id AND b.group_name=p.group_name
+          WHERE p.kind<>'currency' OR b.id IS NOT NULL`,
+        "DROP TABLE saved_budgets",
+        "DROP TABLE saved_budget_plans",
+        ...budgetSchema.budgets,
+        budgetSchema.firstOffer,
       ],
     },
   ],

@@ -4,78 +4,16 @@ import {
   maximumTransactionNotesLength,
 } from "@fidy/server/client";
 import { Option } from "effect";
-import { type JSX, useState } from "react";
-import { TextInput, View } from "react-native";
-import { focusInput } from "@/ui/focus-input";
+import type { JSX } from "react";
+import { View } from "react-native";
 import { NoticeView } from "@/ui/notice";
 import { Popup } from "@/ui/popup";
-import { usePalette } from "@/ui/theme";
-import { rounded, spacing, typography } from "@/ui/tokens";
+import { TextField } from "@/ui/text-field";
+import { spacing } from "@/ui/tokens";
 import { Calendar } from "./calendar";
 import { CategoryPills } from "./category-pills";
 import type { Day, Detail, Draft, DraftChanges } from "./contract";
 import { automatic, detailLabels } from "./presentation";
-
-const focusRing = 2;
-
-const fieldPadding = 11;
-
-const DetailInput = ({
-  label,
-  initial,
-  lines,
-  maxLength,
-  onChange,
-}: Readonly<{
-  label: string;
-  initial: string;
-  lines: number;
-  maxLength: number;
-  onChange: (text: string) => void;
-}>): JSX.Element => {
-  const palette = usePalette();
-  const [focused, setFocused] = useState(false);
-
-  return (
-    <View
-      collapsable={false}
-      style={{
-        borderRadius: rounded.control,
-        outlineColor: palette.focus,
-        outlineStyle: "solid",
-        outlineWidth: focused ? focusRing : 0,
-        outlineOffset: focusRing,
-      }}
-    >
-      <TextInput
-        accessibilityLabel={label}
-        ref={focusInput}
-        multiline
-        defaultValue={initial}
-        maxLength={maxLength}
-        submitBehavior={lines === 1 ? "blurAndSubmit" : "newline"}
-        returnKeyType={lines === 1 ? "done" : "default"}
-        selectionColor={palette.primaryPressed}
-        onChangeText={onChange}
-        onFocus={() => setFocused(true)}
-        onBlur={() => setFocused(false)}
-        style={{
-          minHeight: lines * typography.body.lineHeight + 2 * (fieldPadding + 1),
-          paddingVertical: fieldPadding,
-          paddingHorizontal: spacing.md,
-          borderRadius: rounded.control,
-          borderWidth: 1,
-          borderColor: palette.borderControl,
-          backgroundColor: palette.canvas,
-          color: palette.text,
-          fontFamily: typography.body.fontFamily,
-          fontSize: typography.body.fontSize,
-          textAlignVertical: "top",
-        }}
-      />
-    </View>
-  );
-};
 
 const notesLines = 5;
 
@@ -119,7 +57,7 @@ const detailBodies: Readonly<Record<Detail, (props: DetailBodyProps) => JSX.Elem
     </View>
   ),
   counterparty: ({ draft, onEdit }) => (
-    <DetailInput
+    <TextField
       label={detailLabels.counterparty}
       initial={draft.counterparty}
       lines={1}
@@ -128,7 +66,7 @@ const detailBodies: Readonly<Record<Detail, (props: DetailBodyProps) => JSX.Elem
     />
   ),
   notes: ({ draft, onEdit }) => (
-    <DetailInput
+    <TextField
       label={detailLabels.notes}
       initial={draft.notes}
       lines={notesLines}

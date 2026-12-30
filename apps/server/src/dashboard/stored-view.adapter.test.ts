@@ -181,6 +181,15 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
     })
   );
 
+  test.effect("shows no Budget before the month it starts in", () =>
+    Effect.gen(function* () {
+      const { call, view } = yield* opened(budgetBar);
+      const body = { categoryId: otros, cap: cop("100"), month: "2026-04" };
+      expect((yield* call({ method: "POST", path: "/budgets", body })).status).toBe(201);
+      expect(yield* view).toMatchObject([{ availability: "missing-budget" }]);
+    })
+  );
+
   test.effect("moves a Transaction across the month boundary with the User's time zone", () =>
     Effect.gen(function* () {
       const { db, alice, call, view } = yield* opened(total);

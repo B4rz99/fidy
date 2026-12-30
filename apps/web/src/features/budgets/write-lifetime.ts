@@ -9,6 +9,7 @@ export type BudgetWriteContext = Readonly<{
   groupRecovery: GroupRecovery;
   writeAction: "save" | "delete";
   draft: Option.Option<BudgetDraft>;
+  sentGroupName: Option.Option<string>;
   inlineDraft: Option.Option<BudgetEdit>;
   refreshQueries: () => void;
 }>;

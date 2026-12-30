@@ -3,37 +3,13 @@ import { Option } from "effect";
 import type { ComponentType, JSX, ReactElement, Ref } from "react";
 import { type NativeScrollEvent, RefreshControl, SectionList, View } from "react-native";
 import { todayAtom } from "@/features/quick-record/model";
-import { categoryEmoji } from "@/ui/category-tone";
-import { decorative } from "@/ui/decorative";
+import { CategoryTile } from "@/ui/category-tile";
 import { Overline } from "@/ui/overline";
 import { useStacked } from "@/ui/stacked";
 import { Amount, Text } from "@/ui/text";
-import { usePalette } from "@/ui/theme";
-import { rounded, spacing } from "@/ui/tokens";
+import { spacing } from "@/ui/tokens";
 import { type FeedRow, feedDays } from "./contract";
 import { signedAmount } from "./presentation";
-
-const CategoryTile = ({ row }: Readonly<{ row: FeedRow }>): JSX.Element => {
-  const palette = usePalette();
-
-  return (
-    <View
-      {...decorative}
-      style={{
-        width: 40,
-        height: 40,
-        borderRadius: rounded.control,
-        backgroundColor: palette.chart[row.tone],
-        alignItems: "center",
-        justifyContent: "center",
-      }}
-    >
-      <Text variant="body" tone="primary" maxFontSizeMultiplier={1}>
-        {categoryEmoji(row.categoryId)}
-      </Text>
-    </View>
-  );
-};
 
 const wideAmountLength = 18;
 
@@ -48,7 +24,7 @@ export const TransactionFacts = ({ row }: Readonly<{ row: FeedRow }>): JSX.Eleme
 
   return (
     <>
-      <CategoryTile row={row} />
+      <CategoryTile category={row.categoryId} />
       <View style={{ flex: 1, gap: stacked ? spacing.xs : 0 }}>
         <Text variant="label" tone="primary">
           {Option.getOrElse(row.counterparty, () => row.categoryLabel)}

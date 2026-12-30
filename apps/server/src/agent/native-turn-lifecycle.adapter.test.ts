@@ -195,6 +195,7 @@ const seedFinances = Effect.fn(function* (turns: Turns) {
     yield* post("/budgets", {
       categoryId: "10000000-0000-4000-8000-000000000016",
       cap: { amount: "430000", currency: "COP" },
+      month: "2020-01",
     }),
     yield* post("/dashboard/initialize"),
     yield* post("/transactions", {

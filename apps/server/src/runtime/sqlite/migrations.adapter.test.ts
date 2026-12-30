@@ -79,6 +79,16 @@ const contentsOf = (store: string): Effect.Effect<typeof Contents.Type, never, P
     Effect.orDie
   );
 
+const isPlanned = (statement: string): boolean => statement.startsWith('INSERT INTO "budget');
+
+const plannedIn = (store: string): Effect.Effect<ReadonlyArray<string>, never, Probes> =>
+  Effect.map(contentsOf(store), ({ statements }) =>
+    statements
+      .filter(isPlanned)
+      .toSorted()
+      .map((statement) => statement.replace(/^.* VALUES/u, ""))
+  );
+
 const encodeActivations = Schema.encodeEffect(Schema.fromJsonString(Schema.Json));
 
 const activationOf = Effect.fnUntraced(function* (store: string) {
@@ -137,6 +147,32 @@ it.layer(probes, { excludeTestServices: true })((test) => {
         { version: 2, release: "release-1", attempts: 1, terminal: 1 },
         { version: 2, release: "release-2", attempts: 1, terminal: 0 },
       ]);
+    })
+  );
+
+  test.effect("gives every kept Budget its group name and its own Currency by month", () =>
+    Effect.gen(function* () {
+      const runtime = yield* Probes;
+      yield* activate("budgets", "unplanned");
+      yield* send("budgets", "seed-budgets");
+      yield* native(() =>
+        runtime.unsafeEvictDurableObject("migrations", "MigrationProbe", { name: "budgets" })
+      );
+      yield* activate("budgets", "current");
+
+      expect(yield* plannedIn("budgets")).toStrictEqual([
+        "('cap','10000000-0000-4000-8000-000000000061','2026-09','10000000-0000-4000-8000-000000000063','900',NULL)",
+        "('currency','10000000-0000-4000-8000-000000000061','2026-09','10000000-0000-4000-8000-000000000063',NULL,'USD')",
+        "('currency','10000000-0000-4000-8000-000000000061','2026-09','10000000-0000-4000-8000-000000000065',NULL,'USD')",
+        "('plan','10000000-0000-4000-8000-000000000061','2026-09',NULL,NULL,NULL)",
+        "('10000000-0000-4000-8000-000000000063','10000000-0000-4000-8000-000000000061','10000000-0000-4000-8000-000000000062','co-1','COP','1650000',1,2,'Casa','2026-07')",
+        "('10000000-0000-4000-8000-000000000064','10000000-0000-4000-8000-000000000061','10000000-0000-4000-8000-000000000001','co-1','EUR','10.5',3,4,'Alimentación',NULL)",
+        "('10000000-0000-4000-8000-000000000065','10000000-0000-4000-8000-000000000061','10000000-0000-4000-8000-000000000001','co-1','COP','70',5,6,'Casa','2026-10')",
+      ]);
+      expect((yield* contentsOf("budgets")).attempts.at(-1)).toMatchObject({
+        release: "release-1",
+        terminal: 0,
+      });
     })
   );
 

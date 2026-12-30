@@ -5,14 +5,13 @@ import { AmountInput } from "@/ui/components/amount-input";
 import { SearchableChoiceDropdown } from "@/ui/components/searchable-choice-dropdown";
 import { Option, Schema } from "effect";
 import { type FormEvent, type JSX, type RefCallback, useCallback, useRef, useState } from "react";
-import { Currency } from "@/transport/client";
+import { Currency, defaultBudgetGroup } from "@/transport/client";
 import { formatMoneyInput, moneyInputError } from "@/transport/money-input";
 import { Button } from "@/ui/components/button";
 import { Input } from "@/ui/components/input";
 import { Label } from "@/ui/components/label";
 import { ChoiceDropdown } from "@/ui/components/choice-dropdown";
 import { type BudgetDraft, type BudgetEdit, type GroupRecovery, type SaveState } from "./model";
-import { defaultBudgetGroup } from "./presentation";
 import { currencyChoices } from "@/ui/currency-choices";
 
 type EditorProps = Readonly<{
@@ -80,6 +79,26 @@ const amountError = ({
     onSome: (code) => moneyInputError({ text: amount, currency: code }),
   });
 
+const groupError = ({
+  draft: { wholeGroup },
+  groupCurrencies,
+  group,
+  currency,
+}: Pick<EditorProps, "draft" | "groupCurrencies"> &
+  Pick<EditorForm, "group" | "currency">): Option.Option<string> => {
+  const name = group.trim();
+
+  if (name.length === 0) return Option.some("Ingresa un nombre para el grupo.");
+
+  if (Option.isNone(wholeGroup) || wholeGroup.value === name) return Option.none();
+
+  return Option.map(
+    Option.fromUndefinedOr(groupCurrencies.find((entry) => entry.group === name)),
+    (used) =>
+      `Ya tienes un grupo ${name}${used.currency === currency ? "" : ` en ${used.currency}`}.`
+  );
+};
+
 const GroupCurrencyField = ({
   currency,
   disabled,
@@ -108,7 +127,7 @@ const GroupField = ({
   groups,
   disabled,
   onGroup,
-  invalid,
+  error,
   field,
   readOnly,
 }: Readonly<{
@@ -116,7 +135,7 @@ const GroupField = ({
   groups: ReadonlyArray<string>;
   disabled: boolean;
   onGroup: (value: string) => void;
-  invalid: boolean;
+  error: Option.Option<string>;
   field: React.Ref<HTMLInputElement>;
   readOnly: boolean;
 }>): JSX.Element => (
@@ -127,19 +146,22 @@ const GroupField = ({
         id="budget-group"
         ref={field}
         validation="semantic"
-        aria-invalid={invalid || undefined}
-        aria-describedby={invalid ? "budget-group-error" : undefined}
+        aria-invalid={Option.isSome(error) || undefined}
+        aria-describedby={Option.isSome(error) ? "budget-group-error" : undefined}
         required
         maxLength={64}
         readOnly={readOnly}
         value={group}
         onChange={(event) => onGroup(event.target.value)}
       />
-      {invalid ? (
-        <p id="budget-group-error" role="alert" className="text-sm text-error-foreground">
-          Ingresa un nombre para el grupo.
-        </p>
-      ) : null}
+      {Option.match(error, {
+        onNone: () => null,
+        onSome: (message) => (
+          <p id="budget-group-error" role="alert" className="text-sm text-error-foreground">
+            {message}
+          </p>
+        ),
+      })}
     </div>
     {groups.length > 0 ? (
       <ChoiceDropdown
@@ -166,6 +188,7 @@ type EditorForm = Readonly<{
   currency: string;
   setCurrency: (value: string) => void;
   group: string;
+  groupIssue: Option.Option<string>;
   onGroup: (value: string) => void;
   submit: (event: FormEvent<HTMLFormElement>) => void;
 }>;
@@ -181,13 +204,13 @@ const useEditorCurrency = (
     value: Option.getOrElse(
       savedCurrency,
       () =>
-        groupCurrencies.find((entry) => entry.group === defaultBudgetGroup(draft.category.label))
+        groupCurrencies.find((entry) => entry.group === defaultBudgetGroup(draft.category.id))
           ?.currency ?? "COP"
     ),
   }));
 
   const currency =
-    Option.isSome(draft.groupCategoryIds) && currencyDraft.target !== draft
+    Option.isSome(draft.wholeGroup) && currencyDraft.target !== draft
       ? Option.getOrElse(savedCurrency, () => currencyDraft.value)
       : currencyDraft.value;
 
@@ -200,18 +223,15 @@ const useEditorCurrency = (
 
 const invalidEditorField = ({
   amount,
-  currency,
-  group,
-  groupEditor,
-}: Readonly<{
-  amount: string;
-  currency: string;
-  group: string;
-  groupEditor: boolean;
-}>): EditorForm["invalid"] => {
-  if (!groupEditor && Option.isSome(amountError({ amount, currency }))) return "amount";
+  ...grouped
+}: Parameters<typeof groupError>[0] & Pick<EditorForm, "amount">): EditorForm["invalid"] => {
+  const { draft, currency } = grouped;
 
-  return group.trim().length === 0 ? "group" : "none";
+  if (Option.isNone(draft.wholeGroup) && Option.isSome(amountError({ amount, currency }))) {
+    return "amount";
+  }
+
+  return Option.isSome(groupError(grouped)) ? "group" : "none";
 };
 
 const budgetEdit = ({
@@ -220,22 +240,12 @@ const budgetEdit = ({
   currency,
   group,
 }: Pick<EditorForm, "amount" | "currency" | "group"> &
-  Readonly<{ draft: BudgetDraft }>): BudgetEdit => {
-  const groupEditor = Option.isSome(draft.groupCategoryIds);
-
-  return {
-    target: draft,
-    amount: groupEditor
-      ? Option.match(draft.budget, {
-          onNone: () => amount,
-          onSome: (budget) => formatMoneyInput(budget.cap),
-        })
-      : amount,
-    currency,
-    groupName: group.trim(),
-    groupCurrency: groupEditor ? Option.some(currency) : Option.none(),
-  };
-};
+  Readonly<{ draft: BudgetDraft }>): BudgetEdit => ({
+  target: draft,
+  amount,
+  currency,
+  groupName: group.trim(),
+});
 
 const useEditor = ({
   draft,
@@ -246,7 +256,6 @@ const useEditor = ({
   const amountField = useRef<HTMLInputElement>(null);
   const groupField = useRef<HTMLInputElement>(null);
   const [invalid, setInvalid] = useState<EditorForm["invalid"]>("none");
-  const groupEditor = Option.isSome(draft.groupCategoryIds);
 
   const [amount, setAmount] = useState(() =>
     Option.match(draft.budget, {
@@ -257,8 +266,8 @@ const useEditor = ({
 
   const [group, setGroup] = useState(() =>
     Option.match(draft.budget, {
-      onNone: () => defaultBudgetGroup(draft.category.label),
-      onSome: (budget) => budget.groupName ?? defaultBudgetGroup(draft.category.label),
+      onNone: () => defaultBudgetGroup(draft.category.id),
+      onSome: (budget) => budget.groupName,
     })
   );
 
@@ -269,7 +278,7 @@ const useEditor = ({
 
     if (disabled) return;
 
-    const issue = invalidEditorField({ amount, currency, group, groupEditor });
+    const issue = invalidEditorField({ draft, groupCurrencies, amount, currency, group });
     setInvalid(issue);
 
     if (issue === "none") onSubmit(budgetEdit({ draft, amount, currency, group }));
@@ -280,6 +289,8 @@ const useEditor = ({
     setGroup(next);
 
     if (invalid === "group") setInvalid("none");
+
+    if (Option.isSome(draft.wholeGroup)) return;
 
     const inherited = groupCurrencies.find((entry) => entry.group === next);
 
@@ -294,6 +305,8 @@ const useEditor = ({
     currency,
     setCurrency,
     group,
+    groupIssue:
+      invalid === "group" ? groupError({ draft, groupCurrencies, group, currency }) : Option.none(),
     onGroup,
     submit,
     setAmount: (value): void => {
@@ -445,7 +458,7 @@ const groupCurrencyAvailable = (
   props: Pick<EditorProps, "draft" | "groupCurrencies">,
   group: string
 ): boolean =>
-  Option.isSome(props.draft.groupCategoryIds) ||
+  Option.isSome(props.draft.wholeGroup) ||
   !props.groupCurrencies.some((entry) => entry.group === group);
 
 const GroupCurrencyGuidance = (): JSX.Element => (
@@ -469,13 +482,14 @@ const EditorFields = ({
     currency,
     setCurrency,
     group,
+    groupIssue,
     onGroup,
     invalid,
     amountField,
     groupField,
   } = editor;
 
-  const groupEditor = Option.isSome(draft.groupCategoryIds);
+  const groupEditor = Option.isSome(draft.wholeGroup);
   const unavailable = groupRecovery === "unavailable";
   const updatingGroup = blocksEditor(groupRecovery) && !unavailable;
   const locked = disabled || unavailable;
@@ -497,7 +511,7 @@ const EditorFields = ({
         groups={groups}
         disabled={locked}
         onGroup={onGroup}
-        invalid={invalid === "group"}
+        error={groupIssue}
         field={groupField}
         readOnly={unavailable}
       />
@@ -527,7 +541,7 @@ const EditorForm = (props: EditorFormProps): JSX.Element => {
     onRemovalMount,
   } = props;
 
-  const removable = Option.isSome(draft.budget) && Option.isNone(draft.groupCategoryIds);
+  const removable = Option.isSome(draft.budget) && Option.isNone(draft.wholeGroup);
 
   return (
     <form
@@ -575,7 +589,7 @@ const EditorHeading = ({
   <>
     <div className="flex items-center justify-between gap-3">
       <h2 className="text-lg font-semibold">
-        {Option.isNone(draft.groupCategoryIds) ? draft.category.label : "Configurar grupo"}
+        {Option.isNone(draft.wholeGroup) ? draft.category.label : "Configurar grupo"}
       </h2>
       <Button type="button" variant="ghost" onClick={onClose} disabled={disabled}>
         Cerrar

@@ -32,6 +32,7 @@ import { accountOf, alice, bob, now } from "./fixtures";
 import { inProcessServer, origins } from "./in-process-server";
 import { type Observed, observedOnce } from "./local-app";
 import { type Held, admittedBy, networkOver } from "./network";
+import type { ServedBudget } from "./served-budgets";
 import type { ServedReview } from "./served-reviews";
 
 const usualLongestWait = "4 seconds";
@@ -218,6 +219,7 @@ export type Opening = Readonly<{
   transactions: ReadonlyArray<Transaction>;
   reviews: ReadonlyArray<ServedReview>;
   reviewsPerPage: number;
+  budgets: ReadonlyArray<ServedBudget>;
   session: "Open" | "Protected" | "None";
   sensor: SensorAnswer;
   waits: "Skipped" | "Held";
@@ -229,6 +231,7 @@ const usualOpening: Opening = {
   transactions: [],
   reviews: [],
   reviewsPerPage: 50,
+  budgets: [],
   session: "Open",
   sensor: "unenrolled",
   waits: "Skipped",
@@ -250,7 +253,7 @@ export const openApp = Effect.fn(function* (opening: Partial<Opening> = {}) {
 
   const accounts = {
     alice: accountOf({ id: alice, ...contents }),
-    bob: accountOf({ ...contents, id: bob, transactions: [], reviews: [] }),
+    bob: accountOf({ ...contents, id: bob, transactions: [], reviews: [], budgets: [] }),
   };
 
   const { client, sessions } = yield* inProcessServer(accounts, pairingLifetime).pipe(

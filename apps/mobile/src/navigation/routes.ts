@@ -16,11 +16,19 @@ export const Correccion = Schema.TaggedStruct("correccion", {});
 
 export const PorRevisar = Schema.TaggedStruct("por-revisar", {});
 
+export const Presupuesto = Schema.TaggedStruct("presupuesto", {});
+
 const TabRoute = Schema.Union([Inicio, Movimientos, Registrar, Presupuestos, Asistente]);
 
 type TabRoute = typeof TabRoute.Type;
 
-export const AppRoute = Schema.Union([...TabRoute.members, Ajustes, Correccion, PorRevisar]);
+export const AppRoute = Schema.Union([
+  ...TabRoute.members,
+  Ajustes,
+  Correccion,
+  PorRevisar,
+  Presupuesto,
+]);
 
 export type AppRoute = typeof AppRoute.Type;
 
@@ -84,7 +92,7 @@ type TabName = typeof TabName.Type;
 
 const tabOf = (name: TabName): Tab => tabs.find((tab) => tab.name === name) ?? tabs[0];
 
-export const isAboveTabs = Schema.is(Schema.Union([Ajustes, Correccion, PorRevisar]));
+export const isAboveTabs = Schema.is(Schema.Union([Ajustes, Correccion, PorRevisar, Presupuesto]));
 
 export const routeHref = (route: AppRoute): string =>
   isAboveTabs(route) ? `/${route._tag}` : tabOf(route._tag).pathname;

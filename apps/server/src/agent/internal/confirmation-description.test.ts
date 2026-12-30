@@ -24,6 +24,17 @@ const mercado = "10000000-0000-4000-8000-000000000003";
 
 const createdAt = "2026-12-01T15:00:00.000Z";
 
+const budgetOf = (id: string, categoryId: string, groupName: string): Schema.Json => ({
+  id,
+  categoryId,
+  cap: { amount: "900000", currency: "COP" },
+  createdAt,
+  updatedAt: createdAt,
+  groupName,
+});
+
+const planned = budgetOf(coffee, mercado, "Casa");
+
 const review = (id: string, item: Readonly<Record<string, Schema.Json>>): Schema.Json => ({
   data: {
     revision: 1,
@@ -81,12 +92,25 @@ const records = new Map<string, Schema.Json>([
   [mail, review(mail, { source: "email", createdAt: "2026-12-06T15:00:00.000Z" })],
 ]);
 
-const read: ConfirmationRead = (operation, input) =>
-  Effect.succeed(
+const budgets = new Map<string, Schema.Json>([
+  ["budgets.getBudget", { data: planned }],
+  [
+    "budgets.listBudgets",
+    { data: [planned, budgetOf(refund, restaurantes, "Casa"), budgetOf(mail, mercado, "Viaje")] },
+  ],
+]);
+
+const read: ConfirmationRead = (operation, input) => {
+  const budget = Option.fromUndefinedOr(budgets.get(operation));
+
+  if (Option.isSome(budget)) return Effect.succeed(budget);
+
+  return Effect.succeed(
     ["transactions.getTransaction", "ingestion.getReviewItem"].includes(operation)
       ? Option.fromUndefinedOr([...records].find(([id]) => JSON.stringify(input).includes(id))?.[1])
       : Option.none()
   );
+};
 
 const described = (
   operation: string,
@@ -143,6 +167,26 @@ const cases: ReadonlyArray<readonly [readonly [string, Schema.Json], string]> = 
       },
     ],
     "Crear el presupuesto de Mercado: 150,25 USD para marzo de 2027, grupo «Casa».",
+  ],
+  [
+    [
+      "budgets.updateBudget",
+      {
+        params: { id: coffee },
+        payload: { month: "2027-03", cap: { amount: "80", currency: "COP" }, groupName: "Viaje" },
+      },
+    ],
+    "Cambiar el presupuesto de Mercado, de 900.000 pesos, grupo «Casa». Quedará en Mercado: 80 pesos para marzo de 2027, grupo «Viaje».",
+  ],
+  [
+    [
+      "budgets.updateBudget",
+      {
+        params: { id: coffee },
+        payload: { month: "2027-03", group: { from: "Casa", name: "Hogar", currency: "USD" } },
+      },
+    ],
+    "Cambiar el presupuesto de Mercado, de 900.000 pesos, grupo «Casa». Quedará en Mercado para marzo de 2027, grupo «Hogar». El grupo incluye Mercado, Restaurantes. La moneda del grupo será USD; se conservan los importes sin conversión.",
   ],
   [
     [

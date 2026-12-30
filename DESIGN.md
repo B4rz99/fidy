@@ -297,7 +297,8 @@ a comfortable hit area.
 Destructive actions, including their confirmation initiators, normally use coral
 fill and a contrasting dark label; hover and focus preserve that meaning. Neutral
 cancellation stays neutral. Approved quieter variants use semantic red text or an
-outline: Settings initiators and Transactions deletion review use these variants.
+outline: Settings initiators, Transactions deletion review, and "Eliminar grupo"
+use these variants.
 These exceptions do not redefine all destructive controls.
 
 ### Inputs, choices, and calendars
@@ -329,11 +330,12 @@ and verbally distinct. Retain loaded content during refreshes and pagination;
 pending reads do not introduce skeletons or placeholder layouts. Preserve an
 accessible pending status. Action submissions and external approvals keep their
 own feedback. Never present an unconfirmed result as success, except when the app
-records a Transaction by hand, corrects one, or resolves a Needs Review item: it
+records a Transaction by hand, corrects one, resolves a Needs Review item, or saves or deletes Budgets: it
 confirms at once, keeps sending in the background, and shows an error with
-"Reintentar" if that fails. Skipping an item can be undone for four seconds.
+"Reintentar" if that fails. Changing the Currency of a Budget Group waits instead: its confirmation
+stays open until it is saved, and says so when it fails. Skipping an item can be undone for four seconds.
 
-In Inicio, Movimientos, "Registrar" and "Por revisar", toasts appear below the header so its controls stay
+In Inicio, Movimientos, Presupuestos, "Registrar" and "Por revisar", toasts appear below the header so its controls stay
 usable. "Registrar" keeps them over the header on short phones and with large text, where they would hide
 the amount.
 

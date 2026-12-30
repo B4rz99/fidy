@@ -230,7 +230,7 @@ await fc.assert(
 
 db.exec(`
 CREATE TABLE budgets(id,category_id,category_revision,created_at_ms,updated_at_ms,group_name,currency,cap,starts_month,user_id);
-CREATE TABLE budget_month_plan_records(kind,user_id,group_name,month,currency,budget_id,cap);
+CREATE TABLE budget_month_plan_records(kind,user_id,month,currency,budget_id,cap);
 INSERT INTO budgets VALUES(1,1,1,0,0,'Food','COP',100,1,1),(2,1,1,0,0,'Food','USD',1,1,2);
 `);
 
@@ -238,7 +238,7 @@ const planned = db.prepare(
   bind(statement(planning, "SELECT b.id,b.category_id,b.category_revision,b.created_at_ms"))
 );
 
-const record = db.prepare("INSERT INTO budget_month_plan_records VALUES(?,?,?,?,?,1,?)");
+const record = db.prepare("INSERT INTO budget_month_plan_records VALUES(?,?,?,?,1,?)");
 
 const change = fc.record({
   user: fc.constantFrom(1, 2),
@@ -262,7 +262,7 @@ await fc.assert(
       db.exec("DELETE FROM budget_month_plan_records");
 
       for (const item of changes) {
-        record.run(item.kind, item.user, "Food", item.month, item.currency, item.cap);
+        record.run(item.kind, item.user, item.month, item.currency, item.cap);
       }
 
       for (let month = 1; month <= months; month += 1) {

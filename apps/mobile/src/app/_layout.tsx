@@ -12,7 +12,7 @@ import { AppLockFeature } from "@/features/app-lock/feature";
 import { observeRoute, run } from "@/native/app-runtime";
 import { signedInAtom } from "@/features/authentication/model";
 import { AppProvider } from "@/native/provider";
-import { Ajustes, Correccion, PorRevisar } from "@/navigation/routes";
+import { Ajustes, Correccion, PorRevisar, Presupuesto } from "@/navigation/routes";
 import { usePalette } from "@/ui/theme";
 
 const observeSettings = (): void => observeRoute(Ajustes.make({}));
@@ -20,6 +20,8 @@ const observeSettings = (): void => observeRoute(Ajustes.make({}));
 const observeCorrection = (): void => observeRoute(Correccion.make({}));
 
 const observeReviews = (): void => observeRoute(PorRevisar.make({}));
+
+const observeBudget = (): void => observeRoute(Presupuesto.make({}));
 
 const splash = <A,>(step: () => Promise<A>): Effect.Effect<void> =>
   Effect.tryPromise(step).pipe(
@@ -56,6 +58,7 @@ const AppStack = (): JSX.Element => {
         />
         <Stack.Screen name="correccion" listeners={{ focus: observeCorrection }} />
         <Stack.Screen name="por-revisar" listeners={{ focus: observeReviews }} />
+        <Stack.Screen name="presupuesto" listeners={{ focus: observeBudget }} />
       </Stack.Protected>
       <Stack.Protected guard={!signedIn}>
         <Stack.Screen name="login" />

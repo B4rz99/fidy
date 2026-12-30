@@ -13,19 +13,14 @@ import { PendingRead } from "@/ui/components/pending-read";
 import { Button } from "@/ui/components/button";
 import { RecordToolbar, WorkspaceColumns, WorkspaceHeader } from "@/ui/components/workspace-layout";
 import { WorkspacePanel } from "@/ui/components/workspace-panel";
+import { defaultBudgetGroup } from "@/transport/client";
 import { BudgetBalance } from "@/ui/components/budget-meter";
-import { type BudgetStatus, budgetFigures, defaultBudgetGroup } from "./presentation";
+import { type BudgetStatus, budgetFigures } from "./presentation";
 import { BudgetRow } from "./row";
 import { BudgetTotals } from "./totals";
 import { UnbudgetedSpending } from "./unbudgeted-spending";
 import { BudgetSummary } from "./summary";
-import {
-  type BudgetEditing,
-  type WorkspaceProps,
-  categoryFor,
-  currentBudgetMonth,
-  groupFor,
-} from "./model";
+import { type BudgetEditing, type WorkspaceProps, categoryFor, currentBudgetMonth } from "./model";
 import { MonthPicker } from "@/ui/components/month-picker";
 import { monthLabel } from "@/ui/month-labels";
 
@@ -159,14 +154,14 @@ const BudgetPanel = ({
       onSome: (draft) => (
         <Suspense fallback={<PendingRead label="Cargando configuración" />}>
           <BudgetEditor
-            key={`${draft.category.id}:${Option.isSome(draft.groupCategoryIds) ? "group" : "category"}`}
+            key={`${Option.match(draft.budget, { onNone: () => draft.category.id, onSome: ({ id }) => id })}:${Option.isSome(draft.wholeGroup) ? "group" : "category"}`}
             draft={draft}
             month={props.month}
-            groups={groups}
-            groupCurrencies={props.report.statuses.map((status) => ({
-              group: groupFor({ status, categories: props.categories }),
-              currency: status.budget.cap.currency,
-            }))}
+            groups={Option.isNone(draft.wholeGroup) ? groups : []}
+            groupCurrencies={[
+              ...props.report.statuses.map(({ budget }) => budget),
+              ...props.budgets,
+            ].map(({ groupName, cap }) => ({ group: groupName, currency: cap.currency }))}
             disabled={controller.disabled}
             onClose={controller.closeEditor}
             onSubmit={controller.write}
@@ -248,7 +243,7 @@ const Unbudgeted = ({
 }: ViewProps & Readonly<{ group: string }>): JSX.Element => {
   const categories = props.categories.filter(
     (category) =>
-      defaultBudgetGroup(category.label) === group &&
+      defaultBudgetGroup(category.id) === group &&
       !props.report.statuses.some((status) => status.budget.categoryId === category.id)
   );
 
@@ -319,9 +314,7 @@ const BudgetGroup = ({
 }: ViewProps & Readonly<{ group: string }>): JSX.Element => {
   const [open, setOpen] = useState(props.report.statuses.length <= expandedRowLimit);
 
-  const statuses = props.report.statuses.filter(
-    (status) => groupFor({ status, categories: props.categories }) === group
-  );
+  const statuses = props.report.statuses.filter((status) => status.budget.groupName === group);
 
   const currencies = [...new Set(statuses.map((status) => status.budget.cap.currency))];
 
@@ -433,11 +426,11 @@ const GroupFigures = ({
 
 const workspaceGroups = (props: WorkspaceProps): ReadonlyArray<string> => [
   ...new Set([
-    ...props.report.statuses.map((status) => groupFor({ status, categories: props.categories })),
+    ...props.report.statuses.map((status) => status.budget.groupName),
     ...props.categories.flatMap((category) =>
       props.report.statuses.some((status) => status.budget.categoryId === category.id)
         ? []
-        : [defaultBudgetGroup(category.label)]
+        : [defaultBudgetGroup(category.id)]
     ),
   ]),
 ];

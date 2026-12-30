@@ -49,7 +49,7 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
         const created = yield* nativeBrowserWrite(db)(db.holder, {
           path: "/budgets",
           method: "POST",
-          body: { categoryId: category, cap: { amount: "9", currency: "COP" } },
+          body: { categoryId: category, cap: { amount: "9", currency: "COP" }, month: "2026-12" },
         });
 
         const { id } = (yield* Schema.decodeUnknownEffect(Created)(

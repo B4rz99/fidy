@@ -1,11 +1,28 @@
 import { BunServices } from "@effect/platform-bun";
 import { expect, it } from "@effect/vitest";
-import { Transaction } from "@fidy/server/client";
+import { Transaction, categoryIds } from "@fidy/server/client";
 import { Array as Arr, Effect, Layer, Option, Redacted, Schema } from "effect";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { type AppState, Login, Logout, SensorAnswers } from "@/commands/catalog";
 import { postToFixture } from "@/commands/login-approval.fixture";
 import { SetProtection } from "@/features/app-lock/contract";
+import {
+  type BudgetGroupChanges,
+  type BudgetGroupKey,
+  type BudgetKey,
+  type BudgetView,
+  ChangeBudgetMonth,
+  DeleteBudget,
+  EditBudget,
+  EditBudgetGroup,
+  NewBudget,
+  OpenBudget,
+  OpenBudgetGroup,
+  OpenBudgetWindow,
+  RetryBudgetEdit,
+  SaveBudget,
+  SaveBudgetGroup,
+} from "@/features/budgets/contract";
 import { MoreTransactions, RefreshDashboard } from "@/features/dashboard/contract";
 import { ConfirmReview, EditReview } from "@/features/needs-review/contract";
 import { type DraftChanges, EditDraft } from "@/features/quick-record/contract";
@@ -106,10 +123,62 @@ const savedAs = (
         .map((transaction) => encodeTransaction(transaction))
     : [];
 
+const plannedIn = ({ groups }: BudgetView): ReadonlyArray<string> =>
+  groups
+    .map(({ name, currency, budgets }) =>
+      [name, currency, ...budgets.map(({ category }) => category.label).toSorted()].join(" ")
+    )
+    .toSorted();
+
+const planShown = ({ budgetView }: Pick<AppState, "budgetView">): ReadonlyArray<string> =>
+  Option.match(budgetView, { onNone: () => [], onSome: plannedIn });
+
+const budgetsSettled = ({ budgetEditing }: Observed): boolean =>
+  budgetEditing.sent.length === 0 && Option.isNone(budgetEditing.window);
+
 const allSaved = ({ corrections }: Observed): boolean => corrections.sent.length === 0;
 
 const hasFailed = ({ corrections }: Observed): boolean =>
   corrections.sent.some(({ status }) => status === "Failed");
+
+const housing = { category: categoryIds.vivienda, currency: "COP" } as const;
+
+const openPlans = Effect.fnUntraced(function* () {
+  const app = yield* openAsAlice({ ledger: "full" });
+
+  const plan = Effect.fnUntraced(function* (
+    category: BudgetKey["category"],
+    group: BudgetGroupKey
+  ) {
+    yield* app.run(
+      NewBudget.make({
+        category: Option.some({ category, currency: "COP" }),
+        group: Option.none(),
+      })
+    );
+    yield* app.run(EditBudget.make({ changes: { amount: "700", group } }));
+    yield* app.run(SaveBudget.make({}));
+
+    return yield* app.until(budgetsSettled);
+  });
+
+  const changeGroup = Effect.fnUntraced(function* (
+    group: BudgetGroupKey,
+    changes: BudgetGroupChanges
+  ) {
+    yield* app.run(OpenBudgetGroup.make({ group: Option.some(group) }));
+    yield* app.run(OpenBudgetWindow.make({ window: Option.some("group-settings") }));
+    yield* app.run(EditBudgetGroup.make({ changes }));
+    yield* app.run(SaveBudgetGroup.make({}));
+  });
+
+  const monthAt = (offset: number): ReturnType<typeof app.run> =>
+    app.run(ChangeBudgetMonth.make({ offset }));
+
+  yield* app.run(goTo("presupuestos"));
+
+  return { ...app, plan, changeGroup, monthAt };
+});
 
 it.layer(
   LocalServerProcess.layer.pipe(
@@ -256,6 +325,118 @@ it.layer(
 
         expect(recorded.needsReview.pendingCount).toBe(54);
       })
+  );
+
+  it.effect("plans, renames, moves to another Currency and deletes Budgets month by month", () =>
+    Effect.gen(function* () {
+      const { run, until, plan, changeGroup, monthAt } = yield* openPlans();
+      const trip = { name: "Viaje", currency: "COP" } as const;
+
+      yield* run(
+        OpenBudget.make({ budget: { category: categoryIds.restaurantes, currency: "COP" } })
+      );
+      yield* run(DeleteBudget.make({}));
+      yield* until(budgetsSettled);
+      yield* plan(categoryIds.vivienda, { name: "Casa", currency: "COP" });
+      yield* plan(categoryIds.mercado, trip);
+      yield* monthAt(2);
+      yield* plan(categoryIds.servicios, { name: "Casa", currency: "COP" });
+      yield* monthAt(-1);
+      yield* changeGroup({ name: "Casa", currency: "COP" }, { currency: "USD" });
+      yield* run(SaveBudgetGroup.make({}));
+      yield* until(budgetsSettled);
+
+      const again = yield* plan(categoryIds.vivienda, trip);
+
+      expect(planShown(again)).toStrictEqual(["Casa USD Vivienda", "Viaje COP Mercado Vivienda"]);
+      expect(planShown(yield* monthAt(1))).toStrictEqual([
+        "Casa USD Servicios Vivienda",
+        "Viaje COP Mercado Vivienda",
+      ]);
+
+      yield* monthAt(-2);
+      yield* changeGroup(trip, { name: "Ruta" });
+      yield* until(budgetsSettled);
+      yield* run(OpenBudget.make({ budget: housing }));
+      yield* run(DeleteBudget.make({}));
+
+      expect(planShown(yield* until(budgetsSettled))).toStrictEqual(["Ruta COP Mercado"]);
+      expect(planShown(yield* monthAt(2))).toStrictEqual([
+        "Casa USD Servicios",
+        "Ruta COP Mercado Vivienda",
+      ]);
+    })
+  );
+
+  it.effect("keeps every Budget Group apart after a Currency change, a move and a rename", () =>
+    Effect.gen(function* () {
+      const { run, until, plan, changeGroup, monthAt } = yield* openPlans();
+      const home = { name: "Casa", currency: "COP" } as const;
+
+      yield* plan(categoryIds.vivienda, home);
+      yield* monthAt(1);
+      yield* changeGroup(home, { currency: "USD" });
+      yield* run(SaveBudgetGroup.make({}));
+      yield* until(budgetsSettled);
+      yield* plan(categoryIds.vivienda, { name: "Alimentación", currency: "COP" });
+      yield* monthAt(-1);
+      yield* changeGroup({ name: "Alimentación", currency: "COP" }, { name: "Comida" });
+      yield* until(budgetsSettled);
+      yield* monthAt(2);
+      yield* run(OpenBudget.make({ budget: { ...housing, currency: "USD" } }));
+      yield* run(EditBudget.make({ changes: { group: { name: "Miami", currency: "USD" } } }));
+      yield* run(SaveBudget.make({}));
+      yield* until(budgetsSettled);
+
+      const october = yield* run(RefreshDashboard.make({}));
+
+      expect(planShown(october)).toStrictEqual([
+        "Comida COP Restaurantes Vivienda",
+        "Miami USD Vivienda",
+      ]);
+      expect(planShown(yield* monthAt(-1))).toStrictEqual([
+        "Comida COP Restaurantes Vivienda",
+        "Miami USD Vivienda",
+      ]);
+      expect(planShown(yield* monthAt(-1))).toStrictEqual([
+        "Comida COP Restaurantes",
+        "Miami COP Vivienda",
+      ]);
+    })
+  );
+
+  it.effect("creates one Budget when the answer is lost, and none once it is deleted", () =>
+    Effect.gen(function* () {
+      const { run, until, network, plan } = yield* openPlans();
+      const creating = "POST /budgets";
+
+      const failed = ({ budgetEditing }: Observed): boolean =>
+        budgetEditing.sent.some(({ status }) => status === "Failed");
+
+      network.answerNext(creating, appliedYetUnavailable, unavailable, unavailable, unavailable);
+      yield* run(NewBudget.make({ category: Option.some(housing), group: Option.none() }));
+      yield* run(EditBudget.make({ changes: { amount: "700" } }));
+      yield* run(SaveBudget.make({}));
+      yield* until(failed);
+      yield* run(RetryBudgetEdit.make({}));
+
+      const saved = yield* until(budgetsSettled);
+
+      expect(planShown(saved)).toStrictEqual([
+        "Alimentación COP Restaurantes",
+        "Hogar COP Vivienda",
+      ]);
+
+      yield* run(OpenBudget.make({ budget: housing }));
+      yield* run(DeleteBudget.make({}));
+
+      expect(planShown(yield* until(budgetsSettled))).toStrictEqual([
+        "Alimentación COP Restaurantes",
+      ]);
+      expect(
+        planShown(yield* plan(categoryIds.vivienda, { name: "Casa", currency: "COP" }))
+      ).toStrictEqual(["Alimentación COP Restaurantes", "Casa COP Vivienda"]);
+    })
   );
 
   it.effect("revokes the WebSession when the User logs out from the lock", () =>

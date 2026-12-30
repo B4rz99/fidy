@@ -9,11 +9,9 @@ import {
   Layer,
   Option,
   Predicate,
-  Random,
   Result,
   Schedule,
 } from "effect";
-import { SecureRandom } from "effect/crypto";
 import type { AtomRegistry } from "effect/reactivity";
 import { NeedsReviewModel } from "@/features/needs-review/model";
 import { TransactionsModel } from "@/features/transactions/model";
@@ -25,6 +23,7 @@ import {
   ifStillCurrent,
   isUnanswered,
   makeLedgerClient,
+  newUuid,
   nextCursor,
   readHistoryPage,
   withPage,
@@ -93,15 +92,7 @@ const readingPauses = Schedule.spaced("1 second").pipe(
   Schedule.concat(Schedule.spaced("5 seconds").pipe(Schedule.upTo({ times: patientQuestions })))
 );
 
-const uuidBytes = 16;
-
-const largestByte = 255;
-
-const newSubmissionId = Random.nextIntBetween(0, largestByte).pipe(
-  Effect.replicateEffect(uuidBytes),
-  Effect.flatMap((bytes) => SecureRandom.make(() => Uint8Array.from(bytes)).uuidV4()),
-  Effect.map((id) => StatementSubmissionId.make(id))
-);
+const newSubmissionId = Effect.map(newUuid, (id) => StatementSubmissionId.make(id));
 
 const shown = ({ id, source, file }: Outgoing): Pick<SentFile, "id" | "source" | "name"> => ({
   id,

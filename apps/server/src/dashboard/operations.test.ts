@@ -142,6 +142,7 @@ const budget = Budget.make({
   cap: money("100"),
   createdAt: now,
   updatedAt: now,
+  groupName: "Alimentación",
 });
 
 const facts = (overrides: Partial<DashboardFacts>): DashboardFacts => ({

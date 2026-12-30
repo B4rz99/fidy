@@ -3,6 +3,7 @@ import { formatMoneyWithCode } from "@fidy/server/money";
 import { DateTime, Equal, Option, Predicate } from "effect";
 import { Atom } from "effect/reactivity";
 import { periodChoices } from "@/features/dashboard/contract";
+import { monthLabel } from "@/features/quick-record/contract";
 import { quickRecordAtom } from "@/features/quick-record/model";
 import type { SignedInUser } from "@/session/contract";
 import { sessionAtom } from "@/session/owner";
@@ -13,7 +14,13 @@ import {
   sentCorrectionsAtom,
   withCorrections,
 } from "./correction";
-import { type FilterChanges, type HistoryFilters, matchesFilters, noFilters } from "./filters";
+import {
+  type FilterChanges,
+  type HistoryFilters,
+  type HistoryPeriod,
+  matchesFilters,
+  noFilters,
+} from "./filters";
 import { historyAtom } from "./history-model";
 import { type FeedRow, presentFeedRows, uncategorized } from "./rows";
 
@@ -102,6 +109,9 @@ export const directionChoices: ReadonlyArray<
 
 export type ActiveFilter = Readonly<{ label: string; removal: FilterChanges }>;
 
+const periodLabel = (period: HistoryPeriod): string =>
+  periodChoices.find((choice) => choice.period === period)?.label ?? monthLabel(`${period}-01`);
+
 export const activeFilters = ({
   filters: { period, direction, category },
   categories,
@@ -109,11 +119,10 @@ export const activeFilters = ({
   filters: HistoryFilters;
   categories: ReadonlyArray<Category>;
 }>): ReadonlyArray<ActiveFilter> => [
-  ...Option.toArray(period).flatMap((chosen) =>
-    periodChoices
-      .filter((choice) => choice.period === chosen)
-      .map(({ label }) => ({ label, removal: { period: noFilters.period } }))
-  ),
+  ...Option.toArray(period).map((chosen) => ({
+    label: periodLabel(chosen),
+    removal: { period: noFilters.period },
+  })),
   ...directionChoices.flatMap((choice) =>
     Option.isSome(direction) && Equal.equals(choice.direction, direction)
       ? [{ label: choice.label, removal: { direction: noFilters.direction } }]

@@ -110,16 +110,17 @@ an explicit Transaction correction.
 _Avoid_: Tag, label, bucket.
 
 **Budget**:
-A positive Money cap on one Category, inheriting its Budget Group Currency and planned separately
-for each calendar month;
+A positive Money cap on one Category, planned separately for each calendar month in the Currency
+that the Budget records for it;
 new monthly plans start with the previous planned amounts without carrying unspent Money forward.
 Only matching outflows contribute, and alerts latch once each at 80% and 100% per month.
 _Avoid_: Limit, goal, target.
 
 **Budget Group**:
 A User-named collection organizing Categories in the budget view. Each Category retains its own
-Budget amount; the group owns one Currency, versioned from an explicitly selected month. Earlier
-months retain their recorded Currency. Changing Currency preserves nominal amounts without conversion.
+Budget amount and Currency. Changing the group's Currency changes it in every member from an explicitly
+selected month until its next Currency change, preserving nominal amounts without conversion. Earlier months retain their recorded
+Currency, and a Budget can join the group only in the Currency its members use in that month.
 _Avoid_: Account, shared cap, envelope.
 
 **RecurringPlan**:

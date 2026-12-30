@@ -53,7 +53,7 @@ export const Button = ({
 }: Readonly<
   { label: string; kind: ButtonKind } & Pick<
     ComponentProps<typeof Control>,
-    "testID" | "onPress" | "onLayout" | "disabled"
+    "testID" | "onPress" | "onLayout" | "disabled" | "aria-busy"
   >
 >): JSX.Element => {
   const palette = usePalette();

@@ -51,6 +51,12 @@
       "until": "2027-01-16T00:00:00Z"
     },
     {
+      "name": "react-native-reanimated",
+      "manifest": "apps/mobile/package.json",
+      "reason": "expo-modules-core 58.2.4, the latest stable on 2026-12-30, includes the Worklets headers without WORKLETS_STABLE_API_TARGET, which Worklets 0.15.0 requires. Android assembleDebug failed in job 163311899090. Reanimated 4.9.0 needs Worklets 0.15.x. Update both together once expo-modules-core builds with it.",
+      "until": "2027-01-16T00:00:00Z"
+    },
+    {
       "name": "react-native-worklets",
       "manifest": "apps/mobile/package.json",
       "reason": "Reanimated 4.9.0 requires Worklets 0.15.x. Expo Modules Core 58.2.4 fails to compile its Worklets bridge with 0.15.0 because WORKLETS_STABLE_API_TARGET is missing (Android job 163339186532). Retry both together when Expo supports the new native API and verify all three emulator builds in #2801.",

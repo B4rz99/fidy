@@ -15,6 +15,16 @@ const activations = {
   replayed: { history: { owner, steps }, release: "release-1" },
   current: { history: userStoreHistory, release: "release-1" },
   oldest: { history: { owner, steps: steps.slice(0, 1) }, release: "release-0" },
+  unplanned: {
+    history: {
+      owner,
+      steps: steps.slice(
+        0,
+        steps.findIndex(({ id }) => id === "budget-currency-by-month")
+      ),
+    },
+    release: "release-0",
+  },
   broken: {
     history: {
       owner,
@@ -31,7 +41,14 @@ const activations = {
   Readonly<{ history: StoreHistory | BaselinedStoreHistory; release: string }>
 >;
 
-const Activation = Schema.Literals(["replayed", "current", "oldest", "broken", "corrected"]);
+const Activation = Schema.Literals([
+  "replayed",
+  "current",
+  "oldest",
+  "unplanned",
+  "broken",
+  "corrected",
+]);
 
 const next = new Map<string, typeof Activation.Type>();
 
@@ -111,6 +128,18 @@ const seedTransactions = (sql: SqlStorage): void => {
   );
 };
 
+const seedBudgets = (sql: SqlStorage): void => {
+  sql.exec(
+    `INSERT INTO users(id,service_market,locale,time_zone,created_at_ms) VALUES('10000000-0000-4000-8000-000000000061','CO','es-CO','America/Bogota',1000);
+     INSERT INTO categories VALUES('10000000-0000-4000-8000-000000000062','Vivienda',0),('10000000-0000-4000-8000-000000000001','Restaurantes',1);
+     INSERT INTO budgets(id,user_id,category_id,category_revision,currency,cap,created_at_ms,updated_at_ms,group_name,starts_month)
+     VALUES('10000000-0000-4000-8000-000000000063','10000000-0000-4000-8000-000000000061','10000000-0000-4000-8000-000000000062','co-1','COP','1650000',1,2,'Casa','2026-07'),('10000000-0000-4000-8000-000000000064','10000000-0000-4000-8000-000000000061','10000000-0000-4000-8000-000000000001','co-1','EUR','10.5',3,4,NULL,NULL),('10000000-0000-4000-8000-000000000065','10000000-0000-4000-8000-000000000061','10000000-0000-4000-8000-000000000001','co-1','COP','70',5,6,'Casa','2026-10');
+     INSERT INTO budget_month_plan_records(kind,user_id,month) VALUES('plan','10000000-0000-4000-8000-000000000061','2026-09');
+     INSERT INTO budget_month_plan_records(kind,user_id,month,budget_id,cap) VALUES('cap','10000000-0000-4000-8000-000000000061','2026-09','10000000-0000-4000-8000-000000000063','900');
+     INSERT INTO budget_month_plan_records(kind,user_id,month,group_name,currency) VALUES('currency','10000000-0000-4000-8000-000000000061','2026-09','Casa','USD');`
+  );
+};
+
 export class MigrationProbe extends DurableObject<unknown> {
   private readonly peakBytes: () => number;
   constructor(state: DurableObjectState, env: unknown) {
@@ -147,6 +176,8 @@ export class MigrationProbe extends DurableObject<unknown> {
     }
 
     if (pathname === "/seed") seedTransactions(this.ctx.storage.sql);
+
+    if (pathname === "/seed-budgets") seedBudgets(this.ctx.storage.sql);
 
     return Promise.resolve(
       Response.json(

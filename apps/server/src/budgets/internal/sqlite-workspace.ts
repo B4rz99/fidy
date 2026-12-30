@@ -21,7 +21,7 @@ const workspace = Effect.fn(function* (
 ) {
   const period = budgetPeriod({ now: DateTime.makeUnsafe(current), query });
   const month = localMonth({ now: period.from, zone: query.timeZone });
-  const caps = yield* plannedBudgets(user, Option.some(month), Option.none());
+  const caps = yield* plannedBudgets(user, month, Option.none());
   const sql = yield* SqliteClient;
 
   const initialized =
@@ -55,7 +55,7 @@ export const queryLocalBudget = Effect.fn(function* (
   }
 
   const month = yield* currentUserMonth(user, current);
-  const { budgets } = yield* plannedBudgets(user, Option.some(month), parameters.id);
+  const { budgets } = yield* plannedBudgets(user, month, parameters.id);
 
   if (Option.isNone(parameters.id)) {
     return budgetSuccess(

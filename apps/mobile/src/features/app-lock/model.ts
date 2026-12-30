@@ -17,6 +17,7 @@ import {
   providerSheetOpenAtom,
   signedInAtom,
 } from "@/features/authentication/model";
+import { BudgetsModel } from "@/features/budgets/model";
 import type { DashboardState } from "@/features/dashboard/contract";
 import { DashboardModel, dashboardAtom, feedAtom } from "@/features/dashboard/model";
 import { NeedsReviewModel } from "@/features/needs-review/model";
@@ -144,6 +145,7 @@ type Deps = Readonly<{
   dashboard: DashboardModel["Service"];
   quickRecord: QuickRecordModel["Service"];
   corrections: CorrectionModel["Service"];
+  budgets: BudgetsModel["Service"];
   reviews: NeedsReviewModel["Service"];
   uploads: UploadModel["Service"];
   navigator: Navigator["Service"];
@@ -288,6 +290,7 @@ const passWith = (deps: Deps, registry: Registry): Effect.Effect<boolean> =>
     yield* deps.dashboard.clearFocus;
     yield* deps.quickRecord.openDetail(Option.none());
     yield* deps.corrections.followRoute(Inicio.make({}));
+    yield* deps.budgets.followRoute(Inicio.make({}));
     yield* deps.reviews.followRoute(Inicio.make({}));
     yield* deps.uploads.openWindow(Option.none());
     yield* publishTo(deps, registry, {});
@@ -396,6 +399,7 @@ const comeBackWith = (deps: Deps): Effect.Effect<void> =>
     }
 
     yield* deps.reviews.reread;
+    yield* deps.budgets.followMonth;
   });
 
 const isNoticeInView = (deps: Deps): Effect.Effect<boolean> =>
@@ -427,6 +431,7 @@ const changePresenceWith = (deps: Deps): ((presence: Presence) => Effect.Effect<
     if (previous === "background") {
       yield* deps.quickRecord.revealFailures;
       yield* deps.corrections.revealFailures;
+      yield* deps.budgets.revealFailures;
       yield* deps.reviews.revealFailures;
     }
 
@@ -459,6 +464,7 @@ export class AppLockModel extends Context.Service<
       dashboard: yield* DashboardModel,
       quickRecord: yield* QuickRecordModel,
       corrections: yield* CorrectionModel,
+      budgets: yield* BudgetsModel,
       reviews: yield* NeedsReviewModel,
       uploads: yield* UploadModel,
       navigator: yield* Navigator,

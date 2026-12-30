@@ -14,6 +14,7 @@ import {
 } from "react-native";
 import Animated, { Easing, FadeIn, Keyframe, ReduceMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { AnnouncedOnIos } from "./announced-on-ios";
 import { useEntering } from "./entering";
 import { screenPadding } from "./brand-screen";
 import { Button, Link } from "./button";
@@ -129,13 +130,16 @@ const Dialog = ({
           {Option.match(warning, {
             onNone: () => null,
             onSome: (text) => (
-              <Text
-                variant="label"
-                tone="primary"
-                style={{ color: palette.errorForeground, fontFamily: fontFamily.regular }}
-              >
-                {text}
-              </Text>
+              <AnnouncedOnIos message={text}>
+                <Text
+                  variant="label"
+                  tone="primary"
+                  accessibilityLiveRegion="polite"
+                  style={{ color: palette.errorForeground, fontFamily: fontFamily.regular }}
+                >
+                  {text}
+                </Text>
+              </AnnouncedOnIos>
             ),
           })}
         </View>
@@ -209,6 +213,7 @@ export type ConfirmationProps = Readonly<{
   title: string;
   body: Option.Option<string>;
   accept: string;
+  kind: "primary" | "destructive";
   busy: boolean;
   failure: Option.Option<ConfirmationFailure>;
   covered: boolean;
@@ -223,6 +228,7 @@ export const Confirmation = ({
   title,
   body,
   accept,
+  kind,
   busy,
   failure,
   covered,
@@ -263,9 +269,10 @@ export const Confirmation = ({
           <Answer>
             <Button
               testID="confirm"
-              kind="destructive"
+              kind={kind}
               label={accept}
               disabled={busy}
+              aria-busy={busy}
               onPress={() => onAnswer(true)}
             />
           </Answer>

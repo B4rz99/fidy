@@ -14,9 +14,14 @@ import {
 } from "~/ingestion/model.pure";
 import { ResolveNeedsReviewItemInput } from "~/ingestion/declarations";
 import { CanonicalToolEvidence } from "~/agent/model.pure";
-import { type Data, Effect, Option, Predicate, Schema } from "effect";
+import { Array as Arr, type Data, Effect, Option, Predicate, Schema } from "effect";
 import { CanonicalOperationId } from "~/canonical-operations/model.pure";
-import { Budget, CreateBudgetInput, UpdateBudgetInput } from "~/budgets/model.pure";
+import {
+  Budget,
+  type BudgetGroupChange,
+  CreateBudgetInput,
+  UpdateBudgetInput,
+} from "~/budgets/model.pure";
 import { CreateKeywordRuleInput } from "~/categories/model.pure";
 import { Memory, RememberInput, ReviseInput } from "~/memory/model.pure";
 import {
@@ -83,21 +88,59 @@ const load =
 const budgetName = (budget: Budget): Option.Option<string> =>
   Option.map(
     categoryText(budget.categoryId),
-    (name) =>
-      `${name}, de ${moneyText(budget.cap)}${budget.groupName === undefined ? "" : `, grupo ${quote(budget.groupName)}`}`
+    (name) => `${name}, de ${moneyText(budget.cap)}, grupo ${quote(budget.groupName)}`
   );
 
-const budgetChange = (budget: CreateBudgetInput | UpdateBudgetInput): Option.Option<string> =>
-  Option.gen(function* () {
-    const name = yield* categoryText(budget.categoryId);
+const monthText = (month: string): string => dateText(`${month}-01`).replace(/^1 de /u, "");
 
-    const groups =
-      "groupCategoryIds" in budget && budget.groupCategoryIds !== undefined
-        ? yield* Option.all(budget.groupCategoryIds.map(categoryText))
-        : [];
+const newBudget = ({
+  categoryId,
+  cap,
+  month,
+  groupName,
+}: CreateBudgetInput): Option.Option<string> =>
+  Option.map(
+    categoryText(categoryId),
+    (name) =>
+      `${name}: ${moneyText(cap)} para ${monthText(month)}${groupName === undefined ? "" : `, grupo ${quote(groupName)}`}`
+  );
 
-    return `${name}: ${moneyText(budget.cap)}${budget.month === undefined ? "" : ` para ${dateText(`${budget.month}-01`).replace(/^1 de /u, "")}`}${budget.groupName === undefined ? "" : `, grupo ${quote(budget.groupName)}`}${groups.length === 0 ? "" : `. El grupo incluye ${groups.join(", ")}`}${"groupCurrency" in budget && budget.groupCurrency !== undefined ? `. La moneda del grupo será ${budget.groupCurrency}; se conservan los importes sin conversión` : ""}`;
+const budgetChange = (
+  current: Budget,
+  { categoryId = current.categoryId, cap, month, groupName }: UpdateBudgetInput
+): Option.Option<string> =>
+  Option.map(
+    categoryText(categoryId),
+    (name) =>
+      `${name}${cap === undefined ? "" : `: ${moneyText(cap)}`} para ${monthText(month)}${groupName === undefined ? "" : `, grupo ${quote(groupName)}`}`
+  );
+
+const groupChange = Effect.fn(function* (
+  context: Context,
+  current: Budget,
+  { month, group }: Readonly<{ month: string; group: BudgetGroupChange }>
+) {
+  const listed = yield* load(context)(
+    "budgets.listBudgets",
+    {},
+    Schema.Struct({ data: Budget.pipe(Schema.Array, Schema.toCodecJson) })
+  );
+
+  return Option.gen(function* () {
+    const { data } = yield* listed;
+    const name = yield* categoryText(current.categoryId);
+
+    const members = yield* Option.all(
+      Arr.dedupe(
+        data.flatMap(({ categoryId, groupName }) =>
+          groupName === current.groupName ? [categoryId] : []
+        )
+      ).map(categoryText)
+    );
+
+    return `${name} para ${monthText(month)}, grupo ${quote(group.name)}. El grupo incluye ${members.join(", ")}${group.currency === undefined ? "" : `. La moneda del grupo será ${group.currency}; se conservan los importes sin conversión`}`;
   });
+});
 
 const transactionName = (transaction: Transaction, timeZone: string): Option.Option<string> =>
   Option.gen(function* () {
@@ -115,8 +158,7 @@ const describeBudgetCreation = (
   Effect.sync(() =>
     Option.flatMap(
       decode(Schema.Struct({ payload: Schema.toCodecJson(CreateBudgetInput) }), input),
-      ({ payload }) =>
-        Option.map(budgetChange(payload), (text) => `Crear el presupuesto de ${text}.`)
+      ({ payload }) => Option.map(newBudget(payload), (text) => `Crear el presupuesto de ${text}.`)
     )
   );
 
@@ -149,11 +191,18 @@ const describeBudgetChange = (
 
     const change = decode(Schema.Struct({ payload: Schema.toCodecJson(UpdateBudgetInput) }), input);
 
-    return Option.flatMap(change, ({ payload }) =>
-      Option.map(
-        budgetChange(payload),
-        (text) => `Cambiar el presupuesto de ${current.value}. Quedará en ${text}.`
-      )
+    if (Option.isNone(change)) return Option.none();
+    const { payload } = change.value;
+    const { month, group } = payload;
+
+    const text =
+      group === undefined
+        ? budgetChange(found.value.data, payload)
+        : yield* groupChange(context, found.value.data, { month, group });
+
+    return Option.map(
+      text,
+      (text) => `Cambiar el presupuesto de ${current.value}. Quedará en ${text}.`
     );
   });
 

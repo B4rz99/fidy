@@ -737,11 +737,17 @@ const transactionCalls = ({
     },
   }));
 
-const plannedBudget = (host: NativeHost): PlannedTool => ({
+const monthLength = 7;
+
+const plannedBudget = ({
+  host,
+  occurredAt,
+}: Pick<ToolPlanInput, "host" | "occurredAt">): PlannedTool => ({
   name: "createBudget",
   args: {
     payload: {
       categoryId: budgetCategories[host],
+      month: occurredAt.slice(0, monthLength),
       cap: {
         amount: "1000",
         currency: "COP",
@@ -789,7 +795,7 @@ const toolPlan = ({
 
   return [
     read,
-    plannedBudget(host),
+    plannedBudget({ host, occurredAt }),
     {
       name: "executeAtomicBatch",
       args: {

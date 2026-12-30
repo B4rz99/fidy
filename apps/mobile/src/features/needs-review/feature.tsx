@@ -19,6 +19,8 @@ import { ReviewScreen } from "./screen";
 import { latestSent, reviewCategoriesAtom, reviewTodayAtom } from "./state";
 import { WaitingNotice } from "./waiting-notice";
 
+export { CurrencyPicker } from "./currency-picker";
+
 const withModel = (
   use: (model: NeedsReviewModel["Service"]) => Effect.Effect<void>
 ): Effect.Effect<void, never, NeedsReviewModel> =>

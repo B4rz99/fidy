@@ -44,13 +44,19 @@ const user = {
 
 const instant = "2026-11-01T05:00:00Z";
 
-type PlannedBudget = Readonly<{ category: number; amount: string; groupName: string }>;
+type PlannedBudget = Readonly<{
+  id: number;
+  category: number;
+  amount: string;
+  currency: string;
+  groupName: string;
+}>;
 
 type Plan = ReadonlyArray<PlannedBudget>;
 
 const inherited: Plan = [
-  { category: 0, amount: "100000", groupName: "Alimentación" },
-  { category: 1, amount: "250000", groupName: "Alimentación" },
+  { id: 201, category: 0, amount: "100000", currency: "COP", groupName: "Alimentación" },
+  { id: 202, category: 1, amount: "250000", currency: "COP", groupName: "Alimentación" },
 ];
 
 type Money = Readonly<{ amount: string; currency: string }>;
@@ -64,16 +70,19 @@ type BudgetJson = Readonly<{
   updatedAt: string;
 }>;
 
-const budgetOf = ({ category, amount, groupName }: PlannedBudget): BudgetJson => ({
-  id: uuid(201 + category),
+const budgetOf = ({ id, category, amount, currency, groupName }: PlannedBudget): BudgetJson => ({
+  id: uuid(id),
   categoryId: uuid(101 + category),
-  cap: { amount, currency: "COP" },
+  cap: { amount, currency },
   groupName,
   createdAt: instant,
   updatedAt: instant,
 });
 
-const monthResponse = (month: string, plan: Plan): Response => {
+const monthResponse = (
+  month: string,
+  { plan, later }: Readonly<{ plan: Plan; later: Plan }>
+): Response => {
   const from = DateTime.makeUnsafe(`${month}-01T05:00:00Z`);
 
   const period = {
@@ -90,12 +99,12 @@ const monthResponse = (month: string, plan: Plan): Response => {
         type: "under",
         period,
         budget: budgetOf(planned),
-        spent: { amount: "0", currency: "COP" },
-        remaining: { amount: planned.amount, currency: "COP" },
+        spent: { amount: "0", currency: planned.currency },
+        remaining: { amount: planned.amount, currency: planned.currency },
       })),
       unbudgetedExpenses: [],
       cashFlow: { income: [], expenses: [] },
-      budgets: plan.map(budgetOf),
+      budgets: [...later, ...plan].map(budgetOf),
     },
     next: [],
   });
@@ -105,18 +114,23 @@ type Answer = "saved" | "refused" | "lost";
 
 type Server = {
   plan: Plan;
+  later: Plan;
   answers: Array<Answer>;
   held: Option.Option<Deferred.Deferred<void>>;
   readonly writes: Array<WriteJson>;
   readonly client: ReturnType<typeof makeFidyClient>;
 };
 
-const WriteBody = Schema.Struct({
-  categoryId: Schema.String,
-  cap: Schema.Struct({ amount: Schema.String, currency: Schema.String }),
-  month: Schema.String,
-  groupName: Schema.String,
-});
+const WriteBody = Schema.Union([
+  Schema.Struct({
+    cap: Schema.Struct({ amount: Schema.String, currency: Schema.String }),
+    month: Schema.String,
+  }),
+  Schema.Struct({
+    group: Schema.Struct({ from: Schema.String, name: Schema.String }),
+    month: Schema.String,
+  }),
+]);
 
 const readBody = Schema.decodeUnknownEffect(Schema.fromJsonString(WriteBody), {
   onExcessProperty: "error",
@@ -127,12 +141,15 @@ type WriteJson = Readonly<{ request: string; body: typeof WriteBody.Type }>;
 const written = (amount: string): WriteJson => ({
   request: `PUT /budgets/${uuid(201)}`,
   body: {
-    categoryId: uuid(101),
     cap: { amount, currency: "COP" },
     month: "2026-11",
-    groupName: "Alimentación",
   },
 });
+
+const planAfter = (plan: Plan, body: typeof WriteBody.Type): Plan =>
+  plan.map((row) =>
+    "cap" in body && row.category === 0 ? { ...row, amount: body.cap.amount } : row
+  );
 
 const makeServer = (...answers: Array<Answer>): Server => {
   const http = HttpClient.make((request, url) =>
@@ -142,7 +159,7 @@ const makeServer = (...answers: Array<Answer>): Server => {
           request,
           url.pathname === "/user"
             ? Response.json({ data: user, categories, next: [] })
-            : monthResponse(url.searchParams.get("month") ?? "", server.plan)
+            : monthResponse(url.searchParams.get("month") ?? "", server)
         );
       }
 
@@ -158,9 +175,7 @@ const makeServer = (...answers: Array<Answer>): Server => {
       const answer = server.answers.shift();
 
       if (answer === "saved") {
-        const { amount } = body.cap;
-
-        server.plan = server.plan.map((row) => (row.category === 0 ? { ...row, amount } : row));
+        server.plan = planAfter(server.plan, body);
 
         return HttpClientResponse.fromWeb(
           request,
@@ -186,6 +201,7 @@ const makeServer = (...answers: Array<Answer>): Server => {
 
   const server: Server = {
     plan: inherited,
+    later: [],
     answers,
     held: Option.none(),
     writes: [],
@@ -256,6 +272,7 @@ const mount = (element: Element): Settled => {
 
 type Month = Readonly<{
   editing: () => BudgetEditing;
+  rows: () => ReadonlyArray<BudgetStatus>;
   row: (label: string) => BudgetStatus;
   reaches: (check: (editing: BudgetEditing) => void) => Settled;
   type: (amount: string) => Settled;
@@ -290,12 +307,12 @@ const openMonth = (server: Server): Effect.Effect<Month, Cause.UnknownError> => 
   const workspace = (): WorkspaceProps => Option.getOrThrow(latest);
   const editing = (): BudgetEditing => workspace().editing;
 
+  const rows = (): ReadonlyArray<BudgetStatus> => workspace().report.statuses;
+
   const row = (label: string): BudgetStatus => {
     const category = workspace().categories.find((entry) => entry.label === label);
 
-    const status = workspace().report.statuses.find(
-      (entry) => entry.budget.categoryId === category?.id
-    );
+    const status = rows().find((entry) => entry.budget.categoryId === category?.id);
 
     if (status === undefined) throw new Error(`Missing ${label}`);
 
@@ -304,6 +321,7 @@ const openMonth = (server: Server): Effect.Effect<Month, Cause.UnknownError> => 
 
   const month: Month = {
     editing,
+    rows,
     row,
     reaches: (check) => Effect.asVoid(reactRendered(() => check(editing()))),
     type: (amount) => work(() => editing().changeRow(row("Restaurantes"), amount)),
@@ -316,6 +334,37 @@ const openMonth = (server: Server): Effect.Effect<Month, Cause.UnknownError> => 
     Effect.as(month)
   );
 };
+
+it.each([
+  { answer: "lost", found: ["Hogar", "Hogar"], recovery: "review" },
+  { answer: "lost", found: ["Viaje", "Viaje"], recovery: "unavailable" },
+  { answer: "lost", found: ["Hogar", "Alimentación"], recovery: "unavailable" },
+  { answer: "refused", found: ["Hogar", "Hogar"], recovery: "unavailable" },
+] as const)("after a $answer rename to Hogar, is at $recovery when it finds $found", (expected) =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const server = makeServer(expected.answer);
+      const month = yield* openMonth(server);
+
+      yield* work(() => month.editing().configureGroup("Alimentación"));
+      yield* work(() =>
+        month.editing().write({
+          target: Option.getOrThrow(month.editing().draft),
+          amount: "",
+          currency: "COP",
+          groupName: "Hogar",
+        })
+      );
+      yield* month.reaches(({ groupRecovery }) => expect(groupRecovery).toBe("required"));
+      server.plan = inherited.map((budget, index) => ({
+        ...budget,
+        groupName: expected.found[index] ?? budget.groupName,
+      }));
+      yield* month.refresh;
+      yield* month.reaches(({ groupRecovery }) => expect(groupRecovery).toBe(expected.recovery));
+    })
+  )
+);
 
 it("saves the pending amount once in its own month and opens only the last requested month", () =>
   Effect.runPromise(
@@ -443,6 +492,41 @@ it("locks the other Categories until the inline amount returns to its saved valu
     })
   ));
 
+it("edits each of two Budgets that share a Category", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const server = makeServer("saved");
+
+      server.plan = [
+        ...inherited,
+        { id: 211, category: 0, amount: "80", currency: "USD", groupName: "Viaje" },
+      ];
+
+      const month = yield* openMonth(server);
+
+      yield* work(() =>
+        month
+          .rows()
+          .slice(2)
+          .forEach((row) => month.editing().changeRow(row, "90"))
+      );
+
+      const { rowAmount, rowDisabled } = month.editing();
+
+      expect(month.rows().map(rowAmount)).toEqual(["100000", "250000", "90"]);
+      expect(month.rows().map(rowDisabled)).toEqual([true, true, false]);
+
+      yield* work(() =>
+        month
+          .rows()
+          .slice(2)
+          .forEach((row) => month.editing().saveRow(row, "90"))
+      );
+
+      expect(server.writes.map(({ request }) => request)).toEqual([`PUT /budgets/${uuid(211)}`]);
+    })
+  ));
+
 it.each<[string, Plan]>([
   ["deleted", inherited.slice(1)],
   ["moved to another Budget Group", inherited.map((row) => ({ ...row, groupName: "Salidas" }))],
@@ -503,13 +587,13 @@ const press = (name: string): Settled =>
 
 const cap = (label: string): HTMLInputElement => named("input", `Presupuesto de ${label} (COP)`);
 
-const enter = (amount: string): Settled =>
-  work(() => {
-    const field = cap("Restaurantes");
-    field.focus();
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(field, amount);
-    field.dispatchEvent(new Event("input", { bubbles: true }));
-  });
+const fill = (field: HTMLInputElement, value: string): void => {
+  field.focus();
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(field, value);
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+};
+
+const enter = (amount: string): Settled => work(() => fill(cap("Restaurantes"), amount));
 
 const reads = (text: string): Settled =>
   Effect.asVoid(reactRendered(() => expect(document.body.textContent).toContain(text)));
@@ -593,6 +677,70 @@ it("opens a chosen month once the pending save ends, and today from there", () =
       yield* press("Hoy");
       yield* showsMonth("Diciembre de 2026");
       expect(location()).toBe("/app/budgets?month=2026-12");
+    })
+  ));
+
+const nameGroup = (name: string): Settled =>
+  work(() =>
+    document
+      .querySelectorAll<HTMLInputElement>("#budget-group")
+      .forEach((field) => fill(field, name))
+  );
+
+it.each([
+  { currency: "COP", message: "Ya tienes un grupo Hogar." },
+  { currency: "USD", message: "Ya tienes un grupo Hogar en USD." },
+])("does not rename a Budget Group to one in $currency that exists", ({ currency, message }) =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const server = makeServer("saved");
+
+      server.plan = [
+        ...inherited,
+        { id: 203, category: 2, amount: "80", currency, groupName: "Hogar" },
+      ];
+      yield* openPage(server);
+      yield* press("Configurar grupo Alimentación");
+      yield* reads("Configurar grupo");
+
+      expect(document.body.textContent).not.toContain("Elegir un grupo existente");
+      yield* nameGroup("Hogar");
+      yield* press("Guardar presupuesto");
+      yield* reads(message);
+      expect(server.writes).toEqual([]);
+
+      yield* nameGroup("Comida");
+      expect(document.body.textContent).not.toContain("Ya tienes un grupo");
+      yield* press("Guardar presupuesto");
+      yield* reactRendered(() =>
+        expect(server.writes.map(({ body }) => body)).toEqual([
+          { month: "2026-11", group: { from: "Alimentación", name: "Comida" } },
+        ])
+      );
+    })
+  )
+);
+
+it("takes the Currency of a Budget Group from the month shown, not from a later Budget", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const server = makeServer();
+
+      server.later = [
+        { id: 205, category: 0, amount: "80", currency: "AUD", groupName: "Alimentación" },
+        { id: 206, category: 0, amount: "80", currency: "USD", groupName: "Viaje" },
+      ];
+      yield* openPage(server);
+      yield* press("Asignar presupuesto a Salud");
+      yield* nameGroup("Alimentación");
+      yield* reads("Moneda del grupo: COP");
+      yield* press("Cerrar");
+
+      yield* press("Configurar grupo Alimentación");
+      yield* nameGroup("Viaje");
+      yield* press("Guardar presupuesto");
+      yield* reads("Ya tienes un grupo Viaje en USD.");
+      expect(server.writes).toEqual([]);
     })
   ));
 

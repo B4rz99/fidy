@@ -11,6 +11,28 @@ import {
 import { AuthenticationModel } from "@/features/authentication/model";
 import { WhatsApp } from "@/features/authentication/whatsapp";
 import {
+  BudgetEditing,
+  BudgetEditorView,
+  BudgetGroupDraftView,
+  BudgetView,
+  BudgetsCommand,
+  BudgetsState,
+  type ChangeBudgetMonth,
+  type EditBudget,
+  type EditBudgetGroup,
+  type HideBudgetFailure,
+  type NewBudget,
+  type OpenBudget,
+  type OpenBudgetGroup,
+  type OpenBudgetWindow,
+} from "@/features/budgets/contract";
+import { BudgetsModel } from "@/features/budgets/model";
+import {
+  budgetEditorViewAtom,
+  budgetGroupDraftViewAtom,
+  budgetViewAtom,
+} from "@/features/budgets/presentation";
+import {
   DashboardCommand,
   DashboardState,
   FeedState,
@@ -105,6 +127,7 @@ export const AppCommand = Schema.Union([
   ...NeedsReviewCommand.members,
   PickAndUpload,
   ...UploadCommand.members,
+  ...BudgetsCommand.members,
 ]);
 
 export type AppCommand = typeof AppCommand.Type;
@@ -127,6 +150,11 @@ export const AppState = Schema.Struct({
   corrections: Corrections,
   needsReview: NeedsReviewState,
   upload: UploadState,
+  budgets: BudgetsState,
+  budgetEditing: BudgetEditing,
+  budgetView: Schema.OptionFromNullOr(BudgetView),
+  budgetEditorView: Schema.OptionFromNullOr(BudgetEditorView),
+  budgetGroupDraftView: Schema.OptionFromNullOr(BudgetGroupDraftView),
   openedPage: Schema.OptionFromNullOr(Schema.String),
 });
 
@@ -148,6 +176,7 @@ export type AppServices =
   | CorrectionModel
   | NeedsReviewModel
   | UploadModel
+  | BudgetsModel
   | AuthenticationModel;
 
 const settle = Effect.gen(function* () {
@@ -156,6 +185,7 @@ const settle = Effect.gen(function* () {
   const quickRecord = yield* QuickRecordModel;
   const transactions = yield* TransactionsModel;
   const reviews = yield* NeedsReviewModel;
+  const budgets = yield* BudgetsModel;
 
   if (Predicate.isTagged(route, "inicio")) yield* dashboard.ensureLoaded;
 
@@ -193,6 +223,11 @@ const settle = Effect.gen(function* () {
     corrections: yield* (yield* CorrectionModel).state,
     needsReview: yield* reviews.state,
     upload: yield* (yield* UploadModel).state,
+    budgets: yield* budgets.state,
+    budgetEditing: yield* budgets.editing,
+    budgetView: registry.get(budgetViewAtom),
+    budgetEditorView: registry.get(budgetEditorViewAtom),
+    budgetGroupDraftView: registry.get(budgetGroupDraftViewAtom),
   };
 });
 
@@ -277,6 +312,31 @@ const uploadActions = Effect.map(UploadModel, (uploads) => ({
     uploads.hideFailure(id),
 }));
 
+const budgetActions = Effect.map(BudgetsModel, (budgets) => ({
+  "budget-month": ({ offset }: typeof ChangeBudgetMonth.Type): Effect.Effect<void> =>
+    budgets.changeMonth(offset),
+  "budget-group": ({ group }: typeof OpenBudgetGroup.Type): Effect.Effect<void> =>
+    budgets.openGroup(group),
+  budget: ({ budget }: typeof OpenBudget.Type): Effect.Effect<void> => budgets.openBudget(budget),
+  "new-budget": ({ category, group }: typeof NewBudget.Type): Effect.Effect<void> =>
+    budgets.startBudget({ category, group }),
+  "budget-draft": ({ changes }: typeof EditBudget.Type): Effect.Effect<void> =>
+    budgets.edit(changes),
+  "budget-window": ({ window }: typeof OpenBudgetWindow.Type): Effect.Effect<void> =>
+    budgets.openWindow(window),
+  "save-budget": (): Effect.Effect<void> => budgets.save,
+  "close-budget": (): Effect.Effect<void> => budgets.closeBudget,
+  "budget-movements": (): Effect.Effect<void> => budgets.openMovements,
+  "delete-budget": (): Effect.Effect<void> => budgets.removeBudget,
+  "budget-group-draft": ({ changes }: typeof EditBudgetGroup.Type): Effect.Effect<void> =>
+    budgets.editGroup(changes),
+  "save-budget-group": (): Effect.Effect<void> => budgets.saveGroup,
+  "delete-budget-group": (): Effect.Effect<void> => budgets.removeGroup,
+  "retry-budget": (): Effect.Effect<void> => budgets.retry,
+  "hide-budget-failure": ({ key }: typeof HideBudgetFailure.Type): Effect.Effect<void> =>
+    budgets.hideFailure(key),
+}));
+
 const openRoute = Effect.fnUntraced(function* (route: AppRoute) {
   yield* (yield* QuickRecordModel).openDetail(Option.none());
   yield* (yield* Navigator).open(route);
@@ -284,16 +344,19 @@ const openRoute = Effect.fnUntraced(function* (route: AppRoute) {
   yield* (yield* CorrectionModel).followRoute(route);
   yield* (yield* NeedsReviewModel).followRoute(route);
   yield* (yield* UploadModel).followRoute(route);
+  yield* (yield* BudgetsModel).followRoute(route);
 });
 
 const refreshRoute = Effect.fnUntraced(function* (route: AppRoute) {
   const dashboard = yield* DashboardModel;
   const transactions = yield* TransactionsModel;
   const reviews = yield* NeedsReviewModel;
+  const budgets = yield* BudgetsModel;
 
   yield* Match.value(route).pipe(
     Match.tag("movimientos", () => Effect.andThen(transactions.refresh, reviews.refresh)),
     Match.tag("por-revisar", () => reviews.refresh),
+    Match.tag("presupuestos", () => budgets.refresh),
     Match.orElse(() => dashboard.reload)
   );
 });
@@ -351,6 +414,7 @@ export const runCommand = Effect.fn("AppCommand.run")(function* (
       ...(yield* transactionActions),
       ...(yield* reviewActions),
       ...(yield* uploadActions),
+      ...(yield* budgetActions),
       record: () => quickRecord.record,
       "retry-recording": () => quickRecord.retry,
       "hide-failure": ({ retryKey }) => quickRecord.hideFailure(retryKey),

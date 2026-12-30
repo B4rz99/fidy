@@ -4,6 +4,8 @@ import { Atom, AtomRegistry } from "effect/reactivity";
 import type { AppState } from "@/commands/catalog";
 import { appLockAtom } from "@/features/app-lock/model";
 import { authenticationViewAtom } from "@/features/authentication/model";
+import { budgetViewAtom } from "@/features/budgets/presentation";
+import { budgetEditingAtom, budgetsAtom } from "@/features/budgets/state";
 import { dashboardAtom, feedAtom, feedRowsAtom } from "@/features/dashboard/model";
 import { needsReviewAtom } from "@/features/needs-review/model";
 import { quickRecordAtom } from "@/features/quick-record/state";
@@ -28,6 +30,9 @@ export type Observed = Pick<
   | "corrections"
   | "needsReview"
   | "upload"
+  | "budgets"
+  | "budgetView"
+  | "budgetEditing"
 >;
 
 const observedAtom = Atom.make((get): Observed => ({
@@ -43,6 +48,9 @@ const observedAtom = Atom.make((get): Observed => ({
   corrections: get(correctionsAtom),
   needsReview: get(needsReviewAtom),
   upload: get(uploadAtom),
+  budgets: get(budgetsAtom),
+  budgetView: get(budgetViewAtom),
+  budgetEditing: get(budgetEditingAtom),
 }));
 
 export const observedOnce = (

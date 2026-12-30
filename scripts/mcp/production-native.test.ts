@@ -78,6 +78,7 @@ const created = {
     id: budgetId,
     categoryId,
     cap: { amount: "1000", currency: "COP" },
+    groupName: "Alimentación",
     createdAt: instant,
     updatedAt: instant,
   },

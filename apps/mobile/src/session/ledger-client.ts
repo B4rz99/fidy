@@ -6,6 +6,7 @@ import {
   TransactionQueryValues,
 } from "@fidy/server/client";
 import { Clock, Effect, Layer, Option, Random, Schedule, Schema, type Scope } from "effect";
+import { SecureRandom } from "effect/crypto";
 import { HttpApiClient } from "effect/http-api";
 import type { AtomRegistry } from "effect/reactivity";
 import { BearerMissing, BearerTransport } from "@/transport/http";
@@ -15,7 +16,7 @@ import { ApiOrigin, type WebSessionOwner } from "./owner";
 
 export type LedgerClient = Pick<
   HttpApiClient.ForApi<typeof FidyApi, BearerMissing>,
-  "transactions" | "categories" | "ingestion"
+  "transactions" | "categories" | "ingestion" | "budgets"
 >;
 
 export const makeLedgerClient: Effect.Effect<
@@ -32,6 +33,7 @@ export const makeLedgerClient: Effect.Effect<
     transactions: HttpApiClient.group(FidyApi, { ...options, group: "transactions" }),
     categories: HttpApiClient.group(FidyApi, { ...options, group: "categories" }),
     ingestion: HttpApiClient.group(FidyApi, { ...options, group: "ingestion" }),
+    budgets: HttpApiClient.group(FidyApi, { ...options, group: "budgets" }),
   }).pipe(Effect.provideContext(authorization));
 });
 
@@ -150,6 +152,15 @@ export const newRetryKey = Effect.zipWith(
   Clock.currentTimeMillis,
   Random.nextInt,
   (now, random) => `${now}_${random}`
+);
+
+const uuidBytes = 16;
+
+const largestByte = 255;
+
+export const newUuid = Random.nextIntBetween(0, largestByte).pipe(
+  Effect.replicateEffect(uuidBytes),
+  Effect.flatMap((bytes) => SecureRandom.make(() => Uint8Array.from(bytes)).uuidV4())
 );
 
 export const withPage = ({

@@ -5,3 +5,4 @@ name: Recording, finding and correcting Transactions
 - runFlow: login.yaml
 - runFlow: quick-record.yaml
 - runFlow: history.yaml
+- runFlow: budgets.yaml

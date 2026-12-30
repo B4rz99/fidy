@@ -55,6 +55,7 @@ const report = (
         cap: { currency: row.currency, amount: row.cap },
         createdAt: period.from,
         updatedAt: period.from,
+        groupName: "Hogar",
       },
       spent: { currency: row.currency, amount: row.spent },
     })),
@@ -206,6 +207,7 @@ const saved = Schema.decodeSync(Schema.toCodecJson(Budget))({
   cap: { currency: "COP", amount: "100000" },
   createdAt: period.from,
   updatedAt: period.from,
+  groupName: "Alimentación",
 });
 
 const write = (
@@ -215,11 +217,10 @@ const write = (
   validatedWrite({
     month: "2026-11",
     edit: {
-      target: { category, budget: Option.none(), groupCategoryIds: Option.none(), ...target },
+      target: { category, budget: Option.none(), wholeGroup: Option.none(), ...target },
       amount: "1.000",
       currency: "COP",
       groupName: "Alimentación",
-      groupCurrency: Option.none(),
       ...edit,
     },
   });
@@ -239,36 +240,39 @@ it("reads a cap with Colombian grouping as whole pesos and creates or updates th
 
   expect(create).toEqual(Option.some({ type: "create", input: { payload } }));
   expect(update).toEqual(
-    Option.some({ type: "update", input: { params: { id: saved.id }, payload } })
+    Option.some({
+      type: "update",
+      input: { params: { id: saved.id }, payload: { month: "2026-11", cap: oneThousand } },
+    })
   );
-  expect(
-    [create, update].map((command) =>
-      Option.match(command, {
-        onNone: () => "refused",
-        onSome: ({ input }) =>
-          "payload" in input ? BigDecimal.format(input.payload.cap.amount) : "deleted",
-      })
-    )
-  ).toEqual(["1000", "1000"]);
-});
-
-it("moves a whole Budget Group to another Currency without restating the cap in it", () => {
-  const groupCategoryIds = [category.id, Category.fields.id.make(uuid(102))];
-
-  expect(
-    write(
-      { currency: "USD", groupCurrency: Option.some("USD") },
-      { budget: Option.some(saved), groupCategoryIds: Option.some(groupCategoryIds) }
-    )
-  ).toEqual(
+  expect(write({ groupName: "Viaje" }, { budget: Option.some(saved) })).toEqual(
     Option.some({
       type: "update",
       input: {
         params: { id: saved.id },
-        payload: { ...payload, groupCurrency: "USD", groupCategoryIds },
+        payload: { month: "2026-11", cap: oneThousand, groupName: "Viaje" },
       },
     })
   );
+});
+
+it("changes a whole Budget Group, with its Currency only when it is another one", () => {
+  const change = (currency: string): ReturnType<typeof write> =>
+    write(
+      { currency, groupName: "Hogar" },
+      { budget: Option.some(saved), wholeGroup: Option.some("Alimentación") }
+    );
+
+  const group = { from: "Alimentación", name: "Hogar" };
+
+  const sent = (changed: Readonly<Record<string, string>>): Option.Option<unknown> =>
+    Option.some({
+      type: "update",
+      input: { params: { id: saved.id }, payload: { month: "2026-11", group: changed } },
+    });
+
+  expect(change("COP")).toEqual(sent(group));
+  expect(change("USD")).toEqual(sent({ ...group, currency: "USD" }));
 });
 
 it.each([

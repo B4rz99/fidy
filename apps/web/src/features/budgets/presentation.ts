@@ -12,18 +12,6 @@ export type Category = CanonicalSuccess<"categories.listCategories">["data"][num
 
 export type CurrentUser = CanonicalSuccess<"identity.getCurrentUser">["data"];
 
-export const defaultBudgetGroup = (label: string): string => {
-  if (["Vivienda", "Servicios"].includes(label)) return "Hogar";
-
-  if (["Restaurantes", "Domicilios", "Mercado"].includes(label)) return "Alimentación";
-
-  if (["Transporte", "Viajes"].includes(label)) return "Movilidad";
-
-  if (["Salud", "Educación"].includes(label)) return "Bienestar";
-
-  return "Otros gastos";
-};
-
 export const budgetRemaining = (status: BudgetStatus): BigDecimal.BigDecimal =>
   BigDecimal.subtract(status.budget.cap.amount, status.spent.amount);
 

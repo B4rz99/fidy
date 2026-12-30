@@ -23,6 +23,7 @@ import {
   Effect,
   Layer,
   Option,
+  Predicate,
   Record,
   Redacted,
   Schema,
@@ -30,6 +31,7 @@ import {
 import {
   Headers,
   HttpClient,
+  type HttpClientRequest,
   HttpRouter,
   HttpServer,
   HttpServerRequest,
@@ -37,6 +39,7 @@ import {
 } from "effect/http";
 import { HttpApi, HttpApiBuilder, type HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
 import { type Ledger, changeLedger, corrected, readLedger, totalsIn } from "./served-ledger";
+import { type ServedBudget, createdBudget, readPlan, updatedBudget } from "./served-budgets";
 import { type ServedReview, readWorkspace, resolveReview, reviewNumbered } from "./served-reviews";
 
 const {
@@ -51,6 +54,9 @@ const {
 
 const { getReviewWorkspace, getReviewItem, getReviewMaterial, applyReviewEdit } =
   FidyApi.groups.ingestion.endpoints;
+
+const { getBudgetStatus, createBudget, updateBudget, deleteBudget } =
+  FidyApi.groups.budgets.endpoints;
 
 const { disclosure, start, status, complete, startApple, completeApple } =
   AppLoginApi.groups.appProviderAuthentication.endpoints;
@@ -81,6 +87,7 @@ const ServedApi = HttpApi.make("fidy")
       applyReviewEdit
     )
   )
+  .add(HttpApiGroup.make("budgets").add(getBudgetStatus, createBudget, updateBudget, deleteBudget))
   .add(AppLoginApi.groups.appLogin)
   .add(
     HttpApiGroup.make("appProviderAuthentication").add(
@@ -98,12 +105,15 @@ export type Account = {
   readonly ledger: Ledger;
   readonly reviewsPerPage: number;
   reviews: ReadonlyArray<ServedReview>;
+  budgets: ReadonlyArray<ServedBudget>;
 };
+
+type Receipt = Readonly<{ input: string; response: HttpServerResponse.HttpServerResponse }>;
 
 type Served = {
   readonly accounts: Readonly<Record<string, Account>>;
   readonly sessions: Map<string, Account>;
-  readonly receipts: Map<string, HttpServerResponse.HttpServerResponse>;
+  readonly receipts: Map<string, Receipt>;
   readonly pairingLifetime: Duration.Input;
   approvedAs: Option.Option<string>;
   isPairingOver: boolean;
@@ -392,6 +402,75 @@ const reviewHandlers = (served: Served): Handled<"ingestion"> =>
       .handle("applyReviewEdit", (asked) => resolved(served, asked))
   );
 
+type SavedBudget = ReturnType<typeof createdBudget>;
+
+const savedIn = (
+  account: Account,
+  result: SavedBudget
+):
+  | Response
+  | Readonly<{
+      data: Option.Option.Value<SavedBudget>["saved"];
+      next: [];
+    }> => {
+  if (Option.isNone(result)) return refused("validation_failed");
+
+  account.budgets = result.value.budgets;
+
+  return { data: result.value.saved, next: [] };
+};
+
+const monthLength = 7;
+
+const planned = Effect.fnUntraced(function* (
+  served: Served,
+  { request, query }: HttpApiEndpoint.Request<typeof getBudgetStatus>
+) {
+  const { budgets, ledger } = yield* accountOf(served, request);
+  const now = yield* DateTime.now;
+  const { timeZone, month = DateTime.formatIsoDate(now).slice(0, monthLength) } = query;
+
+  return { data: readPlan({ budgets, ledger, month, timeZone }), next: [] };
+});
+
+const replanned = Effect.fnUntraced(function* (
+  served: Served,
+  { request, params: { id }, payload }: HttpApiEndpoint.Request<typeof updateBudget>
+) {
+  const account = yield* accountOf(served, request);
+
+  return account.budgets.some((each) => each.id === id)
+    ? savedIn(account, updatedBudget({ budgets: account.budgets, id, payload }))
+    : refused("not_found");
+});
+
+const unplanned = Effect.fnUntraced(function* (
+  served: Served,
+  { request, params: { id } }: HttpApiEndpoint.Request<typeof deleteBudget>
+) {
+  const account = yield* accountOf(served, request);
+  const left = account.budgets.filter((each) => each.id !== id);
+
+  if (left.length === account.budgets.length) return refused("not_found");
+
+  account.budgets = left;
+
+  return { data: id, next: [] };
+});
+
+const budgetHandlers = (served: Served): Handled<"budgets"> =>
+  HttpApiBuilder.group(ServedApi, "budgets", (handlers) =>
+    handlers
+      .handle("getBudgetStatus", (asked) => planned(served, asked))
+      .handle("createBudget", ({ request, payload }) =>
+        Effect.map(accountOf(served, request), (account) =>
+          savedIn(account, createdBudget({ budgets: account.budgets, payload }))
+        )
+      )
+      .handle("updateBudget", (asked) => replanned(served, asked))
+      .handle("deleteBudget", (asked) => unplanned(served, asked))
+  );
+
 const bearerLength = 43;
 
 const pollingIntervalSeconds = 5;
@@ -570,21 +649,33 @@ const answeredByFixtures = (
   return Effect.succeed(signedByApple(url));
 };
 
-const firstRefusalStatus = 300;
+const firstUnansweredStatus = 500;
+
+const inputOf = ({ method, url, body }: HttpClientRequest.HttpClientRequest): string =>
+  [
+    method,
+    url,
+    Predicate.isTagged(body, "Uint8Array") ? new TextDecoder().decode(body.body) : "",
+  ].join(" ");
 
 const oncePerRetryKey = Effect.fnUntraced(function* <E, R>(
   { receipts }: Served,
-  request: Request,
+  asked: HttpClientRequest.HttpClientRequest,
   answered: Effect.Effect<Response, E, R>
 ) {
-  const key = Headers.get(request.headers, "fidy-retry-key");
+  const input = inputOf(asked);
+  const key = Headers.get(asked.headers, "fidy-retry-key");
   const receipt = Option.flatMapNullishOr(key, (known) => receipts.get(known));
 
-  if (Option.isSome(receipt)) return receipt.value;
+  if (Option.isSome(receipt)) {
+    return receipt.value.input === input ? receipt.value.response : refused("validation_failed");
+  }
 
   const response = yield* answered;
 
-  if (Option.isSome(key) && response.status < firstRefusalStatus) receipts.set(key.value, response);
+  if (Option.isSome(key) && response.status < firstUnansweredStatus) {
+    receipts.set(key.value, { input, response });
+  }
 
   return response;
 });
@@ -612,6 +703,7 @@ export const inProcessServer = Effect.fn(function* (
         historyHandlers(served),
         accountHandlers(served),
         reviewHandlers(served),
+        budgetHandlers(served),
         appLoginHandlers(served),
         providerHandlers(served),
       ]),
@@ -632,7 +724,7 @@ export const inProcessServer = Effect.fn(function* (
     const answered =
       url.origin === origins.fixtures
         ? answeredByFixtures(served, request, url)
-        : oncePerRetryKey(served, request, answerApi).pipe(
+        : oncePerRetryKey(served, asked, answerApi).pipe(
             Effect.provideService(HttpServerRequest.HttpServerRequest, request),
             Effect.scoped,
             Effect.tapCause(Effect.logError),

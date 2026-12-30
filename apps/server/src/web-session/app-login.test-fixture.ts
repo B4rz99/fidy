@@ -396,6 +396,7 @@ export const seedFixtureLedger = Effect.fn(function* (
     body: Option.some({
       categoryId: categoryIds.restaurantes,
       cap: { amount: restaurantCap, currency: "COP" },
+      month: "2020-01",
     }),
   });
 

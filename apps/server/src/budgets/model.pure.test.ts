@@ -38,6 +38,7 @@ const budget = {
   cap: cop("100000"),
   createdAt: march.from,
   updatedAt: march.from,
+  groupName: "Hogar",
 };
 
 type Refusal = Readonly<{ path: ReadonlyArray<unknown>; message: string }>;
@@ -57,8 +58,8 @@ const accepts = (schema: Schema.Decoder<unknown>, input: unknown): boolean =>
 it("requires a positive cap in a Budget and in the inputs that create or update it", () => {
   const schemas = [
     ["Budget", Budget, budget],
-    ["create", CreateBudgetInput, { categoryId }],
-    ["update", UpdateBudgetInput, { categoryId }],
+    ["create", CreateBudgetInput, { categoryId, month: "2026-03" }],
+    ["update", UpdateBudgetInput, { month: "2026-03" }],
   ] as const;
 
   for (const [label, schema, fields] of schemas) {
@@ -202,31 +203,32 @@ it("latches a month only at zero, 80 or 100", () => {
   expect(accepted).toStrictEqual([0, 80, 100]);
 });
 
-it("changes a Budget Group only with its name, and its Currency only with month and collection", () => {
-  const collection = "Group currency requires a selected collection, name, and month";
+it("changes either a Budget's own facts or its whole group", () => {
+  const group = { from: "Casa", name: "Hogar" };
 
-  const complete = {
-    groupCurrency: "USD",
-    groupName: "Hogar",
-    month: "2026-03",
-    groupCategoryIds: [otherCategoryId, categoryId],
-  };
+  const accepted = [
+    { cap: usd("40") },
+    { groupName: "Hogar" },
+    { categoryId, cap: usd("40"), groupName: "Hogar" },
+    { group },
+    { group: { ...group, currency: "USD" } },
+  ];
 
-  const cases = [
-    [{}, "accepted"],
-    [complete, "accepted"],
-    [{ groupName: "Hogar", groupCategoryIds: [otherCategoryId] }, "accepted"],
-    [{ groupCategoryIds: [categoryId] }, "A group rename requires groupName"],
-    [{ ...complete, groupCategoryIds: [otherCategoryId] }, collection],
-    [{ groupCurrency: "USD", groupName: "Hogar", month: "2026-03" }, collection],
-    [{ groupCurrency: "USD", month: "2026-03", groupCategoryIds: [categoryId] }, collection],
-    [{ groupCurrency: "USD", groupName: "Hogar", groupCategoryIds: [categoryId] }, collection],
-  ] as const;
+  const refused = [
+    {},
+    { group, cap: usd("40") },
+    { group, categoryId },
+    { group, groupName: "Hogar" },
+    { group: { name: "Hogar" } },
+    { group: { ...group, currency: "ZZZ" } },
+  ];
 
-  for (const [change, expected] of cases) {
-    const result = refusal(UpdateBudgetInput, { categoryId, cap: usd("40"), ...change });
-    expect(result === "accepted" ? result : result.message, JSON.stringify(change)).toBe(expected);
-  }
+  expect(
+    [...accepted, ...refused].filter((change) =>
+      accepts(UpdateBudgetInput, { month: "2026-03", ...change })
+    )
+  ).toStrictEqual(accepted);
+  expect(accepts(UpdateBudgetInput, { cap: usd("40") })).toBe(false);
 });
 
 it("names a Budget month as YYYY-MM from 2000 and a Budget Group with 1 to 64 visible characters", () => {

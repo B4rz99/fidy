@@ -22,6 +22,7 @@ const budget = {
   cap: money("125.55"),
   createdAt: opened,
   updatedAt: opened,
+  groupName: "Hogar",
 };
 
 const period = {

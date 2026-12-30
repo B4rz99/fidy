@@ -40,6 +40,7 @@ export {
   ReviewCommand,
   ReviewDraft,
   TransactionQueryValues,
+  defaultBudgetGroup,
 } from "@fidy/server/client";
 
 export {

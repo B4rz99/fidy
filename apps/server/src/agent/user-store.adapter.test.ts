@@ -173,7 +173,13 @@ it.effect("shows every child of an atomic batch and commits them together in ord
         ],
         [
           "budgets.createBudget",
-          { payload: { categoryId: salud, cap: { amount: "320000", currency: "COP" } } },
+          {
+            payload: {
+              categoryId: salud,
+              cap: { amount: "320000", currency: "COP" },
+              month: "2026-12",
+            },
+          },
         ],
         ["categories.createKeywordRule", { payload: { keyword: "taxi", categoryId: transporte } }],
         ["memory.remember", { payload: { text: "Voy en taxi los lunes" } }],
@@ -185,7 +191,7 @@ it.effect("shows every child of an atomic batch and commits them together in ord
       "1. Olvidar el recuerdo «El arriendo vence el día 5». Se borrará definitivamente.",
       "2. Preparar tu tablero inicial. Si ya tienes uno, conservará tus cambios.",
       "3. Registrar un gasto de 18.500 pesos, del 7 de diciembre de 2026, con «Taxi Libre», nota «Al aeropuerto», en Transporte.",
-      "4. Crear el presupuesto de Salud: 320.000 pesos.",
+      "4. Crear el presupuesto de Salud: 320.000 pesos para diciembre de 2026.",
       "5. Crear una regla: clasificar los próximos registros que incluyan «taxi» como Transporte. Los gastos ya guardados se conservan.",
       "6. Recordar «Voy en taxi los lunes».",
     ]);
@@ -288,7 +294,7 @@ it.effect("moves a reviewed Budget to its new Category and caps only the named m
     const turns = yield* hostedTurns();
     const budget = "22460000-0000-4000-8000-000000000040";
     turns.exec(
-      "INSERT INTO budgets(id,user_id,category_id,category_revision,currency,cap,created_at_ms,updated_at_ms) VALUES(?,?,?,'co-1','COP','500000',?,?)",
+      "INSERT INTO budgets(id,user_id,category_id,category_revision,currency,cap,created_at_ms,updated_at_ms,group_name) VALUES(?,?,?,'co-1','COP','500000',?,?,'Casa')",
       budget,
       alice.user,
       otros,
@@ -309,7 +315,7 @@ it.effect("moves a reviewed Budget to its new Category and caps only the named m
     });
 
     expect(text).toBe(
-      "Cambiar el presupuesto de Otros, de 500.000 pesos. Quedará en Transporte: 650.000 pesos para febrero de 2027."
+      "Cambiar el presupuesto de Otros, de 500.000 pesos, grupo «Casa». Quedará en Transporte: 650.000 pesos para febrero de 2027."
     );
     expect((yield* turns.converse(command)).text).toBe(confirmed);
     expect(turns.exec("SELECT id,category_id,cap FROM budgets")).toEqual([

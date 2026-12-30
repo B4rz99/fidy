@@ -1,0 +1,86 @@
+appId: ${APP_ID}
+name: Planning, correcting and deleting a Budget in Presupuestos
+---
+- tapOn: "Presupuestos"
+- extendedWaitUntil:
+    visible:
+      id: "budget-group"
+    timeout: 30000
+- takeScreenshot: 21-budgets
+- tapOn:
+    id: "new-budget"
+- assertVisible: "Categoría"
+- waitForAnimationToEnd
+- takeScreenshot: 22-budget-category
+- tapOn: ".*Mercado"
+- assertVisible: "Grupo: Alimentación"
+- tapOn:
+    id: "key-7"
+- repeat:
+    times: 5
+    commands:
+      - tapOn:
+          id: "key-0"
+- assertVisible: "Monto COP 700.000"
+- takeScreenshot: 23-budget-new
+- tapOn:
+    id: "save-budget"
+- extendedWaitUntil:
+    visible: "Alimentación, .*"
+    timeout: 30000
+- tapOn: "Alimentación, .*"
+- extendedWaitUntil:
+    visible: "Mercado, .*"
+    timeout: 30000
+- waitForAnimationToEnd
+- takeScreenshot: 24-budget-group
+- tapOn:
+    id: "edit-group"
+- waitForAnimationToEnd
+- takeScreenshot: 25-budget-group-settings
+- tapOn: "Moneda: COP"
+- waitForAnimationToEnd
+- takeScreenshot: 25-budget-group-currency
+- tapOn: "USD"
+- assertVisible: "Moneda: USD"
+- tapOn:
+    id: "save-group"
+- assertVisible: "¿Cambiar la moneda a USD?"
+- waitForAnimationToEnd
+- takeScreenshot: 25-budget-group-confirmation
+- tapOn: "Cancelar"
+- assertVisible: "Moneda: USD"
+- tapOn: "Cancelar"
+- tapOn: "Mercado, .*"
+- extendedWaitUntil:
+    visible:
+      id: "budget-editor"
+    timeout: 30000
+- waitForAnimationToEnd
+- takeScreenshot: 26-budget-editor
+- tapOn: "Gastado: .*"
+- extendedWaitUntil:
+    visible: "Quitar filtro .*Mercado"
+    timeout: 30000
+- takeScreenshot: 27-budget-movements
+- tapOn: "Quitar filtro .*Mercado"
+- tapOn: "Quitar filtro Gastos"
+- tapOn: "Quitar filtro .* de .*"
+- tapOn: "Presupuestos"
+- extendedWaitUntil:
+    visible: "Mercado, .*"
+    timeout: 30000
+- tapOn: "Mercado, .*"
+- tapOn:
+    id: "delete"
+- assertVisible: "¿Eliminar el presupuesto de Mercado?"
+- waitForAnimationToEnd
+- takeScreenshot: 28-budget-delete
+- tapOn:
+    id: "confirm"
+- extendedWaitUntil:
+    notVisible: "Mercado, .*"
+    timeout: 30000
+- takeScreenshot: 29-budget-deleted
+- tapOn:
+    id: "close-group"

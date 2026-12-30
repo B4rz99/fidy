@@ -1,11 +1,11 @@
-import { deriveCurrentBudgetMonth } from "~/budgets/decisions.pure";
+import { budgetMonthPeriod, deriveCurrentBudgetMonth } from "~/budgets/decisions.pure";
 import type { BudgetQueryOperation } from "~/budgets/budgets-contract";
 import {
   type AppliedBudgetMonth,
   BudgetId,
   BudgetStatusQueryParameters,
 } from "~/budgets/model.pure";
-import { DateTime, Option, Schema } from "effect";
+import { type DateTime, Option, Schema } from "effect";
 
 const statusParameters = (url: URL): Option.Option<typeof BudgetStatusQueryParameters.Type> => {
   const keys = [...url.searchParams.keys()];
@@ -55,15 +55,6 @@ export const budgetPeriod = ({
   now: DateTime.Utc;
   query: typeof BudgetStatusQueryParameters.Type;
 }>): AppliedBudgetMonth =>
-  deriveCurrentBudgetMonth({
-    now:
-      query.month === undefined
-        ? now
-        : DateTime.toUtc(
-            DateTime.makeZonedUnsafe(`${query.month}-01T00:00:00Z`, {
-              timeZone: query.timeZone,
-              adjustForTimeZone: true,
-            })
-          ),
-    timeZone: query.timeZone,
-  });
+  query.month === undefined
+    ? deriveCurrentBudgetMonth({ now, timeZone: query.timeZone })
+    : budgetMonthPeriod({ month: query.month, timeZone: query.timeZone });

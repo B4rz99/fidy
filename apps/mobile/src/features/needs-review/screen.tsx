@@ -289,7 +289,7 @@ const FactRows = ({
           key={fact}
           label={factLabels[fact]}
           value={value}
-          missing={missing.some((each) => each === fact)}
+          kind={missing.some((each) => each === fact) ? "missing" : "field"}
           onPress={() => onOpenFact(Option.some(fact))}
         />
       ))}

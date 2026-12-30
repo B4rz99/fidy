@@ -231,7 +231,9 @@ export type {
   WhatsAppConnectionStanding,
 } from "~/onboarding/declarations";
 
-export { BudgetMonth } from "~/budgets/model.pure";
+export { BudgetGroupName, BudgetMonth, maximumBudgetGroupNameLength } from "~/budgets/model.pure";
+
+export { budgetMonthPeriod } from "~/budgets/decisions.pure";
 
 export { Currency, currencyMetadata } from "~/kernel/money.pure";
 
@@ -270,7 +272,7 @@ export {
   browserSessionBindingPath,
 } from "~/browser-transport/declarations";
 
-export { Budget, BudgetStatusReport } from "~/budgets/model.pure";
+export { Budget, BudgetStatusReport, defaultBudgetGroup } from "~/budgets/model.pure";
 
 export type {
   ProcessingConsentStatus,

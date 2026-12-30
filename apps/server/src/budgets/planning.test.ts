@@ -6,6 +6,7 @@ import {
   validationRejection,
   validationRejectionWithFields,
 } from "~/canonical-admission/canonical-admission-contract";
+import { commitLocalPlan } from "~/canonical-admission/canonical-admission";
 import { CategoryId } from "~/categories/model.pure";
 import { UserId } from "~/identity/model.pure";
 import { IanaTimeZone } from "~/kernel/context.pure";
@@ -15,7 +16,12 @@ import { retainLocalBudgetThresholds } from "./budgets";
 import { type BudgetQueryOperation, BudgetThresholdEvaluation } from "./budgets-contract";
 import { budgetParameters } from "~/budgets/internal/budget-queries";
 import { budgetFromRow, budgetsFromRows } from "~/budgets/internal/budget-row";
-import { deleteLocalBudget, saveLocalBudget } from "~/budgets/internal/sqlite-planning";
+import {
+  changeLocalBudget,
+  createLocalBudget,
+  deleteLocalBudget,
+  prepareBudgetChange,
+} from "~/budgets/internal/sqlite-planning";
 import { queryLocalBudget } from "~/budgets/internal/sqlite-workspace";
 import { encodeBudgetWorkspace } from "~/budgets/internal/workspace-encoding";
 import {
@@ -53,6 +59,14 @@ const july = instant("2026-07-15T12:00:00Z");
 
 const refusedInput = validationRejection("Budget input unavailable.");
 
+const usesCurrency = (currency: Currency): ReturnType<typeof validationRejectionWithFields> =>
+  validationRejectionWithFields({
+    message: "The Budget Group uses another Currency in that month.",
+    fields: [
+      { path: "groupName", message: `Choose another groupName: this one uses ${currency}.` },
+    ],
+  });
+
 const missing = notFoundRejection("Budget or Category unavailable.");
 
 const MoneyView = Schema.Struct({ amount: Schema.String, currency: Currency });
@@ -63,7 +77,7 @@ const BudgetView = Schema.Struct({
   cap: MoneyView,
   createdAt: Schema.String,
   updatedAt: Schema.String,
-  groupName: Schema.optionalKey(Schema.String),
+  groupName: Schema.String,
 });
 
 type BudgetView = typeof BudgetView.Type;
@@ -98,9 +112,9 @@ const budgetsOf = answerOf(Schema.Array(BudgetView));
 
 const reportOf = answerOf(ReportView);
 
-type SaveFields = Partial<typeof UpdateBudgetInput.Encoded>;
+const decodeCreation = Schema.decodeEffect(Schema.toCodecJson(CreateBudgetInput));
 
-const decodeInput = Schema.decodeEffect(Schema.toCodecJson(UpdateBudgetInput));
+const decodeChange = Schema.decodeEffect(Schema.toCodecJson(UpdateBudgetInput));
 
 type MoneyInput = typeof Budget.Encoded.cap;
 
@@ -110,29 +124,29 @@ const usd = (amount: string): MoneyInput => ({ amount, currency: "USD" });
 
 type Actor = Partial<Readonly<{ user: UserId; now: number }>>;
 
-const save = Effect.fn(function* (
-  id: Option.Option<BudgetId>,
-  fields: SaveFields,
+const create = Effect.fn(function* (
+  fields: Partial<typeof CreateBudgetInput.Encoded>,
   { user = alice, now = july }: Actor = {}
 ) {
   const input = yield* Effect.orDie(
-    decodeInput({ categoryId: dining, cap: cop("100"), ...fields })
+    decodeCreation({ categoryId: dining, cap: cop("100"), month: "2026-07", ...fields })
   );
 
-  const result = yield* saveLocalBudget({ id, input }, user, now);
+  const result = yield* createLocalBudget(input, user, now);
 
   return { status: result.status, budget: yield* budgetOf(result.body) };
 });
 
-const create = (fields: SaveFields, actor?: Actor): ReturnType<typeof save> =>
-  save(Option.none(), fields, actor);
+const revise = Effect.fn(function* (
+  { id }: BudgetView,
+  fields: Partial<typeof UpdateBudgetInput.Encoded>,
+  { user = alice, now = july }: Actor = {}
+) {
+  const input = yield* Effect.orDie(decodeChange({ month: "2026-07", ...fields }));
+  const result = yield* changeLocalBudget({ id, input }, user, now);
 
-const revise = (budget: BudgetView, fields: SaveFields, actor?: Actor): ReturnType<typeof save> =>
-  save(
-    Option.some(budget.id),
-    { categoryId: budget.categoryId, cap: budget.cap, ...fields },
-    actor
-  );
+  return { status: result.status, budget: yield* budgetOf(result.body) };
+});
 
 const parameters = (
   operation: BudgetQueryOperation,
@@ -171,8 +185,8 @@ const refusals = <A, E, R>(
 ): Effect.Effect<ReadonlyArray<E>, A, R> =>
   Effect.forEach(attempts, (attempt) => Effect.flip(attempt));
 
-const summary = ({ categoryId, cap, groupName = "" }: BudgetView): string =>
-  `${categoryNames.get(categoryId)} ${cap.amount} ${cap.currency} ${groupName}`.trimEnd();
+const summary = ({ categoryId, cap, groupName }: BudgetView): string =>
+  `${categoryNames.get(categoryId)} ${cap.amount} ${cap.currency} ${groupName}`;
 
 const plan = Effect.fn(function* (month: string, actor?: Actor) {
   const { initialized, statuses } = yield* report({ month }, actor);
@@ -285,26 +299,22 @@ const storedBudget = {
   cap: { amount: "9007199254740993.15", currency: "USD" },
   createdAt: "2026-07-01T05:00:00.001Z",
   updatedAt: "2026-07-02T06:07:08.009Z",
+  groupName: "Casa",
 };
 
 it.effect("decodes stored Budgets with exact caps and timestamps, alone and together", () =>
   Effect.gen(function* () {
-    const { group_name: _group, ...ungrouped } = storedRow;
-
     const rows = [
       row(),
-      row({ group_name: null, cap: "0.01" }),
-      ungrouped,
+      row({ cap: "0.01" }),
       row({ created_at_ms: -62_135_596_800_000, updated_at_ms: 253_402_300_799_999 }),
     ];
 
     const expected = [
-      { ...storedBudget, groupName: "Casa" },
-      { ...storedBudget, cap: { amount: "0.01", currency: "USD" } },
       storedBudget,
+      { ...storedBudget, cap: { amount: "0.01", currency: "USD" } },
       {
         ...storedBudget,
-        groupName: "Casa",
         createdAt: "0001-01-01T00:00:00.000Z",
         updatedAt: "9999-12-31T23:59:59.999Z",
       },
@@ -331,6 +341,7 @@ it.effect.each([
   { currency: "ZZZ" },
   { group_name: " " },
   { group_name: "" },
+  { group_name: null },
   { id: "budget" },
   { category_id: null },
 ])("refuses a stored Budget with %j, also among valid rows", (fields) =>
@@ -462,8 +473,8 @@ it.effect(
   "creates, reads, revises and deletes a Budget without touching its neighbor",
   onStore((store) =>
     Effect.gen(function* () {
-      const created = yield* create({ cap: cop("100.50"), month: "2026-07", groupName: "Casa" });
-      const neighbor = yield* create({ cap: usd("7"), month: "2026-07" });
+      const created = yield* create({ cap: cop("100.50"), groupName: "Casa" });
+      const neighbor = yield* create({ cap: usd("7"), groupName: "Viaje" });
       const { id } = created.budget;
 
       expect(created).toStrictEqual({
@@ -507,11 +518,11 @@ it.effect(
       expect(yield* read(id, { now: august })).toStrictEqual(revised.budget);
       expect((yield* read(id, { now: august - 1 })).cap).toStrictEqual(cop("100.5"));
 
-      const deleted = yield* deleteLocalBudget(id, alice);
+      const deleted = yield* deleteLocalBudget(id, alice, july);
       expect(deleted).toMatchObject({ status: 200, body: { data: id } });
 
       expect(yield* Effect.flip(read(id))).toStrictEqual(missing);
-      expect(yield* Effect.flip(deleteLocalBudget(id, alice))).toStrictEqual(missing);
+      expect(yield* Effect.flip(deleteLocalBudget(id, alice, july))).toStrictEqual(missing);
       expect(yield* Effect.flip(revise(created.budget, { cap: cop("1") }))).toStrictEqual(missing);
 
       expect(
@@ -526,11 +537,40 @@ it.effect(
 );
 
 it.effect(
+  "creates the Budget of a chosen id once, and never over a later change",
+  onStore(() =>
+    Effect.gen(function* () {
+      const { budget } = yield* create({ id: budgetId });
+      expect(budget.id).toBe(budgetId);
+
+      yield* revise(budget, { cap: cop("40"), groupName: "Casa" });
+      const repeated = yield* create({ id: budgetId, categoryId: transport, cap: usd("3") });
+
+      expect(repeated.status).toBe(201);
+      expect(yield* caps("2026-07")).toStrictEqual(["dining 40 COP Casa"]);
+
+      yield* deleteLocalBudget(budget.id, alice, july);
+      yield* create({});
+      expect(yield* Effect.flip(revise(budget, { cap: cop("9") }))).toStrictEqual(missing);
+      expect(yield* caps("2026-07")).toStrictEqual(["dining 100 COP Alimentación"]);
+    })
+  )
+);
+
+it.effect(
   "freezes only written Budget months and previews the closest earlier plan",
   onStore((store) =>
     Effect.gen(function* () {
-      const base = yield* create({ categoryId: groceries, cap: cop("50") });
-      const { budget: monthly } = yield* create({ month: "2026-07" });
+      const food = (caps: ReadonlyArray<string>): ReadonlyArray<string> =>
+        caps.map((cap) => `${cap} COP Alimentación`);
+
+      const { budget: base } = yield* create({
+        categoryId: groceries,
+        cap: cop("50"),
+        month: "2026-06",
+      });
+
+      const { budget: monthly } = yield* create({});
       recorder(store)({ amount: "30" });
 
       const repeated = { categoryId: groceries, cap: cop("9") };
@@ -538,25 +578,17 @@ it.effect(
         yield* refusals([create(repeated), create({ ...repeated, month: "2026-08" })])
       ).toStrictEqual([refusedInput, refusedInput]);
 
-      expect(yield* plan("2026-07")).toStrictEqual({
-        initialized: true,
-        caps: ["dining 100 COP", "groceries 50 COP"],
-      });
-      expect(yield* plan("2026-08")).toStrictEqual({
-        initialized: false,
-        caps: ["dining 100 COP", "groceries 50 COP"],
-      });
+      const july = food(["dining 100", "groceries 50"]);
+      expect(yield* plan("2026-07")).toStrictEqual({ initialized: true, caps: july });
+      expect(yield* plan("2026-08")).toStrictEqual({ initialized: false, caps: july });
 
-      yield* revise(base.budget, { cap: cop("70") });
-      expect(yield* caps("2026-07")).toStrictEqual(["dining 100 COP", "groceries 50 COP"]);
-      expect(yield* plan("2026-06")).toStrictEqual({
-        initialized: false,
-        caps: ["groceries 70 COP"],
-      });
+      yield* revise(base, { cap: cop("70"), month: "2026-06" });
+      expect(yield* caps("2026-07")).toStrictEqual(july);
+      expect(yield* caps("2026-06")).toStrictEqual(food(["groceries 70"]));
 
       yield* revise(monthly, { cap: cop("150"), month: "2026-10" });
       yield* revise(monthly, { cap: cop("120"), month: "2026-08" });
-      yield* revise(monthly, { cap: cop("90"), month: "2026-07" });
+      yield* revise(monthly, { cap: cop("90") });
 
       const planned = yield* Effect.forEach(
         ["2026-06", "2026-07", "2026-08", "2026-09", "2026-10", "2027-01"],
@@ -569,7 +601,7 @@ it.effect(
           ...statuses.map((status) => status.budget.cap.amount),
         ])
       ).toStrictEqual([
-        [false],
+        [true],
         [true, "90"],
         [true, "120"],
         [false, "120"],
@@ -578,8 +610,9 @@ it.effect(
       ]);
 
       yield* revise(monthly, { cap: cop("60"), month: "2026-05" });
-      expect(yield* caps("2026-06")).toStrictEqual(["dining 60 COP", "groceries 70 COP"]);
-      expect(yield* caps("2026-04")).toStrictEqual(["groceries 70 COP"]);
+      expect(yield* caps("2026-06")).toStrictEqual(food(["dining 60", "groceries 70"]));
+      expect(yield* caps("2026-05")).toStrictEqual(food(["dining 60"]));
+      expect(yield* caps("2026-04")).toStrictEqual([]);
     })
   )
 );
@@ -588,38 +621,22 @@ it.effect(
   "changes a Group Currency from its month on and keeps it through a rename",
   onStore((store) =>
     Effect.gen(function* () {
-      const grouped = { groupName: "Casa", month: "2026-07" };
-      const { budget: first } = yield* create(grouped);
+      const { budget: first } = yield* create({ groupName: "Casa" });
 
-      yield* create({ ...grouped, categoryId: groceries, cap: cop("40") });
-      yield* create({ ...grouped, categoryId: transport, cap: cop("8"), groupName: "Ocio" });
+      yield* create({ groupName: "Casa", categoryId: groceries, cap: cop("40") });
+      yield* create({ groupName: "Ocio", categoryId: transport, cap: cop("8") });
       enrollNeighbor(store);
-      yield* create(grouped, { user: bob });
-
-      const change = {
-        groupName: "Casa",
-        month: "2026-09",
-        groupCurrency: "USD",
-        groupCategoryIds: [dining, groceries],
-      } as const;
-
-      expect(yield* Effect.flip(revise(first, { ...change, cap: usd("100") }))).toStrictEqual(
-        validationRejectionWithFields({
-          message:
-            "The submitted cap Currency differs from the saved Budget Group Currency. Read the current Budget before retrying.",
-          fields: [
-            {
-              path: "cap.currency",
-              message: "Use the saved Currency for the existing Budget cap.",
-            },
-          ],
-        })
-      );
+      yield* create({ groupName: "Casa" }, { user: bob });
 
       const before = ["dining 100 COP Casa", "groceries 40 COP Casa", "transport 8 COP Ocio"];
       expect(yield* plan("2026-09")).toStrictEqual({ initialized: false, caps: before });
 
-      expect((yield* revise(first, change)).budget.cap).toStrictEqual(usd("100"));
+      const changed = yield* revise(first, {
+        month: "2026-09",
+        group: { from: "Casa", name: "Casa", currency: "USD" },
+      });
+
+      expect(changed.budget.cap).toStrictEqual(usd("100"));
 
       const after = ["transport 8 COP Ocio", "dining 100 USD Casa", "groceries 40 USD Casa"];
       expect(yield* caps("2026-08")).toStrictEqual(before);
@@ -627,22 +644,29 @@ it.effect(
       expect(yield* caps("2027-01")).toStrictEqual(after);
       expect(yield* caps("2026-09", { user: bob })).toStrictEqual(["dining 100 COP Casa"]);
 
+      const month = "2026-10";
+
+      expect(
+        yield* refusals([
+          revise(first, { month, cap: cop("3") }),
+          revise(first, { month, group: { from: "Casa", name: "Ocio" } }),
+          revise(first, { month, group: { from: "Viaje", name: "Hogar" } }),
+        ])
+      ).toStrictEqual([refusedInput, refusedInput, refusedInput]);
+
       const member = { groupName: "Casa", categoryId: category(5) };
 
       expect(
         yield* refusals([
           create({ ...member, cap: cop("3"), month: "2026-09" }),
           create({ ...member, cap: usd("3"), month: "2026-08" }),
-          revise(first, { groupName: "Casa", month: "2026-10", cap: cop("3") }),
+          revise(first, { month, groupName: "Ocio" }),
         ])
-      ).toStrictEqual([refusedInput, refusedInput, refusedInput]);
+      ).toStrictEqual([usesCurrency("USD"), usesCurrency("COP"), usesCurrency("COP")]);
 
-      yield* revise(first, {
-        cap: usd("100"),
-        month: "2026-10",
-        groupName: "Hogar",
-        groupCategoryIds: [dining, groceries],
-      });
+      const rename = { month, group: { from: "Casa", name: "Hogar" } };
+      yield* revise(first, rename);
+      expect(yield* Effect.flip(revise(first, rename))).toStrictEqual(refusedInput);
 
       const renamed = (planned: ReadonlyArray<string>): ReadonlyArray<string> =>
         planned.map((cap) => cap.replace("Casa", "Hogar"));
@@ -655,51 +679,109 @@ it.effect(
 );
 
 it.effect(
-  "keeps a Group Currency through a rename without a month and off any other group",
+  "renames every Budget of a group, named by default or later, and none of another group",
   onStore(() =>
     Effect.gen(function* () {
-      const members = [dining, groceries];
-      const { budget } = yield* create({ groupName: "Casa", month: "2026-07" });
+      const { budget: food } = yield* create({});
+      const { budget: home } = yield* create({ groupName: "Casa", categoryId: transport });
 
-      yield* create({ groupName: "Casa", month: "2026-07", categoryId: groceries, cap: cop("40") });
-      yield* create({ groupName: "Ocio", month: "2026-07", categoryId: transport, cap: cop("8") });
-      yield* revise(budget, {
-        groupName: "Casa",
+      yield* revise(home, {
         month: "2026-09",
-        groupCurrency: "USD",
-        groupCategoryIds: members,
+        group: { from: "Casa", name: "Casa", currency: "USD" },
       });
+      yield* create({
+        groupName: "Alimentación",
+        categoryId: transport,
+        cap: cop("7"),
+        month: "2026-09",
+      });
+      yield* revise(food, { month: "2026-08", group: { from: "Alimentación", name: "Comida" } });
 
-      const rename = { groupName: "Hogar", groupCategoryIds: members };
-
-      expect(
-        yield* refusals([
-          revise(budget, rename),
-          revise(budget, {
-            cap: usd("100"),
-            groupName: "Viaje",
-            groupCategoryIds: [...members, transport],
-          }),
-        ])
-      ).toStrictEqual([refusedInput, refusedInput]);
-
-      const renamed = yield* revise(budget, { ...rename, cap: usd("100") });
-
-      expect(renamed.budget.cap).toStrictEqual(usd("100"));
-      expect(yield* caps("2026-08")).toStrictEqual([
-        "dining 100 COP Hogar",
-        "groceries 40 COP Hogar",
-        "transport 8 COP Ocio",
+      expect(yield* caps("2026-07")).toStrictEqual([
+        "dining 100 COP Comida",
+        "transport 100 COP Casa",
       ]);
       expect(yield* caps("2026-09")).toStrictEqual([
-        "transport 8 COP Ocio",
-        "dining 100 USD Hogar",
-        "groceries 40 USD Hogar",
+        "dining 100 COP Comida",
+        "transport 7 COP Comida",
+        "transport 100 USD Casa",
+      ]);
+    })
+  )
+);
+
+it.effect(
+  "keeps a moved Budget's past Currency and gives it its new group's from then on",
+  onStore(() =>
+    Effect.gen(function* () {
+      const { budget: moved } = yield* create({ groupName: "Casa" });
+
+      yield* revise(moved, {
+        month: "2026-09",
+        group: { from: "Casa", name: "Casa", currency: "USD" },
+      });
+      yield* revise(moved, { month: "2026-10", groupName: "Nido" });
+
+      expect(yield* caps("2026-08")).toStrictEqual(["dining 100 COP Nido"]);
+      expect(yield* caps("2026-09")).toStrictEqual(["dining 100 USD Nido"]);
+
+      const { budget: trip } = yield* create({
+        groupName: "Miami",
+        categoryId: groceries,
+        cap: usd("5"),
+      });
+
+      yield* revise(trip, {
+        month: "2026-12",
+        group: { from: "Miami", name: "Miami", currency: "EUR" },
+      });
+      yield* revise(moved, { month: "2026-11", groupName: "Miami" });
+
+      const { budget: late } = yield* create({
+        groupName: "Miami",
+        categoryId: transport,
+        cap: { amount: "8", currency: "EUR" },
+        month: "2027-01",
+      });
+
+      expect(yield* caps("2026-08")).toStrictEqual([
+        "dining 100 COP Miami",
+        "groceries 5 USD Miami",
+      ]);
+      expect(yield* caps("2026-11")).toStrictEqual([
+        "dining 100 USD Miami",
+        "groceries 5 USD Miami",
+      ]);
+      expect(yield* caps("2027-01")).toStrictEqual([
+        "dining 100 EUR Miami",
+        "groceries 5 EUR Miami",
+        "transport 8 EUR Miami",
       ]);
 
-      yield* revise(budget, { groupName: "Ocio", groupCategoryIds: [dining] });
-      expect(yield* caps("2026-09")).toContain("transport 8 COP Ocio");
-      expect(yield* caps("2026-09")).toContain("groceries 40 USD Hogar");
+      yield* revise(late, { month: "2026-11", cap: usd("6") });
+      expect(yield* caps("2026-11")).toContain("transport 6 USD Miami");
+      expect(yield* caps("2026-12")).toContain("transport 6 EUR Miami");
+    })
+  )
+);
+
+it.effect(
+  "lets a group name start again in another Currency once its last Budget leaves",
+  onStore(() =>
+    Effect.gen(function* () {
+      const { budget: deleted } = yield* create({ groupName: "Viaje" });
+      const { budget: moved } = yield* create({ groupName: "Viaje", categoryId: groceries });
+      const again = create({ groupName: "Viaje", categoryId: transport, cap: usd("8") });
+
+      yield* deleteLocalBudget(deleted.id, alice, july);
+      expect(yield* Effect.flip(again)).toStrictEqual(usesCurrency("COP"));
+
+      yield* revise(moved, { groupName: "Casa" });
+      yield* again;
+      expect(yield* caps("2026-07")).toStrictEqual([
+        "groceries 100 COP Casa",
+        "transport 8 USD Viaje",
+      ]);
     })
   )
 );
@@ -708,71 +790,133 @@ it.effect(
   "refuses a Budget that repeats a group member's Category and Currency in any month",
   onStore((store) =>
     Effect.gen(function* () {
-      const group = { groupName: "Casa", groupCategoryIds: [dining] };
-      const { budget: member } = yield* create({ groupName: "Casa", month: "2026-07" });
-      yield* revise(member, { ...group, month: "2026-09", groupCurrency: "USD" });
-      yield* revise(member, {
-        ...group,
-        cap: usd("100"),
-        month: "2026-11",
-        groupCurrency: "EUR",
-      });
+      const { budget: member } = yield* create({ groupName: "Casa" });
+
+      const change = (month: string, currency: Currency): ReturnType<typeof revise> =>
+        revise(member, { month, group: { from: "Casa", name: "Casa", currency } });
+
+      yield* change("2026-09", "USD");
+      yield* change("2026-11", "EUR");
 
       const repeats = (["COP", "USD", "EUR"] as const).flatMap((currency) =>
-        ["2026-07", "2026-10"].map((month) => create({ cap: { amount: "5", currency }, month }))
+        ["2026-07", currency === "COP" ? "2026-08" : "2026-10"].map((month) =>
+          create({ cap: { amount: "5", currency }, month })
+        )
       );
 
       expect(yield* refusals(repeats)).toStrictEqual(repeats.map(() => refusedInput));
       expect(store.exec("SELECT id FROM budgets")).toStrictEqual([{ id: member.id }]);
       expect((yield* plan("2026-10")).initialized).toBe(false);
+
       yield* create({ cap: { amount: "5", currency: "GBP" }, month: "2026-10" });
-      expect(yield* caps("2026-10")).toStrictEqual(["dining 5 GBP", "dining 100 USD Casa"]);
+      expect(yield* caps("2026-10")).toStrictEqual([
+        "dining 5 GBP Alimentación",
+        "dining 100 USD Casa",
+      ]);
+    })
+  )
+);
+
+it.effect(
+  "plans a Category again in the Currency that its group left, from that month on",
+  onStore((store) =>
+    Effect.gen(function* () {
+      const { budget: member } = yield* create({ groupName: "Casa" });
+
+      yield* revise(member, {
+        month: "2026-09",
+        group: { from: "Casa", name: "Casa", currency: "USD" },
+      });
+
+      const { budget: again } = yield* create({
+        groupName: "Viaje",
+        cap: cop("7"),
+        month: "2026-09",
+      });
+
+      recorder(store)({ amount: "3", at: "2026-09-10T12:00:00Z" });
+
+      const { statuses, unbudgetedExpenses } = yield* report({ month: "2026-09" });
+
+      expect(statuses.map(({ budget, spent }) => [summary(budget), spent.amount])).toStrictEqual([
+        ["dining 7 COP Viaje", "3"],
+        ["dining 100 USD Casa", "0"],
+      ]);
+      expect(unbudgetedExpenses).toStrictEqual([]);
+
+      yield* revise(member, { cap: cop("90") });
+
+      expect(
+        yield* refusals([
+          revise(again, { month: "2026-08", cap: cop("7") }),
+          create({ cap: cop("5"), month: "2026-10" }),
+          revise(member, {
+            month: "2026-11",
+            group: { from: "Casa", name: "Casa", currency: "COP" },
+          }),
+        ])
+      ).toStrictEqual([refusedInput, refusedInput, refusedInput]);
+
+      expect(yield* caps("2026-08")).toStrictEqual(["dining 90 COP Casa"]);
+      expect(yield* caps("2026-10")).toStrictEqual(["dining 7 COP Viaje", "dining 100 USD Casa"]);
+    })
+  )
+);
+
+it.effect(
+  "carries a Group Currency change over later plans, up to the next change",
+  onStore(() =>
+    Effect.gen(function* () {
+      const { budget } = yield* create({ groupName: "Casa" });
+      yield* create({ groupName: "Casa", month: "2026-10", categoryId: groceries, cap: cop("40") });
+
+      const change = (month: string, currency: Currency): ReturnType<typeof revise> =>
+        revise(budget, { month, group: { from: "Casa", name: "Casa", currency } });
+
+      yield* change("2026-12", "EUR");
+      yield* change("2027-02", "COP");
+      yield* change("2026-09", "USD");
+
+      const both = (currency: Currency): ReadonlyArray<string> => [
+        `dining 100 ${currency} Casa`,
+        `groceries 40 ${currency} Casa`,
+      ];
+
+      expect(yield* caps("2026-08")).toStrictEqual(["dining 100 COP Casa"]);
+      expect(yield* caps("2026-09")).toStrictEqual(["dining 100 USD Casa"]);
+      expect(yield* caps("2026-10")).toStrictEqual(both("USD"));
+      expect(yield* caps("2026-12")).toStrictEqual(both("EUR"));
+      expect(yield* caps("2027-02")).toStrictEqual(both("COP"));
     })
   )
 );
 
 it.effect(
   "refuses a Group Currency change that would lose the precision of an applied cap",
-  onStore((store) =>
+  onStore(() =>
     Effect.gen(function* () {
-      const grouped = { groupName: "Viaje", month: "2026-06" };
-      const { budget: first } = yield* create({ ...grouped, cap: usd("10") });
+      const { budget: first } = yield* create({ groupName: "Viaje", cap: usd("10") });
 
       const { budget: other } = yield* create({
-        ...grouped,
-        categoryId: groceries,
-        cap: usd("20"),
-      });
-
-      const change = {
         groupName: "Viaje",
-        month: "2026-09",
-        groupCurrency: "JPY",
-        groupCategoryIds: [dining, groceries],
-      } as const;
-
-      const refusal = Effect.gen(function* () {
-        expect(yield* Effect.flip(revise(first, change))).toStrictEqual(refusedInput);
-        expect((yield* plan("2026-09")).initialized).toBe(false);
+        categoryId: groceries,
+        cap: usd("20.5"),
       });
 
-      yield* revise(other, { cap: usd("20.5"), month: "2026-07" });
-      yield* refusal;
+      const change = revise(first, {
+        month: "2026-09",
+        group: { from: "Viaje", name: "Viaje", currency: "JPY" },
+      });
+
+      expect(yield* Effect.flip(change)).toStrictEqual(refusedInput);
+      expect((yield* plan("2026-09")).initialized).toBe(false);
 
       yield* revise(other, { cap: usd("21"), month: "2026-08" });
-      expect(yield* Effect.flip(revise(first, { ...change, cap: usd("10.5") }))).toStrictEqual(
-        refusedInput
-      );
+      yield* revise(other, { cap: usd("1000.5"), month: "2026-11" });
+      expect(yield* Effect.flip(change)).toStrictEqual(refusedInput);
 
-      store.exec(
-        "WITH RECURSIVE later(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM later WHERE i<130) INSERT INTO budget_month_plan_records(kind,user_id,budget_id,month,cap) SELECT 'cap',?,?,printf('%04d-01',2100+i),CASE i WHEN 130 THEN '9999.5' ELSE CAST(1000+i AS TEXT) END FROM later",
-        alice,
-        other.id
-      );
-      yield* refusal;
-
-      store.exec("UPDATE budget_month_plan_records SET cap='9999' WHERE cap='9999.5'");
-      yield* revise(first, change);
+      yield* revise(other, { cap: usd("1000"), month: "2026-11" });
+      yield* change;
       expect(yield* caps("2026-07")).toStrictEqual([
         "dining 10 USD Viaje",
         "groceries 20.5 USD Viaje",
@@ -780,6 +924,138 @@ it.effect(
       expect(yield* caps("2026-09")).toStrictEqual([
         "dining 10 JPY Viaje",
         "groceries 21 JPY Viaje",
+      ]);
+    })
+  )
+);
+
+it.effect(
+  "refuses an amount that the group's Currency of another month cannot hold",
+  onStore(() =>
+    Effect.gen(function* () {
+      const yen = (amount: string): MoneyInput => ({ amount, currency: "JPY" });
+      const { budget: first } = yield* create({ groupName: "Casa" });
+
+      const change = (month: string, currency: Currency): ReturnType<typeof revise> =>
+        revise(first, { month, group: { from: "Casa", name: "Casa", currency } });
+
+      yield* change("2026-10", "JPY");
+
+      const member = { groupName: "Casa", categoryId: groceries };
+
+      const { budget: later } = yield* create({ ...member, month: "2026-11", cap: yen("10") });
+
+      const { budget: apart } = yield* create({
+        groupName: "Viaje",
+        categoryId: transport,
+        cap: cop("10.5"),
+      });
+
+      expect(
+        yield* refusals([
+          create({ groupName: "Casa", categoryId: category(5), cap: cop("10.5") }),
+          revise(apart, { month: "2026-09", groupName: "Casa" }),
+          revise(later, { month: "2026-09", cap: cop("10.5") }),
+        ])
+      ).toStrictEqual([refusedInput, refusedInput, refusedInput]);
+
+      yield* revise(first, { month: "2026-10", cap: yen("90") });
+      yield* revise(first, { month: "2026-09", cap: cop("80.5") });
+      expect(yield* caps("2026-09")).toStrictEqual([
+        "dining 80.5 COP Casa",
+        "transport 10.5 COP Viaje",
+      ]);
+      expect(yield* caps("2026-10")).toStrictEqual([
+        "transport 10.5 COP Viaje",
+        "dining 90 JPY Casa",
+      ]);
+    })
+  )
+);
+
+it.effect(
+  "changes a Currency when only a later one has amounts too precise for it",
+  onStore(() =>
+    Effect.gen(function* () {
+      const { budget } = yield* create({ groupName: "Casa" });
+
+      const change = (month: string, currency: Currency): ReturnType<typeof revise> =>
+        revise(budget, { month, group: { from: "Casa", name: "Casa", currency } });
+
+      yield* change("2026-10", "USD");
+      yield* revise(budget, { month: "2026-10", cap: usd("10.5") });
+      yield* change("2026-08", "JPY");
+
+      expect(yield* caps("2026-09")).toStrictEqual(["dining 100 JPY Casa"]);
+      expect(yield* caps("2026-10")).toStrictEqual(["dining 10.5 USD Casa"]);
+    })
+  )
+);
+
+it.effect(
+  "plans an exact amount in a group that used a coarser Currency before it started",
+  onStore(() =>
+    Effect.gen(function* () {
+      const { budget: first } = yield* create({
+        groupName: "Casa",
+        cap: { amount: "100", currency: "JPY" },
+      });
+
+      const change = (month: string, currency: Currency): ReturnType<typeof revise> =>
+        revise(first, { month, group: { from: "Casa", name: "Casa", currency } });
+
+      yield* change("2026-10", "USD");
+
+      const { budget: exact } = yield* create({
+        groupName: "Casa",
+        categoryId: groceries,
+        cap: usd("10.5"),
+        month: "2026-11",
+      });
+
+      expect(yield* caps("2026-09")).toStrictEqual(["dining 100 JPY Casa"]);
+      expect(yield* caps("2026-11")).toContain("groceries 10.5 USD Casa");
+
+      const before = (month: string): ReturnType<typeof read> =>
+        read(exact.id, { now: instant(`${month}-15T12:00:00Z`) });
+
+      expect((yield* before("2026-09")).cap).toStrictEqual({ amount: "11", currency: "JPY" });
+      yield* revise(exact, { month: "2026-11", cap: usd("20.5") });
+      expect((yield* before("2026-10")).cap).toStrictEqual(usd("20.5"));
+
+      yield* change("2026-08", "CLP");
+      expect(yield* caps("2026-09")).toStrictEqual(["dining 100 CLP Casa"]);
+      expect(
+        yield* Effect.flip(revise(exact, { month: "2026-09", groupName: "Nido" }))
+      ).toStrictEqual(refusedInput);
+
+      yield* revise(exact, { month: "2026-10", groupName: "Nido" });
+      expect(yield* caps("2026-10")).toContain("groceries 20.5 USD Nido");
+    })
+  )
+);
+
+it.effect(
+  "never saves a confirmed amount in a Currency that its group took meanwhile",
+  onStore(() =>
+    Effect.gen(function* () {
+      const { budget: first } = yield* create({ groupName: "Casa" });
+      const { budget: second } = yield* create({ groupName: "Casa", categoryId: groceries });
+
+      const confirmed = yield* decodeChange({ month: "2026-07", cap: cop("500000") }).pipe(
+        Effect.flatMap((input) => prepareBudgetChange({ id: second.id, input }, alice, july))
+      );
+
+      const currency = yield* decodeChange({
+        month: "2026-07",
+        group: { from: "Casa", name: "Casa", currency: "USD" },
+      }).pipe(Effect.flatMap((input) => prepareBudgetChange({ id: first.id, input }, alice, july)));
+
+      yield* commitLocalPlan(currency);
+      expect(yield* Effect.flip(commitLocalPlan(confirmed))).toStrictEqual(refusedInput);
+      expect(yield* caps("2026-07")).toStrictEqual([
+        "dining 100 USD Casa",
+        "groceries 100 USD Casa",
       ]);
     })
   )
@@ -801,16 +1077,17 @@ it.effect(
 
         if (pair !== `COP ${dining}`) {
           store.exec(
-            "INSERT INTO budgets(id,user_id,category_id,category_revision,currency,cap,created_at_ms,updated_at_ms) VALUES (?,?,?,'co-1',?,'5',0,0)",
+            "INSERT INTO budgets(id,user_id,category_id,category_revision,currency,cap,created_at_ms,updated_at_ms,group_name) VALUES (?,?,?,'co-1',?,'5',0,0,?)",
             `40000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
             alice,
             categoryId,
+            currency,
             currency
           );
         }
       }
 
-      expect((yield* create({})).status).toBe(201);
+      expect((yield* create({ groupName: "COP" })).status).toBe(201);
       expect(yield* Effect.flip(create({ cap: { amount: "5", currency: "JPY" } }))).toStrictEqual(
         refusedInput
       );
@@ -833,7 +1110,7 @@ it.effect(
       const record = recorder(store);
       enrollNeighbor(store);
       yield* create({});
-      yield* create({ cap: usd("32") });
+      yield* create({ cap: usd("32"), groupName: "Viaje" });
       yield* create({ categoryId: groceries, cap: cop("127.99") });
 
       for (const movement of [
@@ -950,7 +1227,7 @@ it("refuses malformed Budget requests", () => {
   const decodeCreate = Schema.decodeOption(Schema.toCodecJson(CreateBudgetInput));
 
   const creates = (amount: string): boolean =>
-    Option.isSome(decodeCreate({ categoryId: dining, cap: cop(amount) }));
+    Option.isSome(decodeCreate({ categoryId: dining, cap: cop(amount), month: "2026-07" }));
 
   expect({
     valid: status("timeZone=America/Bogota&month=2026-12"),
@@ -986,7 +1263,12 @@ it.effect(
   onStore((store) =>
     Effect.gen(function* () {
       const record = recorder(store);
-      const { budget: exact } = yield* create({ cap: usd("9007199254740990.05") });
+
+      const { budget: exact } = yield* create({
+        cap: usd("9007199254740990.05"),
+        groupName: "Viaje",
+      });
+
       const { budget: gradual } = yield* create({ categoryId: groceries });
       yield* create({ categoryId: transport, cap: cop("10") });
 

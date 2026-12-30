@@ -443,7 +443,12 @@ const spend = Effect.fn(function* (user: InProcessUser, amount: string, currency
 });
 
 const createBudget = Effect.fn(function* (user: InProcessUser) {
-  const budget = { categoryId: category, cap: { amount: "100", currency: "COP" } };
+  const budget = {
+    categoryId: category,
+    cap: { amount: "100", currency: "COP" },
+    month: "2020-01",
+  };
+
   expect((yield* user.call("POST", "/budgets", budget)).status).toBe(201);
 });
 

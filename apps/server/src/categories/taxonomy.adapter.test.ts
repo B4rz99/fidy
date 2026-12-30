@@ -139,8 +139,8 @@ const userOfFirstRelease = Effect.gen(function* () {
     SELECT '${corrected}',id,'${corrected}',0,'["categoryId"]','{}','{}',${day},'co-1','co-1' FROM users`);
   yield* rows(`INSERT INTO keyword_rules
     SELECT id,id,'central','${categoryIds.mercado}','co-1',1,1 FROM users`);
-  yield* rows(`INSERT INTO budgets(id,user_id,category_id,category_revision,currency,cap,created_at_ms,updated_at_ms)
-    SELECT id,id,'${categoryIds.mercado}','co-1','COP','500',1,1 FROM users`);
+  yield* rows(`INSERT INTO budgets(id,user_id,category_id,category_revision,currency,cap,created_at_ms,updated_at_ms,group_name)
+    SELECT id,id,'${categoryIds.mercado}','co-1','COP','500',1,1,'Casa' FROM users`);
 
   const store = yield* userStoreOf(runtime)(user);
 

@@ -10,6 +10,7 @@ import {
 } from "@fidy/server/client";
 import { DateTime, Option, Schema } from "effect";
 import type { Account } from "./in-process-server";
+import type { ServedBudget } from "./served-budgets";
 import type { ServedReview } from "./served-reviews";
 
 const uuidSuffixLength = 12;
@@ -202,6 +203,7 @@ type Contents = Readonly<{
   transactions: ReadonlyArray<Transaction>;
   reviews: ReadonlyArray<ServedReview>;
   reviewsPerPage: number;
+  budgets: ReadonlyArray<ServedBudget>;
 }>;
 
 export const accountOf = ({
@@ -209,9 +211,11 @@ export const accountOf = ({
   transactions,
   reviews,
   reviewsPerPage,
+  budgets,
 }: Contents & Readonly<{ id: string }>): Account => ({
   user: user(id),
   ledger: { transactions, version: 1 },
   reviews,
   reviewsPerPage,
+  budgets,
 });
