@@ -466,12 +466,12 @@ it("reviews a balance or a total although its sign was learned", () => {
     Total crédito | Total retiros | Total abono | Total cargo | Total compras | Total movimiento
     Disponible | Disponible: | DISPONIBLE INICIAL | Disponible final | Opening balance
     Closing  balance | Disponible  final | Disponible : | Total  de abonos | Total retiro
-    Total compra | Total movimientos
+    Total compra | Total movimientos | Cupo | CUPO DISPONIBLE | Cupo  total : | Cupo utilizado:
   `);
 
   const purchases = list(`
     Cafe | Pago saldo tarjeta | Disponible Cafe | Total Fitness | Gran total de cosas | Balance bikes
-    Tienda Disponible | Gimnasio Closing Balance
+    Tienda Disponible | Gimnasio Closing Balance | Cupon Exito | Pago cupo rotativo | Cupo Brilla
   `);
 
   expectOutcomes(

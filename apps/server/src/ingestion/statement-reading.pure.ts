@@ -380,7 +380,7 @@ const planOf = ({ sheet, layout }: SheetReading): Option.Option<Plan> =>
     : Option.flatMap(layout, (seen) => layoutPlan(sheet, seen));
 
 const summaryText =
-  /^(?:(?:nuevo|su)\s+)?saldos?\b|^disponible(?:\s+(?:inicial|final|anterior|actual|total))?\s*:?$|^(?:sub)?total(?:es)?(?:\s*:|\s+(?:de|d[eé]bitos?|cr[eé]ditos?|retiros?|abonos?|cargos?|compras?|movimientos?)\b|$)|^(?:opening|closing|beginning|ending|previous)\s+balance\b/iu;
+  /^(?:(?:nuevo|su)\s+)?saldos?\b|^cupo(?:\s+(?:disponible|total|utilizado))?\s*:?$|^disponible(?:\s+(?:inicial|final|anterior|actual|total))?\s*:?$|^(?:sub)?total(?:es)?(?:\s*:|\s+(?:de|d[eé]bitos?|cr[eé]ditos?|retiros?|abonos?|cargos?|compras?|movimientos?)\b|$)|^(?:opening|closing|beginning|ending|previous)\s+balance\b/iu;
 
 type RowFacts = Readonly<{
   standing: Result.Result<void, Doubt>;
