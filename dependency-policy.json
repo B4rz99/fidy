@@ -61,6 +61,18 @@
       "manifest": "apps/mobile/package.json",
       "reason": "Expo SDK 58 (expo 58.1.3, the latest stable on 2026-12-16) pins react-native 0.88.2 in bundledNativeModules.json; 0.89 ships with Expo SDK 59, which is only published as `next` (59.0.2). Taking 0.89 on SDK 58 is an unsupported native combination. Update react-native together with the Expo SDK 59 upgrade once SDK 59 is stable and past the install delay.",
       "until": "2027-01-16T00:00:00Z"
+    },
+    {
+      "name": "react-native-worklets",
+      "manifest": "apps/mobile/package.json",
+      "reason": "Reanimated 4.9.0 requires Worklets 0.15.x. Expo Modules Core 58.2.4 fails to compile its Worklets bridge with 0.15.0 because WORKLETS_STABLE_API_TARGET is missing (Android job 163339186532). Retry both together when Expo supports the new native API and verify all three emulator builds in #2801.",
+      "until": "2027-01-15T00:00:00Z"
+    },
+    {
+      "name": "react-native-reanimated",
+      "manifest": "apps/mobile/package.json",
+      "reason": "Reanimated 4.9.0 requires Worklets 0.15.x. Expo Modules Core 58.2.4 fails to compile its Worklets bridge with 0.15.0 because WORKLETS_STABLE_API_TARGET is missing (Android job 163339186532). Retry both together when Expo supports the new native API and verify all three emulator builds in #2801.",
+      "until": "2027-01-15T00:00:00Z"
     }
   ],
   "acceptedVulnerabilities": [
