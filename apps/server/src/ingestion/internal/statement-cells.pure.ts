@@ -381,7 +381,7 @@ export const settleNotation = (cells: ReadonlyArray<Admitted<Notation>>): Option
 const datedStart =
   /^(?:[a-záéíóú]{3,10}\.?,? )?(?:\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}|\d{1,2}[-/]\d{1,2}(?![\d.,])|\d{1,2}(?: de |[-/. ])(?:ene|feb|mar|abr|may|jun|jul|ago|sep|set|oct|nov|dic|jan|apr|aug|dec)|(?:ene|feb|mar|abr|may|jun|jul|ago|sep|set|oct|nov|dic|jan|apr|aug|dec)[a-z]{0,7}\.? \d{1,2}\b)/iu;
 
-const dateEnd = /^[a-z]{0,7}\.?,?(?: del?)? ?(?:20\d{2}(?!\d))?/iu;
+const dateEnd = /^[a-z]{0,7}\.?,?(?: del?)?[-/ ]?(?:20\d{2}(?!\d))?/iu;
 
 const compactStart = /^20\d{6}(?!\d)/u;
 

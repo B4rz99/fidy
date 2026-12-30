@@ -632,12 +632,14 @@ it("leaves out a summary sheet beside a mapped statement except its possible mov
     14 dic Nomina 45.000 | lun 14/12/2026;Taxi;9.000 CR | 14 dic 2019;Taxi;-9.000
     14/12/2026;Nomina;20500000 | 14/12/2026 Nomina 45.000;; | Nomina; 14/12/2026;45.000
     14/12;Nomina;45.000 | 14/12 Nomina 45.000 | dic 14;Nomina;45.000 | diciembre 14;Nomina;45.000
-    14/12/2026;Nomina;45.000 10:30
+    14/12/2026;Nomina;45.000 10:30 | 14/dic/2026;Taxi;9.000 | 14-dic-2026 Taxi 9.000
+    14-dic-45.000 | 14 dic-45 Taxi
   `);
 
   const others = list(`
     Cliente;Ana | Cuenta;123 | Corte;20261231 | Desde;01/12/2026;31/12/2026
     14/12/2026;Generado;10:30 | 14 de diciembre de 2026;Generado;
+    14/dic/2026;Generado; | 14-dic-2026 Generado | Desde;01-dic.-2026;31/diciembre/2026
     14 dic 2026 Generado | 14 dic.2026;Generado; | Ref20261214;Ana;45.000 | 14/12,500;Ana;45.000
   `);
 
