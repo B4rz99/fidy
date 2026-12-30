@@ -81,7 +81,7 @@ const offerCollections = Effect.fn(function* (env: Environment, storage: Durable
           Schema.Struct({
             id: BillingAttemptId,
             user_id: UserId,
-            deadline: Schema.NullOr(Schema.Number),
+            deadline: Schema.NullOr(Schema.Int),
           })
         )
       )(rows);
@@ -99,7 +99,7 @@ const offerCollections = Effect.fn(function* (env: Environment, storage: Durable
         env.BILLING_COLLECTION_QUEUE.send(
           LocalBillingCollection.make({ userId: row.user_id, attemptId: row.id })
         )
-      ).pipe(Effect.timeout("5 seconds"), Effect.result, Effect.map(Option.some));
+      ).pipe(Effect.timeout("5 seconds"), Effect.result, Effect.asSome);
     }),
     { concurrency: 4 }
   );
