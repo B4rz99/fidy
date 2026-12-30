@@ -127,7 +127,7 @@ const observed = {
 const undated = { finalizedAt: null };
 
 type Changed = Omit<typeof observed, "finalizedAt"> &
-  typeof undated &
+  (typeof undated | Pick<typeof observed, "finalizedAt">) &
   Readonly<{ generation: Readonly<{ signedAt: number; signedStatus: string }> }>;
 
 const posted = (url: string, body: unknown): Request =>
