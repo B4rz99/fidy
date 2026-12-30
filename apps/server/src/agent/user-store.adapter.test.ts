@@ -11,6 +11,9 @@ const confirmed = "Se confirmó y completó la operación.";
 const unavailable =
   "La confirmación ya no está disponible. Vuelve a solicitar la operación para revisar sus detalles.";
 
+const memoryFull =
+  "No guardé el cambio porque la memoria está llena. Pídeme olvidar algo o usa un texto más corto.";
+
 const json = Schema.encodeSync(Schema.fromJsonString(Schema.Json));
 
 const confirmationLifetimeMs = 600_000;
@@ -259,10 +262,10 @@ it.effect("writes no child of a batch when one changed, disappeared or breaks a 
       remember(turns, "22460000-0000-4000-8000-00000000006" + position, "y".repeat(1900));
     }
 
-    const full = yield* refusal(
-      ["memory.revise", { params: { id: rent }, payload: { text: "x".repeat(2000) } }],
-      () => undefined
-    );
+    const longer = { params: { id: rent }, payload: { text: "x".repeat(2000) } };
+    const full = yield* refusal(["memory.revise", longer], () => undefined);
+    const alone = yield* requested(turns, { name: "memory__revise", arguments: longer });
+    expect((yield* turns.converse(alone.command)).text).toBe(memoryFull);
 
     const gone = yield* refusal(forgetRent, () => {
       turns.exec("DELETE FROM memories WHERE id=?", rent);
@@ -270,7 +273,11 @@ it.effect("writes no child of a batch when one changed, disappeared or breaks a 
 
     expect({ changed, full, gone }).toEqual({
       changed: { ...refused, children: [] },
-      full: { ...refused, children: [{ operation: "memory.revise", outcome: "resource_limit" }] },
+      full: {
+        ...refused,
+        text: memoryFull,
+        children: [{ operation: "memory.revise", outcome: "resource_limit" }],
+      },
       gone: { ...refused, children: [{ operation: "memory.forget", outcome: "not_found" }] },
     });
   })

@@ -173,6 +173,14 @@ const present = Effect.fn(function* (
   yield* preserveStoreAlarm(storage, until);
 });
 
+const isMemoryFull = Schema.is(
+  Schema.Struct({
+    failure: Schema.Struct({
+      error: Schema.Struct({ code: Schema.Literal("quota_exhausted") }),
+    }),
+  })
+);
+
 const confirm = Effect.fn(function* (
   turn: LocalTurn,
   storage: DurableObjectStorage,
@@ -194,6 +202,10 @@ const confirm = Effect.fn(function* (
 
     if (Predicate.isTagged(result.outcome, "Succeeded")) {
       text = TranscriptText.make("Se confirmó y completó la operación.");
+    } else if (isMemoryFull(result.outcome)) {
+      text = TranscriptText.make(
+        "No guardé el cambio porque la memoria está llena. Pídeme olvidar algo o usa un texto más corto."
+      );
     }
   }
 
