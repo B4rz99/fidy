@@ -4,6 +4,7 @@ root=$PWD
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 model=Synchronization
+cp apps/server/src/recovery/formal/*.{tla,cfg} "$dir/"
 cp apps/server/src/canonical-admission/formal/*.{tla,cfg} "$dir/"
 cp apps/server/src/recurring/formal/*.{tla,cfg} "$dir/"
 cp apps/server/src/recurring-plans/formal/*.{tla,cfg} "$dir/"
@@ -632,6 +633,16 @@ sed 's|receipt = body|TRUE|' original > "$model.tla"
 verify 12 'Invariant Authority is violated'
 sed 's|Commit == /\\ token = "live"|Commit == /\\ TRUE|' original > "$model.tla"
 verify 12 'Invariant Authority is violated'
+cp original "$model.tla"
+echo 'INVARIANT Witness' >> "$model.cfg"
+verify 12 'Invariant Witness is violated'
+model=RecoveryCode
+cp "$model.tla" original
+verify 0 '(^| )16 distinct states found, 0 states left on queue'
+sed 's|reserved = revision /\\ valid|reserved = revision /\\ TRUE|' original > "$model.tla"
+verify 12 'Invariant Authority is violated'
+sed 's|~spent|TRUE|' original > "$model.tla"
+verify 12 'Invariant Once is violated'
 cp original "$model.tla"
 echo 'INVARIANT Witness' >> "$model.cfg"
 verify 12 'Invariant Witness is violated'

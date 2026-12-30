@@ -239,6 +239,19 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
     })
   );
 
+  test.effect("keeps the old code when the session is revoked while the Directory reserves", () =>
+    Effect.gen(function* () {
+      const { audited, credential, db, digest, rotate } = yield* setup;
+      yield* afterDecision(db, "reserve", () =>
+        db.exec("UPDATE web_sessions SET revoked_at_ms=created_at_ms")
+      );
+
+      expect((yield* rotate()).status).toBe(401);
+      expect(yield* credential).toEqual([{ digest, revision: 1 }]);
+      expect(yield* audited).toEqual([]);
+    })
+  );
+
   test.effect("keeps the old code when the rotation cannot be audited", () =>
     Effect.gen(function* () {
       const { audited, credential, digest, rotate, user } = yield* setup;
