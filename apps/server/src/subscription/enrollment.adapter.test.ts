@@ -901,3 +901,51 @@ it.effect("renews at the latest Price and retries a failed renewal on its own te
     ]);
   })
 );
+
+it.effect("retires only unclaimed renewals at the original grace boundary after restart", () =>
+  Effect.gen(function* () {
+    const owners = yield* openOwners;
+    seedPaidPeriod(owners);
+    yield* owners.publish(newerPrice, "31900");
+    yield* TestClock.setTime(renewedAt);
+    yield* owners.check;
+    expect(owners.rows(renewals)).toHaveLength(1);
+    yield* owners.restart;
+    yield* TestClock.setTime(renewedAt + 3 * day - 1);
+    yield* owners.check;
+    expect(owners.offers).toHaveLength(2);
+    const before = owners.offers.length;
+    yield* TestClock.setTime(renewedAt + 3 * day);
+    yield* owners.check;
+    yield* TestClock.setTime(renewedAt + 4 * day);
+    yield* owners.check;
+    expect(owners.offers.slice(before)).toStrictEqual([]);
+    expect(
+      owners.rows(
+        "SELECT status, no_charge_confirmed_at_ms AS closed FROM billing_attempts WHERE previous_paid_attempt_id IS NOT NULL"
+      )
+    ).toStrictEqual([{ status: "failed", closed: renewedAt + 3 * day }]);
+  })
+);
+
+it.effect("keeps a sent renewal unresolved beyond grace for late evidence", () =>
+  Effect.gen(function* () {
+    const owners = yield* openOwners;
+    seedPaidPeriod(owners);
+    yield* owners.publish(newerPrice, "31900");
+    yield* TestClock.setTime(renewedAt);
+    yield* owners.check;
+    owners.owners.user.storage.sql.exec(
+      "UPDATE billing_attempts SET collection_state='sent',collection_sent_at_ms=? WHERE renewal_attempt_number=1",
+      renewedAt
+    );
+    yield* owners.restart;
+    yield* TestClock.setTime(renewedAt + 4 * day);
+    yield* owners.check;
+    expect(
+      owners.rows(
+        "SELECT collection_state AS state,status,no_charge_confirmed_at_ms AS closed FROM billing_attempts WHERE renewal_attempt_number=1"
+      )
+    ).toStrictEqual([{ state: "sent", status: "pending", closed: null }]);
+  })
+);

@@ -4,6 +4,7 @@ root=$PWD
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 model=Synchronization
+cp apps/server/src/subscription/formal/*.{tla,cfg} "$dir/"
 cp apps/server/src/transactions/formal/*.{tla,cfg} "$dir/"
 cp apps/server/src/connections/formal/*.{tla,cfg} "$dir/"
 cp apps/server/src/consent/formal/*.{tla,cfg} "$dir/"
@@ -584,5 +585,13 @@ sed '/INVARIANT Evidence/d' budget.cfg > "$model.cfg"
 verify 12 'Invariant WithinCharge is violated'
 cp original "$model.tla"
 cp budget.cfg "$model.cfg"
+echo 'INVARIANT Witness' >> "$model.cfg"
+verify 12 'Invariant Witness is violated'
+model=Renewal
+cp "$model.tla" original
+verify 0 '(^| )144 distinct states found, 0 states left on queue'
+sed 's|phase = "armed" /\\ day < 3|phase = "armed"|' original > "$model.tla"
+verify 12 'Invariant Boundary is violated'
+cp original "$model.tla"
 echo 'INVARIANT Witness' >> "$model.cfg"
 verify 12 'Invariant Witness is violated'
