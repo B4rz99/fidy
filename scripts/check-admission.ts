@@ -4,13 +4,15 @@ import { NodeFileSystem } from "@effect/platform-node";
 import { Effect, FileSystem } from "effect";
 import * as fc from "fast-check";
 
-const [billing, oauth] = await Effect.runPromise(
+const [billing, oauth, access, settlement] = await Effect.runPromise(
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
 
     return yield* Effect.all([
       fs.readFileString("apps/server/src/subscription/internal/local-billing-work.ts"),
       fs.readFileString("apps/server/src/oauth-confirmation/internal/local.ts"),
+      fs.readFileString("apps/server/src/subscription/internal/query-sql.ts"),
+      fs.readFileString("apps/server/src/subscription/internal/billing-settlement.ts"),
     ]);
   }).pipe(Effect.provide(NodeFileSystem.layer))
 );
@@ -36,7 +38,7 @@ CREATE TABLE billing_attempts(id PRIMARY KEY, subscription_id, collection_state,
   finalized_at_ms, no_charge_confirmed_at_ms, followup_due_at_ms);
 CREATE TABLE subscriptions(id,user_id);
 INSERT INTO subscriptions VALUES(1,1);
-CREATE TABLE billing_provider_transactions(attempt_id);
+CREATE TABLE billing_provider_transactions(attempt_id,status,finalized_at_ms,negative_observed_at_ms);
 CREATE TABLE erasure_requests(user_id);
 CREATE TABLE oauth_operation_intents(reference,user_id,connection_id,operation,input_json,
   input_digest,binding_json,disclosure_revision,created_at_ms,expires_at_ms);
@@ -73,7 +75,7 @@ const seed = ({
     renewal ? 1 : null
   );
 
-  if (evidence) db.exec("INSERT INTO billing_provider_transactions VALUES(1)");
+  if (evidence) db.exec("INSERT INTO billing_provider_transactions(attempt_id) VALUES(1)");
 
   if (erasing) db.exec("INSERT INTO erasure_requests VALUES(1)");
 };
@@ -144,6 +146,81 @@ await fc.assert(
     }
   ),
   { numRuns: 200, seed: 2789 }
+);
+
+db.exec(`
+CREATE TABLE subscription_renewal_fences(user_id);
+CREATE TABLE refund_attempts(billing_attempt_id,access_ends_at_ms);
+CREATE TABLE standing(id, user_id, paid_ends_at_ms);
+INSERT INTO standing VALUES(1,1,0);
+`);
+
+const expression = access.split("export const paidAccessEndSql = \x60")[1]?.split("\x60")[0];
+
+assert.ok(expression);
+
+const end = db.prepare(
+  `SELECT ${bind(expression)} AS deadline FROM standing a JOIN subscriptions s ON s.user_id=a.user_id`
+);
+
+await fc.assert(
+  fc.property(
+    fc.boolean(),
+    fc.option(fc.integer({ min: -day, max: day })),
+    (cancelled, adjustment) => {
+      db.exec("DELETE FROM subscription_renewal_fences; DELETE FROM refund_attempts;");
+
+      if (cancelled) db.exec("INSERT INTO subscription_renewal_fences VALUES(1)");
+
+      if (adjustment !== null) {
+        db.prepare("INSERT INTO refund_attempts VALUES(1,?)").run(adjustment);
+      }
+
+      const ordinary = cancelled ? 0 : grace;
+      const expected = adjustment === null ? ordinary : Math.min(0, adjustment);
+
+      assert.equal(end.get(grace)?.deadline, expected);
+    }
+  ),
+  { seed: 2776, numRuns: 200 }
+);
+
+const prepared = settlement.replaceAll(".prepare(\x60", "sql\x60");
+
+const approve = db.prepare(statement(prepared, "UPDATE billing_attempts SET status = 'succeeded'"));
+
+const decline = db.prepare(statement(prepared, "UPDATE billing_attempts SET status = 'failed'"));
+
+const outcome = (approved: boolean, failed: boolean): string => {
+  if (approved) return "succeeded";
+
+  return failed ? "failed" : "pending";
+};
+
+const observation = fc.constantFrom("APPROVED", "PENDING", "DECLINED");
+
+await fc.assert(
+  fc.property(fc.array(observation, { minLength: 1, maxLength: 12 }), (observations) => {
+    seed({ sent: true, renewal: true, evidence: false, erasing: false });
+
+    let approved = false;
+    let pending = false;
+    let failed = false;
+
+    for (const status of observations) {
+      db.prepare("INSERT INTO billing_provider_transactions VALUES(1,?,0,0)").run(status);
+      approve.run(1, 1, 1);
+      decline.run(day, 1, 1, 1, 1, 0);
+      approved ||= status === "APPROVED";
+      pending ||= status === "PENDING";
+      failed ||= !pending && status === "DECLINED";
+
+      const expected = outcome(approved, failed);
+
+      assert.equal(db.prepare("SELECT status FROM billing_attempts").get()?.status, expected);
+    }
+  }),
+  { seed: 2776, numRuns: 300 }
 );
 
 db.close();

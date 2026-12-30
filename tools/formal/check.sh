@@ -646,3 +646,15 @@ verify 12 'Invariant Once is violated'
 cp original "$model.tla"
 echo 'INVARIANT Witness' >> "$model.cfg"
 verify 12 'Invariant Witness is violated'
+model=Settlement
+cp "$model.tla" original
+verify 0 '(^| )288 distinct states found, 0 states left on queue'
+sed 's|terms\[1\]|price|' original > "$model.tla"
+verify 12 'Invariant Snapshot is violated'
+sed 's|IF approved .* THEN "paid"|IF approved THEN "paid"|' original > "$model.tla"
+verify 12 'Invariant Standing is violated'
+sed 's|~Paid|TRUE|' original > "$model.tla"
+verify 12 'Invariant Fence is violated'
+cp original "$model.tla"
+echo 'INVARIANT Witness' >> "$model.cfg"
+verify 12 'Invariant Witness is violated'
