@@ -114,7 +114,7 @@ const observe = Effect.fn(function* (
   }
 
   const [eligible] =
-    yield* sql`SELECT 1 FROM billing_attempts a WHERE id=${observation.attemptId} AND collection_sent_at_ms IS NOT NULL AND collection_state='sent'
+    yield* sql`SELECT 1 FROM billing_attempts a WHERE id=${observation.attemptId} AND collection_sent_at_ms IS NOT NULL AND collection_state IN('sent','rejected')
     AND NOT EXISTS (SELECT 1 FROM billing_provider_transactions WHERE transaction_id=${observation.transactionId} AND attempt_id<>a.id)`;
 
   if (eligible === undefined) return absent();
@@ -274,14 +274,19 @@ const registerAttempt = Effect.fn(function* (
   });
 });
 
-const recordSubmissionFailure = Effect.fn(function* (work: Work, now: number, certainty: string) {
+const closeRefused = Effect.fn(function* (work: Work, sentAt: number) {
   const sql = yield* SqliteClient;
+  const now = yield* Clock.currentTimeMillis;
 
-  if (certainty === "rejected") {
-    yield* sql`UPDATE billing_attempts SET collection_state='rejected' WHERE id=${work.attemptId} AND collection_state='sent' AND collection_sent_at_ms=${now} AND NOT EXISTS(SELECT 1 FROM billing_provider_transactions WHERE attempt_id=${work.attemptId})`;
-  }
+  const closed =
+    yield* sql`UPDATE billing_attempts SET collection_state='rejected',status='failed',finalized_at_ms=${now},no_charge_confirmed_at_ms=${now} WHERE id=${work.attemptId} AND collection_state='sent' AND status='pending' AND collection_sent_at_ms=${sentAt} AND NOT EXISTS(SELECT 1 FROM billing_provider_transactions WHERE attempt_id=${work.attemptId}) RETURNING id`;
 
-  return absent();
+  if (closed.length === 0) return;
+
+  const audit =
+    yield* sql`INSERT INTO billing_transition_audit VALUES(${work.attemptId},'failed',${now}) RETURNING attempt_id`;
+
+  if (audit.length !== 1) return yield* Effect.fail("billing-audit-unavailable" as const);
 });
 
 type CollectionContext = {
@@ -321,7 +326,11 @@ const collect = Effect.fn(function* (work: Work, { env, transport, storage }: Co
   );
 
   if (Result.isFailure(sent)) {
-    return yield* recordSubmissionFailure(work, armed.value, sent.failure.certainty);
+    if (sent.failure.certainty === "rejected") {
+      yield* closeRefused(work, armed.value).pipe(withStoreCapacity("required"));
+    }
+
+    return absent();
   }
 
   if (

@@ -14,10 +14,11 @@ import {
   answerRegistration,
   recoverLocalBilling,
 } from "~/subscription/internal/local-billing-work";
+import { nativeBillingRequest } from "~/subscription/internal/native-billing";
 import { nativeEnrollment } from "~/subscription/internal/native-enrollment";
 import { pricingResponse } from "~/subscription/internal/pricing-object";
 import { BillingAttemptId, type Price } from "./model.pure";
-import { LocalBillingCollection } from "./subscription-contract";
+import { LocalBillingCollection, collectUserBillingUrl } from "./subscription-contract";
 import { type OwnerStore, namespaceOf, pricingStore, userStore } from "./owner-store.test-fixture";
 
 const start = Date.parse("2026-03-10T15:00:00.000Z");
@@ -128,6 +129,13 @@ class Wompi {
               type: this.tokenStatus === "APPROVED" ? "NEQUI" : "CARD",
               status: "AVAILABLE",
               customer_email: "payer@example.com",
+            },
+          }),
+        WompiCreateTransaction: () =>
+          answered(422, {
+            error: {
+              type: "INPUT_VALIDATION_ERROR",
+              messages: { valid_amount_in_cents: ["El monto mínimo es $1,500"] },
             },
           }),
       }),
@@ -328,6 +336,23 @@ const openOwners = Effect.gen(function* () {
     owners.user.run(recoverLocalBilling({ ...context(), env, owns: (id) => id === alice }))
   );
 
+  const DIRECTORY = yield* namespaceOf(() => Effect.succeed(new Response(null, { status: 204 })));
+
+  const refuseCharge = Effect.suspend(() =>
+    Schema.encodeUnknownEffect(Schema.fromJsonString(LocalBillingCollection))(offers.at(-1))
+  ).pipe(
+    Effect.flatMap((body) =>
+      owners.user.run(
+        nativeBillingRequest({
+          ...context(),
+          env: { ...env, DIRECTORY },
+          request: new Request(collectUserBillingUrl, { method: "POST", body }),
+          owns: (id) => id === alice,
+        })
+      )
+    )
+  );
+
   const rows = (sql: string): ReadonlyArray<unknown> => owners.user.storage.sql.exec(sql).toArray();
 
   return {
@@ -335,6 +360,7 @@ const openOwners = Effect.gen(function* () {
     wompi,
     network,
     offers,
+    refuseCharge,
     enroll,
     publish,
     registration,
@@ -568,6 +594,43 @@ it.effect("submits the registered Price once and repeats its report after a rest
       outcome: "committed",
       request: { deadlineMs: start + 15 * minute },
     });
+  })
+);
+
+it.effect.each([
+  { card: "the same card", choice: {}, mode: "reuse" },
+  { card: "another card", choice: { replaceFailedSource: true }, mode: "create" },
+])("lets a User pay again with $card after Wompi refuses the charge", ({ choice, mode }) =>
+  Effect.gen(function* () {
+    const owners = yield* openOwners;
+    const card = { priceId: monthlyPrice, method: "card" };
+    const { enrollmentId } = yield* prepare(owners, card);
+    yield* owners.enroll("submit", Option.some(cardPayload(enrollmentId)));
+    yield* owners.check;
+    yield* owners.refuseCharge;
+
+    const again = yield* prepare(owners, { ...card, ...choice });
+    expect(again.prepared.body).toMatchObject({ paymentSourceMode: mode });
+    const newCard = cardPayload(again.enrollmentId);
+    const { method: _method, cardToken: _cardToken, ...sameCard } = newCard;
+    const form = mode === "create" ? newCard : sameCard;
+
+    const submitted = yield* owners.enroll(
+      "submit",
+      Option.some({
+        ...form,
+        paymentSourceMode: mode,
+        paymentRequestId: "20000000-0000-4000-8000-000000000002",
+      })
+    );
+
+    expect(submitted).toMatchObject({ status: 200, body: { status: "payment-pending" } });
+    expect(
+      owners.rows("SELECT collection_state AS state,status FROM billing_attempts ORDER BY rowid")
+    ).toStrictEqual([
+      { state: "rejected", status: "failed" },
+      { state: "armed", status: "pending" },
+    ]);
   })
 );
 
@@ -861,7 +924,25 @@ const seedPaidPeriod = ({ owners }: Owners): void => {
 const renewals =
   "SELECT renewal_attempt_number AS number,amount,period_starts_at_ms AS starts,period_ends_at_ms AS ends,collection_state AS state,status FROM billing_attempts WHERE previous_paid_attempt_id IS NOT NULL ORDER BY renewal_attempt_number";
 
-it.effect("renews at the latest Price and retries a failed renewal on its own terms", () =>
+it.effect.each([
+  {
+    failure: "the bank declines",
+    fail: ({ owners }: Owners): Effect.Effect<void> =>
+      Effect.sync(() => {
+        owners.user.storage.sql.exec(
+          "UPDATE billing_attempts SET status='failed',collection_state='sent',finalized_at_ms=? WHERE renewal_attempt_number=1",
+          renewedAt
+        );
+      }),
+    state: "sent",
+  },
+  {
+    failure: "Wompi refuses",
+    fail: ({ refuseCharge }: Owners): Effect.Effect<void> =>
+      refuseCharge.pipe(Effect.orDie, Effect.asVoid),
+    state: "rejected",
+  },
+])("renews at the latest Price and retries on its own terms what $failure", ({ fail, state }) =>
   Effect.gen(function* () {
     const owners = yield* openOwners;
     seedPaidPeriod(owners);
@@ -885,10 +966,7 @@ it.effect("renews at the latest Price and retries a failed renewal on its own te
 
     expect(owners.rows(renewals)).toStrictEqual([renewal]);
 
-    owners.owners.user.storage.sql.exec(
-      "UPDATE billing_attempts SET status='failed',collection_state='sent',finalized_at_ms=? WHERE renewal_attempt_number=1",
-      renewedAt
-    );
+    yield* fail(owners);
     yield* owners.publish(newestPrice, "35900");
     yield* TestClock.setTime(renewedAt + day - 1);
     yield* owners.check;
@@ -896,7 +974,7 @@ it.effect("renews at the latest Price and retries a failed renewal on its own te
     yield* TestClock.setTime(renewedAt + day);
     yield* owners.check;
     expect(owners.rows(renewals)).toStrictEqual([
-      { ...renewal, state: "sent", status: "failed" },
+      { ...renewal, state, status: "failed" },
       { ...renewal, number: 2 },
     ]);
   })

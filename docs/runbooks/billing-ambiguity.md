@@ -14,6 +14,20 @@ evidence, outcome, paid dates, standing, Audit and follow-up intent together. A 
 approval stays visible as a real charge even when that renewal boundary already has its one paid
 interval; it does not advance the calendar again.
 
+## A refused creation
+
+Wompi's reason decides whether a refused creation is ambiguous, not its HTTP status. A wrong key, or an
+input error that names no reference field, created no transaction: Fidy closes the BillingAttempt as
+`failed` with `no_charge_confirmed_at_ms`, so the User can pay again and a renewal is retried. In
+Sandbox, eight such refusals each left their reference free for a later charge, while a used reference was
+always refused ([run](https://github.com/B4rz99/fidy/actions/runs/52800308324)).
+
+"La referencia ya ha sido usada" means a transaction with that reference exists. That refusal, and any
+without a readable reason, stays pending like a lost response.
+
+A verified approval still settles an attempt closed this way and sets `late_approval_observed_at_ms`.
+Nothing announces it. If the User paid again meanwhile, both charges are real and one is owed back.
+
 ## Recover a lost creation response
 
 1. Identify the BillingAttempt's exact reference and provider environment in privileged User SQLite store. The

@@ -353,11 +353,14 @@ it.effect.each([
     })
 );
 
-const refusedWith = (status: number): OutboundHttpResponse => ({
+const refusedWith = (status: number, error?: unknown): OutboundHttpResponse => ({
   status,
   headers: {},
-  body: new Uint8Array(),
+  body: new TextEncoder().encode(JSON.stringify({ error })),
 });
+
+const refusedFor = (field: string): OutboundHttpResponse =>
+  refusedWith(422, { type: "INPUT_VALIDATION_ERROR", messages: { [field]: ["Inválido"] } });
 
 const uncertain = {
   collected: 204,
@@ -367,7 +370,7 @@ const uncertain = {
   audit: settlementAudit,
 };
 
-const rejected = { ...armed, collection: "rejected" };
+const refused = { ...armed, collection: "rejected", status: "failed" };
 
 it.effect.each([
   {
@@ -379,15 +382,20 @@ it.effect.each([
   { ...uncertain, reply: "a 503", charged: Effect.succeed(refusedWith(503)) },
   { ...uncertain, reply: "no answer", charged: Effect.fail(lostReply) },
   {
-    reply: "a 422",
-    charged: Effect.succeed(refusedWith(422)),
-    collected: 204,
-    kept: rejected,
-    callback: "ignored",
-    final: rejected,
-    audit: [],
+    ...uncertain,
+    reply: "a refusal of its reference",
+    charged: Effect.succeed(refusedFor("reference")),
   },
-])("posts a charge once when Wompi replies with $reply", (row) =>
+  {
+    reply: "a refusal of its amount",
+    charged: Effect.succeed(refusedFor("valid_amount_in_cents")),
+    collected: 204,
+    kept: refused,
+    callback: "ignored",
+    final: { ...settled, collection: "rejected" },
+    audit: [{ attempt: attemptId, transition: "failed" }, ...settlementAudit],
+  },
+])("posts a charge once and accepts its approval after Wompi replies with $reply", (row) =>
   Effect.gen(function* () {
     const owner = yield* openOwner;
     owner.wompi.reported = pending;

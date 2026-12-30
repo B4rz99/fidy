@@ -401,9 +401,30 @@ describe("WompiBillingClient", () => {
     })
   );
 
+  const invalidInput = (messages: unknown): Answer =>
+    json({ error: { type: "INPUT_VALIDATION_ERROR", messages } }, 422);
+
+  const lowAmount = { valid_amount_in_cents: ["El monto mínimo de una transacción es $1,500"] };
+
+  const usedReference = ["La referencia ya ha sido usada"];
+
   it.effect.each([
-    ["422", json({ data: transaction }, 422), "rejected"],
-    ...[404, 408, 429, 503].map(
+    ["the amount as its reason", invalidInput(lowAmount), "rejected"],
+    [
+      "a wrong key as its reason",
+      json({ error: { type: "INVALID_ACCESS_TOKEN", reason: "Llave no válida" } }, 401),
+      "rejected",
+    ],
+    ["a used reference", invalidInput({ reference: usedReference }), "ambiguous"],
+    [
+      "a used reference among other reasons",
+      invalidInput({ ...lowAmount, valid_reference: usedReference }),
+      "ambiguous",
+    ],
+    ["reasons without a field", invalidInput(usedReference), "ambiguous"],
+    ["no reason", invalidInput({}), "ambiguous"],
+    ["another kind of error", json({ error: { type: "NOT_FOUND_ERROR" } }, 404), "ambiguous"],
+    ...[400, 401, 403, 408, 422, 429, 503].map(
       (status) => [String(status), json({ data: transaction }, status), "ambiguous"] as const
     ),
     ["a success that is not JSON", notJson, "ambiguous"],

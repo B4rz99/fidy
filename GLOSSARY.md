@@ -591,7 +591,8 @@ provider references, and UTC instants. A Wompi attempt groups every Wompi transa
 checkout reference; a store attempt is one server-verified store purchase or renewal, and a store-reported
 refund or revocation ends the paid access it granted. Starting one yields `pending`; any verified approval advances it to
 `succeeded`, and verified provider negatives advance it to `failed` only after Wompi's retry
-opportunity elapses. A bounded renewal retry is a distinct BillingAttempt with the original renewal
+opportunity elapses. A creation that Wompi refuses for a reason proving that no transaction exists
+advances it to `failed` at once. A bounded renewal retry is a distinct BillingAttempt with the original renewal
 Money, Price and calendar; success never regresses.
 _Avoid_: Charge (alone), synchronous payment, settlement promise.
 
