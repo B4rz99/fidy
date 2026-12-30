@@ -200,13 +200,15 @@ const observationFor = (
   finalizedAt: found.finalizedAt.pipe(Option.map(DateTime.toEpochMillis), Option.getOrNull),
 });
 
-const claim = Effect.fn(function* (work: Work, captured: typeof Snapshot.Type, now: number) {
+const claim = Effect.fn(function* (work: Work, captured: typeof Snapshot.Type) {
   const sql = yield* SqliteClient;
   const current = yield* readAttempt(work);
 
   if (Option.isNone(current) || !Schema.toEquivalence(Snapshot)(current.value, captured)) {
-    return false;
+    return Option.none<number>();
   }
+
+  const now = yield* Clock.currentTimeMillis;
 
   const guard = protectConsentStatement({
     subject: ConsentSubject.User({ userId: work.userId }),
@@ -235,7 +237,7 @@ const claim = Effect.fn(function* (work: Work, captured: typeof Snapshot.Type, n
 
   const armed = yield* sql.unsafe(guard.sql + " RETURNING id", guard.params);
 
-  return armed.length === 1;
+  return armed.length === 1 ? Option.some(now) : Option.none<number>();
 });
 
 const retainCandidate = Effect.fn(function* (
@@ -303,10 +305,9 @@ const collect = Effect.fn(function* (work: Work, { env, transport, storage }: Co
   });
 
   const amount = yield* billingAmount(captured);
-  const now = yield* Clock.currentTimeMillis;
-  const armed = yield* claim(work, captured, now).pipe(withStoreCapacity("required"));
+  const armed = yield* claim(work, captured).pipe(withStoreCapacity("required"));
 
-  if (!armed) return absent();
+  if (Option.isNone(armed)) return absent();
 
   const sent = yield* Effect.result(
     client.createTransaction({
@@ -320,7 +321,7 @@ const collect = Effect.fn(function* (work: Work, { env, transport, storage }: Co
   );
 
   if (Result.isFailure(sent)) {
-    return yield* recordSubmissionFailure(work, now, sent.failure.certainty);
+    return yield* recordSubmissionFailure(work, armed.value, sent.failure.certainty);
   }
 
   if (
