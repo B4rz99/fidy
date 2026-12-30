@@ -4,7 +4,7 @@ import { NodeFileSystem } from "@effect/platform-node";
 import { Effect, FileSystem } from "effect";
 import * as fc from "fast-check";
 
-const [billing, oauth, access, settlement] = await Effect.runPromise(
+const [billing, oauth, access, settlement, planning] = await Effect.runPromise(
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
 
@@ -13,6 +13,7 @@ const [billing, oauth, access, settlement] = await Effect.runPromise(
       fs.readFileString("apps/server/src/oauth-confirmation/internal/local.ts"),
       fs.readFileString("apps/server/src/subscription/internal/query-sql.ts"),
       fs.readFileString("apps/server/src/subscription/internal/billing-settlement.ts"),
+      fs.readFileString("apps/server/src/budgets/internal/sqlite-planning.ts"),
     ]);
   }).pipe(Effect.provide(NodeFileSystem.layer))
 );
@@ -221,6 +222,62 @@ await fc.assert(
     }
   }),
   { seed: 2776, numRuns: 300 }
+);
+
+db.exec(`
+CREATE TABLE budgets(id,category_id,category_revision,created_at_ms,updated_at_ms,group_name,currency,cap,starts_month,user_id);
+CREATE TABLE budget_month_plan_records(kind,user_id,group_name,month,currency,budget_id,cap);
+INSERT INTO budgets VALUES(1,1,1,0,0,'Food','COP',100,1,1),(2,1,1,0,0,'Food','USD',1,1,2);
+`);
+
+const planned = db.prepare(
+  bind(statement(planning, "SELECT b.id,b.category_id,b.category_revision,b.created_at_ms"))
+);
+
+const record = db.prepare("INSERT INTO budget_month_plan_records VALUES(?,?,?,?,?,1,?)");
+
+const change = fc.record({
+  user: fc.constantFrom(1, 2),
+  month: fc.integer({ min: 1, max: 12 }),
+  currency: fc.constantFrom("COP", "USD"),
+  kind: fc.constantFrom("cap", "currency"),
+  cap: fc.integer({ min: 1, max: 1000 }),
+});
+
+const initialCap = 100;
+
+const months = 12;
+
+await fc.assert(
+  fc.property(
+    fc.uniqueArray(change, {
+      selector: (item) => [item.kind, item.user, item.month].join("-"),
+      maxLength: 20,
+    }),
+    (changes) => {
+      db.exec("DELETE FROM budget_month_plan_records");
+
+      for (const item of changes) {
+        record.run(item.kind, item.user, "Food", item.month, item.currency, item.cap);
+      }
+
+      for (let month = 1; month <= months; month += 1) {
+        const applicable = changes
+          .filter((item) => item.user === 1 && item.month <= month)
+          .sort((one, two) => two.month - one.month);
+
+        const cap = applicable.find((item) => item.kind === "cap")?.cap ?? initialCap;
+        const currency = applicable.find((item) => item.kind === "currency")?.currency ?? "COP";
+        const rows = planned.all(month, month, month, 1, null, null, 2);
+
+        assert.equal(rows.length, 1);
+        assert.ok(rows[0]);
+        assert.equal(rows[0].cap, cap);
+        assert.equal(rows[0].currency, currency);
+      }
+    }
+  ),
+  { seed: 2786, numRuns: 250 }
 );
 
 db.close();

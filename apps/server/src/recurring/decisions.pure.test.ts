@@ -3,7 +3,12 @@ import { BigDecimal, DateTime, Option, Result, Schema } from "effect";
 import { IanaTimeZone } from "~/kernel/context.pure";
 import { type Currency, Money, encodeMoneyAmount } from "~/kernel/money.pure";
 import { Counterparty, TransactionId } from "~/transactions/model.pure";
-import { decideAnnouncement, detectMonthlySeries, normalizeCounterparty } from "./decisions.pure";
+import {
+  comparableMoney,
+  decideAnnouncement,
+  detectMonthlySeries,
+  normalizeCounterparty,
+} from "./decisions.pure";
 import { type RecurringFact, RecurringProposal, RecurringSeriesPage } from "./model.pure";
 
 const transactionId = (id: number): TransactionId =>
@@ -416,5 +421,27 @@ it.prop(
     expect(decideAnnouncement({ ...dates, backfill: false }).kind).toBe(
       elapsed < 30 ? "suppressed" : "eligible"
     );
+  }
+);
+
+it.prop(
+  "compares only same-currency amounts within five percent of the reference",
+  {
+    units: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1000000 })),
+    offset: Schema.Int.check(Schema.isBetween({ minimum: -6, maximum: 6 })),
+    foreign: Schema.Boolean,
+  },
+  ({ units, offset, foreign }) => {
+    const reference = Money.make({
+      amount: BigDecimal.make(BigInt(units) * 100n, 0),
+      currency: "COP",
+    });
+
+    const candidate = Money.make({
+      amount: BigDecimal.make(BigInt(units) * BigInt(100 + offset), 0),
+      currency: foreign ? "USD" : "COP",
+    });
+
+    expect(comparableMoney({ reference, candidate })).toBe(!foreign && Math.abs(offset) <= 5);
   }
 );
