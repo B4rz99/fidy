@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { NodeFileSystem } from "@effect/platform-node";
-import { Effect, FileSystem } from "effect";
+import { Effect, FileSystem, Option } from "effect";
 import * as fc from "fast-check";
 
-const [billing, oauth, access, settlement, planning] = await Effect.runPromise(
+const [billing, oauth, access, settlement, planning, refunds, purge] = await Effect.runPromise(
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
 
@@ -14,6 +14,8 @@ const [billing, oauth, access, settlement, planning] = await Effect.runPromise(
       fs.readFileString("apps/server/src/subscription/internal/query-sql.ts"),
       fs.readFileString("apps/server/src/subscription/internal/billing-settlement.ts"),
       fs.readFileString("apps/server/src/budgets/internal/sqlite-planning.ts"),
+      fs.readFileString("apps/server/src/subscription/internal/native-refund-work.ts"),
+      fs.readFileString("apps/server/src/user-store/internal/erasure-purge.ts"),
     ]);
   }).pipe(Effect.provide(NodeFileSystem.layer))
 );
@@ -278,6 +280,111 @@ await fc.assert(
     }
   ),
   { seed: 2786, numRuns: 250 }
+);
+
+db.exec(`
+ALTER TABLE subscriptions ADD COLUMN current_paid_attempt_id;
+CREATE TABLE billing_attempt_context(id,user_id,status,paid_starts_at_ms,paid_ends_at_ms);
+INSERT INTO billing_attempt_context VALUES
+(1,1,'succeeded',0,1),(2,1,'succeeded',0,1),(3,1,'succeeded',1,2),(4,1,'failed',2,3);
+CREATE TABLE effects(id);
+`);
+
+const promote = db.prepare(
+  statement(prepared, "UPDATE subscriptions SET current_paid_attempt_id").replaceAll(
+    "?1",
+    "$attempt"
+  )
+);
+
+const later = 3;
+
+await fc.assert(
+  fc.property(fc.array(fc.integer({ min: 1, max: 4 }), { minLength: 2, maxLength: 15 }), (ids) => {
+    db.exec("UPDATE subscriptions SET current_paid_attempt_id=NULL");
+    let winner = Option.none<number>();
+
+    for (const id of ids) {
+      promote.run({ attempt: id });
+
+      if (id === later || (Option.isNone(winner) && id < later)) winner = Option.some(id);
+      assert.equal(
+        db.prepare("SELECT current_paid_attempt_id AS id FROM subscriptions").get()?.id,
+        Option.getOrNull(winner)
+      );
+    }
+  }),
+  { seed: 2795, numRuns: 300 }
+);
+
+const attemptWrite = (commit: boolean): void => {
+  db.exec("BEGIN");
+  const args = Array.from({ length: fields }, (_, index) => index + 1);
+  const claimed = consume.all(...args, start, start);
+
+  if (claimed.length === 1) db.exec("INSERT INTO effects VALUES(1)");
+  db.exec(commit ? "COMMIT" : "ROLLBACK");
+};
+
+await fc.assert(
+  fc.property(fc.array(fc.boolean(), { minLength: 1, maxLength: 15 }), (commits) => {
+    db.exec(
+      "DELETE FROM effects; DELETE FROM oauth_operation_intents; INSERT INTO oauth_operation_intents VALUES(1,2,3,4,5,6,7,8,0,10)"
+    );
+
+    for (const commit of commits) attemptWrite(commit);
+    assert.equal(
+      db.prepare("SELECT count(*) AS n FROM effects").get()?.n,
+      Number(commits.includes(true))
+    );
+  }),
+  { seed: 2789, numRuns: 200 }
+);
+
+db.exec(`
+DELETE FROM erasure_requests;
+ALTER TABLE erasure_requests ADD COLUMN state;
+DROP TABLE refund_attempts;
+CREATE TABLE refund_attempts(id,status,submission_claimed_at_ms,progress,intent_json,kind,verification_attempts);
+`);
+
+const filter = refunds.split('"intent_json IS NOT NULL')[1]?.split('"')[0];
+
+const barrier = purge
+  .split("\n")
+  .find((line) => line.includes("NOT EXISTS(SELECT 1 FROM refund_attempts WHERE status="));
+
+assert.ok(filter);
+
+assert.ok(barrier);
+
+const due = db.prepare("SELECT id FROM refund_attempts WHERE intent_json IS NOT NULL" + filter);
+
+const claimRefund = db.prepare(
+  bind(statement(refunds, "UPDATE refund_attempts SET submission_claimed_at_ms="))
+);
+
+const clear = db.prepare("SELECT 1 WHERE 1 " + barrier);
+
+await fc.assert(
+  fc.property(fc.boolean(), fc.boolean(), fc.boolean(), (sent, draining, cancelled) => {
+    db.exec(
+      "DELETE FROM refund_attempts; DELETE FROM erasure_requests; DELETE FROM subscription_renewal_fences; INSERT INTO refund_attempts VALUES(1,'pending',NULL,NULL,'{}','card-void',0)"
+    );
+
+    if (cancelled) db.exec("INSERT INTO subscription_renewal_fences VALUES(1)");
+
+    if (sent) assert.equal(claimRefund.all(start, 1).length, 1);
+
+    if (draining) db.exec("INSERT INTO erasure_requests VALUES(1,'Draining')");
+    assert.equal(due.all().length, Number(sent || !draining));
+    assert.equal(clear.all().length, Number(!sent));
+
+    if (sent) assert.equal(claimRefund.all(start, 1).length, 0);
+    db.exec("UPDATE refund_attempts SET status='succeeded'");
+    assert.equal(clear.all().length, 1);
+  }),
+  { seed: 2795, numRuns: 100 }
 );
 
 db.close();

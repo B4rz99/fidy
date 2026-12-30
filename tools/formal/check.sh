@@ -658,3 +658,27 @@ verify 12 'Invariant Fence is violated'
 cp original "$model.tla"
 echo 'INVARIANT Witness' >> "$model.cfg"
 verify 12 'Invariant Witness is violated'
+model=PaymentRace
+cp "$model.tla" original
+verify 0 '(^| )144 distinct states found, 0 states left on queue'
+sed 's|refund # "unknown" /\\ erase|TRUE /\\ erase|' original > "$model.tla"
+verify 12 'Invariant Custody is violated'
+cp original "$model.tla"
+echo 'INVARIANT Witness' >> "$model.cfg"
+verify 12 'Invariant Witness is violated'
+model=RevisionRace
+cp "$model.tla" original
+verify 0 '(^| )1112 distinct states found, 0 states left on queue'
+sed 's|~dirty|TRUE|' original > "$model.tla"
+verify 12 'Invariant Projection is violated'
+cp original "$model.tla"
+echo 'INVARIANT Witness' >> "$model.cfg"
+verify 12 'Invariant Witness is violated'
+model=ReplyRace
+cp "$model.tla" original
+verify 0 '(^| )20 distinct states found, 0 states left on queue'
+sed 's|Commit == /\\ session|Commit == /\\ TRUE|' original > "$model.tla"
+verify 12 'Invariant Once is violated'
+cp original "$model.tla"
+echo 'INVARIANT Witness' >> "$model.cfg"
+verify 12 'Invariant Witness is violated'
