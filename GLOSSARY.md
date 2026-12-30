@@ -448,7 +448,9 @@ _Avoid_: Support override, recovery answer, identity document, financial proof.
 
 **SupportRecoveryCase**:
 A tracked support decision that uses a User's pre-issued BackupRecoveryCode to approve an existing
-BrowserLoginPairing. Its evidence is closed, metadata-only, and never redefines User ownership.
+BrowserLoginPairing. Successful redemption revokes all prior WebSessions of the recovered User
+when the new session is created. Approval alone leaves existing sessions unchanged.
+Its evidence is closed, metadata-only, and never redefines User ownership.
 _Avoid_: Manual account transfer, support note, identity review, WhatsApp reassociation.
 
 **Initial signup refusal**:

@@ -148,6 +148,25 @@ const sessionRoute = Effect.fn(function* (
   );
 });
 
+const revokeRecoveredSessions = Effect.fn(function* (
+  user: string,
+  pairing: string,
+  current: number
+) {
+  const sql = yield* SqliteClient;
+
+  const [recovery] =
+    yield* sql`SELECT 1 FROM support_recovery_cases WHERE user_id=${user} AND pairing_id=${pairing} AND state='approved'`;
+
+  if (recovery === undefined) return;
+  yield* sql`UPDATE web_sessions SET revoked_at_ms=${current} WHERE user_id=${user} AND revoked_at_ms IS NULL`;
+
+  const [remaining] =
+    yield* sql`SELECT 1 FROM web_sessions WHERE user_id=${user} AND revoked_at_ms IS NULL LIMIT 1`;
+
+  if (remaining !== undefined) return yield* new SessionActivationUnavailable();
+});
+
 const authenticatedResponse = (token: string, carrier: WebSessionCarrier): Response =>
   carrier === "app"
     ? Response.json(
@@ -216,6 +235,7 @@ export const redeemLocalPairing = Effect.fn(function* (
       yield* sql`UPDATE browser_handoffs SET state='consumed' WHERE id=${prepare.attempt} AND outcome='committed' AND state='ready' AND user_id=${prepare.user} AND verifier_digest=${digest} AND expires_at_ms>${current} AND wrong_attempts<5 AND claim_id=${sessionId} AND NOT EXISTS(SELECT 1 FROM erasure_requests) RETURNING id`;
 
     if (changed.length !== 1) return invalidPairing();
+    yield* revokeRecoveredSessions(prepare.user, pairingId, current);
     const bytes = yield* Effect.fromResult(Hex.decode(tokenDigest));
 
     const inserted =
