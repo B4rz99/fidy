@@ -149,7 +149,7 @@ Delivery waits for the User's established WhatsApp route in the Directory, charg
 and then the shared spend, and keeps both charges when nothing is sent. It then records delivery
 evidence and starts the send in one transaction that rechecks Consent, erasure and the 24-hour window. A failure before the start is logged and retried until the
 Notice expires; a started send is never repeated, so ambiguous and rejected sends are final. Window
-text outside the 24-hour window is dropped and logged. The Gmail verification and the linking
+text outside the 24-hour window, which a photo opens like any other WhatsApp message, is dropped and logged. The Gmail verification and the linking
 reminder use the approved templates of the single `NOTICE_TEMPLATES_JSON` configuration; the
 linking reminder waits for the last three days of the TrialPeriod and the delivery window, and is
 withdrawn when a ProviderCredential was linked or a paid Subscription is active, because payment is

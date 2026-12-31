@@ -9,7 +9,7 @@ export const Notice = Schema.TaggedUnion({
   WhatsAppConnected: {},
   ForwardingAddress: { enablement: Schema.String.check(Schema.isUUID()), address: TranscriptText },
   ManualForwardOutcome: { receipt: Schema.String.check(Schema.isUUID()), text: TranscriptText },
-  PhotoOutcome: { message: Schema.NonEmptyString, text: TranscriptText },
+  PhotoOutcome: { message: Schema.NonEmptyString, askedAt: Schema.Int, text: TranscriptText },
   DailyTurnsSpent: {
     resetsAt: Schema.Int,
     limit: Schema.Int,

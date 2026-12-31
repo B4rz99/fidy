@@ -75,9 +75,10 @@ const policyOf = (notice: Notice): Policy =>
     WhatsAppConnected: () => windowText(connectedText, ""),
     ForwardingAddress: ({ address, enablement }) => windowText(address, enablement),
     ManualForwardOutcome: ({ text, receipt }) => windowText(text, receipt),
-    PhotoOutcome: ({ text, message }) => ({
+    PhotoOutcome: ({ text, message, askedAt }) => ({
       ...windowText(text, message),
       dailyCap: Option.some(photoOutcomeCap),
+      askedAt: Option.some(askedAt),
     }),
     DailyTurnsSpent: ({ text, resetsAt, limit, askedAt }) => ({
       ...windowText(text, `${resetsAt}/${limit}`),

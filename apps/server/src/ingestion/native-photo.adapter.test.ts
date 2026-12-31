@@ -1,6 +1,6 @@
 import { it } from "@effect/vitest";
 import { Clock, Data, DateTime, Duration, Effect, Option, Schema } from "effect";
-import { expect, vi } from "vitest";
+import { afterEach, expect, vi } from "vitest";
 import { listLaunchCategories } from "~/categories/decisions.pure";
 import { newId } from "~/secret-material/secret-material";
 import { portfolio } from "./in-process-core.test-fixture";
@@ -158,6 +158,10 @@ const monthStart = (offset: number): Effect.Effect<number> =>
       ) + utcOffset
     );
   });
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 it.live("records a clear photo once however often it is delivered", () =>
   Effect.gen(function* () {
@@ -455,6 +459,29 @@ it.live.each([
     ).toHaveLength(read);
     expect(journey.requests("receipt")).toHaveLength(read);
     expect(movements(user)).toHaveLength(read);
+  })
+);
+
+it.live("answers a photo sent days after any other message", () =>
+  Effect.gen(function* () {
+    const connectedAt = Date.parse("2026-12-07T15:00:00Z");
+    vi.useFakeTimers({ toFake: ["Date"], now: connectedAt });
+    const { journey, user } = yield* start();
+
+    yield* Effect.forEach(
+      [2, 4, 6],
+      Effect.fnUntraced(function* (days) {
+        vi.setSystemTime(connectedAt + days * Duration.toMillis("1 day"));
+        yield* send(user);
+        yield* journey.settle;
+      })
+    );
+
+    expect(journey.messages()).toEqual([
+      recorded,
+      recorded,
+      "Ya usaste tus 2 fotos gratis de este mes. Puedes enviarme más desde el 1 de enero o pasar a Pro.",
+    ]);
   })
 );
 

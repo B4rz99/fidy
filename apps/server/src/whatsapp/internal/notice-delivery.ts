@@ -110,7 +110,7 @@ const findRecipient = Effect.fn(function* (user: UserId) {
 
   const [row] = yield* sql.unsafe(
     `SELECT u.time_zone,u.whatsapp_portfolio_id AS portfolio,u.whatsapp_bsuid AS bsuid,coalesce(${latestInbound("endpoint")},u.whatsapp_endpoint) AS endpoint,${latestInbound("sandbox_phone")} AS sandbox_phone,
-    max(coalesce((SELECT max(i.occurred_ms) FROM hosted_whatsapp_inbound i WHERE i.user_id=u.id AND i.portfolio=u.whatsapp_portfolio_id AND i.bsuid=u.whatsapp_bsuid AND u.whatsapp_verified_at_ms<=i.occurred_ms+999),u.whatsapp_verified_at_ms),u.whatsapp_verified_at_ms) AS last_inbound_ms,
+    max(coalesce((SELECT max(i.occurred_ms) FROM (SELECT user_id,portfolio,bsuid,occurred_ms FROM hosted_whatsapp_inbound UNION ALL SELECT user_id,portfolio_id,bsuid,sent_at_ms FROM media_submissions) i WHERE i.user_id=u.id AND i.portfolio=u.whatsapp_portfolio_id AND i.bsuid=u.whatsapp_bsuid AND u.whatsapp_verified_at_ms<=i.occurred_ms+999),u.whatsapp_verified_at_ms),u.whatsapp_verified_at_ms) AS last_inbound_ms,
     EXISTS(SELECT 1 FROM erasure_requests) AS erasing FROM users u WHERE u.id=?`,
     [user]
   );

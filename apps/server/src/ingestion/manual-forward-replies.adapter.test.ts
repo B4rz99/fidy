@@ -201,3 +201,18 @@ it.live.each([
     expect(journey.messages()).toHaveLength(expected.messages);
   })
 );
+
+it.live("answers a forward after a WhatsApp photo, not after a photo from the app", () =>
+  Effect.gen(function* () {
+    const { journey, user, forward } = yield* start(25 * hourMs);
+    yield* user.whatsApp({ type: "image", image: { id: "media_photo_receipt" } });
+    user.rows("UPDATE media_submissions SET portfolio_id='app',bsuid='app'");
+    yield* forward(purchase({ counterparty: "TIENDA UNO" }));
+    expect(journey.messages()).not.toContainEqual(captured("TIENDA UNO"));
+
+    user.rows("UPDATE media_submissions SET portfolio_id=?,bsuid=?", portfolio, user.recipient);
+    journey.replies("category", [{ confidence: "confident", category: "Restaurantes" }]);
+    yield* forward(purchase({ counterparty: "TIENDA DOS" }));
+    expect(journey.messages()).toContainEqual(captured("TIENDA DOS"));
+  })
+);

@@ -281,12 +281,14 @@ export const admitLocalMedia = Effect.fn(function* ({
   const admission = yield* admit({ input, digest, current }, { env, storage });
 
   if (admission.status !== paymentRequired) return admission;
-  const { resetsAt } = allowancePeriod(DateTime.makeUnsafe(sentTime(input, current)));
+  const sentAt = sentTime(input, current);
+  const { resetsAt } = allowancePeriod(DateTime.makeUnsafe(sentAt));
 
   yield* withStoreCapacity("growth")(
     answerPhoto({
       user: UserId.make(input.userId),
       message: input.message,
+      sentAt,
       answer: PhotoAnswer.Exhausted({ resetsAt }),
       storage,
     })

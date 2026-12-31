@@ -57,16 +57,22 @@ const answerText = (answer: PhotoAnswer): string =>
 export const answerPhoto = ({
   user,
   message,
+  sentAt,
   answer,
   storage,
 }: Readonly<{
   user: UserId;
   message: string;
+  sentAt: number;
   answer: PhotoAnswer;
   storage: DurableObjectStorage;
 }>): ReturnType<typeof stageNotice> =>
   stageNotice(
     user,
-    Notice.cases.PhotoOutcome.make({ message, text: TranscriptText.make(answerText(answer)) }),
+    Notice.cases.PhotoOutcome.make({
+      message,
+      askedAt: sentAt,
+      text: TranscriptText.make(answerText(answer)),
+    }),
     storage
   );

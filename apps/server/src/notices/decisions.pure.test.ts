@@ -41,7 +41,8 @@ const reminder = notices.ProviderLinkReminder.make({ trialEndsAt: now });
 
 const unsupported = notices.UnsupportedSender.make({ digest, text });
 
-const photo = notices.PhotoOutcome.make({ message: "wamid.1", text });
+const photo = (askedAt: number): Notice =>
+  notices.PhotoOutcome.make({ message: "wamid.1", askedAt, text });
 
 const turnsSpent = (askedAt: number): Notice =>
   notices.DailyTurnsSpent.make({ resetsAt: now + hour, limit: 10, askedAt, text });
@@ -97,6 +98,16 @@ it.each<readonly [string, Partial<NoticeFacts>, NoticeDecision]>([
   [
     "drops that answer at 24 hours",
     { notice: turnsSpent(now - day), lastInboundAt },
+    Drop({ outcome: "window_closed" }),
+  ],
+  [
+    "answers a photo, though no other message is recent",
+    { notice: photo(now - day + 1), lastInboundAt },
+    sendText,
+  ],
+  [
+    "drops the answer to a photo at 24 hours",
+    { notice: photo(now - day), lastInboundAt },
     Drop({ outcome: "window_closed" }),
   ],
   [
@@ -177,7 +188,7 @@ it("schedules each Notice from its staging instant or its trial end", () => {
 it.each([
   ["unsupported senders", unsupported, 3],
   ["Gmail verifications", gmail, 5],
-  ["photo outcomes", photo, 64],
+  ["photo outcomes", photo(now), 64],
 ] as const)("limits %s in any 24 hours", (_kind, notice, cap) => {
   const earlier = Array.from({ length: cap - 1 }, () => now);
 
