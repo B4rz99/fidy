@@ -452,17 +452,38 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
         })
       );
 
-      const turn = yield* hostedTurn(
-        { db, user: alice },
-        [1, 9].map((index) => ({
+      const turn = yield* hostedTurn({ db, user: alice }, [
+        {
           name: "transactions__listSourceAttestations",
-          arguments: { params: { id: transactionId(index) } },
-        }))
+          arguments: { params: { id: transactionId(1) } },
+        },
+      ]);
+
+      expect(turn.outcomes).toStrictEqual([{ tag: "Succeeded", body: linked }]);
+    })
+  );
+
+  test.effect.each([9, 10])("hides retained sources from a hosted non-owner for id %i", (index) =>
+    Effect.gen(function* () {
+      const { db, alice, bob } = yield* hostedUsers;
+      yield* grantProcessing(alice);
+      yield* retain(bob, { index: 9 });
+      yield* bob.rows(
+        "INSERT INTO source_attestations(id,user_id,transaction_id,kind,service_market,locale,time_zone,interpretation_revision,created_at_ms) SELECT id,user_id,id,'manual','CO','es-CO','America/Bogota','capture-v1',created_at_ms FROM transactions"
       );
 
+      const turn = yield* hostedTurn({ db, user: alice }, [
+        {
+          name: "transactions__listSourceAttestations",
+          arguments: { params: { id: transactionId(index) } },
+        },
+      ]);
+
       expect(turn.outcomes).toStrictEqual([
-        { tag: "Succeeded", body: linked },
-        { tag: "CanonicalOperationFailed", body: missing },
+        {
+          tag: "CanonicalOperationFailed",
+          body: { error: { code: "not_found", message: "Transaction unavailable." }, next: [] },
+        },
       ]);
     })
   );
