@@ -14,11 +14,15 @@ import {
   runLocalMutation,
 } from "~/canonical-admission/canonical-admission";
 import { preserveStoreAlarm, withStoreAdmission } from "~/runtime/sqlite/sqlite";
-import { readLocalFactPage, readLocalFactSnapshot } from "~/transactions/transactions";
+import {
+  readLocalFactPage,
+  readLocalFactSnapshot,
+  readLocalPlanningReferences,
+} from "~/transactions/transactions";
 import { RecurringUnavailable, recurringDiscoveryIntervalMs } from "~/recurring/recurring-contract";
 import { type EvaluationStore, advanceEvaluation } from "./evaluation";
 import { pageSize } from "./models";
-import { Cursor, maximumCursorLength, pageData, readStatus } from "./query";
+import { Cursor, maximumCursorLength, pageData, readRows, readStatus } from "./query";
 
 const unavailable = (): RecurringUnavailable => new RecurringUnavailable({ cause: Option.none() });
 
@@ -195,10 +199,16 @@ const browse = Effect.fn(function* (cursor: Option.Option<typeof Cursor.Type>, u
 
   const start = Option.getOrElse(cursor, () => ({ currency: "", key: "", id: "" }));
 
-  const rows =
-    yield* sql`SELECT currency,counterparty_key,id,series_json FROM recurring_series WHERE user_id=${user} AND valid=1 AND (currency,counterparty_key,id)>(${start.currency},${start.key},${start.id}) ORDER BY currency,counterparty_key,id LIMIT ${pageSize + 1}`;
+  const rows = yield* readRows(
+    yield* sql`SELECT currency,counterparty_key,id,series_json,evidence_json AS evidence FROM recurring_series WHERE user_id=${user} AND valid=1 AND (currency,counterparty_key,id)>(${start.currency},${start.key},${start.id}) ORDER BY currency,counterparty_key,id LIMIT ${pageSize + 1}`
+  );
 
-  const data = yield* pageData({ raw: rows, status });
+  const latest = yield* readLocalPlanningReferences(
+    user,
+    rows.map(({ evidence }) => evidence.latestTransactionId)
+  );
+
+  const data = yield* pageData({ rows, latest, status });
 
   return {
     status: 200,

@@ -25,8 +25,9 @@ exact Money and direction an open occurrence expects, because no other Transacti
 the rest of a busy month never refuses an edit. Invalidated associations require review:
 their retained Transaction identity and original occurrence allocation remain reserved for automatic
 matching while their invalid contribution is removed from totals. Workspace observations expose
-ambiguous matching through `matchesComplete` without projecting a guessed completion; complete
-ambiguous facts still permit an explicit revision-bound association.
+ambiguous matching through `matchesComplete`, and through `monthMatchesComplete` for the requested month
+without the previous one, never projecting a guessed completion; complete ambiguous facts still permit
+an explicit revision-bound association.
 
 Historical detection, its confirmation and discovery semantics, and frozen digest reports remain
 unchanged. A reviewed suggestion can create or link a plan, but cannot silently rewrite it. Accounts

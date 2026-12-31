@@ -68,3 +68,7 @@ sca:
       paths:
         - bun.lock
         - tools/mutation/bun.lock
+    - CVE: CVE-2026-162208
+      paths:
+        - bun.lock
+        - tools/mutation/bun.lock

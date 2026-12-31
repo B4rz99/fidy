@@ -7,6 +7,8 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { type AppState, Login, State } from "@/commands/catalog";
 import { postToFixture } from "@/commands/login-approval.fixture";
 import { BudgetsSignedOut } from "@/features/budgets/contract";
+import { RecurringSignedOut } from "@/features/recurring/contract";
+import { noRecurringEditing } from "@/features/recurring/state";
 import { noBudgetEditing } from "@/features/budgets/state";
 import { choosingLogin } from "@/features/authentication/contract";
 import {
@@ -122,6 +124,11 @@ const signedOutState: AppState = {
   budgetView: Option.none(),
   budgetEditorView: Option.none(),
   budgetGroupDraftView: Option.none(),
+  recurring: RecurringSignedOut.make({}),
+  recurringView: Option.none(),
+  recurringFormView: Option.none(),
+  recurringWindowView: Option.none(),
+  recurringEditing: noRecurringEditing,
   budgetEditing: noBudgetEditing,
   needsReview: {
     loading: "Idle",

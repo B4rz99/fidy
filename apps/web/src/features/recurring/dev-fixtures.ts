@@ -432,6 +432,7 @@ export const fixtureWorkspace = ({
     summary: summaryFor(occurrences),
     matches: [],
     matchesComplete: dataset !== "stale",
+    monthMatchesComplete: dataset !== "stale",
     linkedTransactions: [],
     invalidFulfillmentIds: [],
     document: {

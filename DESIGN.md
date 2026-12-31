@@ -297,8 +297,8 @@ a comfortable hit area.
 Destructive actions, including their confirmation initiators, normally use coral
 fill and a contrasting dark label; hover and focus preserve that meaning. Neutral
 cancellation stays neutral. Approved quieter variants use semantic red text or an
-outline: Settings initiators, Transactions deletion review, and "Eliminar grupo"
-use these variants.
+outline: Settings initiators, Transactions deletion review, "Eliminar grupo",
+and "Dejar de seguir" use these variants.
 These exceptions do not redefine all destructive controls.
 
 ### Inputs, choices, and calendars
@@ -330,14 +330,16 @@ and verbally distinct. Retain loaded content during refreshes and pagination;
 pending reads do not introduce skeletons or placeholder layouts. Preserve an
 accessible pending status. Action submissions and external approvals keep their
 own feedback. Never present an unconfirmed result as success, except when the app
-records a Transaction by hand, corrects one, resolves a Needs Review item, or saves or deletes Budgets: it
-confirms at once, keeps sending in the background, and shows an error with
-"Reintentar" if that fails. Changing the Currency of a Budget Group waits instead: its confirmation
-stays open until it is saved, and says so when it fails. Skipping an item can be undone for four seconds.
+records a Transaction by hand, corrects one, resolves a Needs Review item, saves or deletes Budgets, or
+changes a recurring payment: it confirms at once, keeps sending in the background, and shows an error with
+"Reintentar" if that fails. A recurring change that is not saved stays on screen as "Sin guardar"; refused again
+after "Reintentar", it goes back and the error stays without "Reintentar". Changing the Currency of a Budget Group waits instead: its confirmation
+stays open until it is saved, and says so when it fails. Skipping an item can be undone
+for four seconds, and so can confirming, dismissing, marking, unmarking, or stopping a recurring payment.
 
-In Inicio, Movimientos, Presupuestos, "Registrar" and "Por revisar", toasts appear below the header so its controls stay
-usable. "Registrar" keeps them over the header on short phones and with large text, where they would hide
-the amount.
+In Inicio, Movimientos, Presupuestos, Recurrentes, "Registrar" and "Por revisar", toasts appear below the
+header so its controls stay usable. A toast floats over the content and never moves it. "Registrar" keeps
+them over the header on short phones and with large text, where they would hide the amount.
 
 The Agent conversation uses a floating nonmodal surface. User messages have lime
 emphasis; assistant text stays plain and readable. Separate the composer from the

@@ -187,6 +187,13 @@ it.effect("fails the tool of a Turn whose Processing Consent was withdrawn meanw
   })
 );
 
+const evidence = json({
+  supportingTransactionIds: [1, 2, 3].map((index) => `22460000-0000-4000-8000-00000000060${index}`),
+  latestTransactionId: "22460000-0000-4000-8000-000000000603",
+  detectorRevision: "monthly-v1",
+  evaluatedFactRevision: 1,
+});
+
 const seedFinances = Effect.fn(function* (turns: Turns) {
   const post = (path: string, input?: Schema.Json): Effect.Effect<Response> =>
     turns.send({ path, method: "POST" }, input);
@@ -211,7 +218,7 @@ const seedFinances = Effect.fn(function* (turns: Turns) {
   for (const position of Array.from({ length: 33 }, (_, index) => 10 + index)) {
     const id = "22460000-0000-4000-8000-0000000005" + position;
     turns.exec(
-      "INSERT INTO recurring_series(user_id,id,currency,counterparty_key,series_json,evidence_json,reference_json,valid) VALUES(?,?,'COP',?,?,'{}','{}',1)",
+      "INSERT INTO recurring_series(user_id,id,currency,counterparty_key,series_json,evidence_json,reference_json,valid) VALUES(?,?,'COP',?,?,?,'{}',1)",
       alice.user,
       id,
       "servicio " + position,
@@ -224,7 +231,8 @@ const seedFinances = Effect.fn(function* (turns: Turns) {
         lastOccurredAt: "2026-11-10T15:00:00.000Z",
         confirmedAt: "2026-11-11T15:00:00.000Z",
         announcement: { kind: "eligible" },
-      })
+      }),
+      evidence
     );
   }
 

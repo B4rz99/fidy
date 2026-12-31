@@ -18,6 +18,10 @@ export const PorRevisar = Schema.TaggedStruct("por-revisar", {});
 
 export const Presupuesto = Schema.TaggedStruct("presupuesto", {});
 
+export const Recurrentes = Schema.TaggedStruct("recurrentes", {});
+
+export const Recurrente = Schema.TaggedStruct("recurrente", {});
+
 const TabRoute = Schema.Union([Inicio, Movimientos, Registrar, Presupuestos, Asistente]);
 
 type TabRoute = typeof TabRoute.Type;
@@ -28,6 +32,8 @@ export const AppRoute = Schema.Union([
   Correccion,
   PorRevisar,
   Presupuesto,
+  Recurrentes,
+  Recurrente,
 ]);
 
 export type AppRoute = typeof AppRoute.Type;
@@ -92,10 +98,17 @@ type TabName = typeof TabName.Type;
 
 const tabOf = (name: TabName): Tab => tabs.find((tab) => tab.name === name) ?? tabs[0];
 
-export const isAboveTabs = Schema.is(Schema.Union([Ajustes, Correccion, PorRevisar, Presupuesto]));
+export const isAboveTabs = Schema.is(
+  Schema.Union([Ajustes, Correccion, PorRevisar, Presupuesto, Recurrente])
+);
 
-export const routeHref = (route: AppRoute): string =>
-  isAboveTabs(route) ? `/${route._tag}` : tabOf(route._tag).pathname;
+const isRecurrentes = Schema.is(Recurrentes);
+
+export const routeHref = (route: AppRoute): string => {
+  if (isRecurrentes(route)) return "/presupuestos/recurrentes";
+
+  return isAboveTabs(route) ? `/${route._tag}` : tabOf(route._tag).pathname;
+};
 
 const tabRoutes: Readonly<Record<TabName, TabRoute>> = {
   inicio: Inicio.make({}),
@@ -105,10 +118,17 @@ const tabRoutes: Readonly<Record<TabName, TabRoute>> = {
   asistente: Asistente.make({}),
 };
 
-export const RouteName = Schema.Literals([...TabName.literals, "ajustes", "por-revisar"]);
+export const RouteName = Schema.Literals([
+  ...TabName.literals,
+  "ajustes",
+  "por-revisar",
+  "recurrentes",
+]);
 
 export const routeNamed = (name: typeof RouteName.Type): AppRoute => {
   if (name === "ajustes") return Ajustes.make({});
+
+  if (name === "recurrentes") return Recurrentes.make({});
 
   return name === "por-revisar" ? PorRevisar.make({}) : tabRoutes[name];
 };

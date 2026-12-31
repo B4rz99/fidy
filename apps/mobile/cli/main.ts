@@ -11,12 +11,14 @@ import {
   Path,
   Predicate,
   Schema,
+  Struct,
 } from "effect";
 import { FetchHttpClient, HttpClient } from "effect/http";
 import {
   CategoryId,
   DashboardPeriod,
   NeedsReviewItemId,
+  RecurringDate,
   StatementSubmissionId,
   TransactionId,
 } from "@fidy/server/client";
@@ -127,6 +129,28 @@ import {
   SaveCorrection,
 } from "@/features/transactions/contract";
 import {
+  AnswerDetected,
+  ChangeRecurringMonth,
+  CloseRecurringForm,
+  EditRecurring,
+  HideRecurringFailure,
+  MarkPayment,
+  OpenRecurringForm,
+  OpenRecurringFormWindow,
+  OpenRecurringWindow,
+  OpenedRecurring,
+  PickRecurringDay,
+  RecurringDraft,
+  RecurringDraftChanges,
+  RecurringFormWindow,
+  RecurringScope,
+  RetryRecurringEdit,
+  SaveRecurring,
+  StopRecurring,
+  UndoRecurringEdit,
+  UnmarkPayment,
+} from "@/features/recurring/contract";
+import {
   CameraDeniedWindow,
   DismissUpload,
   FileSource,
@@ -158,7 +182,8 @@ const usage = `Usage:
   fidy-app [--remote] recover
   fidy-app [--remote] copy-recovery-code
   fidy-app [--remote] saved
-  fidy-app [--remote] open <inicio|movimientos|registrar|presupuestos|asistente|ajustes|por-revisar>
+  fidy-app [--remote] open <inicio|movimientos|registrar|presupuestos|asistente|ajustes|por-revisar|
+    recurrentes>
   fidy-app [--remote] period <this-week|this-month|last-week|last-month|last-7-days|last-30-days>
   fidy-app [--remote] focus <Currency> <CategoryId>
   fidy-app [--remote] category <CategoryId>
@@ -218,6 +243,27 @@ const usage = `Usage:
   fidy-app [--remote] delete-budget-group
   fidy-app [--remote] retry-budget
   fidy-app [--remote] hide-budget-failure <key>
+  fidy-app [--remote] recurring-month <previous|next>
+  fidy-app [--remote] recurring-window <detected|payment|mark|stop> <key>
+  fidy-app [--remote] recurring-window close
+  fidy-app [--remote] answer-detected <key> <confirm|dismiss>
+  fidy-app [--remote] mark-payment <key> <TransactionId|none>
+  fidy-app [--remote] unmark-payment <key>
+  fidy-app [--remote] stop-recurring <key>
+  fidy-app [--remote] undo-recurring
+  fidy-app [--remote] retry-recurring
+  fidy-app [--remote] hide-recurring-failure
+  fidy-app [--remote] recurring-day <YYYY-MM-DD|all>
+  fidy-app [--remote] recurring-form <new|key>
+  fidy-app [--remote] recurring-draft [--name <text>] [--kind <expense|income|transfer>]
+    [--category <CategoryId|none>] [--amount-mode <fixed|estimated|unknown>]
+    [--amount <45.000,50>] [--currency <Currency>] [--frequency <weekly|fortnightly|
+    twice-monthly|monthly|quarterly|half-yearly|yearly>] [--month-days <1-31|last>,<1-31|last>]
+    [--day <YYYY-MM-DD>] [--end <YYYY-MM-DD|never>]
+  fidy-app [--remote] recurring-form-window
+    <name|kind|category|money|frequency|month-days|day|end|scope|close>
+  fidy-app [--remote] save-recurring [--scope <once|forward>]
+  fidy-app [--remote] close-recurring
   fidy-app [--remote] unlock
   fidy-app [--remote] offer <accept|decline>
   fidy-app [--remote] protection <on|off>
@@ -225,6 +271,7 @@ const usage = `Usage:
   fidy-app sensor <match|mismatch|cancel|wait|unenrolled>
   fidy-app seed --as <alice|bob> --ledger <full|worst-case|history>
   fidy-app seed --as <alice|bob> --reviews <full|worst-case|many>
+  fidy-app seed --as <alice|bob> --recurring <full|worst-case>
   fidy-app seed --receipt <read|incomplete|several|unreadable>
 
 --remote drives the development build running in a simulator instead of the headless host.`;
@@ -591,6 +638,11 @@ const groupFlags = new Map<string, keyof BudgetGroupChanges>([
   ["--currency", "currency"],
 ]);
 
+const monthOffset = (value: Parameters<typeof argument>[1]): Option.Option<number> =>
+  Option.map(argument(Schema.Literals(["previous", "next"]), value), (month) =>
+    month === "next" ? 1 : -1
+  );
+
 const budgetParsers: ReadonlyArray<readonly [string, CommandParser]> = [
   ["save-budget", always(SaveBudget.make({}))],
   ["close-budget", always(CloseBudget.make({}))],
@@ -616,9 +668,7 @@ const budgetParsers: ReadonlyArray<readonly [string, CommandParser]> = [
   [
     "budget-month",
     ([, value]): Option.Option<AppCommand> =>
-      Option.map(argument(Schema.Literals(["previous", "next"]), value), (month) =>
-        ChangeBudgetMonth.make({ offset: month === "next" ? 1 : -1 })
-      ),
+      Option.map(monthOffset(value), (offset) => ChangeBudgetMonth.make({ offset })),
   ],
   [
     "budget-group",
@@ -687,6 +737,130 @@ const budgetParsers: ReadonlyArray<readonly [string, CommandParser]> = [
 
 budgetParsers.forEach(([name, parse]) => commandParsers.set(name, parse));
 
+const keyed =
+  (make: (key: string) => AppCommand): CommandParser =>
+  ([, value]) =>
+    Option.map(Option.fromUndefinedOr(value), make);
+
+const recurringFlags = new Map<string, keyof RecurringDraftChanges>([
+  ["--name", "name"],
+  ["--kind", "kind"],
+  ["--category", "category"],
+  ["--amount-mode", "amountMode"],
+  ["--amount", "amount"],
+  ["--currency", "currency"],
+  ["--frequency", "frequency"],
+  ["--day", "day"],
+  ["--end", "end"],
+]);
+
+const monthDaysFlag = "--month-days";
+
+const MonthDays = Schema.Struct({ monthDays: RecurringDraft.fields.monthDays });
+
+const parseRecurringDraft: CommandParser = (input) => {
+  const at = input.indexOf(monthDaysFlag);
+  const others = at === -1 ? input : input.toSpliced(at, 2);
+
+  const days = Option.map(flagValue(input, monthDaysFlag), (text) => ({
+    monthDays: text.split(",").map((day) => (day === "last" ? day : Number(day))),
+  }));
+
+  return Option.all({
+    changes: parseChanges(others, {
+      schema: RecurringDraftChanges,
+      fields: recurringFlags,
+      unset: { category: "none", end: "never" },
+    }),
+    monthDays:
+      at === -1 ? Option.some({}) : Option.flatMap(days, (each) => argument(MonthDays, each)),
+  }).pipe(
+    Option.map(({ changes, monthDays }) =>
+      EditRecurring.make({ changes: { ...changes, ...monthDays } })
+    )
+  );
+};
+
+const unless = <A>(
+  value: Parameters<typeof argument>[1],
+  { none, schema }: Readonly<{ none: string; schema: Schema.Decoder<A> }>
+): Option.Option<Option.Option<A>> =>
+  value === none ? Option.some(Option.none()) : Option.map(argument(schema, value), Option.some);
+
+const recurringParsers: ReadonlyArray<readonly [string, CommandParser]> = [
+  ["close-recurring", always(CloseRecurringForm.make({}))],
+  ["recurring-draft", parseRecurringDraft],
+  [
+    "recurring-day",
+    ([, value]): Option.Option<AppCommand> =>
+      Option.map(unless(value, { none: "all", schema: RecurringDate }), (day) =>
+        PickRecurringDay.make({ day })
+      ),
+  ],
+  [
+    "recurring-form",
+    ([, value]): Option.Option<AppCommand> =>
+      Option.map(unless(value, { none: "new", schema: Schema.String }), (payment) =>
+        OpenRecurringForm.make({ payment })
+      ),
+  ],
+  [
+    "recurring-form-window",
+    ([, value]): Option.Option<AppCommand> =>
+      Option.map(unless(value, { none: "close", schema: RecurringFormWindow }), (window) =>
+        OpenRecurringFormWindow.make({ window })
+      ),
+  ],
+  [
+    "save-recurring",
+    (input): Option.Option<AppCommand> =>
+      whenGiven(
+        input,
+        "--scope",
+        Option.flatMap(flagValue(input, "--scope"), (scope) => argument(RecurringScope, scope))
+      ).pipe(
+        Option.filter(() => hasOnlyFlags(input, ["--scope"])),
+        Option.map((scope) => SaveRecurring.make({ scope }))
+      ),
+  ],
+  ["undo-recurring", always(UndoRecurringEdit.make({}))],
+  ["retry-recurring", always(RetryRecurringEdit.make({}))],
+  ["unmark-payment", keyed((key) => UnmarkPayment.make({ key }))],
+  ["stop-recurring", keyed((key) => StopRecurring.make({ key }))],
+  ["hide-recurring-failure", always(HideRecurringFailure.make({}))],
+  [
+    "recurring-month",
+    ([, value]): Option.Option<AppCommand> =>
+      Option.map(monthOffset(value), (offset) => ChangeRecurringMonth.make({ offset })),
+  ],
+  [
+    "recurring-window",
+    ([, window, key]): Option.Option<AppCommand> =>
+      window === "close"
+        ? Option.some(OpenRecurringWindow.make({ opened: Option.none() }))
+        : Option.map(argument(OpenedRecurring, { window, key }), (opened) =>
+            OpenRecurringWindow.make({ opened: Option.some(opened) })
+          ),
+  ],
+  [
+    "answer-detected",
+    ([, series = "", answer]): Option.Option<AppCommand> =>
+      Option.map(argument(Schema.Literals(["confirm", "dismiss"]), answer), (given) =>
+        AnswerDetected.make({ series, confirmed: given === "confirm" })
+      ),
+  ],
+  [
+    "mark-payment",
+    ([, key, transaction]): Option.Option<AppCommand> =>
+      argument(MarkPayment.mapFields(Struct.omit(["_tag"])), {
+        key,
+        transaction: transaction === "none" ? null : transaction,
+      }).pipe(Option.map((marked) => MarkPayment.make(marked))),
+  ],
+];
+
+recurringParsers.forEach(([name, parse]) => commandParsers.set(name, parse));
+
 const parseCommand = (input: ReadonlyArray<string>): Option.Option<AppCommand> =>
   Option.fromUndefinedOr(commandParsers.get(input[0] ?? "")).pipe(
     Option.flatMap((parse) => parse(input))
@@ -727,6 +901,7 @@ const Seeding = Schema.Union([
   Schema.Struct({ receipt: Schema.NonEmptyString }),
   Schema.Struct({ as: FixtureName, ledger: Schema.NonEmptyString }),
   Schema.Struct({ as: FixtureName, reviews: Schema.NonEmptyString }),
+  Schema.Struct({ as: FixtureName, recurring: Schema.NonEmptyString }),
 ]);
 
 const SeedOutput = Schema.fromJsonString(
@@ -740,10 +915,9 @@ const seed = Effect.gen(function* () {
   const request = argument(Seeding, {
     as: Option.getOrUndefined(flagValue(args, "--as")),
     receipt: Option.getOrUndefined(flagValue(args, "--receipt")),
-    ...Option.match(flagValue(args, "--reviews"), {
-      onNone: () => ({ ledger: Option.getOrUndefined(flagValue(args, "--ledger")) }),
-      onSome: (reviews) => ({ reviews }),
-    }),
+    reviews: Option.getOrUndefined(flagValue(args, "--reviews")),
+    recurring: Option.getOrUndefined(flagValue(args, "--recurring")),
+    ledger: Option.getOrUndefined(flagValue(args, "--ledger")),
   });
 
   if (Option.isNone(request)) {

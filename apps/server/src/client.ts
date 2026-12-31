@@ -281,14 +281,30 @@ export type {
 } from "~/processing-consent/declarations";
 
 export {
+  MonthDay,
   RecurringCommand,
+  RecurringDocument,
   RecurringEdit,
+  RecurringFulfillment,
+  RecurringOccurrence,
   RecurringPlanInput,
   RecurringFilters,
   RecurringPlanId,
   RecurringDate,
   RecurringMonth,
 } from "~/recurring-plans/model.pure";
+
+export {
+  automaticFulfillments,
+  planAt,
+  projectRecurringMonth,
+  readRecurringOccurrence,
+  recurringAfter,
+  recurringEditOver,
+  withoutStaleMarks,
+} from "~/recurring-plans/decisions.pure";
+
+export { ListedRecurringSeries } from "~/recurring/model.pure";
 
 export {
   NeedsReviewItemId,

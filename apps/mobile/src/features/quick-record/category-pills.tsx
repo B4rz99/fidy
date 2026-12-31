@@ -1,11 +1,9 @@
 import type { Category, CategoryId } from "@fidy/server/client";
 import { Option } from "effect";
 import type { JSX } from "react";
-import { View } from "react-native";
 import { type ChartTone, categoryTone } from "@/ui/category-tone";
-import { Pill } from "@/ui/pill";
+import { Pill, Pills } from "@/ui/pill";
 import { usePalette } from "@/ui/theme";
-import { spacing } from "@/ui/tokens";
 import { categoryText } from "./presentation";
 
 export const CategoryPills = ({
@@ -22,7 +20,7 @@ export const CategoryPills = ({
   const { chart } = usePalette();
 
   return (
-    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: spacing.sm }}>
+    <Pills>
       {Option.match(none, {
         onNone: () => null,
         onSome: ({ text, tone }) => (
@@ -43,6 +41,6 @@ export const CategoryPills = ({
           onPress={() => onChoose(Option.some(id))}
         />
       ))}
-    </View>
+    </Pills>
   );
 };

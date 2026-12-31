@@ -4,14 +4,13 @@ import { type JSX, type ReactNode, useState } from "react";
 import { View } from "react-native";
 import { CurrencyPicker } from "@/features/needs-review/feature";
 import { CategoryPills, DetailRow } from "@/features/quick-record/feature";
-import { Button, Link } from "@/ui/button";
-import { Control } from "@/ui/control";
-import { Pill } from "@/ui/pill";
-import { ActionPopup, Confirmation, type ConfirmationFailure, PopupBody } from "@/ui/popup";
+import { Button, Link, QuietDanger } from "@/ui/button";
+import { Pill, Pills } from "@/ui/pill";
+import { Confirmation, type ConfirmationFailure, Window } from "@/ui/popup";
 import { Text } from "@/ui/text";
 import { TextField } from "@/ui/text-field";
 import { usePalette } from "@/ui/theme";
-import { control, spacing } from "@/ui/tokens";
+import { spacing } from "@/ui/tokens";
 import type {
   BudgetChanges,
   BudgetEditing,
@@ -25,32 +24,6 @@ import type {
 } from "./contract";
 
 type Closing = Readonly<{ covered: boolean; onClose: () => void }>;
-
-const Window = ({
-  children,
-  ...props
-}: Closing &
-  Readonly<{
-    title: string;
-    warning: Option.Option<string>;
-    children: ReactNode;
-  }>): JSX.Element => (
-  <ActionPopup
-    {...props}
-    done="Cancelar"
-    onDone={props.onClose}
-    footer={null}
-    onGone={Option.none()}
-  >
-    <PopupBody>
-      <View style={{ gap: spacing.md }}>{children}</View>
-    </PopupBody>
-  </ActionPopup>
-);
-
-const Pills = ({ children }: Readonly<{ children: ReactNode }>): JSX.Element => (
-  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: spacing.sm }}>{children}</View>
-);
 
 type GroupDraftProps = Closing &
   Readonly<{
@@ -82,6 +55,7 @@ const GroupForm = ({
 
   return (
     <Window
+      done="Cancelar"
       {...closing}
       title={title}
       warning={Option.map(
@@ -126,7 +100,7 @@ const CurrencyWindow = ({
   const [search, setSearch] = useState("");
 
   return (
-    <Window title="Moneda" warning={Option.none()} {...{ covered, onClose }}>
+    <Window done="Cancelar" title="Moneda" warning={Option.none()} {...{ covered, onClose }}>
       <CurrencyPicker
         chosen={Option.some(currency)}
         onSearch={setSearch}
@@ -153,7 +127,7 @@ const CategoryWindow = ({
   covered,
   onClose,
 }: EditorWindowProps): JSX.Element => (
-  <Window {...{ covered, onClose }} title="Categoría" warning={Option.none()}>
+  <Window done="Cancelar" {...{ covered, onClose }} title="Categoría" warning={Option.none()}>
     <CategoryPills
       none={Option.none()}
       chosen={editor.category}
@@ -177,7 +151,7 @@ const GroupWindow = ({
     groups.filter((each) => each.name === name).length > 1;
 
   return (
-    <Window {...{ covered, onClose }} title="Grupo" warning={Option.none()}>
+    <Window done="Cancelar" {...{ covered, onClose }} title="Grupo" warning={Option.none()}>
       <Pills>
         {groups.map((group) => (
           <Pill
@@ -285,28 +259,6 @@ type OpenedGroupWindowProps = GroupDraftProps &
     onDelete: () => void;
   }>;
 
-const DeleteGroup = ({ onPress }: Readonly<{ onPress: () => void }>): JSX.Element => {
-  const palette = usePalette();
-
-  return (
-    <Control
-      testID="delete-group"
-      accessibilityRole="button"
-      onPress={onPress}
-      style={({ pressed }) => ({
-        minHeight: control.minimumHeight,
-        alignItems: "center",
-        justifyContent: "center",
-        backgroundColor: pressed ? palette.secondaryPressed : "transparent",
-      })}
-    >
-      <Text variant="label" tone="primary" style={{ color: palette.errorForeground }}>
-        Eliminar grupo
-      </Text>
-    </Control>
-  );
-};
-
 const currencyNotChanged = "No pudimos cambiar la moneda.";
 
 const currencyFailures: Readonly<
@@ -343,7 +295,13 @@ export const OpenedGroupWindow = ({
         title="Grupo"
         choosesCurrency
         save={savedGroup}
-        footer={<DeleteGroup onPress={() => onOpenWindow("delete-group")} />}
+        footer={
+          <QuietDanger
+            testID="delete-group"
+            label="Eliminar grupo"
+            onPress={() => onOpenWindow("delete-group")}
+          />
+        }
       />
     );
   }

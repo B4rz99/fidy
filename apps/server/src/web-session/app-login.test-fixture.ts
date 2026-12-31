@@ -382,54 +382,57 @@ const ledgers: Readonly<
   },
 };
 
-export const seedFixtureLedger = Effect.fn(function* (
-  runtime: Miniflare,
-  user: FixtureUser,
-  ledger: FixtureLedger
-) {
+export const signedInFixture = Effect.fn(function* (runtime: Miniflare, user: FixtureUser) {
   const authorization = Option.some("Bearer " + (yield* appBearerAs(runtime, user)));
-  const now = yield* DateTime.now;
-  const { entries, restaurantCap } = ledgers[ledger];
-
-  const budget = yield* appCall(runtime, "/budgets", {
-    authorization,
-    body: Option.some({
-      categoryId: categoryIds.restaurantes,
-      cap: { amount: restaurantCap, currency: "COP" },
-      month: "2020-01",
-    }),
-  });
-
-  if (!budget.ok) return yield* Effect.die("The fixture Budget was not created");
 
   const store = yield* native(() =>
     runtime.unsafeGetDurableObjectStorage("core", "UserStore", { name: user.userId })
   );
 
+  const send = Effect.fnUntraced(function* (path: string, body: unknown) {
+    yield* native(() => store.exec("DELETE FROM canonical_request_buckets"));
+
+    const answer = yield* appCall(runtime, path, { authorization, body: Option.some(body) });
+
+    if (!answer.ok) {
+      return yield* Effect.die(
+        `The fixture was refused by ${path}: ${answer.status} ${yield* native(() => answer.text())}`
+      );
+    }
+  });
+
+  const logout = appCall(runtime, "/app/session/logout", { authorization, body: Option.none() });
+
+  return { store, send, logout };
+});
+
+export const seedFixtureLedger = Effect.fn(function* (
+  runtime: Miniflare,
+  user: FixtureUser,
+  ledger: FixtureLedger
+) {
+  const { send, logout } = yield* signedInFixture(runtime, user);
+  const now = yield* DateTime.now;
+  const { entries, restaurantCap } = ledgers[ledger];
+
+  yield* send("/budgets", {
+    categoryId: categoryIds.restaurantes,
+    cap: { amount: restaurantCap, currency: "COP" },
+    month: "2020-01",
+  });
+
   yield* Effect.forEach(
     entries,
-    Effect.fnUntraced(function* (entry, index) {
-      yield* native(() => store.exec("DELETE FROM canonical_request_buckets"));
-
-      const recorded = yield* appCall(runtime, "/transactions", {
-        authorization,
-        body: Option.some({
-          money: { amount: entry.amount, currency: "COP" },
-          categoryId: categoryIds[entry.category],
-          direction: entry.direction,
-          counterparty: entry.counterparty,
-          occurredAt: now.pipe(DateTime.subtract({ minutes: index }), DateTime.formatIso),
-        }),
-      });
-
-      if (!recorded.ok) {
-        return yield* Effect.die(
-          `The fixture Transaction was not recorded: ${recorded.status} ${yield* native(() => recorded.text())}`
-        );
-      }
-    }),
+    (entry, index) =>
+      send("/transactions", {
+        money: { amount: entry.amount, currency: "COP" },
+        categoryId: categoryIds[entry.category],
+        direction: entry.direction,
+        counterparty: entry.counterparty,
+        occurredAt: now.pipe(DateTime.subtract({ minutes: index }), DateTime.formatIso),
+      }),
     { discard: true }
   );
 
-  yield* appCall(runtime, "/app/session/logout", { authorization, body: Option.none() });
+  yield* logout;
 });

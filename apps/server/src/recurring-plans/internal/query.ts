@@ -6,6 +6,7 @@ import {
   type RecurringSchedule,
 } from "~/recurring-plans/model.pure";
 import {
+  automaticFulfillments,
   filterRecurring,
   planAt,
   projectRecurringMonth,
@@ -44,7 +45,7 @@ type CheckedSchedule = Readonly<{
   invalid: ReadonlyArray<string>;
 }>;
 
-const checkedDocument = ({
+export const checkedDocument = ({
   document,
   transactions,
 }: Readonly<{
@@ -81,7 +82,10 @@ export type AutomaticProjection = Readonly<{
   document: RecurringSchedule;
   matches: (typeof RecurringWorkspace.Type)["matches"];
 }> &
-  (Readonly<{ complete: false }> | Readonly<{ complete: true; unambiguous: boolean }>);
+  (
+    | Readonly<{ complete: false }>
+    | Readonly<{ complete: true; undecided: ReadonlyArray<RecurringOccurrence> }>
+  );
 
 export const matchingRange = (month: string): PlanningTransactionRange => {
   const start = DateTime.makeUnsafe(`${month}-01`);
@@ -126,7 +130,7 @@ export const automaticFromFacts = ({
   selection: Option.Option<PlanningTransactionFacts>;
 }>): AutomaticProjection => {
   if (document.plans.length === 0) {
-    return { document, complete: true, unambiguous: true, matches: [] };
+    return { document, complete: true, undecided: [], matches: [] };
   }
 
   if (Option.isNone(selection) || !selection.value.complete) {
@@ -141,7 +145,11 @@ export const automaticFromFacts = ({
 
   const matches = uniqueRecurringMatches(candidates);
 
-  return matchedProjection(document, matches, matches.length === candidates.length);
+  return matchedProjection(
+    document,
+    matches,
+    candidates.filter((pair) => !matches.includes(pair)).map(({ item }) => item)
+  );
 };
 
 const matchCandidates = ({
@@ -259,6 +267,10 @@ const workspaceFromFacts = ({
       filters: query,
     });
 
+    const monthMatchesComplete =
+      matched.complete &&
+      !matched.undecided.some(({ expectedDate }) => expectedDate.startsWith(query.month));
+
     const workspace = {
       document: editing,
       month: query.month,
@@ -276,7 +288,11 @@ const workspaceFromFacts = ({
       invalidFulfillmentIds: invalid,
       matches: matched.matches.filter(({ item }) => item.expectedDate.startsWith(query.month)),
       matchesComplete:
-        matched.complete && earlier.complete && matched.unambiguous && earlier.unambiguous,
+        matched.complete &&
+        earlier.complete &&
+        matched.undecided.length === 0 &&
+        earlier.undecided.length === 0,
+      monthMatchesComplete,
     };
 
     return yield* Schema.decodeEffect(Schema.toType(RecurringWorkspace))(
@@ -287,26 +303,14 @@ const workspaceFromFacts = ({
 const matchedProjection = (
   document: RecurringSchedule,
   matches: AutomaticProjection["matches"],
-  unambiguous: boolean
+  undecided: ReadonlyArray<RecurringOccurrence>
 ): AutomaticProjection => ({
   complete: true,
-  unambiguous,
+  undecided,
   matches,
   document: {
     ...document,
-    fulfillments: [
-      ...document.fulfillments,
-      ...matches.map(({ item, fact }) => ({
-        id: fact.id,
-        planId: item.planId,
-        date: item.date,
-        actualDate: fact.date,
-        money: fact.money,
-        transactionId: fact.id,
-        settled: true,
-        automatic: true,
-      })),
-    ],
+    fulfillments: [...document.fulfillments, ...automaticFulfillments(matches)],
   },
 });
 

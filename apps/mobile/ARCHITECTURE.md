@@ -123,6 +123,26 @@ bun run fidy-app budget-group-draft --name Comida --currency USD
 bun run fidy-app save-budget-group
 bun run fidy-app save-budget-group
 bun run fidy-app delete-budget-group
+bun run fidy-app seed --as alice --recurring full
+bun run fidy-app open recurrentes
+bun run fidy-app recurring-month next
+bun run fidy-app recurring-day 2026-12-28
+bun run fidy-app recurring-window detected <key>
+bun run fidy-app answer-detected <key> confirm
+bun run fidy-app undo-recurring
+bun run fidy-app recurring-window mark <key>
+bun run fidy-app mark-payment <key> none
+bun run fidy-app unmark-payment <key>
+bun run fidy-app stop-recurring <key>
+bun run fidy-app retry-recurring
+bun run fidy-app hide-recurring-failure
+bun run fidy-app recurring-form new
+bun run fidy-app recurring-draft --name Gimnasio --amount 89.900 --frequency monthly
+bun run fidy-app recurring-form-window category
+bun run fidy-app close-recurring
+bun run fidy-app recurring-form <key>
+bun run fidy-app recurring-draft --amount 95.000
+bun run fidy-app save-recurring --scope forward
 bun run fidy-app logout
 bun run fidy-app recover
 bun run fidy-app intent signup
@@ -143,7 +163,8 @@ bun run fidy-app continue whatsapp --as alice
 script. The same seam seeds a fixture User's ledger for screens that need data:
 `bun run fidy-app seed --as alice --ledger full` (`full`, `worst-case` or `history`, once per
 server run; `history` has more transactions than one page). `--reviews` seeds the movements waiting
-for review instead (`full`, `worst-case` or `many`, which has more than one page). `--receipt` sets how
+for review instead (`full`, `worst-case` or `many`, which has more than one page). `--recurring` seeds recurring
+payments and detected series (`full` or `worst-case`). `--receipt` sets how
 the local server's fixture model reads the receipts sent from then on (`read`, `incomplete`, `several` or
 `unreadable`). `upload --file` plays the phone's picker or camera with that file, or with `cancel` or `deny`;
 see the [upload](src/features/upload/FEATURE.md).
@@ -173,7 +194,8 @@ bun run fidy-app --remote state
 ```
 
 `bun run smoke ios` (or `android`) drives login, a refused login, Inicio, leaving Ajustes, recording
-a Transaction, finding, correcting and deleting one in Movimientos, reviewing a waiting movement, uploading a statement, planning a Budget, WhatsApp login, a WhatsApp login refused with another number, signup, and turning on
+a Transaction, finding, correcting and deleting one in Movimientos, reviewing a waiting movement, uploading a statement, planning a Budget, confirming
+a detected payment and creating a plan in Recurrentes, WhatsApp login, a WhatsApp login refused with another number, signup, and turning on
 unlock, staying locked and unlocking through the real screens with Maestro; on a simulator the
 system sheet opens the local fixture provider. On iOS it resets the simulator's keychain and enrolls
 Face ID. On Android it sets the PIN `1111` and enrolls a fingerprint through the system settings,

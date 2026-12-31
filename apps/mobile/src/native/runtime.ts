@@ -1,4 +1,4 @@
-import { Effect, Layer, Schema } from "effect";
+import { Effect, Layer, Predicate, Schema } from "effect";
 import Constants from "expo-constants";
 import { router } from "expo-router";
 import type { HttpClient } from "effect/http";
@@ -55,9 +55,13 @@ const httpClient: Layer.Layer<HttpClient.HttpClient> = fetchHttpClient(globalThi
 
 const routerNavigator = Navigator.layer((route) =>
   Effect.sync(() => {
+    if (Predicate.isTagged(route, "recurrentes") && router.canDismiss()) {
+      return router.dismissTo(routeHref(route));
+    }
+
     if (!isAboveTabs(route) && router.canDismiss()) router.dismissAll();
 
-    router.navigate(routeHref(route));
+    return router.navigate(routeHref(route));
   })
 );
 

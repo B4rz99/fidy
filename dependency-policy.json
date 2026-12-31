@@ -195,6 +195,18 @@
       "path": "tools/mutation/bun.lock",
       "reason": "Temporary acceptance for #2799 during the seven-day install delay. Upgrade minimatch 11.0.10 to 11.0.25 or later after 2027-01-01 21:29:14 UTC, then remove this entry and its matching scanner exclusion.",
       "until": "2027-01-04T00:00:00Z"
+    },
+    {
+      "cve": "CVE-2026-162208",
+      "path": "bun.lock",
+      "reason": "Temporary acceptance for #2565 during the seven-day install delay. Upgrade minimatch 11.0.22 to 11.0.23 or later and @isaacs/nonrecursive-glob-match to 1.1.11 or later after 2027-01-01 00:36:00 UTC, then remove this entry and its matching scanner exclusion.",
+      "until": "2027-01-04T00:00:00Z"
+    },
+    {
+      "cve": "CVE-2026-162208",
+      "path": "tools/mutation/bun.lock",
+      "reason": "Temporary acceptance for #2565 during the seven-day install delay. Upgrade minimatch 11.0.22 to 11.0.23 or later and @isaacs/nonrecursive-glob-match to 1.1.11 or later after 2027-01-01 00:36:00 UTC, then remove this entry and its matching scanner exclusion.",
+      "until": "2027-01-04T00:00:00Z"
     }
   ]
 }

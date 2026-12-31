@@ -9,8 +9,17 @@ import { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
 import { DateTime, Effect, Option, Schema } from "effect";
 import { listLaunchCategories } from "~/categories/decisions.pure";
 import { type UserId, UserPreferences } from "~/identity/model.pure";
-import { type RecurringCommand, RecurringDocument } from "~/recurring-plans/model.pure";
-import { applyRecurringEdit, expectedPayments } from "~/recurring-plans/decisions.pure";
+import {
+  type RecurringCommand,
+  RecurringDocument,
+  type RecurringEdit,
+} from "~/recurring-plans/model.pure";
+import {
+  applyRecurringEdit,
+  expectedPayments,
+  recurringEditOver,
+  withoutStaleMarks,
+} from "~/recurring-plans/decisions.pure";
 import type { CatalogOperation } from "~/canonical-catalog/declarations";
 import {
   ApplyRecurringCanonicalInput,
@@ -37,6 +46,7 @@ import { validLinkedFulfillment, validPlanCategories } from "./mutation";
 import { recurringReview } from "./review";
 import {
   automaticFromFacts,
+  checkedDocument,
   matchingRange,
   openOccurrences,
   previousMonth,
@@ -90,6 +100,39 @@ const validReferences = Effect.fn(function* (
   return true;
 });
 
+type Fitted = Readonly<{ document: RecurringDocument; left: Option.Option<RecurringEdit> }>;
+
+const fitted = Effect.fn(function* (
+  user: UserId,
+  { edit, expectedRevision }: RecurringCommand,
+  document: RecurringDocument
+) {
+  if (expectedRevision !== "latest") {
+    return { document, left: Option.some(edit) } satisfies Fitted;
+  }
+
+  const transactions = yield* readLocalPlanningReferences(user, linkedTransactionIds(document));
+  const checked = checkedDocument({ document, transactions });
+  const { fulfillments } = checked.document;
+
+  return {
+    document: withoutStaleMarks({ document, invalid: checked.invalid, edit }),
+    left: recurringEditOver({ document: { ...document, fulfillments }, edit }),
+  } satisfies Fitted;
+});
+
+const documentAfter = Effect.fn(function* (
+  user: UserId,
+  command: RecurringCommand,
+  document: RecurringDocument
+) {
+  const next = yield* applyRecurringEdit({ document, command }).pipe(Effect.option);
+
+  return Option.isSome(next) && (yield* validReferences(user, command, next.value))
+    ? next.value
+    : yield* invalid();
+});
+
 export const prepareLocalRecurringEdit = Effect.fn(function* (
   command: typeof ApplyRecurringCanonicalInput.Type.payload,
   user: UserId,
@@ -99,13 +142,12 @@ export const prepareLocalRecurringEdit = Effect.fn(function* (
   const base = yield* readLocalDocument(user);
   const edit = command.edit;
 
-  if (
+  const isGone =
     edit.kind === "reverse" &&
     !base.fulfillments.some((mark) => mark.id === edit.fulfillmentId) &&
-    (yield* readLocalPlanningReferences(user, [edit.fulfillmentId])).length === 0
-  ) {
-    return yield* invalid();
-  }
+    (yield* readLocalPlanningReferences(user, [edit.fulfillmentId])).length === 0;
+
+  if (isGone && command.expectedRevision !== "latest") return yield* invalid();
 
   const retained = yield* retainCompletions({
     document: base,
@@ -128,21 +170,23 @@ export const prepareLocalRecurringEdit = Effect.fn(function* (
     },
   });
 
-  const next = yield* applyRecurringEdit({ document: retained, command }).pipe(Effect.option);
+  const { document, left }: Fitted = isGone
+    ? { document: retained, left: Option.none() }
+    : yield* fitted(user, command, retained);
 
-  if (Option.isNone(next) || !(yield* validReferences(user, command, next.value))) {
-    return yield* invalid();
-  }
+  const next = Option.isSome(left)
+    ? yield* documentAfter(user, { ...command, edit: left.value }, document)
+    : retained;
 
   return prepareLocalWrite({
     targets: ["recurring-document"],
-    review: recurringReview({ base, edit, user }),
+    review: recurringReview({ base, edit: Option.getOrElse(left, () => edit), user }),
     commit: Effect.gen(function* () {
-      yield* writeLocalDocument(user, base, next.value);
+      if (Option.isSome(left)) yield* writeLocalDocument(user, base, next);
 
       return success(
         yield* Schema.encodeEffect(Schema.toCodecJson(RecurringDocument))(
-          displayDocument({ document: next.value, compact: command.view === "compact", now })
+          displayDocument({ document: next, compact: command.view === "compact", now })
         )
       );
     }),

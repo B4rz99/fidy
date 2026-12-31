@@ -184,7 +184,7 @@ const MissingMark = (): JSX.Element => {
 
 type DetailRowProps = Readonly<{ label: string; value: string }> &
   (
-    | Readonly<{ kind: "field" | "missing" | "link"; onPress: () => void }>
+    | Readonly<{ kind: "field" | "hint" | "missing" | "link"; onPress: () => void }>
     | Readonly<{ kind: "fixed" }>
   );
 
@@ -204,7 +204,7 @@ const DetailValue = ({ value, kind }: Pick<DetailRowProps, "value" | "kind">): J
   return (
     <Text
       variant="body"
-      tone="primary"
+      tone={kind === "hint" ? "secondary" : "primary"}
       {...singleLine}
       style={[
         stacked ? null : { flex: 1, textAlign: "right" },
@@ -361,6 +361,7 @@ type AmountFormProps = Pick<DraftFormProps, "testID" | "header" | "missingAmount
   Readonly<{
     amount: string;
     currency: Currency;
+    insteadOfAmount: Option.Option<string>;
     rows: ReactNode;
     onType: (amount: string) => void;
   }>;
@@ -368,10 +369,17 @@ type AmountFormProps = Pick<DraftFormProps, "testID" | "header" | "missingAmount
 const AmountArea = ({
   amount,
   currency,
+  insteadOfAmount,
   missingAmount: isMissing,
-}: Pick<AmountFormProps, "amount" | "currency" | "missingAmount">): JSX.Element => (
+}: Pick<
+  AmountFormProps,
+  "amount" | "currency" | "insteadOfAmount" | "missingAmount"
+>): JSX.Element => (
   <View style={{ flexGrow: 1, justifyContent: "center", gap: spacing.sm }}>
-    <DraftAmount shown={amountShown({ amount, currency })} isEmpty={amount === ""} />
+    <DraftAmount
+      shown={Option.getOrElse(insteadOfAmount, () => amountShown({ amount, currency }))}
+      isEmpty={amount === ""}
+    />
     {isMissing ? <MissingAmountError /> : null}
   </View>
 );
@@ -398,6 +406,7 @@ export const AmountForm = ({
   header,
   amount,
   currency,
+  insteadOfAmount,
   missingAmount: isMissing,
   rows,
   submit,
@@ -420,7 +429,7 @@ export const AmountForm = ({
         }}
       >
         {header}
-        <AmountArea amount={amount} currency={currency} missingAmount={isMissing} />
+        <AmountArea {...{ amount, currency, insteadOfAmount }} missingAmount={isMissing} />
         {rows}
       </ScrollView>
       <View style={{ paddingTop: gap, paddingHorizontal: screenPadding }}>
@@ -445,6 +454,7 @@ export const DraftForm = (props: DraftFormProps): JSX.Element => {
       <AmountForm
         {...Struct.pick(props, ["testID", "header", "currency", "missingAmount", "submit"])}
         amount={draft.amount}
+        insteadOfAmount={Option.none()}
         rows={<DetailRows {...{ draft, categories, today, onOpenDetail }} />}
         onType={(amount) => onEdit({ amount })}
       />

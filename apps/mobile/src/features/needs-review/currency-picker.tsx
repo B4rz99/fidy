@@ -5,7 +5,7 @@ import { ScrollView, View, useWindowDimensions } from "react-native";
 import { AnnouncedOnIos } from "@/ui/announced-on-ios";
 import { Control } from "@/ui/control";
 import { TickIcon } from "@/ui/icon";
-import { Pill } from "@/ui/pill";
+import { Pill, Pills } from "@/ui/pill";
 import { SearchField } from "@/ui/search-field";
 import { Text } from "@/ui/text";
 import { usePalette } from "@/ui/theme";
@@ -109,26 +109,36 @@ const CurrencyList = ({
   );
 };
 
-export const CurrencyPicker = ({ onSearch, ...picker }: CurrencyPickerProps): JSX.Element => {
-  const { chosen, unavailable, search, onChoose } = picker;
+export const SuggestedCurrencies = ({
+  chosen,
+  unavailable,
+  onChoose,
+}: Pick<CurrencyPickerProps, "chosen" | "unavailable" | "onChoose">): JSX.Element => {
   const { chart } = usePalette();
-  const suggested = suggestedCurrencies(chosen).filter((code) => !unavailable.includes(code));
+
+  return (
+    <Pills>
+      {suggestedCurrencies(chosen)
+        .filter((code) => !unavailable.includes(code))
+        .map((code) => (
+          <Pill
+            key={code}
+            text={code}
+            fill={chart.peach}
+            selected={Option.contains(chosen, code)}
+            onPress={() => onChoose(code)}
+          />
+        ))}
+    </Pills>
+  );
+};
+
+export const CurrencyPicker = ({ onSearch, ...picker }: CurrencyPickerProps): JSX.Element => {
+  const { search } = picker;
 
   return (
     <View style={{ gap: spacing.md }}>
-      {search === "" ? (
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: spacing.sm }}>
-          {suggested.map((code) => (
-            <Pill
-              key={code}
-              text={code}
-              fill={chart.peach}
-              selected={Option.contains(chosen, code)}
-              onPress={() => onChoose(code)}
-            />
-          ))}
-        </View>
-      ) : null}
+      {search === "" ? <SuggestedCurrencies {...picker} /> : null}
       <View style={{ flexDirection: "row" }}>
         <SearchField
           testID="search-currency"

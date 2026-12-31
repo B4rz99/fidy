@@ -123,6 +123,7 @@ export const BudgetEditorScreen = (props: BudgetEditorScreenProps): JSX.Element 
         header={<Header {...props} />}
         amount={editor.amount}
         currency={editor.currency}
+        insteadOfAmount={Option.none()}
         missingAmount={false}
         rows={<Rows {...props} />}
         submit={{

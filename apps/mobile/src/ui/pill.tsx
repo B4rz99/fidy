@@ -1,10 +1,15 @@
-import type { JSX } from "react";
+import type { JSX, ReactNode } from "react";
+import { View } from "react-native";
 import { Control } from "./control";
 import { Text } from "./text";
 import { usePalette } from "./theme";
 import { control, rounded, spacing } from "./tokens";
 
 const pillText = { fontSize: 14, lineHeight: 20 } as const;
+
+export const Pills = ({ children }: Readonly<{ children: ReactNode }>): JSX.Element => (
+  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: spacing.sm }}>{children}</View>
+);
 
 export const Pill = ({
   text,

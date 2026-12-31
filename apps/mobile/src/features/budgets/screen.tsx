@@ -3,19 +3,20 @@ import type { JSX, ReactNode } from "react";
 import { ActivityIndicator, RefreshControl, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { monthLabel } from "@/features/quick-record/contract";
-import { AnnouncedOnIos } from "@/ui/announced-on-ios";
+import { RecurringButton } from "@/features/recurring/feature";
 import { FittedHeading } from "@/ui/brand-screen";
 import { Button, Link } from "@/ui/button";
 import { CategoryTile } from "@/ui/category-tile";
 import { Control } from "@/ui/control";
-import { AddIcon, ArrowLeftIcon, ArrowRightIcon, PencilIcon } from "@/ui/icon";
+import { AddIcon, ArrowLeftIcon, PencilIcon } from "@/ui/icon";
 import { IconButton } from "@/ui/icon-button";
+import { HeaderLine, MonthLine } from "@/ui/month-line";
 import { Overline } from "@/ui/overline";
 import { takeReaderFocus } from "@/ui/reader-focus";
 import { Retry } from "@/ui/retry";
 import { Amount, Text } from "@/ui/text";
 import { usePalette } from "@/ui/theme";
-import { RoomForToast, ScreenHeader } from "@/ui/toast-host";
+import { ScreenHeader } from "@/ui/toast-host";
 import { control, fontFamily, spacing } from "@/ui/tokens";
 import type {
   BudgetGroupKey,
@@ -45,52 +46,17 @@ export type BudgetsScreenProps = Readonly<{
 
 const fromNothing: NewBudgetFrom = { category: Option.none(), group: Option.none() };
 
-const Line = ({ children }: Readonly<{ children: ReactNode }>): JSX.Element => (
-  <View style={{ flexDirection: "row", alignItems: "center", minHeight: control.minimumHeight }}>
-    {children}
-  </View>
-);
-
-const MonthLine = ({
-  month,
-  onChangeMonth,
-}: Pick<BudgetsScreenProps, "onChangeMonth"> & Readonly<{ month: string }>): JSX.Element => (
-  <Line>
-    <IconButton
-      testID="previous-month"
-      label="Mes anterior"
-      icon={ArrowLeftIcon}
-      onPress={() => onChangeMonth(-1)}
-    />
-    <AnnouncedOnIos message={monthLabel(`${month}-01`)} style={{ flex: 1 }}>
-      <Text
-        variant="body"
-        tone="primary"
-        accessibilityLiveRegion="polite"
-        style={{ textAlign: "center", fontFamily: fontFamily.semibold }}
-      >
-        {monthLabel(`${month}-01`)}
-      </Text>
-    </AnnouncedOnIos>
-    <IconButton
-      testID="next-month"
-      label="Mes siguiente"
-      icon={ArrowRightIcon}
-      onPress={() => onChangeMonth(1)}
-    />
-  </Line>
-);
-
 const MonthHead = ({
   state,
   onChangeMonth,
   onNewBudget,
 }: Pick<BudgetsScreenProps, "state" | "onChangeMonth" | "onNewBudget">): JSX.Element => (
   <>
-    <Line>
+    <HeaderLine>
       <View style={{ flex: 1 }}>
         <FittedHeading title="Presupuestos" />
       </View>
+      <RecurringButton />
       {Predicate.isTagged(state, "Ready") ? (
         <IconButton
           testID="new-budget"
@@ -99,10 +65,12 @@ const MonthHead = ({
           onPress={() => onNewBudget(fromNothing)}
         />
       ) : null}
-    </Line>
+    </HeaderLine>
     {Option.match(monthOf(state), {
       onNone: () => null,
-      onSome: (month) => <MonthLine {...{ month, onChangeMonth }} />,
+      onSome: (month) => (
+        <MonthLine month={monthLabel(`${month}-01`)} onChangeMonth={onChangeMonth} />
+      ),
     })}
   </>
 );
@@ -116,7 +84,7 @@ const GroupHead = ({
   onNewBudget,
 }: Pick<BudgetsScreenProps, "onOpenGroup" | "onEditGroup" | "onNewBudget"> &
   Readonly<{ group: GroupView }>): JSX.Element => (
-  <Line>
+  <HeaderLine>
     <IconButton
       testID="close-group"
       label="Volver a Presupuestos"
@@ -139,7 +107,7 @@ const GroupHead = ({
       icon={AddIcon}
       onPress={() => onNewBudget({ category: Option.none(), group: Option.some(keyOf(group)) })}
     />
-  </Line>
+  </HeaderLine>
 );
 
 const Row = ({
@@ -404,11 +372,6 @@ export const BudgetsScreen = (props: BudgetsScreenProps): JSX.Element => {
         contentContainerStyle={{ paddingHorizontal: spacing.md, paddingBottom: spacing.md }}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
       >
-        {failing ? (
-          <View style={{ paddingBottom: spacing.md }}>
-            <RoomForToast />
-          </View>
-        ) : null}
         <Status {...{ state, failing, onRefresh }} />
         {Option.match(view, {
           onNone: () => null,

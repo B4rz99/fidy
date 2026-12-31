@@ -12,6 +12,8 @@ import { quickRecordAtom } from "@/features/quick-record/state";
 import { correctionsAtom } from "@/features/transactions/correction";
 import { historyAtom } from "@/features/transactions/model";
 import { historyRowsAtom } from "@/features/transactions/presentation";
+import { recurringViewAtom } from "@/features/recurring/presentation";
+import { recurringAtom, recurringEditingAtom } from "@/features/recurring/state";
 import { uploadAtom } from "@/features/upload/model";
 import { WebSessionOwner, sessionAtom } from "@/session/owner";
 import type { LocalServer } from "./local-server";
@@ -33,6 +35,9 @@ export type Observed = Pick<
   | "budgets"
   | "budgetView"
   | "budgetEditing"
+  | "recurring"
+  | "recurringView"
+  | "recurringEditing"
 >;
 
 const observedAtom = Atom.make((get): Observed => ({
@@ -51,6 +56,9 @@ const observedAtom = Atom.make((get): Observed => ({
   budgets: get(budgetsAtom),
   budgetView: get(budgetViewAtom),
   budgetEditing: get(budgetEditingAtom),
+  recurring: get(recurringAtom),
+  recurringView: get(recurringViewAtom),
+  recurringEditing: get(recurringEditingAtom),
 }));
 
 export const observedOnce = (
