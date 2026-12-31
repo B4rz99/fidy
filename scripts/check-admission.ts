@@ -524,7 +524,7 @@ const storeQuotaStep = ({ action, id, pro }: MeterAction, time: number, period: 
     releaseStatement.run(time, time);
   }
 
-  if (action === "reserve" && !held.get()) reserveStatement.run(1, id, Number(pro));
+  if (action === "reserve" && held.get() === undefined) reserveStatement.run(1, id, Number(pro));
 
   if (action === "restore") restoreStatement(id, Number(pro));
 };
@@ -554,7 +554,7 @@ await fc.assert(
       if (action === "email") {
         if (!charged.has(id)) charged.set(id, pro ? 0 : period);
       } else if (action === "release") expected = "";
-      else if (!expected && !pro) expected = id;
+      else if (expected === "" && !pro) expected = id;
       checkCounters(expected, charged);
     };
 
