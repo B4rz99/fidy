@@ -1,6 +1,7 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { Clock, DateTime, Effect, Option, Schema } from "effect";
 import { Hex } from "effect/encoding";
+import { maximumStatementBytes } from "~/ingestion/declarations";
 import { settledRowsOf, untilRows } from "~/test-support/settled-rows.test-fixture";
 import { emailProviderResponse } from "./email-provider.test-fixture";
 import { breaksModelSafety } from "./model-safety.test-fixture";
@@ -427,7 +428,13 @@ const photo = "media_photo_receipt";
 
 const photoBytes = Uint8Array.fromBase64("/9j/wAALCAZABLABAREA/9k=");
 
-const mediaMimeType = (id: string): string => (id === photo ? "image/jpeg" : "text/csv");
+const mediaMimeTypes = new Map([
+  [photo, "image/jpeg"],
+  ["media_statement_bank", "application/octet-stream"],
+  ["media_statement_pdf", "application/pdf"],
+]);
+
+const mediaMimeType = (id: string): string => mediaMimeTypes.get(id) ?? "text/csv";
 
 const mediaVariants = new Map([
   [photo, photoBytes],
@@ -435,6 +442,7 @@ const mediaVariants = new Map([
   [media, defaultBytes],
   [mixed, mixedBytes],
   ["media_statement_pdf", new TextEncoder().encode("%PDF-1.7")],
+  ["media_statement_large", new Uint8Array(maximumStatementBytes + 1)],
 ]);
 
 const voiceFixture = Effect.fn(function* (request: Request) {

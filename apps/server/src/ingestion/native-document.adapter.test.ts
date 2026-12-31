@@ -146,7 +146,8 @@ const abandonment = (id: string): Parameters<typeof batch>[1] => ({
 
 const attached = "Adjunté un estado de cuenta para procesar.";
 
-const unreadable = "No se pudo procesar el archivo adjunto.";
+const unreadable =
+  "No puedo leer ese tipo de archivo. Envíame tu extracto en CSV o Excel (.xlsx) sin contraseña, o una foto del recibo enviada como foto.";
 
 const startTrial = (user: InProcessUser, now: number): void => {
   user.rows(
@@ -770,11 +771,15 @@ it.live("reads a bank statement by the columns the model names", () =>
   })
 );
 
-it.live("refuses a PDF every time and keeps nothing of it", () =>
+it.live.each([
+  ["a PDF", "media_statement_pdf"],
+  ["a photo sent as a file", "media_photo_receipt"],
+  ["a file over 5 MiB", "media_statement_large"],
+] as const)("refuses %s every time and keeps nothing of it", ([_case, media]) =>
   Effect.gen(function* () {
     const journey = startJourney();
     const user = yield* journey.join({ phone: true });
-    const deliver = (yield* message(user))("media_statement_pdf");
+    const deliver = (yield* message(user))(media);
 
     expect([yield* deliver, yield* deliver]).toEqual([422, 422]);
     yield* journey.settle;

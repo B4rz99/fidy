@@ -43,7 +43,6 @@ type Answers = Readonly<{
   metadata: Readonly<Partial<Record<keyof typeof metadata, Schema.Json>>>;
   metadataStatus: number;
   download: Effect.Effect<OutboundHttpResponse, OutboundHttpFailure>;
-  kind: "statement" | "photo";
 }>;
 
 const read = Effect.fn(function* (answers: Partial<Answers>) {
@@ -74,13 +73,12 @@ const read = Effect.fn(function* (answers: Partial<Answers>) {
   };
 
   const outcome = yield* readWhatsAppMedia({
-    kind: answers.kind ?? "statement",
     outbound,
     mediaId: WhatsAppMediaId.make("media-1"),
     businessPhoneNumberId: WhatsAppBusinessPhoneNumberId.make("123456789"),
     current: DateTime.toEpochMillis(DateTime.makeUnsafe("2026-09-01T12:00:00.000Z")),
   }).pipe(
-    Effect.catchTag("WhatsAppMediaUnavailable", ({ _tag }) => Effect.succeed(_tag)),
+    Effect.catch(({ _tag }) => Effect.succeed(_tag)),
     Effect.provide(yield* Layer.build(TestCrypto))
   );
 
@@ -100,30 +98,27 @@ const stoppedByDownload = { ...delivered("signed/token"), outcome: "WhatsAppMedi
 
 const longest = "t".repeat(8192);
 
-const xlsx = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
-
 it.effect.each([
-  ["a statement in CSV", "statement", {}, "signed/token"],
-  ["a token of 8,192 characters", "statement", { download_url: linkWith(longest) }, longest],
-  ["a file size in text", "statement", { file_size: "29" }, "signed/token"],
-  ["a statement in XLSX", "statement", { mime_type: xlsx }, "signed/token"],
-  ["a photo in JPEG", "photo", { mime_type: "image/jpeg" }, "signed/token"],
-  ["a photo in PNG", "photo", { mime_type: "image/png" }, "signed/token"],
-] as const)("fetches %s by its metadata and signed download", ([_case, kind, fields, token]) =>
+  ["a file", {}, "signed/token"],
+  ["a token of 8,192 characters", { download_url: linkWith(longest) }, longest],
+  ["a file size in text", { file_size: "29" }, "signed/token"],
+  ["a CSV labelled as binary", { mime_type: "application/octet-stream" }, "signed/token"],
+  ["a CSV labelled as old Excel", { mime_type: "application/vnd.ms-excel" }, "signed/token"],
+] as const)("fetches %s by its metadata and signed download", ([_case, fields, token]) =>
   Effect.gen(function* () {
-    expect(yield* read({ kind, metadata: fields })).toStrictEqual(delivered(token));
+    expect(yield* read({ metadata: fields })).toStrictEqual(delivered(token));
   })
 );
 
-it.effect.each([
-  ["photo", "text/csv"],
-  ["photo", "image/webp"],
-  ["statement", "image/jpeg"],
-  ["statement", "application/pdf"],
-] as const)("does not download a %s of type %s", ([kind, type]) =>
-  Effect.gen(function* () {
-    expect(yield* read({ kind, metadata: { mime_type: type } })).toStrictEqual(stoppedByMetadata);
-  })
+it.effect.each([maximumStatementBytes + 1, "5242881"])(
+  "tells a file of %s bytes is too large without downloading it",
+  (size) =>
+    Effect.gen(function* () {
+      expect(yield* read({ metadata: { file_size: size } })).toStrictEqual({
+        requests: [metadataRequest],
+        outcome: "WhatsAppMediaTooLarge",
+      });
+    })
 );
 
 it.effect.each([
@@ -142,7 +137,7 @@ it.effect.each([
   ["an expiry that is now", { download_url_expires_at: "2026-09-01T12:00:00.000Z" }],
   ["an expiry that is no time", { download_url_expires_at: "soon" }],
   ["the id of another media", { id: "media-2" }],
-  ...[0, -29, 29.5, null, true, maximumStatementBytes + 1, "0", "29.5", "5242881"].map(
+  ...[0, -29, 29.5, null, true, "0", "29.5"].map(
     (size) => [`the size ${JSON.stringify(size)}`, { file_size: size }] as const
   ),
 ] as const)("stops before the download when the metadata has %s", ([_case, fields]) =>

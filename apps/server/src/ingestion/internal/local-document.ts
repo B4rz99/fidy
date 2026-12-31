@@ -376,12 +376,17 @@ const stageDocument = Effect.fn(function* (
   const httpClient = yield* HttpClient.HttpClient;
 
   const media = yield* retrieveWhatsAppMedia({
-    kind: "statement",
     outbound: OutboundHttp.kapso({ httpClient, apiKey: Redacted.make(env.KAPSO_API_KEY) }),
     mediaId: doc.mediaId,
     businessPhoneNumberId: doc.endpoint,
     current,
-  });
+  }).pipe(
+    Effect.catchTag("WhatsAppMediaTooLarge", () =>
+      Effect.succeed(new Response(null, { status: unprocessable }))
+    )
+  );
+
+  if (isResponse(media)) return media;
 
   if (knownUnsupportedStatementBytes(media.bytes)) return new Response(null, { status: 422 });
 

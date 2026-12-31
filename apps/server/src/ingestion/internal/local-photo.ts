@@ -177,7 +177,6 @@ const originalPhoto = Effect.fn(function* (photo: Queued, env: PhotoEnvironment)
   const httpClient = yield* HttpClient.HttpClient;
 
   return yield* retrieveWhatsAppMedia({
-    kind: "photo",
     outbound: OutboundHttp.kapso({ httpClient, apiKey: Redacted.make(env.KAPSO_API_KEY) }),
     mediaId: yield* Effect.fromOption(photo.mediaId),
     businessPhoneNumberId: yield* Effect.fromOption(photo.endpoint),

@@ -85,6 +85,10 @@ const publication = Schema.Struct({
   record: Schema.OptionFromNullOr(Schema.Int),
 });
 
+const unsupportedText = TranscriptText.make(
+  "No puedo leer ese tipo de archivo. Envíame tu extracto en CSV o Excel (.xlsx) sin contraseña, o una foto del recibo enviada como foto."
+);
+
 export const documentReply = Effect.fn(function* (
   turn: LocalTurn,
   storage: DurableObjectStorage,
@@ -98,7 +102,11 @@ export const documentReply = Effect.fn(function* (
   if (doc === undefined) return false;
   const now = yield* Clock.currentTimeMillis;
   yield* liveTurn(turn, now);
-  let text = TranscriptText.make("No se pudo procesar el archivo adjunto.");
+
+  let text =
+    doc.unsupported === 1
+      ? unsupportedText
+      : TranscriptText.make("No se pudo procesar el archivo adjunto.");
 
   if (doc.id !== null) {
     const held = yield* Schema.decodeUnknownEffect(publication)(doc);
