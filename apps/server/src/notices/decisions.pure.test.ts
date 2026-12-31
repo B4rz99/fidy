@@ -43,6 +43,9 @@ const unsupported = notices.UnsupportedSender.make({ digest, text });
 
 const photo = notices.PhotoOutcome.make({ message: "wamid.1", text });
 
+const turnsSpent = (askedAt: number): Notice =>
+  notices.DailyTurnsSpent.make({ resetsAt: now + hour, limit: 10, askedAt, text });
+
 const welcome = notices.Welcome.make({});
 
 const connected = notices.WhatsAppConnected.make({});
@@ -84,6 +87,16 @@ it.each<readonly [string, Partial<NoticeFacts>, NoticeDecision]>([
   [
     "drops text without a User message",
     { lastInboundAt: Option.none() },
+    Drop({ outcome: "window_closed" }),
+  ],
+  [
+    "answers a message whose Turn was refused, though no other is recent",
+    { notice: turnsSpent(now - day + 1), lastInboundAt },
+    sendText,
+  ],
+  [
+    "drops that answer at 24 hours",
+    { notice: turnsSpent(now - day), lastInboundAt },
     Drop({ outcome: "window_closed" }),
   ],
   [

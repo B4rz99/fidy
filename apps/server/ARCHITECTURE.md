@@ -136,13 +136,14 @@ ProviderCredential, the application session context reports it.
 
 Onboarding, WhatsApp connection and email-capture announcements are Notices from one closed set:
 the welcome, the WhatsApp connection, the Forwarding address, a Manual forward outcome, a photo
-outcome, an unsupported-sender explanation, the Gmail forwarding verification and the trial-end linking
-reminder. The next-day onboarding offer, the weekly summary and the reminders are proactive
+outcome, the end of the day's Turns, an unsupported-sender explanation, the Gmail forwarding verification
+and the trial-end linking reminder. The next-day onboarding offer, the weekly summary and the reminders are proactive
 messages outside that set; Insights delivers them with their own Consent decision, caps and
 retries. The owner of the
 fact stages the Notice in the same SQLite transaction through the WhatsApp slice's `stageNotice`;
 staging is idempotent per User, kind and natural key and enforces the daily caps (three
-unsupported-sender explanations, five Gmail verifications, 64 photo outcomes). The User's alarm delivers due Notices
+unsupported-sender explanations, five Gmail verifications, 64 photo outcomes). A WhatsApp message that
+finds no Turn left in the UTC day is not kept; the User is told once per day and limit. The User's alarm delivers due Notices
 before it offers a Turn answer; answers that mention a Notice do not depend on that order.
 Delivery waits for the User's established WhatsApp route in the Directory, charges the User's spend
 and then the shared spend, and keeps both charges when nothing is sent. It then records delivery

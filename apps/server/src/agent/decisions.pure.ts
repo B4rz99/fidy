@@ -1,5 +1,7 @@
 import { Option } from "effect";
-import { HostedAdmissionDecision, type HostedAdmissionRequest } from "./model.pure";
+import type { AccessTier } from "~/access-tier/model.pure";
+import { hourMs } from "~/kernel/time.pure";
+import { HostedAdmissionDecision, type HostedAdmissionRequest, TranscriptText } from "./model.pure";
 
 const millisecondsPerSecond = 1_000;
 
@@ -50,6 +52,23 @@ export const decideHostedAdmission = (request: HostedAdmissionRequest): HostedAd
   }
 
   return HostedAdmissionDecision.BeginSession({ consentBasis: request.currentConsent.value });
+};
+
+export const dailyTurnLimits: Readonly<Record<AccessTier, number>> = { free: 10, pro: 50 };
+
+const bogotaResetHour = 19;
+
+export const dailyTurnsSpentText = ({
+  tier,
+  now,
+  resetsAt,
+}: Readonly<{ tier: AccessTier; now: number; resetsAt: number }>): TranscriptText => {
+  const day = resetsAt - now > bogotaResetHour * hourMs ? "mañana " : "";
+  const upgrade = tier === "free" ? " o pasa a Pro." : "";
+
+  return TranscriptText.make(
+    `Ya usaste tus ${dailyTurnLimits[tier]} mensajes de hoy. Escríbeme otra vez ${day}después de las 7 p. m.${upgrade}`
+  );
 };
 
 export const defaultCompactionTriggerTokens = 100_000;

@@ -14,7 +14,7 @@ import {
   TranscriptText,
   TranscriptTurnId,
 } from "~/agent/model.pure";
-import { hostedSessionIdleMilliseconds } from "~/agent/decisions.pure";
+import { dailyTurnLimits, hostedSessionIdleMilliseconds } from "~/agent/decisions.pure";
 import { UserContext, UserId } from "~/identity/model.pure";
 import {
   type ConsentSubject,
@@ -22,6 +22,7 @@ import {
   OnboardingConsentBasis,
 } from "~/consent/declarations";
 import { protectConsentStatement } from "~/consent/operations";
+import { AccessTier } from "~/access-tier/model.pure";
 import { activeProUserCondition } from "~/access-tier/operations";
 import {
   boundSecuritySessionLookup,
@@ -161,14 +162,15 @@ export const turnBudget = Effect.fn(function* (user: UserId, now: number) {
     start = now - (now % day);
 
   const [row] = yield* sql.unsafe(
-    `SELECT count(*) < CASE WHEN ${pro.sql} THEN 50 ELSE 10 END AS available FROM hosted_turns WHERE user_id=? AND start_ms>=? AND start_ms<?`,
+    `SELECT CASE WHEN ${pro.sql} THEN 'pro' ELSE 'free' END AS tier,(SELECT count(*) FROM hosted_turns WHERE user_id=? AND start_ms>=? AND start_ms<?) AS used`,
     [...pro.params, user, start, start + day]
   );
 
-  return (
-    (yield* Schema.decodeUnknownEffect(Schema.Struct({ available: Schema.Literals([0, 1]) }))(row))
-      .available === 1
-  );
+  const { tier, used } = yield* Schema.decodeUnknownEffect(
+    Schema.Struct({ tier: AccessTier, used: Schema.Int })
+  )(row);
+
+  return { tier, spent: used >= dailyTurnLimits[tier], resetsAt: start + day };
 });
 
 export const beginTurn = Effect.fn(function* (
@@ -193,7 +195,7 @@ export const beginTurn = Effect.fn(function* (
     return channelReply(channelStatus.conflict)({ status: "awaiting_delivery" });
   }
 
-  if (!(yield* turnBudget(user, current))) {
+  if ((yield* turnBudget(user, current)).spent) {
     return channelReply(channelStatus.quota)({ status: "capacity_exceeded" });
   }
 

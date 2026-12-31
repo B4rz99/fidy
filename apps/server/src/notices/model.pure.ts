@@ -10,6 +10,12 @@ export const Notice = Schema.TaggedUnion({
   ForwardingAddress: { enablement: Schema.String.check(Schema.isUUID()), address: TranscriptText },
   ManualForwardOutcome: { receipt: Schema.String.check(Schema.isUUID()), text: TranscriptText },
   PhotoOutcome: { message: Schema.NonEmptyString, text: TranscriptText },
+  DailyTurnsSpent: {
+    resetsAt: Schema.Int,
+    limit: Schema.Int,
+    askedAt: Schema.Int,
+    text: TranscriptText,
+  },
   UnsupportedSender: { digest: Sha256Digest, text: TranscriptText },
   GmailForwardingVerified: { digest: Sha256Digest },
   ProviderLinkReminder: { trialEndsAt: Schema.Int },

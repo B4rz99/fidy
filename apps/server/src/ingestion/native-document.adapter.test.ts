@@ -859,6 +859,26 @@ it.live("tells a Free User once that the other statements sent together need Pro
   })
 );
 
+it.live("answers a statement sent after the day's last Turn and keeps nothing of it", () =>
+  Effect.gen(function* () {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-12-10T15:00:00Z") });
+    const journey = startJourney();
+    const user = yield* journey.join({ phone: true });
+    yield* statusOf(user.whatsApp({ type: "text", text: { body: "Hola" } }));
+    yield* answerTurn(journey, user);
+    user.rows(
+      "WITH RECURSIVE n(value) AS (SELECT 1 UNION ALL SELECT value+1 FROM n WHERE value<9) INSERT INTO hosted_turns(id,user_id,session_id,start_ms,deadline_ms,request_text,state,terminal_ms) SELECT 'past-'||value,user_id,session_id,start_ms,start_ms,'Hola','completed',start_ms FROM hosted_turns,n"
+    );
+    expect(yield* file(user, "media_statement_mixed")).toBe(202);
+    yield* journey.settle;
+    expect(journey.messages().slice(1)).toEqual([
+      "Ya usaste tus 10 mensajes de hoy. Escríbeme otra vez después de las 7 p. m. o pasa a Pro.",
+    ]);
+    expect(user.rows("SELECT id FROM statement_documents")).toEqual([]);
+    expect(freeStatement(user)).toEqual([]);
+  })
+);
+
 it.live("tells the User when five statements are still unfinished", () =>
   Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;

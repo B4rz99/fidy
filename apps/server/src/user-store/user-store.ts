@@ -98,13 +98,13 @@ const attestationsWithPhotos = [
   orderedFactAttestation,
 ];
 
-const noticesWithPhotos = [
+const noticesAdmitting = (kinds: string): ReadonlyArray<string> => [
   "ALTER TABLE whatsapp_notices RENAME TO saved_notices",
   "DROP INDEX whatsapp_notice_due",
   "DROP INDEX whatsapp_notice_retention",
   "DROP INDEX whatsapp_notice_caps",
   ...whatsappNoticeSchema().map((statement) =>
-    statement.replace("'ManualForwardOutcome'", "'ManualForwardOutcome','PhotoOutcome'")
+    statement.replace("'ManualForwardOutcome'", `'ManualForwardOutcome',${kinds}`)
   ),
   "INSERT INTO whatsapp_notices SELECT * FROM saved_notices",
   "DROP TABLE saved_notices",
@@ -1479,7 +1479,7 @@ export const userStoreHistory: BaselinedStoreHistory = {
         ...photoReviewReasonSchema(),
         retainedReviewIndex,
         ...attestationsWithPhotos,
-        ...noticesWithPhotos,
+        ...noticesAdmitting("'PhotoOutcome'"),
         ...photoReading,
         "ALTER TABLE statement_submissions ADD COLUMN used_free_statement INTEGER NOT NULL DEFAULT 0 CHECK(used_free_statement IN(0,1))",
       ],
@@ -1572,6 +1572,11 @@ export const userStoreHistory: BaselinedStoreHistory = {
       version: 63,
       id: "waiting-whatsapp-statements",
       statements: ["ALTER TABLE hosted_whatsapp_waiting ADD COLUMN media_id TEXT"],
+    },
+    {
+      version: 64,
+      id: "daily-turns-spent-notice",
+      statements: noticesAdmitting("'PhotoOutcome','DailyTurnsSpent'"),
     },
   ],
 };

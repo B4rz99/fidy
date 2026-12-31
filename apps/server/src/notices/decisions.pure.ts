@@ -45,6 +45,7 @@ type Policy = Readonly<{
   timing: (stagedAt: number) => Timing;
   daytime: boolean;
   dailyCap: Option.Option<number>;
+  askedAt: Option.Option<number>;
 }>;
 
 type StagedNotice = Readonly<{ notice: Notice; stagedAt: number }>;
@@ -65,6 +66,7 @@ const windowText = (text: TranscriptText, naturalKey: string): Policy => ({
   timing: retained(dayMs, weekMs),
   daytime: false,
   dailyCap: Option.none(),
+  askedAt: Option.none(),
 });
 
 const policyOf = (notice: Notice): Policy =>
@@ -77,6 +79,10 @@ const policyOf = (notice: Notice): Policy =>
       ...windowText(text, message),
       dailyCap: Option.some(photoOutcomeCap),
     }),
+    DailyTurnsSpent: ({ text, resetsAt, limit, askedAt }) => ({
+      ...windowText(text, `${resetsAt}/${limit}`),
+      askedAt: Option.some(askedAt),
+    }),
     UnsupportedSender: ({ text, digest }) => ({
       ...windowText(text, digest),
       timing: retained(dayMs, dayMs),
@@ -88,6 +94,7 @@ const policyOf = (notice: Notice): Policy =>
       timing: retained(weekMs, weekMs),
       daytime: false,
       dailyCap: Option.some(gmailVerificationCap),
+      askedAt: Option.none(),
     }),
     ProviderLinkReminder: ({ trialEndsAt }) => ({
       message: NoticeMessage.Template({ template: "ProviderLinkReminder" }),
@@ -99,6 +106,7 @@ const policyOf = (notice: Notice): Policy =>
       }),
       daytime: true,
       dailyCap: Option.none(),
+      askedAt: Option.none(),
     }),
   });
 
@@ -123,15 +131,14 @@ export const decideNoticeAdmission = (facts: CapFacts): NoticeAdmission => {
 export const retryNoticeAt = ({ now, attempts }: Attempt): number =>
   now + Math.min(firstRetryMs * 2 ** attempts, longestRetryMs);
 
-const sendText = (facts: NoticeFacts, message: NoticeMessage): NoticeDecision => {
-  const windowClosed = Option.match(facts.lastInboundAt, {
-    onNone: () => true,
-    onSome: (lastInboundAt) => lastInboundAt + dayMs <= facts.now,
-  });
+const sendText = (facts: NoticeFacts, { message, askedAt }: Policy): NoticeDecision => {
+  const windowOpen = [facts.lastInboundAt, askedAt].some(
+    Option.exists((inboundAt) => facts.now < inboundAt + dayMs)
+  );
 
-  return windowClosed
-    ? NoticeDecision.Drop({ outcome: "window_closed" })
-    : NoticeDecision.Send({ message });
+  return windowOpen
+    ? NoticeDecision.Send({ message })
+    : NoticeDecision.Drop({ outcome: "window_closed" });
 };
 
 const sendInHours = (facts: NoticeFacts, policy: Policy): NoticeDecision => {
@@ -158,7 +165,7 @@ export const decideNotice = (facts: NoticeFacts): NoticeDecision => {
   if (!facts.reachable) return NoticeDecision.Defer({ until: retryNoticeAt(facts) });
 
   return NoticeMessage.$match(policy.message, {
-    Text: (message) => sendText(facts, message),
+    Text: () => sendText(facts, policy),
     Template: () => sendInHours(facts, policy),
   });
 };

@@ -707,6 +707,79 @@ it.effect.each([
   })
 );
 
+const spendTurns = ({ exec }: Conversation, count: number): void => {
+  exec(
+    "WITH RECURSIVE n(value) AS (SELECT 1 UNION ALL SELECT value+1 FROM n WHERE value<?) INSERT INTO hosted_turns(id,user_id,session_id,start_ms,deadline_ms,request_text,state,terminal_ms) SELECT hex(randomblob(16)),user_id,session_id,start_ms,start_ms,'Hola','completed',start_ms FROM (SELECT * FROM hosted_turns ORDER BY rowid DESC LIMIT 1),n",
+    count
+  );
+};
+
+const freeTurnsSpent =
+  "Ya usaste tus 10 mensajes de hoy. Escríbeme otra vez después de las 7 p. m. o pasa a Pro.";
+
+it.effect("tells the User once a day, and again after an upgrade, that no Turn is left", () =>
+  Effect.gen(function* () {
+    const turns = yield* whatsAppConversation();
+    turns.exec("UPDATE users SET whatsapp_verified_at_ms=?", turnInstant - 2 * dayMs);
+    yield* turns.converse();
+    spendTurns(turns, 9);
+
+    const taxi = turns.receiveWhatsApp("Taxi 15 mil", { message: "wamid.taxi" });
+
+    const statuses = yield* Effect.forEach(
+      [taxi, taxi, turns.receiveWhatsApp("Café 8 mil")],
+      Effect.map(({ status }) => status)
+    );
+
+    expect(statuses).toStrictEqual([accepted, accepted, accepted]);
+    yield* respond(turns);
+    expect(yield* turns.sent).toStrictEqual([plain(freeTurnsSpent)]);
+
+    turns.exec(
+      "UPDATE users SET trial_started_at_ms=?,trial_ends_at_ms=?",
+      turnInstant,
+      turnInstant + 7 * dayMs
+    );
+    spendTurns(turns, 40);
+    yield* turns.receiveWhatsApp("Mercado 90 mil");
+    yield* respond(turns);
+    expect((yield* turns.sent).slice(1)).toStrictEqual([
+      plain("Ya usaste tus 50 mensajes de hoy. Escríbeme otra vez después de las 7 p. m."),
+    ]);
+    expect(requests(turns)).toHaveLength(50);
+
+    const tomorrow = Date.parse("2026-12-11T00:00:00Z");
+    vi.setSystemTime(tomorrow);
+    yield* turns.receiveWhatsApp("Taxi 15 mil", { at: tomorrow });
+    yield* respond(turns);
+    spendTurns(turns, 49);
+    yield* turns.receiveWhatsApp("Café 8 mil", { at: tomorrow });
+    yield* respond(turns);
+    expect((yield* turns.sent).slice(2)).toStrictEqual([
+      plain("Listo."),
+      plain("Ya usaste tus 50 mensajes de hoy. Escríbeme otra vez mañana después de las 7 p. m."),
+    ]);
+  })
+);
+
+it.effect("tells the User when the day's Turns end before a waiting message is read", () =>
+  Effect.gen(function* () {
+    const turns = yield* whatsAppConversation();
+    yield* turns.ask("Almuerzo 20 mil", []);
+    yield* turns.receiveWhatsApp("Taxi 15 mil");
+    spendTurns(turns, 9);
+    yield* turns.deliver("wamid.outbound-1");
+    yield* respond(turns);
+
+    expect((yield* turns.sent).slice(1)).toStrictEqual([plain(freeTurnsSpent)]);
+    expect(waited(turns)).toStrictEqual([]);
+    expect(requests(turns)).toHaveLength(10);
+
+    withdraw(turns);
+    expect((yield* turns.receiveWhatsApp("Café 8 mil")).status).toBe(403);
+  })
+);
+
 it.effect("keeps no message it could not answer", () =>
   Effect.gen(function* () {
     const turns = yield* whatsAppConversation();
@@ -720,18 +793,17 @@ it.effect("keeps no message it could not answer", () =>
     expect(yield* status("b".repeat(7999))).toBe(accepted);
 
     turns.exec("DELETE FROM hosted_whatsapp_waiting");
-    turns.exec(
-      "WITH RECURSIVE n(value) AS (SELECT 1 UNION ALL SELECT value+1 FROM n WHERE value<8) INSERT INTO hosted_turns(id,user_id,session_id,start_ms,deadline_ms,request_text,state,terminal_ms) SELECT 'past-'||value,user_id,session_id,start_ms,start_ms,'Hola','completed',start_ms FROM hosted_turns,n"
-    );
+    spendTurns(turns, 8);
     expect(yield* status("Décima pregunta")).toBe(accepted);
-    turns.exec("UPDATE hosted_whatsapp_waiting SET turn_id='past-1'");
-    turns.exec(
-      "INSERT INTO hosted_turns(id,user_id,session_id,start_ms,deadline_ms,request_text,state,terminal_ms) SELECT 'past-9',user_id,session_id,start_ms,start_ms,'Hola','completed',start_ms FROM hosted_turns LIMIT 1"
-    );
-    expect(yield* status("Undécima pregunta")).toBe(429);
+    turns.exec("UPDATE hosted_whatsapp_waiting SET turn_id=(SELECT id FROM hosted_turns LIMIT 1)");
+    spendTurns(turns, 1);
+    expect(yield* status("Undécima pregunta")).toBe(accepted);
 
     withdraw(turns);
     expect(yield* status("Taxi 15 mil")).toBe(403);
     expect(waited(turns)).toStrictEqual([{ text: "Décima pregunta" }]);
+    expect(turns.exec("SELECT kind FROM whatsapp_notices")).toStrictEqual([
+      { kind: "DailyTurnsSpent" },
+    ]);
   })
 );

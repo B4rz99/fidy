@@ -2,6 +2,7 @@ import { describe, expect, it } from "@effect/vitest";
 import { Option, Schema } from "effect";
 import { UserId } from "~/identity/model.pure";
 import {
+  dailyTurnsSpentText,
   decideHostedAdmission,
   shouldCompactConversation,
   terminalPrefixCursor,
@@ -181,6 +182,28 @@ describe("hosted admission", () => {
       invalidState
     );
   });
+});
+
+it("names the day's limit and when it restarts, from any hour in Bogotá", () => {
+  const resetsAt = Date.parse("2026-12-31T00:00:00Z");
+
+  const told = (tier: "free" | "pro", bogota: string): string =>
+    dailyTurnsSpentText({ tier, resetsAt, now: Date.parse(`2026-12-${bogota}-05:00`) });
+
+  const free =
+    "Ya usaste tus 10 mensajes de hoy. Escríbeme otra vez después de las 7 p. m. o pasa a Pro.";
+
+  expect(told("free", "30T00:00:00")).toBe(free);
+  expect(told("free", "30T18:59:59")).toBe(free);
+  expect(told("free", "29T23:59:59")).toBe(
+    "Ya usaste tus 10 mensajes de hoy. Escríbeme otra vez mañana después de las 7 p. m. o pasa a Pro."
+  );
+  expect(told("pro", "30T09:00:00")).toBe(
+    "Ya usaste tus 50 mensajes de hoy. Escríbeme otra vez después de las 7 p. m."
+  );
+  expect(told("pro", "29T19:00:00")).toBe(
+    "Ya usaste tus 50 mensajes de hoy. Escríbeme otra vez mañana después de las 7 p. m."
+  );
 });
 
 describe("Compaction", () => {

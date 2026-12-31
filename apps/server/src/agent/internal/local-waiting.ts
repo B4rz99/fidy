@@ -1,10 +1,13 @@
 import { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
 import { Clock, Effect, Option, Schema } from "effect";
+import { dailyTurnLimits, dailyTurnsSpentText } from "~/agent/decisions.pure";
 import { TranscriptText } from "~/agent/model.pure";
 import { UserId } from "~/identity/model.pure";
 import { holdWaitingStatementDocument, statementCapacityRefusal } from "~/ingestion/ingestion";
 import { NativeStatementDocument } from "~/ingestion/ingestion-contract";
+import { Notice } from "~/notices/model.pure";
 import { newId } from "~/secret-material/secret-material";
+import { stageNotice } from "~/whatsapp/whatsapp";
 import { isHostedConfirmationAttempt } from "./hosted-confirmation";
 import { refuseDocument, retainOrigin } from "./local-document-reply";
 import type { LocalTurn } from "./local-turn";
@@ -48,10 +51,32 @@ const Waiting = Schema.Struct({
 
 const joined = (texts: ReadonlyArray<string>): string => texts.join("\n");
 
+const answerSpentTurns = Effect.fn(function* (event: Inbound, storage: DurableObjectStorage) {
+  const now = yield* Clock.currentTimeMillis;
+  const user = yield* Schema.decodeEffect(UserId)(event.userId);
+  const { tier, resetsAt } = yield* turnBudget(user, now);
+
+  yield* stageNotice(
+    user,
+    Notice.cases.DailyTurnsSpent.make({
+      resetsAt,
+      limit: dailyTurnLimits[tier],
+      askedAt: event.occurredAt,
+      text: dailyTurnsSpentText({ tier, now, resetsAt }),
+    }),
+    storage
+  );
+
+  return channelReply(channelStatus.accepted)({ status: "turns_spent" });
+});
+
 const startInboundTurn = Effect.fn(function* (event: Inbound, storage: DurableObjectStorage) {
   const turn = yield* beginTurn({ userId: event.userId, id: Option.none() }, event.text, storage);
 
-  if (isResponse(turn)) return turn;
+  if (isResponse(turn)) {
+    return turn.status === channelStatus.quota ? yield* answerSpentTurns(event, storage) : turn;
+  }
+
   const sql = yield* SqliteClient;
   yield* sql`INSERT INTO hosted_whatsapp_inbound(turn_id,user_id,portfolio,bsuid,message,endpoint,occurred_ms,reply_to,sandbox_phone,media_id,correlation) VALUES(${turn.id},${turn.user_id},${event.portfolio},${event.bsuid},${event.message},${event.endpoint},${event.occurredAt},${Option.getOrNull(event.reply)},${Option.getOrNull(event.phone)},${Option.getOrNull(event.media)},${newId()})`;
 
@@ -67,7 +92,7 @@ const mustWait = Effect.fn(function* (user: string) {
   return ahead.length > 0;
 });
 
-const keepWaiting = Effect.fn(function* (event: Inbound) {
+const keepWaiting = Effect.fn(function* (event: Inbound, storage: DurableObjectStorage) {
   const now = yield* Clock.currentTimeMillis;
   const user = yield* Schema.decodeEffect(UserId)(event.userId);
 
@@ -75,9 +100,7 @@ const keepWaiting = Effect.fn(function* (event: Inbound) {
     return channelReply(channelStatus.forbidden)({ status: "user_action_required" });
   }
 
-  if (!(yield* turnBudget(user, now))) {
-    return channelReply(channelStatus.quota)({ status: "capacity_exceeded" });
-  }
+  if ((yield* turnBudget(user, now)).spent) return yield* answerSpentTurns(event, storage);
 
   const sql = yield* SqliteClient;
 
@@ -96,7 +119,7 @@ const keepWaiting = Effect.fn(function* (event: Inbound) {
 
 export const receiveInbound = Effect.fn(function* (event: Inbound, storage: DurableObjectStorage) {
   return (yield* mustWait(event.userId))
-    ? yield* keepWaiting(event)
+    ? yield* keepWaiting(event, storage)
     : yield* startInboundTurn(event, storage);
 });
 

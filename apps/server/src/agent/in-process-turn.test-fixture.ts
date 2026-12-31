@@ -358,13 +358,20 @@ type WhatsApp = Readonly<{
   receiveWhatsApp: (text: string, message?: Partial<WhatsAppMessage>) => Effect.Effect<Response>;
 }>;
 
-const whatsapp = (store: Store): WhatsApp => {
+const whatsapp = (store: Store, directory: Store): WhatsApp => {
   const verifyWhatsApp = (): void => {
     rows(store)(
-      "UPDATE users SET whatsapp_portfolio_id=?,whatsapp_bsuid=?,whatsapp_verified_at_ms=? WHERE id=?",
+      "UPDATE users SET whatsapp_portfolio_id=?,whatsapp_bsuid=?,whatsapp_endpoint=?,whatsapp_verified_at_ms=? WHERE id=?",
       whatsappSender.portfolio,
       whatsappSender.bsuid,
+      whatsappSender.endpoint,
       turnInstant,
+      alice.user
+    );
+    rows(directory)(
+      "INSERT INTO whatsapp_routes(portfolio,bsuid,user_id,attempt_id,established) VALUES(?,?,?,'fixture',1)",
+      whatsappSender.portfolio,
+      whatsappSender.bsuid,
       alice.user
     );
   };
@@ -441,7 +448,7 @@ export const hostedTurns = Effect.fn(function* ({
     ...provider,
     ...client,
     ...conversation(client.post, store(alice)),
-    ...whatsapp(store(alice)),
+    ...whatsapp(store(alice), directory),
     user: store(alice),
     exec: rows(store(alice)),
     execFor: (subject: Subject): Exec => rows(store(subject)),
