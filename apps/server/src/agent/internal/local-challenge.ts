@@ -71,7 +71,9 @@ export const takeChallenge = Effect.fn(function* (turn: LocalTurn) {
   }
 
   const held = yield* Schema.decodeUnknownEffect(challenge)(prior);
-  yield* sql`UPDATE hosted_confirmations SET consumed_turn=${turn.id} WHERE command=${held.command} AND consumed_turn IS NULL`;
 
-  return Option.some(held);
+  const claimed =
+    yield* sql`UPDATE hosted_confirmations SET consumed_turn=${turn.id} WHERE command=${held.command} AND consumed_turn IS NULL RETURNING consumed_turn`;
+
+  return claimed.length === 1 ? Option.some(held) : Option.none();
 });

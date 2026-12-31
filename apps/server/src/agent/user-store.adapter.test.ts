@@ -1,3 +1,4 @@
+import * as fc from "fast-check";
 import { it } from "@effect/vitest";
 import { Effect, Schema } from "effect";
 import { expect } from "vitest";
@@ -654,5 +655,81 @@ it.effect("replaces a confirmation command the model wrote and stages nothing", 
       confirmation: undefined,
     });
     expect(turns.exec("SELECT command FROM hosted_confirmations")).toEqual([]);
+  })
+);
+
+const reviewedPair = batch([
+  ["memory.forget", { params: { id: rent } }],
+  ["dashboard.initializeDashboard", {}],
+]);
+
+const unchangedPair = (turns: Turns): void => {
+  expect(memories(turns)).toEqual([{ id: rent, text: "El arriendo vence el día 5" }]);
+  expect(turns.exec("SELECT kind FROM user_documents")).toEqual([]);
+  expect(
+    turns.exec("SELECT operation FROM hosted_batch_child_audit WHERE outcome='success'")
+  ).toEqual([]);
+};
+
+const claimRetries = await fc.sample(
+  fc.record({
+    delay: fc.integer({ min: 1, max: confirmationLifetimeMs - 1 }),
+    refused: fc.integer({ min: 1, max: 3 }),
+  }),
+  { seed: 2833, numRuns: 3 }
+);
+
+it.effect.each(claimRetries)(
+  "requires a durable batch claim after $delay ms and $refused missed writes",
+  ({ delay, refused }) =>
+    Effect.gen(function* () {
+      const turns = yield* hostedTurns();
+      remember(turns, rent, "El arriendo vence el día 5");
+      const { command } = yield* requested(turns, reviewedPair);
+      expect(command).toMatch(/^CONFIRMAR [a-f0-9]{64}$/u);
+      unchangedPair(turns);
+      turns.exec(
+        "CREATE TRIGGER lose_claim BEFORE UPDATE OF consumed_turn ON hosted_confirmations BEGIN SELECT RAISE(IGNORE); END"
+      );
+      yield* turns.advance(delay);
+      yield* Effect.forEach(
+        Array.from({ length: refused }),
+        Effect.fnUntraced(function* () {
+          const rejected = yield* turns.converse(command);
+          unchangedPair(turns);
+          expect(executed(turns, rejected.turnId)).toEqual([]);
+          expect(rejected.text).toBe(unavailable);
+        }),
+        { concurrency: 1, discard: true }
+      );
+      turns.exec("DROP TRIGGER lose_claim");
+      expect((yield* turns.converse(command)).text).toBe(confirmed);
+      expect(memories(turns)).toEqual([]);
+      expect(turns.exec("SELECT kind FROM user_documents")).toEqual([{ kind: "dashboard" }]);
+    })
+);
+
+it.effect("rolls back both hosted writes when the final child audit is lost", () =>
+  Effect.gen(function* () {
+    const turns = yield* hostedTurns();
+    remember(turns, rent, "El arriendo vence el día 5");
+    const { command } = yield* requested(turns, reviewedPair);
+    expect(command).toMatch(/^CONFIRMAR [a-f0-9]{64}$/u);
+    turns.exec(
+      "CREATE TRIGGER lose_child BEFORE INSERT ON hosted_batch_child_audit WHEN NEW.operation='dashboard.initializeDashboard' AND NEW.outcome='success' AND NOT EXISTS (SELECT 1 FROM memories) AND EXISTS (SELECT 1 FROM user_documents WHERE kind='dashboard') AND EXISTS (SELECT 1 FROM hosted_batch_child_audit WHERE operation='memory.forget' AND outcome='success') BEGIN SELECT RAISE(IGNORE); END"
+    );
+    const turn = yield* turns.start(command);
+    yield* turns.runAlarm;
+    expect(turns.exec("SELECT consumed_turn FROM hosted_confirmations")).toEqual([
+      { consumed_turn: null },
+    ]);
+    unchangedPair(turns);
+    expect(executed(turns, turn)).toEqual([]);
+    turns.exec("DROP TRIGGER lose_child");
+    expect((yield* turns.converse(command)).text).toBe(confirmed);
+    expect(turns.exec("SELECT operation FROM hosted_batch_child_audit ORDER BY position")).toEqual([
+      { operation: "memory.forget" },
+      { operation: "dashboard.initializeDashboard" },
+    ]);
   })
 );

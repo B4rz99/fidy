@@ -638,6 +638,22 @@ verify 12 'Invariant Frozen is violated'
 cp original "$model.tla"
 echo 'INVARIANT Witness' >> "$model.cfg"
 verify 12 'Invariant Witness is violated'
+model=HostedBatch
+cp "$model.tla" original
+verify 0 '(^| )7 distinct states found, 0 states left on queue'
+sed 's|IF valid /\\ saved THEN|IF valid THEN|' original > "$model.tla"
+verify 12 'Invariant Permission is violated'
+sed 's|IF valid /\\ saved THEN|IF saved THEN|' original > "$model.tla"
+verify 12 'Invariant Permission is violated'
+sed "s/left' = 0/left' = 1/" original > "$model.tla"
+verify 12 'Invariant Atomic is violated'
+cp original "$model.tla"
+cp "$model.cfg" hosted.cfg
+echo 'INVARIANT Witness' >> "$model.cfg"
+verify 12 'Invariant Witness is violated'
+cp hosted.cfg "$model.cfg"
+echo 'INVARIANT RollbackWitness' >> "$model.cfg"
+verify 12 'Invariant RollbackWitness is violated'
 model=ConfirmedBatch
 cp "$model.tla" original
 verify 0 '(^| )12 distinct states found, 0 states left on queue'
