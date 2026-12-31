@@ -97,7 +97,9 @@ export const makeDeliveryVerifier = (
   });
 };
 
-const longText = /\S[^]{0,4095}(?=\s|$)|\S[^]{0,4094}[^\uD800-\uDBFF]/g;
+const maximumTextLength = 4096;
+
+const longText = /\S[^]{2047,4095}(?=\n|$)|\S[^]{0,4095}(?=\s|$)|\S[^]{0,4094}[^\uD800-\uDBFF]/g;
 
 const excerpt = /^[^]{1,200}/u;
 
@@ -105,6 +107,13 @@ const longReviewPrompt = (review: TranscriptText): TranscriptText =>
   TranscriptText.make(
     `Revisa arriba el detalle completo. ¿Confirmas estos cambios?\n\n${review.match(excerpt)?.[0].trimEnd() ?? ""}…`
   );
+
+const messageParts = (text: TranscriptText, hasButton: boolean): ReadonlyArray<string> => {
+  if (text.length <= (hasButton ? maximumReplyButtonBodyLength : maximumTextLength)) return [text];
+  const parts = text.match(longText) ?? [];
+
+  return hasButton ? [...parts, longReviewPrompt(text)] : parts;
+};
 
 export const makeHostedSender = ({
   apiKey,
@@ -138,25 +147,23 @@ export const makeHostedSender = ({
   }>): ReturnType<WhatsAppDelivery["sendText"]> =>
     Effect.gen(function* () {
       const contact = { businessPhoneNumberId, destination: { recipient, sandboxPhone } };
-      const isLong = Option.isSome(confirmation) && text.length > maximumReplyButtonBodyLength;
+      const parts = messageParts(text, Option.isSome(confirmation));
 
-      if (isLong) {
-        yield* Effect.forEach(
-          text.match(longText) ?? [],
-          (part) =>
-            client.sendText({
-              ...contact,
-              text: TranscriptText.make(part),
-              opaqueCallbackData: Option.none(),
-              confirmation: Option.none(),
-            }),
-          { discard: true }
-        );
-      }
+      yield* Effect.forEach(
+        parts.slice(0, -1),
+        (part) =>
+          client.sendText({
+            ...contact,
+            text: TranscriptText.make(part),
+            opaqueCallbackData: Option.none(),
+            confirmation: Option.none(),
+          }),
+        { discard: true }
+      );
 
       return yield* client.sendText({
         ...contact,
-        text: isLong ? longReviewPrompt(text) : text,
+        text: TranscriptText.make(parts.at(-1) ?? text),
         opaqueCallbackData: Option.some(correlationToken),
         confirmation,
       });

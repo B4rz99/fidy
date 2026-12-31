@@ -212,6 +212,12 @@ const hanging =
       Effect.onInterrupt(() => Deferred.succeed(released, undefined))
     );
 
+const lines = (line: string, count: number): string =>
+  Array.from({ length: count }, () => line).join("\n");
+
+const words = (word: string, count: number): string =>
+  Array.from({ length: count }, () => word).join(" ");
+
 const status = Option.some;
 
 const noStatus = Option.none<number>();
@@ -498,6 +504,47 @@ describe("Kapso message sending", () => {
     })
   );
 
+  it.effect.each([
+    ["whole at 4,096 characters", "a".repeat(4_096), ["a".repeat(4_096)]],
+    ["in two at 4,097 characters", "a".repeat(4_097), ["a".repeat(4_096), "a"]],
+    [
+      "between lines",
+      lines("- taxi: 12.500 pesos", 200),
+      [lines("- taxi: 12.500 pesos", 195), lines("- taxi: 12.500 pesos", 5)],
+    ],
+    [
+      "between words when a line is too long, with its heading",
+      `Resumen:\n${words("taxi", 1_000)}`,
+      [`Resumen:\n${words("taxi", 817)}`, words("taxi", 183)],
+    ],
+    [
+      "between characters when a word is too long",
+      `a${"😀".repeat(3_000)}`,
+      [`a${"😀".repeat(2_047)}`, "😀".repeat(953)],
+    ],
+  ] as const)("sends an answer %s and tracks its last message", ([, answer, parts]) =>
+    Effect.gen(function* () {
+      const transport = kapso();
+
+      yield* hostedSend(transport, { text: TranscriptText.make(answer) });
+
+      const untracked = parts.slice(0, -1).map((body) => ({
+        messaging_product: "whatsapp",
+        recipient_type: "individual",
+        recipient: bsuid,
+        type: "text",
+        text: { body },
+      }));
+
+      const tracked = {
+        ...textTo({ recipient: bsuid }, hostedToken),
+        text: { body: parts.at(-1) },
+      };
+
+      expect(bodies(transport)).toStrictEqual([...untracked, tracked]);
+    })
+  );
+
   describe("a confirmation review around the 1,024 characters a button allows", () => {
     const Review = Schema.Struct({
       text: Schema.optionalKey(Schema.Struct({ body: Schema.String })),
@@ -507,7 +554,7 @@ describe("Kapso message sending", () => {
       biz_opaque_callback_data: Schema.optionalKey(Schema.String),
     });
 
-    const words = (value: string): ReadonlyArray<string> => value.split(/\s/u);
+    const wordsOf = (value: string): ReadonlyArray<string> => value.split(/\s/u);
 
     const lengthOf = (value: string): number => value.length;
 
@@ -553,7 +600,7 @@ describe("Kapso message sending", () => {
           const { exit, plain, buttons, tokens } = yield* confirm(length);
 
           expect(Exit.isSuccess(exit)).toBe(true);
-          expect(plain.flatMap(words)).toStrictEqual(words(review(length)));
+          expect(plain.flatMap(wordsOf)).toStrictEqual(wordsOf(review(length)));
           expect(plain).toHaveLength(messages);
           expect(Math.max(...plain.map(lengthOf))).toBeLessThanOrEqual(4_096);
           expect(buttons).toHaveLength(1);
