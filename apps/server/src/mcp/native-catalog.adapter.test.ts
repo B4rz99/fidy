@@ -21,7 +21,7 @@ const published = {
   recurringPlans: "applyRecurringEdit getRecurringWorkspace",
   subscription: "cancelSubscription getSubscriptionStatus getUpgradeUrl listSubscriptionOffers",
   transactions:
-    "createTransaction deleteTransaction getTransaction linkTransactions listTransactions searchTransactions summarizeTransactions unlinkTransactions updateTransaction updateTransactions",
+    "createTransaction deleteTransaction getTransaction linkTransactions listSourceAttestations listTransactions searchTransactions summarizeTransactions unlinkTransactions updateTransaction updateTransactions",
 };
 
 it("offers exactly the published tools to an OAuth agent with every capability", () => {
