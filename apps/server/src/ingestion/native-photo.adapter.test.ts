@@ -539,7 +539,9 @@ it.live(
         journey.directoryRows("SELECT slot FROM media_capacity_slots WHERE receipt IS NOT NULL")
       ).toEqual([]);
       user.rows("DROP TRIGGER lost_release");
+      journey.user(user.user).evict();
       user.rows("UPDATE media_capacity_receipts SET due_ms=1");
+      yield* wait(() => journey.user(user.user).runAlarm());
       yield* wait(() => journey.user(user.user).runAlarm());
       yield* journey.settle;
       expect(yield* deliver).toBe(403);

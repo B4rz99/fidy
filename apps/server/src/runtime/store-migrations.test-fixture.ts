@@ -7,7 +7,14 @@ import { userStoreHistory } from "~/user-store/user-store";
 
 const { owner, steps } = userStoreHistory;
 
-const kept = { version: 1, id: "kept", statements: ["CREATE TABLE kept(id INTEGER) STRICT"] };
+const kept = {
+  version: 1,
+  id: "kept",
+  statements: [
+    "CREATE TABLE pending_receipts(id TEXT PRIMARY KEY, due_ms INTEGER NOT NULL) STRICT",
+    "INSERT INTO pending_receipts VALUES ('photo-1',10)",
+  ],
+};
 
 const added = { version: 2, id: "added", statements: ["CREATE TABLE added(id INTEGER) STRICT"] };
 
@@ -30,7 +37,14 @@ const activations = {
       owner,
       steps: [
         kept,
-        { ...added, statements: [...added.statements, "INSERT INTO absent VALUES (1)"] },
+        {
+          ...added,
+          statements: [
+            ...added.statements,
+            "DELETE FROM pending_receipts",
+            "INSERT INTO absent VALUES (1)",
+          ],
+        },
       ],
     },
     release: "release-1",
@@ -131,6 +145,7 @@ const seedTransactions = (sql: SqlStorage): void => {
 const seedBudgets = (sql: SqlStorage): void => {
   sql.exec(
     `INSERT INTO users(id,service_market,locale,time_zone,created_at_ms) VALUES('10000000-0000-4000-8000-000000000061','CO','es-CO','America/Bogota',1000);
+     INSERT INTO media_capacity_receipts VALUES('10000000-0000-4000-8000-000000000071','10000000-0000-4000-8000-000000000061','portfolio','wamid.pending',lower(hex(zeroblob(32))),1000,9000,5000,'discarding',7,2,1);
      INSERT INTO categories VALUES('10000000-0000-4000-8000-000000000062','Vivienda',0),('10000000-0000-4000-8000-000000000001','Restaurantes',1);
      INSERT INTO budgets(id,user_id,category_id,category_revision,currency,cap,created_at_ms,updated_at_ms,group_name,starts_month)
      VALUES('10000000-0000-4000-8000-000000000063','10000000-0000-4000-8000-000000000061','10000000-0000-4000-8000-000000000062','co-1','COP','1650000',1,2,'Casa','2026-07'),('10000000-0000-4000-8000-000000000064','10000000-0000-4000-8000-000000000061','10000000-0000-4000-8000-000000000001','co-1','EUR','10.5',3,4,NULL,NULL),('10000000-0000-4000-8000-000000000065','10000000-0000-4000-8000-000000000061','10000000-0000-4000-8000-000000000001','co-1','COP','70',5,6,'Casa','2026-10');
