@@ -22,9 +22,12 @@ export type PhotoAnswer = Data.TaggedEnum<{
   Unreadable: {};
   Failed: {};
   Exhausted: { readonly resetsAt: DateTime.Utc };
+  HourSpent: {};
 }>;
 
 export const PhotoAnswer = Data.taggedEnum<PhotoAnswer>();
+
+export const hourlyPhotoLimit = 50;
 
 const money = (value: ReadonlyMoney): string =>
   value.currency === "COP" ? `$ ${formatWhatsAppAmount(value)}` : formatWhatsAppMoney(value);
@@ -52,6 +55,8 @@ const answerText = (answer: PhotoAnswer): string =>
       "No pude leer tu foto por un problema de nuestro lado y no la conté entre tus fotos gratis. Envíamela otra vez en un rato.",
     Exhausted: ({ resetsAt }) =>
       `Ya usaste tus ${freeAllowanceLimits.media_submission} fotos gratis de este mes. Puedes enviarme más ${resetDay(resetsAt)} o pasar a Pro.`,
+    HourSpent: () =>
+      `Puedo leer hasta ${hourlyPhotoLimit} fotos por hora. No leí las últimas que enviaste. Envíamelas otra vez dentro de una hora.`,
   });
 
 export const answerPhoto = ({
@@ -69,7 +74,7 @@ export const answerPhoto = ({
 }>): ReturnType<typeof stageNotice> =>
   stageNotice(
     user,
-    Notice.cases.PhotoOutcome.make({
+    Notice.cases[PhotoAnswer.$is("HourSpent")(answer) ? "HourlyPhotosSpent" : "PhotoOutcome"].make({
       message,
       askedAt: sentAt,
       text: TranscriptText.make(answerText(answer)),

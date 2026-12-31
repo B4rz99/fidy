@@ -1,5 +1,5 @@
 import { Match, Option } from "effect";
-import { dayMs } from "~/kernel/time.pure";
+import { dayMs, hourMs } from "~/kernel/time.pure";
 import { TranscriptText } from "~/agent/model.pure";
 import {
   type CapFacts,
@@ -29,6 +29,8 @@ const gmailVerificationCap = 5;
 
 const photoOutcomeCap = 64;
 
+const hourlyPhotosCap = 1;
+
 const welcomeText = TranscriptText.make(
   "¡Listo! Ya tienes tu cuenta en Fidy. Cuéntame tus gastos como se los contarías a un amigo y yo los registro.\n\nPrueba: *almuerzo 25 mil*"
 );
@@ -39,12 +41,14 @@ const connectedText = TranscriptText.make(
 
 type Timing = Omit<NoticeSchedule, "naturalKey">;
 
+type Cap = Readonly<{ count: number; withinMs: number }>;
+
 type Policy = Readonly<{
   message: NoticeMessage;
   naturalKey: string;
   timing: (stagedAt: number) => Timing;
   daytime: boolean;
-  dailyCap: Option.Option<number>;
+  cap: Option.Option<Cap>;
   askedAt: Option.Option<number>;
 }>;
 
@@ -65,7 +69,7 @@ const windowText = (text: TranscriptText, naturalKey: string): Policy => ({
   naturalKey,
   timing: retained(dayMs, weekMs),
   daytime: false,
-  dailyCap: Option.none(),
+  cap: Option.none(),
   askedAt: Option.none(),
 });
 
@@ -77,7 +81,12 @@ const policyOf = (notice: Notice): Policy =>
     ManualForwardOutcome: ({ text, receipt }) => windowText(text, receipt),
     PhotoOutcome: ({ text, message, askedAt }) => ({
       ...windowText(text, message),
-      dailyCap: Option.some(photoOutcomeCap),
+      cap: Option.some({ count: photoOutcomeCap, withinMs: dayMs }),
+      askedAt: Option.some(askedAt),
+    }),
+    HourlyPhotosSpent: ({ text, message, askedAt }) => ({
+      ...windowText(text, message),
+      cap: Option.some({ count: hourlyPhotosCap, withinMs: hourMs }),
       askedAt: Option.some(askedAt),
     }),
     DailyTurnsSpent: ({ text, resetsAt, limit, askedAt }) => ({
@@ -87,14 +96,14 @@ const policyOf = (notice: Notice): Policy =>
     UnsupportedSender: ({ text, digest }) => ({
       ...windowText(text, digest),
       timing: retained(dayMs, dayMs),
-      dailyCap: Option.some(unsupportedSenderCap),
+      cap: Option.some({ count: unsupportedSenderCap, withinMs: dayMs }),
     }),
     GmailForwardingVerified: ({ digest }) => ({
       message: NoticeMessage.Template({ template: "GmailForwardingVerified" }),
       naturalKey: digest,
       timing: retained(weekMs, weekMs),
       daytime: false,
-      dailyCap: Option.some(gmailVerificationCap),
+      cap: Option.some({ count: gmailVerificationCap, withinMs: dayMs }),
       askedAt: Option.none(),
     }),
     ProviderLinkReminder: ({ trialEndsAt }) => ({
@@ -106,7 +115,7 @@ const policyOf = (notice: Notice): Policy =>
         retainUntil: trialEndsAt,
       }),
       daytime: true,
-      dailyCap: Option.none(),
+      cap: Option.none(),
       askedAt: Option.none(),
     }),
   });
@@ -121,11 +130,13 @@ export const scheduleNotice = ({ notice, stagedAt }: StagedNotice): NoticeSchedu
 
 export const decideNoticeAdmission = (facts: CapFacts): NoticeAdmission => {
   if (facts.repeated) return "repeated";
-  const today = facts.staged.filter((stagedAt) => stagedAt > facts.now - dayMs).length;
 
-  return Option.match(policyOf(facts.notice).dailyCap, {
+  return Option.match(policyOf(facts.notice).cap, {
     onNone: (): NoticeAdmission => "staged",
-    onSome: (cap): NoticeAdmission => (today < cap ? "staged" : "limited"),
+    onSome: ({ count, withinMs }): NoticeAdmission =>
+      facts.staged.filter((stagedAt) => stagedAt > facts.now - withinMs).length < count
+        ? "staged"
+        : "limited",
   });
 };
 

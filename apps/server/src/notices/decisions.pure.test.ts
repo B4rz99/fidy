@@ -44,6 +44,9 @@ const unsupported = notices.UnsupportedSender.make({ digest, text });
 const photo = (askedAt: number): Notice =>
   notices.PhotoOutcome.make({ message: "wamid.1", askedAt, text });
 
+const hourlyPhotos = (askedAt: number): Notice =>
+  notices.HourlyPhotosSpent.make({ message: "wamid.1", askedAt, text });
+
 const turnsSpent = (askedAt: number): Notice =>
   notices.DailyTurnsSpent.make({ resetsAt: now + hour, limit: 10, askedAt, text });
 
@@ -109,6 +112,11 @@ it.each<readonly [string, Partial<NoticeFacts>, NoticeDecision]>([
     "drops the answer to a photo at 24 hours",
     { notice: photo(now - day), lastInboundAt },
     Drop({ outcome: "window_closed" }),
+  ],
+  [
+    "answers a photo over the hour's limit, though no other message is recent",
+    { notice: hourlyPhotos(now - day + 1), lastInboundAt },
+    sendText,
   ],
   [
     "sends the Gmail template in an expired delivery window",
@@ -186,18 +194,24 @@ it("schedules each Notice from its staging instant or its trial end", () => {
 });
 
 it.each([
-  ["unsupported senders", unsupported, 3],
-  ["Gmail verifications", gmail, 5],
-  ["photo outcomes", photo(now), 64],
-] as const)("limits %s in any 24 hours", (_kind, notice, cap) => {
+  { kind: "unsupported senders", notice: unsupported, cap: 3, within: day },
+  { kind: "Gmail verifications", notice: gmail, cap: 5, within: day },
+  { kind: "photo outcomes", notice: photo(now), cap: 64, within: day },
+  {
+    kind: "answers to photos over the hour's limit",
+    notice: hourlyPhotos(now),
+    cap: 1,
+    within: hour,
+  },
+])("limits $kind to $cap in any $within ms", ({ notice, cap, within }) => {
   const earlier = Array.from({ length: cap - 1 }, () => now);
 
   const admit = (oldest: number, repeated: boolean): string =>
     decideNoticeAdmission({ notice, now, repeated, staged: [oldest, ...earlier] });
 
-  expect(admit(now - day, false)).toBe("staged");
-  expect(admit(now - day + 1, false)).toBe("limited");
-  expect(admit(now - day + 1, true)).toBe("repeated");
+  expect(admit(now - within, false)).toBe("staged");
+  expect(admit(now - within + 1, false)).toBe("limited");
+  expect(admit(now - within + 1, true)).toBe("repeated");
 });
 
 it("does not limit other Notices", () => {

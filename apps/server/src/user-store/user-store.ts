@@ -1578,6 +1578,11 @@ export const userStoreHistory: BaselinedStoreHistory = {
       id: "daily-turns-spent-notice",
       statements: noticesAdmitting("'PhotoOutcome','DailyTurnsSpent'"),
     },
+    {
+      version: 65,
+      id: "hourly-photos-spent-notice",
+      statements: noticesAdmitting("'PhotoOutcome','DailyTurnsSpent','HourlyPhotosSpent'"),
+    },
   ],
 };
 

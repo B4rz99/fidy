@@ -2,6 +2,7 @@ import { it } from "@effect/vitest";
 import { Clock, Duration, Effect, Schema } from "effect";
 import { expect, vi } from "vitest";
 import { newId } from "~/secret-material/secret-material";
+import { portfolio } from "./in-process-core.test-fixture";
 import { type InProcessUser, startJourney } from "./in-process-user.test-fixture";
 
 type Rows = ReturnType<InProcessUser["rows"]>;
@@ -145,12 +146,13 @@ it.live("refuses a photo only while the shared media pool is full", () =>
   })
 );
 
-it.live("holds at most 50 media receipts of one User", () =>
+it.live("reads at most 50 photos of one User an hour and says so once an hour", () =>
   Effect.gen(function* () {
     const journey = startJourney();
     const user = yield* journey.join({ phone: true });
     const other = yield* journey.join({ phone: true });
     const now = yield* Clock.currentTimeMillis;
+    user.rows("UPDATE users SET whatsapp_endpoint=?", portfolio);
     user.rows(
       `INSERT INTO media_capacity_receipts(id,user_id,portfolio,message,input_digest,accepted_at_ms,expires_at_ms,due_ms,state)
       WITH RECURSIVE n(value) AS (SELECT 1 UNION ALL SELECT value+1 FROM n WHERE value<20)
@@ -169,11 +171,23 @@ it.live("holds at most 50 media receipts of one User", () =>
     );
 
     expect(yield* sendPhoto(user)).toBe(202);
-    const refused = yield* (yield* photo(user))();
-    expect(refused).toMatchObject({ status: 429, retryAfter: "1" });
+    expect(yield* Effect.replicateEffect(sendPhoto(user), 3)).toEqual([200, 200, 200]);
     expect(audits(user)).toHaveLength(1);
     expect(held(user)).toHaveLength(21);
     expect(yield* sendPhoto(other)).toBe(202);
+
+    const refusal =
+      "Puedo leer hasta 50 fotos por hora. No leí las últimas que enviaste. Envíamelas otra vez dentro de una hora.";
+
+    const told = Effect.map(
+      journey.settle,
+      () => journey.messages().filter((message) => message === refusal).length
+    );
+
+    expect(yield* told).toBe(1);
+    user.rows("UPDATE whatsapp_notices SET staged_ms=staged_ms-?", hourMs);
+    expect(yield* Effect.replicateEffect(sendPhoto(user), 2)).toEqual([200, 200]);
+    expect(yield* told).toBe(2);
   })
 );
 

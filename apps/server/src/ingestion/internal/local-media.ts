@@ -15,7 +15,7 @@ import { newId } from "~/secret-material/secret-material";
 import { noticeWasStaged } from "~/whatsapp/whatsapp";
 import { type LocalIngestionRequest, NativeMedia } from "~/ingestion/ingestion-contract";
 import { claimIngestionCapacity, updateSharedCapacity } from "./email-capacity";
-import { PhotoAnswer, answerPhoto } from "./photo-notices";
+import { PhotoAnswer, answerPhoto, hourlyPhotoLimit } from "./photo-notices";
 import { reviewEvidenceLifetimeMs } from "./review-retention";
 
 const isResponse = Schema.is(Schema.instanceOf(Response));
@@ -25,7 +25,6 @@ type Inbound = typeof NativeMedia.Type;
 const endOfProviderSecond = 999;
 
 const stageLifetimeMs = 60_000,
-  userLimit = 50,
   pageSize = 32;
 
 const answered = 200,
@@ -186,11 +185,19 @@ const hold = Effect.fn(function* (
       const [size] =
         yield* sql`SELECT count(*) AS used FROM (SELECT id FROM media_capacity_receipts WHERE user_id=${input.userId} UNION SELECT id FROM media_submissions WHERE user_id=${input.userId} AND (capacity_held=1 OR accepted_at_ms>${current - hourMs}))`;
 
-      if ((yield* Schema.decodeUnknownEffect(Schema.Int)(size?.used)) >= userLimit) {
-        return failure("rate_limited", limited);
-      }
-
       yield* admitGrowth;
+
+      if ((yield* Schema.decodeUnknownEffect(Schema.Int)(size?.used)) >= hourlyPhotoLimit) {
+        yield* answerPhoto({
+          user: UserId.make(input.userId),
+          message: input.message,
+          sentAt: sentTime(input, current),
+          answer: PhotoAnswer.HourSpent(),
+          storage,
+        });
+
+        return acknowledged();
+      }
 
       const id = newId(),
         due = current + stageLifetimeMs;

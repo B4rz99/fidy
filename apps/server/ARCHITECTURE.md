@@ -136,13 +136,15 @@ ProviderCredential, the application session context reports it.
 
 Onboarding, WhatsApp connection and email-capture announcements are Notices from one closed set:
 the welcome, the WhatsApp connection, the Forwarding address, a Manual forward outcome, a photo
-outcome, the end of the day's Turns, an unsupported-sender explanation, the Gmail forwarding verification
-and the trial-end linking reminder. The next-day onboarding offer, the weekly summary and the reminders are proactive
+outcome, the hour's photo limit, the end of the day's Turns, an unsupported-sender explanation, the
+Gmail forwarding verification and the trial-end linking reminder. The next-day onboarding offer, the weekly summary and the reminders are proactive
 messages outside that set; Insights delivers them with their own Consent decision, caps and
 retries. The owner of the
 fact stages the Notice in the same SQLite transaction through the WhatsApp slice's `stageNotice`;
 staging is idempotent per User, kind and natural key and enforces the daily caps (three
-unsupported-sender explanations, five Gmail verifications, 64 photo outcomes). A WhatsApp message that
+unsupported-sender explanations, five Gmail verifications, 64 photo outcomes). A WhatsApp photo
+is not kept once 50 photos of the User were accepted in the last hour or are still being read; the
+User is told at most once an hour. A WhatsApp message that
 finds no Turn left in the UTC day is not kept; the User is told once per day and limit. The User's alarm delivers due Notices
 before it offers a Turn answer; answers that mention a Notice do not depend on that order.
 Delivery waits for the User's established WhatsApp route in the Directory, charges the User's spend
@@ -185,7 +187,7 @@ committed WhatsApp answer after Activation asks once about email capture, and ev
 enablement, direct, single or in a batch, stages the Forwarding address as its own Notice inside the
 ingestion commit. Each forwarded Email receipt records whether it arrived as a Manual forward or Automatic
 forwarding; only a Manual forward gets a Notice with its capture or NeedsReview outcome. A receipt photo
-sent by WhatsApp gets one Notice with its outcome or its spent allowance; an app photo gets none.
+sent by WhatsApp within the hour's limit gets one Notice with its outcome or its spent allowance; an app photo gets none.
 Email capture is one ingestion module entered only through the Email Worker's reception, the User's
 private arrival and work hops, and the User alarm. A capture whose direction, Money, minute and
 Counterparty match an earlier accepted Email capture of the User links that Transaction as a
