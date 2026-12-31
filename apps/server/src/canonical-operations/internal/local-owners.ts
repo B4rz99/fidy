@@ -29,6 +29,7 @@ import {
   prepareLocalDeletion,
   prepareLocalPair,
   readLocalTransactionTotals,
+  readTransactionSources,
 } from "~/transactions/transactions";
 import {
   prepareBudgetChange,
@@ -253,6 +254,9 @@ export const hostedOwners = new Map<string, Prepare>([
       "dashboard.listDashboardCatalog",
     ] as const
   ).map((id) => readOwner(id, (_, { user, current }) => readLocalDashboard(id, user, current))),
+  readOwner("transactions.listSourceAttestations", ({ params }, { user }) =>
+    readTransactionSources(params.id, user)
+  ),
   readOwner("transactions.summarizeTransactions", ({ query }, { user }) =>
     readLocalTransactionTotals(query, user)
   ),

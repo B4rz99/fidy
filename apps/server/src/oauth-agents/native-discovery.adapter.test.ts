@@ -128,6 +128,37 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
 
       expect(isError).toBe(false);
       expect(structuredContent).toEqual(history);
+      yield* native(() =>
+        db.exec(
+          "INSERT INTO source_attestations(id,user_id,transaction_id,kind,service_market,locale,time_zone,interpretation_revision,created_at_ms,statement_record_number,source_format,content_sha256,interpretation_json) VALUES(?,?,?,'statement-line','CO','es-CO','America/Bogota','statement-v1',1000,17,'csv','private-hash','private-text')",
+          transaction,
+          db.holder.user,
+          transaction
+        )
+      );
+
+      const sources = yield* db.call(
+        tool("transactions.listSourceAttestations", { params: { id: transaction } })
+      );
+
+      expect(sources.isError).toBe(false);
+      expect(sources.structuredContent).toStrictEqual({
+        data: [
+          {
+            id: transaction,
+            transactionId: transaction,
+            kind: "statement-line",
+            serviceMarket: "CO",
+            locale: "es-CO",
+            timeZone: "America/Bogota",
+            interpretationRevision: "statement-v1",
+            createdAt: "1970-01-01T00:00:01.000Z",
+            statementRecordNumber: 17,
+            sourceFormat: "csv",
+          },
+        ],
+        next: [],
+      });
 
       yield* native(() =>
         db.exec(

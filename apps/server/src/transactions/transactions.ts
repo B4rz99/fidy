@@ -19,6 +19,7 @@ import {
   deleteLocalTransaction,
   inspectLocalTransaction,
   missingLocalTransaction,
+  readTransactionSources,
   reconcileLocalTransactions,
 } from "~/transactions/internal/sqlite-corrections";
 import { type CatalogOperation } from "~/canonical-catalog/declarations";
@@ -69,6 +70,7 @@ export {
   prepareLocalPair,
   prepareLocalDeletion,
   inspectLocalTransaction as readAddressedLocalTransaction,
+  readTransactionSources,
 } from "~/transactions/internal/sqlite-corrections";
 
 export {
@@ -98,6 +100,7 @@ export const isLocalTransactionOperation = (id: string): boolean =>
     "transactions.updateTransaction",
     "transactions.deleteTransaction",
     "transactions.getTransaction",
+    "transactions.listSourceAttestations",
     "transactions.linkTransactions",
     "transactions.unlinkTransactions",
   ].includes(id);
@@ -140,14 +143,17 @@ const wakeForFacts = <A, E>(
     return outcome;
   });
 
-const dispatchTransaction = Effect.fn(function* (unit: LocalTransactionRequest) {
-  const { request, operation } = unit;
-  const id = rawPathId({ request });
-
-  const target = Effect.fromOption(
+const transactionTarget = Effect.fnUntraced(function* (id: string) {
+  return yield* Effect.fromOption(
     Option.map(Schema.decodeOption(TransactionId)(id), () => id),
     () => missingLocalTransaction()
   );
+});
+
+const dispatchTransaction = Effect.fn(function* (unit: LocalTransactionRequest) {
+  const { request, operation } = unit;
+  const id = rawPathId({ request });
+  const target = transactionTarget(id);
 
   const update = (
     target: string
@@ -213,6 +219,17 @@ export const dispatchLocalTransaction = Effect.fn(
       )
     ) {
       return yield* historyResponse(unit);
+    }
+
+    if (unit.operation.id === "transactions.listSourceAttestations") {
+      const sourceIdPosition = -2;
+      const id = new URL(unit.request.url).pathname.split("/").at(sourceIdPosition) ?? "";
+
+      return yield* runLocalMutation({
+        ...unit,
+        input: transactionTarget(id).pipe(Effect.asSome),
+        work: readTransactionSources,
+      });
     }
 
     return yield* dispatchTransaction(unit);
