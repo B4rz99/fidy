@@ -1,3 +1,4 @@
+import * as fc from "fast-check";
 import { NodeFileSystem } from "@effect/platform-node";
 import { it } from "@effect/vitest";
 import { Effect, Schema } from "effect";
@@ -12,6 +13,7 @@ import type { CreateTransactionInput } from "~/transactions/model.pure";
 import {
   type Call,
   type EncodedWidget,
+  issuePAT,
   readView,
   session,
   showWidgets,
@@ -131,7 +133,148 @@ const listedIds = (
     "transactions" in result ? result.transactions.map(({ id }) => id) : []
   );
 
+const boundary = "2026-03-01T05:00:00.000Z";
+
+const beforeBoundary = "2026-03-01T04:59:59.999Z";
+
+const amountOf = (minor: number): string => (minor / 100).toFixed(2).replace(/\.?0+$/u, "");
+
+const histories = await fc.sample(
+  fc.record({
+    base: fc.integer({ min: 101, max: 9000 }),
+    edited: fc.integer({ min: 9001, max: 19000 }),
+  }),
+  { seed: 2832, numRuns: 2 }
+);
+
+const financialHistory = Effect.fn(function* ({ base, edited }: (typeof histories)[number]) {
+  const { db, alice, bob, call, view } = yield* opened(total, budgetBar);
+  const sql = (statement: string): Effect.Effect<unknown> => native(() => db.exec(statement));
+
+  const restart = native(() =>
+    db.runtime.unsafeEvictDurableObject("core", "UserStore", { name: alice.user })
+  );
+
+  const original = movement({ money: cop(amountOf(base)), occurredAt: boundary });
+
+  const dollars = (minor: number): Movement["money"] => ({
+    currency: "USD",
+    amount: amountOf(minor),
+  });
+
+  const moved = { money: dollars(edited), occurredAt: beforeBoundary, categoryId: impuestos };
+  yield* capture(bob, original);
+  expect(
+    (yield* call({
+      method: "POST",
+      path: "/budgets",
+      body: { categoryId: otros, cap: cop("500"), month: "2026-03" },
+    })).status
+  ).toBe(201);
+  const { retry } = yield* issuePAT(db, alice, ["write"]);
+  const request = retry("history")({ method: "POST", path: "/transactions", body: original });
+  const receipt = yield* request;
+  const first = (yield* Schema.decodeUnknownEffect(Created)(receipt.body)).data.id;
+  const second = yield* capture(call, original);
+  yield* native(() =>
+    db.exec(
+      "INSERT INTO source_attestations(id,user_id,transaction_id,kind,service_market,locale,time_zone,interpretation_revision,created_at_ms) VALUES('import',?,?,'statement-line','CO','es-CO','America/Bogota','statement-v1',?)",
+      alice.user,
+      second,
+      0
+    )
+  );
+  const pair = { firstTransactionId: first, secondTransactionId: second };
+  const other = movement({ money: dollars(113), occurredAt: boundary });
+  yield* capture(call, other);
+  const fixed = movement({ money: cop("1.07"), categoryId: impuestos });
+  yield* capture(call, fixed);
+  yield* capture(call, { direction: "inflow", money: cop("3.15") });
+
+  const check = Effect.fn(function* ({
+    copies,
+    previous,
+    ready,
+    eligible,
+  }: Readonly<{ copies: number; previous: boolean; ready: boolean; eligible: number }>) {
+    const budget = cop(amountOf(eligible * base));
+    const current = [spent(amountOf(copies * base + 107)), spent("1.13", "USD")];
+    const earlier = previous ? [spent(amountOf(edited), "USD")] : [];
+
+    const report = yield* call({
+      method: "GET",
+      path: "/budget-status?timeZone=America/Bogota&month=2026-03",
+    });
+
+    expect(report.body).toMatchObject({ data: { statuses: [{ spent: budget }] } });
+
+    const displayed = ready ? { results: yield* view } : { status: (yield* call(readView)).status };
+    expect(displayed).toMatchObject(
+      ready ? { results: [spending(...current), { spent: budget }] } : { status: 503 }
+    );
+
+    const compare = Effect.fn(function* (period: string, groups: ReadonlyArray<Group>) {
+      const totals = yield* call({ method: "GET", path: "/transactions/totals?period=" + period });
+      expect(totals.body).toMatchObject({
+        data: {
+          currencies: groups.map(({ currency, outflow }) => ({
+            currency,
+            outflow: { sum: outflow },
+            inflow: { sum: { currency, amount: currency === "COP" ? "3.15" : "0" } },
+          })),
+        },
+      });
+    });
+
+    yield* compare("this-month", current);
+    yield* compare("last-month", earlier);
+  });
+
+  yield* check({ copies: 2, eligible: 2, previous: false, ready: true });
+  expect((yield* call({ method: "POST", path: "/transactions/link", body: pair })).status).toBe(
+    200
+  );
+  yield* check({ copies: 1, eligible: 1, previous: false, ready: true });
+
+  expect((yield* correct(call, second, [0, { categoryId: impuestos }])).status).toBe(200);
+  yield* check({ copies: 1, eligible: 0, previous: false, ready: true });
+
+  const clear = Effect.gen(function* () {
+    yield* sql("UPDATE transaction_projection_state SET readiness='dirty'");
+    yield* sql("DELETE FROM transaction_projection_leaf");
+    yield* sql("DELETE FROM transaction_projection_bucket");
+    yield* sql("DELETE FROM transaction_projection_digit");
+    yield* sql("UPDATE transaction_projection_state SET readiness='rebuilding'");
+  });
+
+  const rebuild =
+    "INSERT INTO transaction_projection_leaf(user_id,id,amount,currency,direction,category_id,category_revision,counterparty,notes,occurred_at_ms,created_at_ms,revision) SELECT user_id,id,amount,currency,direction,category_id,category_revision,counterparty,notes,occurred_at_ms,created_at_ms,revision FROM transaction_effective_source";
+
+  yield* clear;
+  yield* sql(rebuild + " ORDER BY id LIMIT 1");
+  yield* check({ copies: 1, eligible: 0, previous: false, ready: false });
+  expect((yield* correct(call, second, [1, moved])).status).toBe(200);
+  yield* check({ copies: 0, eligible: 0, previous: true, ready: false });
+  yield* restart;
+  expect(yield* request).toEqual(receipt);
+  yield* check({ copies: 0, eligible: 0, previous: true, ready: false });
+  yield* clear;
+  yield* sql(rebuild);
+  yield* sql("UPDATE transaction_projection_state SET readiness='ready'");
+  yield* check({ copies: 0, eligible: 0, previous: true, ready: true });
+  expect((yield* call({ method: "POST", path: "/transactions/unlink", body: pair })).status).toBe(
+    200
+  );
+  yield* check({ copies: 1, eligible: 1, previous: true, ready: true });
+  expect((yield* call({ method: "DELETE", path: "/transactions/" + second })).status).toBe(200);
+  yield* check({ copies: 1, eligible: 1, previous: false, ready: true });
+});
+
 it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
+  test.effect.each(histories)(
+    "compares financial views across a restart for $base cents",
+    financialHistory
+  );
   test.effect(
     "finds a Transaction by its current notes whatever the case and accents of their letters",
     () =>

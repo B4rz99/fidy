@@ -600,6 +600,18 @@ verify 12 'Invariant Boundary is violated'
 cp original "$model.tla"
 echo 'INVARIANT Witness' >> "$model.cfg"
 verify 12 'Invariant Witness is violated'
+model=ViewRecovery
+cp "$model.tla" original
+verify 0 '(^| )11 distinct states found, 0 states left on queue'
+sed "s/copies' = copies/copies' = copies + 1/" original > "$model.tla"
+verify 12 'Invariant Once is violated'
+sed 's/phase = "partial"/phase # "ready"/' original > "$model.tla"
+verify 12 'Invariant Coherent is violated'
+sed 's/THEN march ELSE 9/THEN march ELSE march/' original > "$model.tla"
+verify 12 'Invariant Hidden is violated'
+cp original "$model.tla"
+echo 'INVARIANT Witness' >> "$model.cfg"
+verify 12 'Invariant Witness is violated'
 model=BudgetMonth
 cp "$model.tla" original
 verify 0 '(^| )27 distinct states found, 0 states left on queue'
