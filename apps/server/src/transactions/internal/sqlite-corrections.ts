@@ -13,7 +13,7 @@ import {
   type UpdateTransactionInput,
 } from "~/transactions/model.pure";
 import { decideTransactionLink, orderTransactionPair } from "~/transactions/decisions.pure";
-import { TransactionInspection } from "~/transactions/declarations";
+import { PublicSource, TransactionInspection } from "~/transactions/declarations";
 import {
   CanonicalAdmissionUnavailable,
   type CanonicalRejection,
@@ -418,4 +418,38 @@ export const deleteLocalTransaction = Effect.fnUntraced(function* (
   current: number
 ) {
   return yield* prepareLocalDeletion(id, user, current).pipe(Effect.flatMap(commitLocalPlan));
+});
+
+const captureLimit = 100;
+
+export const readTransactionSources = Effect.fn(function* (id: string, user: UserId) {
+  const sql = yield* SqliteClient;
+
+  const rows =
+    yield* sql`SELECT s.id,s.transaction_id AS transactionId,s.kind,s.service_market AS serviceMarket,s.locale,s.time_zone AS timeZone,s.interpretation_revision AS interpretationRevision,strftime('%Y-%m-%dT%H:%M:%fZ',s.created_at_ms/1000.0,'unixepoch') AS createdAt,
+ s.statement_record_number AS statementRecordNumber,s.source_format AS sourceFormat
+ FROM transactions t LEFT JOIN source_attestations s ON s.user_id=t.user_id AND s.transaction_id IN (t.id,t.reconciliation_first_id,t.reconciliation_second_id)
+ WHERE t.user_id=${user} AND t.id=${id} ORDER BY s.transaction_id,s.created_at_ms,s.id LIMIT ${captureLimit + 1}`;
+
+  if (rows.length === 0) return yield* missingLocalTransaction();
+
+  if (rows.length > captureLimit) return yield* unavailable("source_limit");
+
+  const sources = yield* Schema.decodeUnknownEffect(Schema.Array(PublicSource))(
+    rows
+      .filter((row) => row.id !== null)
+      .map(({ sourceFormat, statementRecordNumber, ...row }) =>
+        row.kind === "statement-line"
+          ? Object.fromEntries(
+              Object.entries({ ...row, sourceFormat, statementRecordNumber }).filter(
+                ([, value]) => value !== null
+              )
+            )
+          : row
+      )
+  );
+
+  return success(
+    yield* Schema.encodeEffect(PublicSource.pipe(Schema.Array, Schema.toCodecJson))(sources)
+  );
 });

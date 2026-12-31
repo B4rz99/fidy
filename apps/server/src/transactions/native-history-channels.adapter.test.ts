@@ -325,6 +325,168 @@ const sharedKeys = await fc.sample(fc.integer({ min: 1000, max: 9999 }), {
 });
 
 it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
+  test.effect("isolates query totals by currency after reconciliation and restart", () =>
+    Effect.gen(function* () {
+      const { alice, bob, db } = yield* hostedUsers;
+      yield* grantProcessing(alice);
+      const read = yield* alice.pat("read");
+      const current = yield* Clock.currentTimeMillis;
+      const cost = 12345;
+      const extra = 205;
+      const refund = 321;
+      const decimal = (cents: number): string => (cents / 100).toFixed(2);
+
+      const seed = Effect.fnUntraced(function* (
+        user: User,
+        index: number,
+        {
+          cents,
+          currency,
+          direction,
+        }: Readonly<{ cents: number; currency: string; direction: string }>
+      ) {
+        yield* user.rows(
+          "INSERT INTO transactions(id,user_id,amount,currency,direction,category_id,occurred_at_ms,created_at_ms) VALUES(?,?,?,?,?,?,?,?)",
+          transactionId(index),
+          user.id,
+          decimal(cents),
+          currency,
+          direction,
+          category,
+          current,
+          current - index
+        );
+      });
+
+      yield* seed(alice, 1, { cents: cost, currency: "COP", direction: "outflow" });
+      yield* seed(alice, 2, { cents: cost, currency: "COP", direction: "outflow" });
+      yield* seed(alice, 3, { cents: extra, currency: "COP", direction: "outflow" });
+      yield* seed(alice, 4, { cents: refund, currency: "USD", direction: "inflow" });
+      yield* seed(bob, 9, { cents: 77777, currency: "COP", direction: "outflow" });
+      const pair = { firstTransactionId: transactionId(1), secondTransactionId: transactionId(2) };
+      expect((yield* alice.browser(post("/transactions/link", pair))).status).toBe(200);
+      const query = { period: "this-month" };
+      const call = { path: "/transactions/totals?period=this-month" };
+      const first = yield* alice.browser(call);
+      expect(first.status).toBe(200);
+      expect(first.body).toMatchObject({
+        data: {
+          currencies: [
+            {
+              currency: "COP",
+              outflow: { sum: { amount: String((cost + extra) / 100) } },
+              inflow: { sum: { amount: "0" } },
+            },
+            {
+              currency: "USD",
+              outflow: { sum: { amount: "0" } },
+              inflow: { sum: { amount: decimal(refund) } },
+            },
+          ],
+        },
+      });
+      expect((yield* bob.browser(call)).body).toMatchObject({
+        data: { currencies: [{ currency: "COP", outflow: { sum: { amount: "777.77" } } }] },
+      });
+      yield* alice.evict;
+      expect((yield* read(call)).body).toStrictEqual(first.body);
+
+      const turn = yield* hostedTurn({ db, user: alice }, [
+        { name: "transactions__summarizeTransactions", arguments: { query } },
+      ]);
+
+      expect(turn.outcomes).toStrictEqual([{ tag: "Succeeded", body: first.body }]);
+    })
+  );
+  test.effect("keeps retained sources scoped across channels, linking and eviction", () =>
+    Effect.gen(function* () {
+      const { db, alice, bob } = yield* hostedUsers;
+      yield* grantProcessing(alice);
+      yield* retain(alice, { index: 1 }, { index: 2 }, { index: 3 });
+      yield* retain(bob, { index: 9 });
+      const agent = yield* alice.pat("read");
+
+      const source = (index: number): Call => ({
+        path: "/transactions/" + transactionId(index) + "/source-attestations",
+      });
+
+      yield* alice.rows(
+        "INSERT INTO source_attestations(id,user_id,transaction_id,kind,service_market,locale,time_zone,interpretation_revision,created_at_ms,content_sha256,interpretation_json) SELECT id,user_id,id,'manual','CO','es-CO','America/Bogota','capture-v1',created_at_ms,'PRIVATE','{}' FROM transactions WHERE id<>?",
+        transactionId(3)
+      );
+      yield* bob.rows(
+        "INSERT INTO source_attestations(id,user_id,transaction_id,kind,service_market,locale,time_zone,interpretation_revision,created_at_ms) SELECT id,user_id,id,'manual','CO','es-CO','America/Bogota','capture-v1',created_at_ms FROM transactions"
+      );
+
+      const item = (index: number): Schema.Json => ({
+        id: transactionId(index),
+        transactionId: transactionId(index),
+        kind: "manual",
+        serviceMarket: "CO",
+        locale: "es-CO",
+        timeZone: "America/Bogota",
+        interpretationRevision: "capture-v1",
+        createdAt: created,
+      });
+
+      expect((yield* alice.browser(source(1))).body).toStrictEqual({ data: [item(1)], next: [] });
+      expect((yield* bob.browser(source(9))).body).toStrictEqual({ data: [item(9)], next: [] });
+      expect((yield* alice.browser(source(3))).body).toStrictEqual({ data: [], next: [] });
+      const pair = { firstTransactionId: transactionId(1), secondTransactionId: transactionId(2) };
+      expect((yield* alice.browser(post("/transactions/link", pair))).status).toBe(200);
+      yield* alice.evict;
+      const linked = { data: [item(1), item(2)], next: [] };
+
+      const missing = {
+        error: { code: "not_found", message: "Transaction unavailable." },
+        next: [],
+      };
+
+      yield* Effect.forEach(
+        [alice.browser, agent],
+        Effect.fnUntraced(function* (read) {
+          expect((yield* read(source(1))).body).toStrictEqual(linked);
+          expect((yield* read(source(2))).body).toStrictEqual(linked);
+          expect(yield* read(source(9))).toMatchObject({ status: 404, body: missing });
+          expect(yield* read(source(10))).toMatchObject({ status: 404, body: missing });
+        })
+      );
+
+      const turn = yield* hostedTurn({ db, user: alice }, [
+        {
+          name: "transactions__listSourceAttestations",
+          arguments: { params: { id: transactionId(1) } },
+        },
+      ]);
+
+      expect(turn.outcomes).toStrictEqual([{ tag: "Succeeded", body: linked }]);
+    })
+  );
+
+  test.effect.each([9, 10])("hides retained sources from a hosted non-owner for id %i", (index) =>
+    Effect.gen(function* () {
+      const { db, alice, bob } = yield* hostedUsers;
+      yield* grantProcessing(alice);
+      yield* retain(bob, { index: 9 });
+      yield* bob.rows(
+        "INSERT INTO source_attestations(id,user_id,transaction_id,kind,service_market,locale,time_zone,interpretation_revision,created_at_ms) SELECT id,user_id,id,'manual','CO','es-CO','America/Bogota','capture-v1',created_at_ms FROM transactions"
+      );
+
+      const turn = yield* hostedTurn({ db, user: alice }, [
+        {
+          name: "transactions__listSourceAttestations",
+          arguments: { params: { id: transactionId(index) } },
+        },
+      ]);
+
+      expect(turn.outcomes).toStrictEqual([
+        {
+          tag: "CanonicalOperationFailed",
+          body: { error: { code: "not_found", message: "Transaction unavailable." }, next: [] },
+        },
+      ]);
+    })
+  );
   test.effect.each(sharedKeys)(
     "isolates two owners sharing retry key %i across restart",
     (suffix) =>
@@ -369,7 +531,13 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       const canteen = { index: 2, amount: "12500.5", counterparty: "Cafetería Sur" };
       const refund = { index: 3, counterparty: "Café Central", direction: "inflow" } as const;
       yield* retain(alice, coffee, canteen, refund, { index: 4, counterparty: "Mercado" });
-      yield* retain(bob, { ...coffee, index: 9 });
+      yield* retain(
+        bob,
+        { ...coffee, index: 9 },
+        { index: 8, counterparty: "Solobob" },
+        { index: 6 },
+        { index: 7 }
+      );
       const agent = yield* alice.pat("read");
       yield* bob.pat("read");
 
@@ -418,6 +586,26 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       );
 
       expect(turn.outcomes).toStrictEqual(replies.map(({ body }) => ({ tag: "Succeeded", body })));
+      yield* alice.evict;
+
+      const page = {
+        path: "/transactions/search?" + new URLSearchParams(continuation.args.query).toString(),
+      };
+
+      expect((yield* alice.browser(page)).body).toStrictEqual({
+        data: [record(canteen)],
+        next: [],
+      });
+      expect((yield* bob.browser(page)).body).toStrictEqual({
+        data: [record({ ...coffee, index: 9 })],
+        next: [],
+      });
+      const exclusive = { path: "/transactions/search?q=Solobob" };
+      expect((yield* agent(exclusive)).body).toStrictEqual({ data: [], next: [] });
+      expect((yield* bob.browser(exclusive)).body).toStrictEqual({
+        data: [record({ index: 8, counterparty: "Solobob" })],
+        next: [],
+      });
     })
   );
 
@@ -456,6 +644,16 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       ]);
 
       expect(turn.outcomes).toStrictEqual([{ tag: "CanonicalOperationFailed", body: missing }]);
+      yield* retain(alice, { index: 1 });
+      const own = { path: "/transactions/" + transactionId(1) };
+      expect(yield* alice.browser(own)).toMatchObject({
+        status: 200,
+        body: { data: { id: transactionId(1) } },
+      });
+      const absent = { path: "/transactions/" + transactionId(10) };
+      expect(yield* agent(absent)).toMatchObject({ status: 404, body: missing });
+      expect(yield* alice.browser(absent)).toMatchObject({ status: 404, body: missing });
+      expect(yield* alice.browser(foreign)).toMatchObject({ status: 404, body: missing });
     })
   );
 

@@ -27,6 +27,7 @@ export const readDiscovery: ReadonlyArray<string> = [
   "subscription.getUpgradeUrl",
   "subscription.listSubscriptionOffers",
   "transactions.getTransaction",
+  "transactions.listSourceAttestations",
   "transactions.listTransactions",
   "transactions.searchTransactions",
   "transactions.summarizeTransactions",
@@ -77,10 +78,7 @@ export const sensitiveDiscovery: ReadonlySet<string> = new Set([
   ...batchDiscovery,
 ]);
 
-const additionalReadDeclarations = [
-  "identity.getCurrentUser",
-  "transactions.listSourceAttestations",
-];
+const additionalReadDeclarations = ["identity.getCurrentUser"];
 
 const additionalWriteDeclarations = ["identity.updateUserPreferences"];
 

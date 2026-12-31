@@ -13,7 +13,11 @@ import {
   TransactionSearchQuery,
   UpdateTransactionInput,
 } from "./model.pure";
-import { SourceAttestation, SourceAttestationKind } from "~/source-attestation/model.pure";
+import {
+  SourceAttestation,
+  SourceAttestationCommon,
+  SourceAttestationKind,
+} from "~/source-attestation/model.pure";
 import { AppliedDashboardPeriod, DashboardPeriod } from "~/kernel/time.pure";
 import {
   NotFound,
@@ -23,6 +27,13 @@ import {
   createdStatus,
 } from "~/public-http/declarations";
 import { operationPolicy, userOwnedAgentScoped } from "~/canonical-policy/declarations";
+
+export const PublicSource = Schema.Struct({
+  ...SourceAttestationCommon.fields,
+  kind: SourceAttestationKind,
+  statementRecordNumber: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
+  sourceFormat: Schema.optionalKey(Schema.Literals(["csv", "xlsx"])),
+}).annotate({ identifier: "TransactionSource" });
 
 const CaptureSource = Schema.Struct({
   transactionId: TransactionId,
@@ -232,7 +243,7 @@ export const TransactionsGroup = HttpApiGroup.make("transactions")
   .add(
     HttpApiEndpoint.get("listSourceAttestations", "/transactions/:id/source-attestations", {
       params: Schema.Struct({ id: TransactionId }),
-      success: SourceAttestation.pipe(Schema.Array, OperationResponse),
+      success: PublicSource.pipe(Schema.Array, OperationResponse),
       error: NotFound,
     })
       .annotate(

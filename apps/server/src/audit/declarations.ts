@@ -67,6 +67,7 @@ export type AuditCredentialOperation =
   | "subscription.listSubscriptionOffers"
   | "transactions.createTransaction"
   | "transactions.getTransaction"
+  | "transactions.listSourceAttestations"
   | "transactions.linkTransactions"
   | "transactions.listTransactions"
   | "transactions.searchTransactions"

@@ -24,21 +24,6 @@
         ],
         "type": "object"
       },
-      "AccountHints": {
-        "additionalProperties": false,
-        "properties": {
-          "accountLastFour": {
-            "$ref": "#/components/schemas/LastFourDigits"
-          },
-          "cardLastFour": {
-            "$ref": "#/components/schemas/LastFourDigits"
-          },
-          "instrumentLabel": {
-            "type": "string"
-          }
-        },
-        "type": "object"
-      },
       "AccountId": {
         "format": "uuid",
         "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
@@ -3267,10 +3252,6 @@
         "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
         "type": "string"
       },
-      "LastFourDigits": {
-        "pattern": "^[0-9]{4}$",
-        "type": "string"
-      },
       "LaunchPaymentMethods": {
         "maxItems": 3,
         "minItems": 3,
@@ -3997,35 +3978,6 @@
         ],
         "type": "object"
       },
-      "NotificationFormatId": {
-        "maxLength": 64,
-        "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
-        "type": "string"
-      },
-      "NotificationInterpretationEvidence": {
-        "additionalProperties": false,
-        "properties": {
-          "accountHints": {
-            "$ref": "#/components/schemas/AccountHints"
-          },
-          "currencyBasis": {
-            "enum": [
-              "explicit",
-              "format-cop-default-v1"
-            ],
-            "type": "string"
-          },
-          "formatId": {
-            "$ref": "#/components/schemas/NotificationFormatId"
-          }
-        },
-        "required": [
-          "formatId",
-          "currencyBasis",
-          "accountHints"
-        ],
-        "type": "object"
-      },
       "Objects_": {
         "additionalProperties": false,
         "properties": {
@@ -4576,7 +4528,7 @@
             "$ref": "#/components/schemas/Objects_37"
           },
           "item": {
-            "$ref": "#/components/schemas/Union_13"
+            "$ref": "#/components/schemas/Union_12"
           },
           "revision": {
             "maximum": 9007199254740991,
@@ -7315,356 +7267,6 @@
         },
         "type": "object"
       },
-      "SourceAttestation": {
-        "anyOf": [
-          {
-            "additionalProperties": false,
-            "properties": {
-              "createdAt": {
-                "$ref": "#/components/schemas/UtcTimestamp"
-              },
-              "id": {
-                "$ref": "#/components/schemas/SourceAttestationId"
-              },
-              "interpretationRevision": {
-                "$ref": "#/components/schemas/InterpretationRevision"
-              },
-              "kind": {
-                "enum": [
-                  "receipt-photo"
-                ],
-                "type": "string"
-              },
-              "locale": {
-                "$ref": "#/components/schemas/Locale"
-              },
-              "serviceMarket": {
-                "$ref": "#/components/schemas/ServiceMarket"
-              },
-              "sourceChannel": {
-                "maxLength": 80,
-                "minLength": 1,
-                "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
-                "type": "string"
-              },
-              "sourceProvider": {
-                "maxLength": 80,
-                "minLength": 1,
-                "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
-                "type": "string"
-              },
-              "timeZone": {
-                "$ref": "#/components/schemas/IanaTimeZone"
-              },
-              "transactionId": {
-                "$ref": "#/components/schemas/TransactionId"
-              }
-            },
-            "required": [
-              "id",
-              "transactionId",
-              "serviceMarket",
-              "locale",
-              "timeZone",
-              "interpretationRevision",
-              "createdAt",
-              "kind"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "createdAt": {
-                "$ref": "#/components/schemas/UtcTimestamp"
-              },
-              "id": {
-                "$ref": "#/components/schemas/SourceAttestationId"
-              },
-              "interpretationRevision": {
-                "$ref": "#/components/schemas/InterpretationRevision"
-              },
-              "kind": {
-                "enum": [
-                  "connection-movement"
-                ],
-                "type": "string"
-              },
-              "locale": {
-                "$ref": "#/components/schemas/Locale"
-              },
-              "serviceMarket": {
-                "$ref": "#/components/schemas/ServiceMarket"
-              },
-              "sourceChannel": {
-                "maxLength": 80,
-                "minLength": 1,
-                "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
-                "type": "string"
-              },
-              "sourceProvider": {
-                "maxLength": 80,
-                "minLength": 1,
-                "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
-                "type": "string"
-              },
-              "timeZone": {
-                "$ref": "#/components/schemas/IanaTimeZone"
-              },
-              "transactionId": {
-                "$ref": "#/components/schemas/TransactionId"
-              }
-            },
-            "required": [
-              "id",
-              "transactionId",
-              "serviceMarket",
-              "locale",
-              "timeZone",
-              "interpretationRevision",
-              "createdAt",
-              "kind"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "createdAt": {
-                "$ref": "#/components/schemas/UtcTimestamp"
-              },
-              "id": {
-                "$ref": "#/components/schemas/SourceAttestationId"
-              },
-              "interpretationRevision": {
-                "$ref": "#/components/schemas/InterpretationRevision"
-              },
-              "kind": {
-                "enum": [
-                  "manual"
-                ],
-                "type": "string"
-              },
-              "locale": {
-                "$ref": "#/components/schemas/Locale"
-              },
-              "reviewItemId": {
-                "format": "uuid",
-                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
-                "type": "string"
-              },
-              "serviceMarket": {
-                "$ref": "#/components/schemas/ServiceMarket"
-              },
-              "sourceChannel": {
-                "maxLength": 80,
-                "minLength": 1,
-                "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
-                "type": "string"
-              },
-              "sourceProvider": {
-                "maxLength": 80,
-                "minLength": 1,
-                "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
-                "type": "string"
-              },
-              "timeZone": {
-                "$ref": "#/components/schemas/IanaTimeZone"
-              },
-              "transactionId": {
-                "$ref": "#/components/schemas/TransactionId"
-              },
-              "userProvidedFields": {
-                "items": {
-                  "enum": [
-                    "money",
-                    "direction",
-                    "counterparty",
-                    "occurredAt",
-                    "categoryId"
-                  ],
-                  "type": "string"
-                },
-                "type": "array"
-              }
-            },
-            "required": [
-              "id",
-              "transactionId",
-              "serviceMarket",
-              "locale",
-              "timeZone",
-              "interpretationRevision",
-              "createdAt",
-              "kind"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "createdAt": {
-                "$ref": "#/components/schemas/UtcTimestamp"
-              },
-              "extractorRevision": {
-                "$ref": "#/components/schemas/InterpretationRevision"
-              },
-              "id": {
-                "$ref": "#/components/schemas/SourceAttestationId"
-              },
-              "interpretationRevision": {
-                "$ref": "#/components/schemas/InterpretationRevision"
-              },
-              "kind": {
-                "enum": [
-                  "statement-line"
-                ],
-                "type": "string"
-              },
-              "locale": {
-                "$ref": "#/components/schemas/Locale"
-              },
-              "serviceMarket": {
-                "$ref": "#/components/schemas/ServiceMarket"
-              },
-              "sourceChannel": {
-                "maxLength": 80,
-                "minLength": 1,
-                "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
-                "type": "string"
-              },
-              "sourceFormat": {
-                "$ref": "#/components/schemas/Union_12"
-              },
-              "sourceProvider": {
-                "maxLength": 80,
-                "minLength": 1,
-                "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
-                "type": "string"
-              },
-              "statementContentHash": {
-                "minLength": 1,
-                "type": "string"
-              },
-              "statementRecordNumber": {
-                "exclusiveMinimum": 0,
-                "maximum": 9007199254740991,
-                "type": "integer"
-              },
-              "statementSubmissionId": {
-                "$ref": "#/components/schemas/StatementSubmissionId"
-              },
-              "timeZone": {
-                "$ref": "#/components/schemas/IanaTimeZone"
-              },
-              "transactionId": {
-                "$ref": "#/components/schemas/TransactionId"
-              }
-            },
-            "required": [
-              "id",
-              "transactionId",
-              "serviceMarket",
-              "locale",
-              "timeZone",
-              "interpretationRevision",
-              "createdAt",
-              "kind",
-              "statementSubmissionId",
-              "statementRecordNumber",
-              "statementContentHash",
-              "sourceFormat",
-              "extractorRevision"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "createdAt": {
-                "$ref": "#/components/schemas/UtcTimestamp"
-              },
-              "deterministicInterpretation": {
-                "$ref": "#/components/schemas/NotificationInterpretationEvidence"
-              },
-              "extractorRevision": {
-                "$ref": "#/components/schemas/InterpretationRevision"
-              },
-              "id": {
-                "$ref": "#/components/schemas/SourceAttestationId"
-              },
-              "interpretationRevision": {
-                "$ref": "#/components/schemas/InterpretationRevision"
-              },
-              "kind": {
-                "enum": [
-                  "notification-email"
-                ],
-                "type": "string"
-              },
-              "locale": {
-                "$ref": "#/components/schemas/Locale"
-              },
-              "messageContentSha256": {
-                "pattern": "^[0-9a-f]{64}$",
-                "type": "string"
-              },
-              "messageEvidence": {
-                "$ref": "#/components/schemas/ProviderMessageEvidence"
-              },
-              "receivedEmailId": {
-                "maxLength": 256,
-                "minLength": 1,
-                "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
-                "type": "string"
-              },
-              "serviceMarket": {
-                "$ref": "#/components/schemas/ServiceMarket"
-              },
-              "sourceChannel": {
-                "maxLength": 80,
-                "minLength": 1,
-                "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
-                "type": "string"
-              },
-              "sourceFormat": {
-                "enum": [
-                  "notification-email"
-                ],
-                "type": "string"
-              },
-              "sourceProvider": {
-                "maxLength": 80,
-                "minLength": 1,
-                "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
-                "type": "string"
-              },
-              "timeZone": {
-                "$ref": "#/components/schemas/IanaTimeZone"
-              },
-              "transactionId": {
-                "$ref": "#/components/schemas/TransactionId"
-              }
-            },
-            "required": [
-              "id",
-              "transactionId",
-              "serviceMarket",
-              "locale",
-              "timeZone",
-              "interpretationRevision",
-              "createdAt",
-              "kind",
-              "receivedEmailId",
-              "messageEvidence",
-              "messageContentSha256",
-              "sourceFormat",
-              "extractorRevision"
-            ],
-            "type": "object"
-          }
-        ]
-      },
       "SourceAttestationId": {
         "format": "uuid",
         "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
@@ -7971,7 +7573,7 @@
                 "type": "string"
               },
               "reason": {
-                "$ref": "#/components/schemas/Union_17"
+                "$ref": "#/components/schemas/Union_16"
               },
               "recordNumber": {
                 "exclusiveMinimum": 0,
@@ -7988,7 +7590,7 @@
                 "type": "string"
               },
               "sourceFormat": {
-                "$ref": "#/components/schemas/Union_12"
+                "$ref": "#/components/schemas/Union_17"
               },
               "sourceProvider": {
                 "minLength": 1,
@@ -8052,7 +7654,7 @@
                 "type": "string"
               },
               "reason": {
-                "$ref": "#/components/schemas/Union_17"
+                "$ref": "#/components/schemas/Union_16"
               },
               "recordNumber": {
                 "exclusiveMinimum": 0,
@@ -8069,7 +7671,7 @@
                 "type": "string"
               },
               "sourceFormat": {
-                "$ref": "#/components/schemas/Union_12"
+                "$ref": "#/components/schemas/Union_17"
               },
               "sourceProvider": {
                 "minLength": 1,
@@ -8259,7 +7861,7 @@
                 "type": "string"
               },
               "reason": {
-                "$ref": "#/components/schemas/Union_17"
+                "$ref": "#/components/schemas/Union_16"
               },
               "recordNumber": {
                 "exclusiveMinimum": 0,
@@ -8276,7 +7878,7 @@
                 "type": "string"
               },
               "sourceFormat": {
-                "$ref": "#/components/schemas/Union_12"
+                "$ref": "#/components/schemas/Union_17"
               },
               "sourceProvider": {
                 "minLength": 1,
@@ -8340,7 +7942,7 @@
                 "type": "string"
               },
               "reason": {
-                "$ref": "#/components/schemas/Union_17"
+                "$ref": "#/components/schemas/Union_16"
               },
               "recordNumber": {
                 "exclusiveMinimum": 0,
@@ -8357,7 +7959,7 @@
                 "type": "string"
               },
               "sourceFormat": {
-                "$ref": "#/components/schemas/Union_12"
+                "$ref": "#/components/schemas/Union_17"
               },
               "sourceProvider": {
                 "minLength": 1,
@@ -8421,7 +8023,7 @@
                 "type": "string"
               },
               "reason": {
-                "$ref": "#/components/schemas/Union_17"
+                "$ref": "#/components/schemas/Union_16"
               },
               "recordNumber": {
                 "exclusiveMinimum": 0,
@@ -8441,7 +8043,7 @@
                 "type": "string"
               },
               "sourceFormat": {
-                "$ref": "#/components/schemas/Union_12"
+                "$ref": "#/components/schemas/Union_17"
               },
               "sourceProvider": {
                 "minLength": 1,
@@ -8503,7 +8105,7 @@
                 "type": "string"
               },
               "sourceFormat": {
-                "$ref": "#/components/schemas/Union_16"
+                "$ref": "#/components/schemas/Union_15"
               },
               "status": {
                 "enum": [
@@ -8535,7 +8137,7 @@
                 "type": "string"
               },
               "sourceFormat": {
-                "$ref": "#/components/schemas/Union_16"
+                "$ref": "#/components/schemas/Union_15"
               },
               "startedAt": {
                 "$ref": "#/components/schemas/UtcTimestamp"
@@ -8574,7 +8176,7 @@
                 "type": "string"
               },
               "sourceFormat": {
-                "$ref": "#/components/schemas/Union_16"
+                "$ref": "#/components/schemas/Union_15"
               },
               "startedAt": {
                 "$ref": "#/components/schemas/UtcTimestamp"
@@ -8617,7 +8219,7 @@
                 "type": "string"
               },
               "sourceFormat": {
-                "$ref": "#/components/schemas/Union_16"
+                "$ref": "#/components/schemas/Union_15"
               },
               "startedAt": {
                 "$ref": "#/components/schemas/UtcTimestamp"
@@ -8661,7 +8263,7 @@
                 "type": "string"
               },
               "sourceFormat": {
-                "$ref": "#/components/schemas/Union_16"
+                "$ref": "#/components/schemas/Union_15"
               },
               "startedAt": {
                 "$ref": "#/components/schemas/UtcTimestamp"
@@ -8718,7 +8320,7 @@
                 "type": "string"
               },
               "sourceFormat": {
-                "$ref": "#/components/schemas/Union_16"
+                "$ref": "#/components/schemas/Union_15"
               },
               "startedAt": {
                 "$ref": "#/components/schemas/UtcTimestamp"
@@ -11986,7 +11588,7 @@
                 "additionalProperties": false,
                 "properties": {
                   "payload": {
-                    "$ref": "#/components/schemas/Union_15"
+                    "$ref": "#/components/schemas/Union_14"
                   }
                 },
                 "required": [
@@ -13789,6 +13391,70 @@
         ],
         "type": "object"
       },
+      "TransactionSource": {
+        "additionalProperties": false,
+        "properties": {
+          "createdAt": {
+            "$ref": "#/components/schemas/UtcTimestamp"
+          },
+          "id": {
+            "$ref": "#/components/schemas/SourceAttestationId"
+          },
+          "interpretationRevision": {
+            "$ref": "#/components/schemas/InterpretationRevision"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/SourceAttestationKind"
+          },
+          "locale": {
+            "$ref": "#/components/schemas/Locale"
+          },
+          "serviceMarket": {
+            "$ref": "#/components/schemas/ServiceMarket"
+          },
+          "sourceChannel": {
+            "maxLength": 80,
+            "minLength": 1,
+            "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+            "type": "string"
+          },
+          "sourceFormat": {
+            "enum": [
+              "csv",
+              "xlsx"
+            ],
+            "type": "string"
+          },
+          "sourceProvider": {
+            "maxLength": 80,
+            "minLength": 1,
+            "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+            "type": "string"
+          },
+          "statementRecordNumber": {
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991,
+            "type": "integer"
+          },
+          "timeZone": {
+            "$ref": "#/components/schemas/IanaTimeZone"
+          },
+          "transactionId": {
+            "$ref": "#/components/schemas/TransactionId"
+          }
+        },
+        "required": [
+          "id",
+          "transactionId",
+          "serviceMarket",
+          "locale",
+          "timeZone",
+          "interpretationRevision",
+          "createdAt",
+          "kind"
+        ],
+        "type": "object"
+      },
       "TransactionTotals": {
         "additionalProperties": false,
         "properties": {
@@ -14003,13 +13669,6 @@
         ]
       },
       "Union_12": {
-        "enum": [
-          "csv",
-          "xlsx"
-        ],
-        "type": "string"
-      },
-      "Union_13": {
         "anyOf": [
           {
             "additionalProperties": false,
@@ -14035,7 +13694,7 @@
                 "type": "integer"
               },
               "source": {
-                "$ref": "#/components/schemas/Union_14"
+                "$ref": "#/components/schemas/Union_13"
               },
               "status": {
                 "enum": [
@@ -14087,7 +13746,7 @@
                 "type": "integer"
               },
               "source": {
-                "$ref": "#/components/schemas/Union_14"
+                "$ref": "#/components/schemas/Union_13"
               },
               "status": {
                 "enum": [
@@ -14118,7 +13777,7 @@
           }
         ]
       },
-      "Union_14": {
+      "Union_13": {
         "enum": [
           "statement",
           "email",
@@ -14126,7 +13785,7 @@
         ],
         "type": "string"
       },
-      "Union_15": {
+      "Union_14": {
         "anyOf": [
           {
             "additionalProperties": false,
@@ -14229,7 +13888,7 @@
           }
         ]
       },
-      "Union_16": {
+      "Union_15": {
         "enum": [
           "csv",
           "xlsx",
@@ -14237,7 +13896,7 @@
         ],
         "type": "string"
       },
-      "Union_17": {
+      "Union_16": {
         "enum": [
           "malformed-source-row",
           "missing-required-fact",
@@ -14246,6 +13905,13 @@
           "canonical-validation-failed",
           "mapping-unavailable",
           "model-unavailable"
+        ],
+        "type": "string"
+      },
+      "Union_17": {
+        "enum": [
+          "csv",
+          "xlsx"
         ],
         "type": "string"
       },
@@ -18690,7 +18356,7 @@
                       "properties": {
                         "items": {
                           "items": {
-                            "$ref": "#/components/schemas/Union_13"
+                            "$ref": "#/components/schemas/Union_12"
                           },
                           "type": "array"
                         },
@@ -19376,7 +19042,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Union_15"
+                "$ref": "#/components/schemas/Union_14"
               }
             }
           },
@@ -25028,7 +24694,7 @@
                   "properties": {
                     "data": {
                       "items": {
-                        "$ref": "#/components/schemas/SourceAttestation"
+                        "$ref": "#/components/schemas/TransactionSource"
                       },
                       "type": "array"
                     },
