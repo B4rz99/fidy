@@ -638,6 +638,19 @@ verify 12 'Invariant Frozen is violated'
 cp original "$model.tla"
 echo 'INVARIANT Witness' >> "$model.cfg"
 verify 12 'Invariant Witness is violated'
+model=ChannelIsolation
+cp "$model.tla" original
+verify 0 '(^| )26 distinct states found, 0 states left on queue'
+sed 's/IF Owner(p) = 1 THEN a ELSE b/a/' original > "$model.tla"
+verify 12 'Invariant Scoped is violated'
+sed 's/THEN ~rotated ELSE/THEN TRUE ELSE/' original > "$model.tla"
+verify 12 'Invariant Fenced is violated'
+sed 's/p = 1 .*confirmed = 0/Owner(p) = 1 \/\\ confirmed = 0/' original > "$model.tla"
+verify 12 'Invariant Bound is violated'
+cp original "$model.tla"
+echo 'INVARIANT Witness' >> "$model.cfg"
+verify 12 'Invariant Witness is violated'
+
 model=HostedReplay
 cp "$model.tla" original
 verify 0 '(^| )64 distinct states found, 0 states left on queue'

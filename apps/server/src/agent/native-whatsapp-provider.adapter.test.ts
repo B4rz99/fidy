@@ -811,3 +811,52 @@ it.effect("keeps no message it could not answer", () =>
     ]);
   })
 );
+
+it.effect("keeps a WhatsApp review on its channel while web reads the same transactions", () =>
+  Effect.gen(function* () {
+    const turns = yield* whatsAppConversation();
+    const memory = "27480000-0000-4000-8000-000000000039";
+    turns.exec("INSERT INTO memories VALUES(?,?,'Pago el arriendo el 5',0,0)", memory, alice.user);
+
+    const [review] = yield* turns.ask("Olvida el arriendo", [
+      { name: "memory__forget", arguments: { params: { id: memory } } },
+    ]);
+
+    const command = review?.buttons[0]?.id ?? "";
+    expect(command).toMatch(/^CONFIRMAR [a-f0-9]{64}$/u);
+    yield* turns.deliver("wamid.outbound-1");
+    const web = yield* turns.converse(command);
+    expect(
+      turns.exec("SELECT operation FROM hosted_tool_calls WHERE turn_id=?", web.turnId)
+    ).toEqual([]);
+    expect(turns.exec("SELECT id FROM memories")).toEqual([{ id: memory }]);
+    expect(turns.exec("SELECT consumed_turn FROM hosted_confirmations")).toEqual([
+      { consumed_turn: null },
+    ]);
+    yield* turns.ask(command, []);
+    expect(turns.exec("SELECT id FROM memories")).toEqual([]);
+    yield* turns.deliver("wamid.outbound-2");
+    turns.exec(
+      "INSERT INTO transactions(id,user_id,amount,currency,direction,category_id,occurred_at_ms,created_at_ms) VALUES (?,?,'9007199254740993.15','USD','outflow',?,1,1)",
+      whatsappPhoto,
+      alice.user,
+      "10000000-0000-4000-8000-000000000012"
+    );
+    const response = yield* turns.send({ method: "GET", path: "/transactions" });
+    const history = yield* native(() => response.json());
+    expect(history).toMatchObject({ data: [{ id: whatsappPhoto }] });
+    yield* turns.ask("Mis movimientos", [
+      { name: "transactions__listTransactions", arguments: { query: {} } },
+    ]);
+
+    const [result] = turns.exec(
+      "SELECT json_extract(entry_json,'$.outcome.output') AS body FROM hosted_transcript WHERE json_extract(entry_json,'$.outcome.output.data[0].id') IS NOT NULL"
+    );
+
+    expect(
+      yield* Schema.decodeUnknownEffect(
+        Schema.Struct({ body: Schema.fromJsonString(Schema.Json) })
+      )(result)
+    ).toEqual({ body: history });
+  })
+);
