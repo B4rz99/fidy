@@ -1,3 +1,4 @@
+import * as fc from "fast-check";
 import { NodeFileSystem } from "@effect/platform-node";
 import { it } from "@effect/vitest";
 import { Clock, DateTime, Effect, Option, Schema, Struct } from "effect";
@@ -318,7 +319,47 @@ const observe = Effect.fnUntraced(function* (store: SettledOwner, path: string) 
   );
 });
 
+const sharedKeys = await fc.sample(fc.integer({ min: 1000, max: 9999 }), {
+  seed: 2834,
+  numRuns: 2,
+});
+
 it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
+  test.effect.each(sharedKeys)(
+    "isolates two owners sharing retry key %i across restart",
+    (suffix) =>
+      Effect.gen(function* () {
+        const { alice, bob } = yield* hostedUsers;
+        const first = yield* alice.pat("write");
+        const second = yield* bob.pat("write");
+        const key = "shared-" + suffix;
+        const mine = keyed("mercado-" + suffix, key);
+        const theirs = keyed("viaje-" + suffix, key);
+        const original = yield* together(first(mine), second(theirs));
+        expect(original.statuses).toEqual([201, 201]);
+        expect(original.replies[0]?.body).toMatchObject({ data: { notes: "mercado-" + suffix } });
+        expect(original.replies[1]?.body).toMatchObject({ data: { notes: "viaje-" + suffix } });
+        yield* alice.evict;
+        yield* bob.evict;
+        expect(yield* together(first(mine), second(theirs))).toStrictEqual(original);
+        const refused = yield* together(first(theirs), second(mine));
+        expect(refused.statuses).toEqual([400, 400]);
+
+        const invalid = {
+          error: {
+            code: "validation_failed",
+            message: "The retry key is already bound to different operation inputs.",
+          },
+        };
+
+        expect(refused.replies.map(({ body }) => body)).toMatchObject([invalid, invalid]);
+        expect(yield* listedNotes(alice)).toEqual(["mercado-" + suffix]);
+        expect(yield* listedNotes(bob)).toEqual(["viaje-" + suffix]);
+        expect(yield* alice.rows(effects)).toEqual(onceEach);
+        expect(yield* bob.rows(effects)).toEqual(onceEach);
+      })
+  );
+
   test.effect("answers a PAT and the hosted agent with the same private history", () =>
     Effect.gen(function* () {
       const { db, alice, bob } = yield* hostedUsers;

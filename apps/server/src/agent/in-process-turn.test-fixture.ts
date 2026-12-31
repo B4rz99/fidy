@@ -227,9 +227,8 @@ const rows =
 const open = (object: Store): Effect.Effect<void> =>
   native(() => object.fetch("https://user.invalid/none")).pipe(Effect.asVoid);
 
-const seed = Effect.fn(function* (subject: Subject, store: Store, directory: Store) {
+const seedSession = Effect.fn(function* (subject: Subject, store: Store, directory: Store) {
   const exec = rows(store);
-  yield* open(store);
 
   const digest = yield* native(() =>
     crypto.subtle.digest("SHA-256", new TextEncoder().encode(subject.bearer))
@@ -244,11 +243,6 @@ const seed = Effect.fn(function* (subject: Subject, store: Store, directory: Sto
     turnInstant + sessionLifetimeMs
   );
   exec(
-    "INSERT INTO users(id,service_market,locale,time_zone,created_at_ms) VALUES (?,'CO','es-CO','America/Bogota',?)",
-    subject.user,
-    turnInstant
-  );
-  exec(
     "INSERT INTO web_sessions(id,pairing_id,user_id,token_digest,created_at_ms,fresh_until_ms,idle_expires_at_ms,hard_expires_at_ms) VALUES (?,?,?,?,?,?,?,?)",
     subject.session,
     newId(),
@@ -259,6 +253,18 @@ const seed = Effect.fn(function* (subject: Subject, store: Store, directory: Sto
     turnInstant + idleSessionMs,
     turnInstant + sessionLifetimeMs
   );
+});
+
+const seed = Effect.fn(function* (subject: Subject, store: Store, directory: Store) {
+  const exec = rows(store);
+  yield* open(store);
+
+  exec(
+    "INSERT INTO users(id,service_market,locale,time_zone,created_at_ms) VALUES (?,'CO','es-CO','America/Bogota',?)",
+    subject.user,
+    turnInstant
+  );
+  yield* seedSession(subject, store, directory);
   exec("INSERT INTO categories VALUES (?,'Otros',1)", "10000000-0000-4000-8000-000000000016");
   exec("INSERT INTO categories VALUES (?,'Mercado',2)", "10000000-0000-4000-8000-000000000012");
 });
@@ -454,6 +460,17 @@ export const hostedTurns = Effect.fn(function* ({
     execFor: (subject: Subject): Exec => rows(store(subject)),
     execDirectory: rows(directory),
     grantConsent,
+    replaceBrowser: Effect.gen(function* () {
+      const replacement = { ...alice, session: newId(), bearer: "3".repeat(alice.bearer.length) };
+      rows(store(alice))(
+        "UPDATE web_sessions SET revoked_at_ms=? WHERE id=?",
+        turnInstant,
+        alice.session
+      );
+      yield* seedSession(replacement, store(alice), directory);
+
+      return replacement;
+    }),
     advance: (milliseconds: number): Effect.Effect<void> =>
       native(() => vi.advanceTimersByTimeAsync(milliseconds)).pipe(Effect.asVoid),
   };

@@ -129,6 +129,21 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       expect(isError).toBe(false);
       expect(structuredContent).toEqual(history);
 
+      yield* native(() =>
+        db.exec(
+          "UPDATE web_sessions SET revoked_at_ms=created_at_ms WHERE user_id=?",
+          db.holder.user
+        )
+      );
+      yield* native(() =>
+        db.runtime.unsafeEvictDurableObject("core", "UserStore", { name: db.holder.user })
+      );
+      expect((yield* native(() => db.browser(0))).status).toBe(401);
+      expect(yield* db.call(tool("transactions.listTransactions", { query: {} }))).toMatchObject({
+        isError: false,
+        structuredContent: history,
+      });
+
       const legacy = sessionRequest(db);
 
       const opened = yield* legacy({

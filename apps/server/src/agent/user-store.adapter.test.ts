@@ -3,7 +3,13 @@ import { it } from "@effect/vitest";
 import { Effect, Schema } from "effect";
 import { expect } from "vitest";
 import { native } from "~/test-support/user-store.test-fixture";
-import { type FixtureCall, alice, hostedTurns, turnInstant } from "./in-process-turn.test-fixture";
+import {
+  type FixtureCall,
+  alice,
+  bob,
+  hostedTurns,
+  turnInstant,
+} from "./in-process-turn.test-fixture";
 
 type Turns = Effect.Success<ReturnType<typeof hostedTurns>>;
 
@@ -839,4 +845,39 @@ it.effect.each(deliveryDelays)(
       expect(memories(turns)).toEqual([]);
       expect(children(turns, result.turnId)).toHaveLength(2);
     })
+);
+
+it.effect("keeps a held confirmation private across replacement and eviction", () =>
+  Effect.gen(function* () {
+    const turns = yield* hostedTurns();
+    turns.grantConsent(bob);
+    remember(turns, rent, "El arriendo vence el día 5");
+    const { command } = yield* requested(turns, reviewedPair);
+    expect(command).toMatch(/^CONFIRMAR [a-f0-9]{64}$/u);
+    const turnId = yield* turns.start(command);
+    const replacement = yield* turns.replaceBrowser;
+    yield* native(() => turns.user.settled());
+    turns.user.evict();
+    yield* turns.runAlarm;
+
+    const statuses = yield* Effect.forEach(
+      [alice, replacement, bob],
+      Effect.fnUntraced(function* (subject) {
+        const progress = yield* turns.post("/progress", { turnId }, subject);
+        expect(yield* native(() => progress.text())).not.toContain(command);
+
+        return progress.status;
+      })
+    );
+
+    expect(statuses).toEqual([401, 401, 401]);
+    expect((yield* turns.post("", { text: command }, alice)).status).toBe(401);
+    expect((yield* turns.post("", { text: command }, replacement)).status).toBe(202);
+    yield* turns.runAlarm;
+    unchangedPair(turns);
+    expect(turns.execFor(bob)("SELECT id FROM hosted_turns")).toEqual([]);
+    expect(turns.exec("SELECT operation FROM hosted_tool_calls WHERE outcome='Succeeded'")).toEqual(
+      []
+    );
+  })
 );
