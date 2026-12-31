@@ -285,3 +285,30 @@ describe("WhatsApp inbound webhook", () => {
     })
   );
 });
+
+it.effect("accepts a hosted confirmation only from a button, never forwarded text or audio", () =>
+  Effect.gen(function* () {
+    const forwarded = yield* receive({
+      type: "text",
+      context: { id: "wamid.prompt-1", forwarded: true },
+      text: { body: command },
+    });
+
+    const voice = yield* receive({
+      type: "audio",
+      audio: { id: "media-audio-1" },
+      kapso: { transcript: { text: command } },
+    });
+
+    const typed = yield* receive({ type: "text", text: { body: command } });
+    const question = yield* receive({ type: "text", text: { body: "¿Cómo puedo confirmar?" } });
+    expect(contentOf(question)).toStrictEqual(
+      Exit.succeed(WhatsAppText.make({ text: TranscriptText.make("¿Cómo puedo confirmar?") }))
+    );
+    expect([contentOf(forwarded), contentOf(voice), contentOf(typed)]).toStrictEqual([
+      Exit.succeed(WhatsAppOther.make({})),
+      Exit.succeed(WhatsAppOther.make({})),
+      Exit.succeed(WhatsAppOther.make({})),
+    ]);
+  })
+);

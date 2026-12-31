@@ -400,6 +400,10 @@ it.effect("sends a review too long for a button in full, then the button that co
         buttons: [{ id: command, title: "Confirmar" }],
       },
     ]);
+    expect(command).toMatch(/^CONFIRMAR [a-f0-9]{64}$/u);
+    expect(turns.exec("SELECT text FROM memories")).toEqual([]);
+    yield* native(() => turns.user.settled());
+    turns.user.evict();
     yield* turns.deliver("wamid.outbound-2");
     const answered = yield* turns.ask(command, []);
 
