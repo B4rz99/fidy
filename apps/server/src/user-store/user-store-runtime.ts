@@ -220,12 +220,12 @@ import {
   replyDeliveryUrl,
   reserveDeliveryUrl,
   statusDeliveryUrl,
-  voiceRefusalUrl,
+  unreadableRefusalUrl,
 } from "~/whatsapp/whatsapp-contract";
 import {
   deliverLocalNotices,
   nativeDeliveryRequest,
-  nativeVoiceRefusal,
+  nativeUnreadableRefusal,
   repairLocalNoticeAlarm,
 } from "~/whatsapp/whatsapp-runtime";
 import type { NoticeEnvironment } from "~/whatsapp/whatsapp-contract";
@@ -1051,11 +1051,11 @@ export class UserStore extends DurableObject<UserStoreEnvironment> {
     const unit = { request, env: this.env, owns, storage: this.ctx.storage };
 
     switch (request.url) {
-      case voiceRefusalUrl:
+      case unreadableRefusalUrl:
         return Option.some(
           this.runtime.runPromise(
             answeredWithOutbound(
-              nativeVoiceRefusal({
+              nativeUnreadableRefusal({
                 request,
                 environment: this.env,
                 owns,

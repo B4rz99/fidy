@@ -2,7 +2,7 @@ export { receiveIngress as receiveWhatsAppWebhook } from "~/whatsapp/internal/in
 
 export { nativeDeliveryRequest, routeWhatsAppStatus } from "~/whatsapp/internal/native-delivery";
 
-export { refuseVoice as nativeVoiceRefusal } from "~/whatsapp/internal/voice-refusal";
+export { refuseUnreadable as nativeUnreadableRefusal } from "~/whatsapp/internal/unreadable-refusal";
 
 export {
   deliverNotices as deliverLocalNotices,

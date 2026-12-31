@@ -241,6 +241,36 @@ it.live("answers each voice message of a consenting User once, at most five an h
   })
 );
 
+it.live("answers what it cannot read, except a message that needs no answer", () =>
+  Effect.gen(function* () {
+    const journey = startJourney();
+    const user = yield* journey.join({ phone: true });
+    const timestamp = yield* secondsNow;
+
+    const deliver = (content: Parameters<InProcessUser["whatsApp"]>[0]): Effect.Effect<number> => {
+      const sent = { id: "wamid." + newId(), timestamp, ...content };
+
+      return Effect.replicateEffect(user.whatsApp(sent), 2).pipe(
+        Effect.map((responses) => Math.max(...responses.map(({ status }) => status)))
+      );
+    };
+
+    expect(yield* deliver({ type: "sticker" })).toBe(200);
+    expect(journey.messages()).toEqual([]);
+
+    expect(yield* deliver({ type: "unsupported", unsupported: { type: "edit" } })).toBe(200);
+    expect(yield* deliver({ type: "video", video: { id: "media_video" } })).toBe(200);
+    yield* journey.settle;
+    expect(journey.messages()).toEqual([
+      "No puedo ver los mensajes editados. Escríbeme el cambio en un mensaje nuevo.",
+      "Por ahora solo leo texto, notas de voz, fotos de recibos y extractos en CSV o Excel.",
+    ]);
+    expect(user.rows("SELECT id FROM hosted_turns")).toEqual([]);
+
+    expect(yield* Effect.replicateEffect(sendVoice(user), 4)).toEqual([200, 200, 200, 429]);
+  })
+);
+
 it.live("never repeats a voice refusal whose outcome was not recorded", () =>
   Effect.gen(function* () {
     const journey = startJourney();

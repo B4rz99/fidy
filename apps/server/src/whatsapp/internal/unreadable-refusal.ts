@@ -4,8 +4,8 @@ import { HttpClient } from "effect/http";
 import { preserveStoreAlarm, withStoreCapacity } from "~/runtime/sqlite/sqlite";
 import { protectConsentStatement } from "~/consent/operations";
 import { ConsentSubject } from "~/consent/declarations";
-import { voiceUnavailableSender } from "~/whatsapp/runtime";
-import { VoiceRefusal } from "~/whatsapp/whatsapp-contract";
+import { unreadableSender } from "~/whatsapp/runtime";
+import { UnreadableRefusal } from "~/whatsapp/whatsapp-contract";
 
 const endOfProviderSecond = 999;
 
@@ -18,7 +18,7 @@ const accepted = 200,
   unknown = 503,
   limited = 429;
 
-type Inbound = typeof VoiceRefusal.Type;
+type Inbound = typeof UnreadableRefusal.Type;
 
 const claim = Effect.fn(function* (work: Inbound, current: number, storage: DurableObjectStorage) {
   const sql = yield* SqliteClient;
@@ -53,7 +53,7 @@ const claim = Effect.fn(function* (work: Inbound, current: number, storage: Dura
   return claimed;
 });
 
-export const refuseVoice = Effect.fn(function* ({
+export const refuseUnreadable = Effect.fn(function* ({
   request,
   environment,
   owns,
@@ -66,7 +66,7 @@ export const refuseVoice = Effect.fn(function* ({
   owns: (id: string) => boolean;
   storage: DurableObjectStorage;
 }) {
-  const work = yield* Schema.decodeUnknownEffect(Schema.toCodecJson(VoiceRefusal))(
+  const work = yield* Schema.decodeUnknownEffect(Schema.toCodecJson(UnreadableRefusal))(
     yield* Effect.tryPromise(() => request.json())
   );
 
@@ -82,14 +82,14 @@ export const refuseVoice = Effect.fn(function* ({
 
   const httpClient = yield* HttpClient.HttpClient,
     sent = yield* Effect.result(
-      voiceUnavailableSender({
+      unreadableSender({
         apiKey: Redacted.make(environment.KAPSO_API_KEY),
         sandboxPhoneNumberId: Option.fromUndefinedOr(
           environment.WHATSAPP_SANDBOX_PHONE_NUMBER_ID
         ).pipe(Option.filter((id) => id.length > 0)),
         httpClient,
-      })({ caller: work.caller, phoneNumberId: work.endpoint })
-    ).pipe(Effect.withSpan("whatsapp.voice.refusal"));
+      })({ kind: work.kind, caller: work.caller, phoneNumberId: work.endpoint })
+    ).pipe(Effect.withSpan("whatsapp.unreadable.refusal"));
 
   const sql = yield* SqliteClient;
 

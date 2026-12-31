@@ -36,7 +36,7 @@ import {
   WhatsAppSendFailed,
   type WhatsAppSentMessage,
 } from "./declarations";
-import { makeHostedSender, makeWhatsAppDelivery, voiceUnavailableSender } from "./runtime";
+import { makeHostedSender, makeWhatsAppDelivery, unreadableSender } from "./runtime";
 
 type Answer = (
   request: HttpClientRequest.HttpClientRequest
@@ -283,7 +283,8 @@ describe("Kapso message sending", () => {
     Effect.gen(function* () {
       const transport = kapso();
 
-      yield* voiceUnavailableSender(transport)({
+      yield* unreadableSender(transport)({
+        kind: "voice",
         caller: {
           businessPortfolioId: WhatsAppBusinessPortfolioId.make("portfolio"),
           businessScopedUserId: bsuid,

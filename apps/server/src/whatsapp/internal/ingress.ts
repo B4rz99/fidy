@@ -4,12 +4,12 @@ import { CallerAdmission, type MemberContent } from "~/onboarding/onboarding-con
 import { admitWhatsAppCaller } from "~/onboarding/onboarding-runtime";
 import {
   type WhatsAppIngressEnvironment as Environment,
-  VoiceRefusal,
+  UnreadableRefusal,
   type WhatsAppAuthenticatedInbound as WebhookInbound,
   type WhatsAppDocumentAdmission,
   WhatsAppLifecycleWork,
   type WhatsAppTurnAdmission,
-  voiceRefusalUrl,
+  unreadableRefusalUrl,
 } from "~/whatsapp/whatsapp-contract";
 import { Digest, SecureRandom } from "effect/crypto";
 import { OutboundHttpLive, installedProviderFetch } from "~/outbound-http/outbound-http-runtime";
@@ -128,19 +128,20 @@ type WebhookBase = Readonly<{
   receivedAt: DateTime.Utc;
 }>;
 
-const refuseVoice = Effect.fn(function* (
+const refuseUnreadable = Effect.fn(function* (
   environment: Environment,
   input: WebhookInbound,
-  userId: UserId
+  { userId, kind }: Pick<typeof UnreadableRefusal.Type, "userId" | "kind">
 ) {
   const users = environment.USER_STORE;
 
   if (users === undefined) return answer(HTTP_UNAVAILABLE);
 
   const body = yield* Schema.encodeEffect(
-    VoiceRefusal.pipe(Schema.toCodecJson, Schema.fromJsonString)
+    UnreadableRefusal.pipe(Schema.toCodecJson, Schema.fromJsonString)
   )({
     userId,
+    kind,
     caller: input.event.caller,
     message: input.event.messageEvidence.providerMessageId,
     endpoint: input.event.businessPhoneNumberId,
@@ -148,7 +149,7 @@ const refuseVoice = Effect.fn(function* (
   }).pipe(Effect.mapError(() => undefined));
 
   return yield* attempt(() =>
-    users.getByName(userId).fetch(voiceRefusalUrl, { method: "POST", body })
+    users.getByName(userId).fetch(unreadableRefusalUrl, { method: "POST", body })
   );
 });
 
@@ -207,7 +208,7 @@ const routeKnownInbound = (
         ),
       })
     ),
-    Match.tag("UnusableVoiceTranscript", () => refuseVoice(environment, input, userId)),
+    Match.tag("Unreadable", ({ kind }) => refuseUnreadable(environment, input, { userId, kind })),
     Match.orElse((content) =>
       attempt(() =>
         environment.onHostedText(

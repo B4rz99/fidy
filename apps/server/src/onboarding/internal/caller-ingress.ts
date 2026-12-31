@@ -70,7 +70,7 @@ const inboundContent = (content: WhatsAppInboundContent): typeof CallerInboundCo
         CallerInboundContent.cases.ConfirmationNumberTap.make({ confirmation, number }),
       Document: other,
       VoiceTranscript: other,
-      UnusableVoiceTranscript: other,
+      Unreadable: other,
       Image: other,
       Other: other,
     })

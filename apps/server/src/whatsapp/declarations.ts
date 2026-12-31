@@ -264,7 +264,9 @@ export const WhatsAppVoiceTranscript = Schema.TaggedStruct("VoiceTranscript", {
   mediaId: WhatsAppMediaId,
 });
 
-export const WhatsAppUnusableVoiceTranscript = Schema.TaggedStruct("UnusableVoiceTranscript", {});
+export const UnreadableKind = Schema.Literals(["voice", "edit", "other"]);
+
+export const WhatsAppUnreadable = Schema.TaggedStruct("Unreadable", { kind: UnreadableKind });
 
 export const WhatsAppImage = Schema.TaggedStruct("Image", {
   mediaId: WhatsAppMediaId,
@@ -295,7 +297,7 @@ export type WhatsAppInboundContent =
   | WhatsAppDocument
   | typeof WhatsAppText.Type
   | typeof WhatsAppVoiceTranscript.Type
-  | typeof WhatsAppUnusableVoiceTranscript.Type
+  | typeof WhatsAppUnreadable.Type
   | typeof WhatsAppImage.Type
   | typeof WhatsAppConsentChoice.Type
   | typeof WhatsAppConfirmationNumberTap.Type

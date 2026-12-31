@@ -457,7 +457,11 @@ const voiceFixture = Effect.fn(function* (request: Request) {
       Schema.is(
         Schema.Struct({
           text: Schema.Struct({
-            body: Schema.Literal("No pude procesar la nota de voz. Envíala de nuevo o escríbeme."),
+            body: Schema.Literals([
+              "No pude procesar la nota de voz. Envíala de nuevo o escríbeme.",
+              "No puedo ver los mensajes editados. Escríbeme el cambio en un mensaje nuevo.",
+              "Por ahora solo leo texto, notas de voz, fotos de recibos y extractos en CSV o Excel.",
+            ]),
           }),
         })
       )(payload)

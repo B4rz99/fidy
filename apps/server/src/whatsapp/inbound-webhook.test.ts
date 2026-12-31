@@ -10,7 +10,9 @@ import {
   WhatsAppImage,
   type WhatsAppInboundEvent,
   WhatsAppMediaId,
+  WhatsAppOther,
   WhatsAppText,
+  WhatsAppUnreadable,
 } from "./declarations";
 import { authenticateWhatsAppInbound } from "./operations";
 
@@ -30,6 +32,11 @@ type ButtonMessage = Readonly<{
     type: "button_reply";
     button_reply: Readonly<{ id: string; title: string }>;
   }>;
+}>;
+
+type UnsupportedMessage = Readonly<{
+  type: "unsupported";
+  unsupported: Readonly<{ type: string | number }>;
 }>;
 
 const sign = (bytes: Uint8Array, key: string): Effect.Effect<string> =>
@@ -95,6 +102,17 @@ const imageEvent = (event: WhatsAppInboundEvent): ReadonlyArray<unknown> => [
 
 const refused = Exit.fail(new InvalidWhatsAppPayload());
 
+const edited = WhatsAppUnreadable.make({ kind: "edit" });
+
+const unreadable = WhatsAppUnreadable.make({ kind: "other" });
+
+const silent = WhatsAppOther.make({});
+
+const unsupported = (type: string | number): UnsupportedMessage => ({
+  type: "unsupported",
+  unsupported: { type },
+});
+
 describe("WhatsApp inbound webhook", () => {
   it.effect("turns a signed confirmation button into its command from the caller", () =>
     Effect.gen(function* () {
@@ -128,6 +146,28 @@ describe("WhatsApp inbound webhook", () => {
           Option.some("wamid.prompt-1"),
         ])
       );
+    })
+  );
+
+  it.effect.each([
+    ["an edit without its new text", unsupported("edit"), edited],
+    ["an edit with its new text", { type: "edit", edit: {} }, edited],
+    ["a video", { type: "video", video: { id: "media-1", caption: "Taxi" } }, unreadable],
+    ["a location", { type: "location", location: { latitude: 4.6 } }, unreadable],
+    ["a contact", { type: "contacts", contacts: [] }, unreadable],
+    ["a poll", unsupported("poll_creation"), unreadable],
+    ["an unsupported message of no kind", { type: "unsupported" }, unreadable],
+    ["an unsupported message of a broken kind", unsupported(5), unreadable],
+    ["a sticker", { type: "sticker" }, silent],
+    ["a reaction", { type: "reaction" }, silent],
+    ["an unsupported reaction", unsupported("reaction"), silent],
+    ["a deletion", { type: "revoke" }, silent],
+    ["a pin", unsupported("pin"), silent],
+    ["a kept message", unsupported("keep_in_chat"), silent],
+    ["a poll vote", unsupported("poll_update"), silent],
+  ] as const)("tells whether %s needs an answer", ([, message, content]) =>
+    Effect.gen(function* () {
+      expect(contentOf(yield* receive(message))).toStrictEqual(Exit.succeed(content));
     })
   );
 

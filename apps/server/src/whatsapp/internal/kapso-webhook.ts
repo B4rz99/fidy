@@ -25,7 +25,7 @@ import {
   type WhatsAppStatusLookupAdmission,
   WhatsAppStatusUnavailable,
   WhatsAppText,
-  WhatsAppUnusableVoiceTranscript,
+  WhatsAppUnreadable,
   WhatsAppVoiceTranscript,
   consentAcceptanceButtonId,
   maxWhatsAppFutureTimestampMinutes,
@@ -170,7 +170,19 @@ const RawKnownMessage = Schema.Union([
 const RawOtherMessage = Schema.Struct({
   ...rawMessageFields,
   type: otherMessageType,
+  unsupported: Schema.optional(Schema.Unknown),
 });
+
+const decodeUnsupported = Schema.decodeUnknownOption(Schema.Struct({ type: Schema.String }));
+
+const messagesWithoutAnswer: ReadonlyArray<string> = [
+  "sticker",
+  "reaction",
+  "revoke",
+  "pin",
+  "keep_in_chat",
+  "poll_update",
+];
 
 const isKnownMessage = Schema.is(RawKnownMessage);
 
@@ -377,7 +389,18 @@ const projectButtonReply = (id: string): WhatsAppInboundContent =>
 const projectInboundContent = (
   message: typeof RawKapsoEvent.Type.message
 ): WhatsAppInboundContent =>
-  isKnownMessage(message) ? projectKnownContent(message) : WhatsAppOther.make({});
+  isKnownMessage(message) ? projectKnownContent(message) : projectOtherContent(message);
+
+const projectOtherContent = (message: typeof RawOtherMessage.Type): WhatsAppInboundContent => {
+  const type = Option.match(decodeUnsupported(message.unsupported), {
+    onNone: () => message.type,
+    onSome: (unsupported) => unsupported.type,
+  });
+
+  return messagesWithoutAnswer.includes(type)
+    ? WhatsAppOther.make({})
+    : WhatsAppUnreadable.make({ kind: type === "edit" ? "edit" : "other" });
+};
 
 const projectKnownContent = (message: typeof RawKnownMessage.Type): WhatsAppInboundContent => {
   if (message.type === "text") return WhatsAppText.make({ text: message.text.body });
@@ -407,7 +430,7 @@ const projectKnownContent = (message: typeof RawKnownMessage.Type): WhatsAppInbo
   );
 
   if (Option.isNone(transcript) || transcript.value.text.trim().length === 0) {
-    return WhatsAppUnusableVoiceTranscript.make({});
+    return WhatsAppUnreadable.make({ kind: "voice" });
   }
 
   return WhatsAppVoiceTranscript.make({ text: transcript.value.text, mediaId: message.audio.id });

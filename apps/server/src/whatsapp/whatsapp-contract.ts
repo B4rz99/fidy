@@ -13,6 +13,7 @@ import {
 import { type Sha256Digest } from "~/consent/declarations";
 import {
   HostedDeliveryCorrelationToken,
+  UnreadableKind,
   WhatsAppBusinessPhoneNumberId,
   WhatsAppCaller,
   type WhatsAppDeliveryKey,
@@ -138,9 +139,10 @@ export const SendReply = Schema.Struct({
   message: Schema.NullOr(WhatsAppProviderMessageId),
 });
 
-export const voiceRefusalUrl = "https://user.invalid/work/whatsapp/voice-refusal";
+export const unreadableRefusalUrl = "https://user.invalid/work/whatsapp/unreadable-refusal";
 
-export const VoiceRefusal = Schema.Struct({
+export const UnreadableRefusal = Schema.Struct({
+  kind: UnreadableKind,
   userId: UserId,
   caller: WhatsAppCaller,
   message: WhatsAppProviderMessageId,
