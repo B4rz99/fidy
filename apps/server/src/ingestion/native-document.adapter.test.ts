@@ -606,6 +606,35 @@ const keepJsonSubtypes = (journey: Journey, user: InProcessUser): void => {
   );
 };
 
+const confirmByButton = Effect.fnUntraced(function* (
+  journey: Journey,
+  user: InProcessUser,
+  command: string
+) {
+  expect(
+    yield* statusOf(
+      user.whatsApp({
+        type: "text",
+        context: { id: "wamid.review", forwarded: true },
+        text: { body: command },
+      })
+    )
+  ).toBe(200);
+  yield* journey.settle;
+  expect(
+    user.rows("SELECT consumed_turn FROM hosted_confirmations WHERE command=?", command)
+  ).toEqual([{ consumed_turn: null }]);
+  expect(
+    yield* statusOf(
+      user.whatsApp({
+        type: "interactive",
+        interactive: { type: "button_reply", button_reply: { id: command, title: "Confirmar" } },
+      })
+    )
+  ).toBe(202);
+  yield* journey.settle;
+});
+
 const deliverAnswer = Effect.fnUntraced(function* (journey: Journey, user: InProcessUser) {
   const [held] = user.rows(
     "SELECT correlation,operation_id AS turn FROM whatsapp_deliveries WHERE family='hosted' AND state='ambiguous'"
@@ -698,7 +727,7 @@ it.live.each([
     const [confirmation] = user.rows("SELECT command FROM hosted_confirmations");
     yield* deliverAnswer(journey, user);
 
-    yield* say(text(confirmation?.command));
+    yield* confirmByButton(journey, user, text(confirmation?.command));
     expect(calls()).toEqual([{ outcome: "CanonicalOperationFailed" }, { outcome: "Succeeded" }]);
     expect(items(user)).toMatchObject([{ state: "skipped", revision: 1 }]);
     expect(submissions(user)).toEqual([{ id, status: "completed", clarification: "completed" }]);
@@ -956,7 +985,7 @@ it.live("reclaims and consumes a Free statement after the app and WhatsApp skip 
     yield* say("Omite la fila-prueba " + second);
     const [confirmation] = user.rows("SELECT command FROM hosted_confirmations");
     yield* deliverAnswer(journey, user);
-    yield* say(text(confirmation?.command));
+    yield* confirmByButton(journey, user, text(confirmation?.command));
     expect(freeStatement(user)).toEqual([]);
     expect(yield* edit(Edit.Restore({ items: [{ id: first, revision: 1 }] }))).toBe(200);
     expect(freeStatement(user)).toEqual([{ id, consumed: 0 }]);
