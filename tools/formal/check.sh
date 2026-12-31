@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+bash tools/formal/write-scope.sh --node-only
 root=$PWD
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
