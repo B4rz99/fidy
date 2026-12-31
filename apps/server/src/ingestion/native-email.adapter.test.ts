@@ -7,6 +7,8 @@ import {
   mediaCapacityUrl,
 } from "~/directory/directory-contract";
 import { newId } from "~/secret-material/secret-material";
+import { portfolio } from "./in-process-core.test-fixture";
+import * as fc from "fast-check";
 import emailWorker from "~/workers/email-worker";
 import { manualForward } from "./forwarding-journey.test-fixture";
 import { type InProcessUser, type Journey, startJourney } from "./in-process-user.test-fixture";
@@ -70,8 +72,8 @@ type Mailbox = InProcessUser &
     receive: (html: string) => Effect.Effect<number>;
   }>;
 
-const openMailbox = Effect.fn(function* (journey: Journey) {
-  const user = yield* journey.join();
+const openMailbox = Effect.fn(function* (journey: Journey, phone: boolean = false) {
+  const user = yield* journey.join({ phone });
   const response = yield* user.app("/ingestion/email-forwarding");
   const body = yield* promised(() => response.json());
   const { address } = (yield* Schema.decodeUnknownEffect(Disclosed)(body)).data.address;
@@ -1029,5 +1031,128 @@ it.live("keeps which card paid when the User finishes the email in Por revisar",
     yield* promised(() => journey.user(mailbox.user).runAlarm());
     expect(reviewed()).toMatchObject([{ interpretation_json: null }]);
     expect(attestationsOf(mailbox)).toMatchObject([{ interpretation_json: interpretation }]);
+  })
+);
+
+it.live("preserves independent purchases across delivery replay and explicit linking", () =>
+  Effect.gen(function* () {
+    const journey = startJourney();
+    const owner = yield* openMailbox(journey, true);
+    const other = yield* openMailbox(journey);
+    owner.rows("UPDATE users SET whatsapp_endpoint=?", portfolio);
+    const merchant = "COMERCIO FICTICIO";
+    const email = purchase({ amount: "45,000" });
+    journey.replies("category", [confidentCategory, confidentCategory]);
+    journey.replies("receipt", [
+      {
+        outcome: "single",
+        amount: "45000",
+        currency: null,
+        direction: "outflow",
+        counterparty: merchant,
+        date: null,
+        time: null,
+        category: "Restaurantes",
+      },
+    ]);
+
+    const photo = owner.whatsApp({
+      id: "wamid." + newId(),
+      timestamp: String(Math.floor((yield* Clock.currentTimeMillis) / 1000)),
+      type: "image",
+      image: { id: "media_photo_receipt", caption: "almuerzo" },
+    });
+
+    const deliveries = [
+      owner.receive(email),
+      Effect.map(photo, (response) => response.status),
+    ] as const;
+
+    expect(yield* deliveries[0]).toBe(204);
+    expect(yield* deliveries[1]).toBe(202);
+    yield* journey.settle;
+
+    const manual = owner.app("/transactions", {
+      method: "POST",
+      body: {
+        money: { amount: "45000", currency: "COP" },
+        direction: "outflow",
+        categoryId: restaurants,
+        occurredAt: "2026-01-15T10:15:30-05:00",
+        counterparty: merchant,
+      },
+    });
+
+    expect((yield* manual).status).toBe(201);
+    expect((yield* manual).status).toBe(201);
+    expect(yield* other.receive(email)).toBe(204);
+
+    const retries = yield* promised(() => fc.sample(fc.boolean(), { seed: 2835, numRuns: 8 }));
+
+    const statuses = yield* Effect.forEach(retries, (isEmail) =>
+      isEmail ? deliveries[0] : deliveries[1]
+    );
+
+    expect(statuses).toEqual(retries.map((isEmail) => (isEmail ? 204 : 202)));
+
+    yield* journey.settle;
+
+    const sources = (): ReturnType<InProcessUser["rows"]> =>
+      owner.rows(
+        "SELECT transaction_id,kind,received_email_id,media_submission_id FROM source_attestations ORDER BY rowid"
+      );
+
+    const before = sources();
+    expect(before).toHaveLength(4);
+    expect(chargesOf(owner)).toHaveLength(1);
+    expect(count(owner, "commercial_allowance_consumptions")).toBe(2);
+    expect(chargesOf(other)).toHaveLength(1);
+    expect(transactionsOf(other)).toHaveLength(1);
+    const id = Schema.decodeUnknownEffect(Schema.String);
+
+    const firstTransactionId = yield* id(
+      before.find((row) => row["received_email_id"] !== null)?.["transaction_id"]
+    );
+
+    const secondTransactionId = yield* id(
+      before.find((row) => row["media_submission_id"] !== null)?.["transaction_id"]
+    );
+
+    const history = Effect.gen(function* () {
+      const response = yield* owner.app("/transactions");
+
+      return (yield* Schema.decodeUnknownEffect(
+        Schema.Struct({ data: Schema.Array(Schema.Struct({ id: Schema.String })) })
+      )(yield* promised(() => response.json()))).data
+        .map((row) => row.id)
+        .toSorted();
+    });
+
+    const all = yield* history;
+    expect(all).toHaveLength(4);
+    expect(
+      (yield* owner.app("/transactions/link", {
+        method: "POST",
+        body: { firstTransactionId, secondTransactionId },
+      })).status
+    ).toBe(200);
+
+    const [hidden] = owner.rows(
+      "SELECT id FROM transactions WHERE id IN (?,?) ORDER BY created_at_ms DESC,id DESC LIMIT 1",
+      firstTransactionId,
+      secondTransactionId
+    );
+
+    expect(yield* history).toEqual(all.filter((value) => value !== hidden?.["id"]));
+    journey.user(owner.user).evict();
+    expect(yield* deliveries[0]).toBe(204);
+    expect(yield* deliveries[1]).toBe(202);
+    yield* journey.settle;
+    expect(yield* history).toEqual(all.filter((value) => value !== hidden?.["id"]));
+    expect(count(owner, "commercial_allowance_consumptions")).toBe(2);
+    expect(sources()).toEqual(before);
+    expect(transactionsOf(owner)).toHaveLength(4);
+    expect(transactionsOf(other)).toHaveLength(1);
+    expect(count(other, "source_attestations")).toBe(1);
   })
 );

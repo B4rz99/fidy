@@ -139,8 +139,9 @@ it.layer(probes, { excludeTestServices: true })((test) => {
       const { statements, attempts } = yield* contentsOf("refused");
 
       expect(statements).toEqual([
-        "CREATE TABLE kept(id INTEGER) STRICT",
+        "CREATE TABLE pending_receipts(id TEXT PRIMARY KEY, due_ms INTEGER NOT NULL) STRICT",
         "CREATE TABLE added(id INTEGER) STRICT",
+        `INSERT INTO "pending_receipts"("id","due_ms") VALUES('photo-1',10)`,
       ]);
       expect(attempts).toEqual([
         { version: 1, release: "release-1", attempts: 1, terminal: 0 },
@@ -155,10 +156,19 @@ it.layer(probes, { excludeTestServices: true })((test) => {
       const runtime = yield* Probes;
       yield* activate("budgets", "unplanned");
       yield* send("budgets", "seed-budgets");
+
+      const receipts = (statements: ReadonlyArray<string>): ReadonlyArray<string> =>
+        statements.filter((statement) =>
+          statement.startsWith('INSERT INTO "media_capacity_receipts"')
+        );
+
+      const pending = receipts((yield* contentsOf("budgets")).statements);
+      expect(pending).toHaveLength(1);
       yield* native(() =>
         runtime.unsafeEvictDurableObject("migrations", "MigrationProbe", { name: "budgets" })
       );
       yield* activate("budgets", "current");
+      expect(receipts((yield* contentsOf("budgets")).statements)).toEqual(pending);
 
       expect(yield* plannedIn("budgets")).toStrictEqual([
         "('cap','10000000-0000-4000-8000-000000000061','2026-09','10000000-0000-4000-8000-000000000063','900',NULL)",

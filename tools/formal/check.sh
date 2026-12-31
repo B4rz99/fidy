@@ -498,6 +498,21 @@ cp original "$model.tla"
 echo 'INVARIANT Witness' >> "$model.cfg"
 verify 12 'Invariant Witness is violated'
 
+model=SourceRecovery
+cp "$model.tla" original
+verify 0 '(^| )52 distinct states found, 0 states left on queue'
+sed '/i \\notin saved/d' original > "$model.tla"
+verify 12 'Invariant Once is violated'
+sed "s/pending' = pending/pending' = FALSE/" original > "$model.tla"
+verify 12 'Invariant Retained is violated'
+sed '/^Release ==/,/^Next ==/s/ pending \/\\ acknowledged$/ pending/' original > "$model.tla"
+verify 12 'Invariant Retained is violated'
+sed 's/ \/\\ WF_vars(Release)//' original > "$model.tla"
+verify 13 'Temporal propert.*violated'
+cp original "$model.tla"
+echo 'INVARIANT Witness' >> "$model.cfg"
+verify 12 'Invariant Witness is violated'
+
 model=Ingestion
 cp "$model.tla" original
 verify 0 '(^| )26 distinct states found, 0 states left on queue'
