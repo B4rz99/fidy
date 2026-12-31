@@ -10,6 +10,7 @@ import {
   hasPendingConsentExpired,
   isConsentIngressDecisionPhase,
   pendingConsentLifetime,
+  withdrawsConsent,
 } from "./decisions.pure";
 import {
   ApprovedUnclaimedExpiryPATRevocation,
@@ -195,4 +196,11 @@ it("records who or which policy revoked a PAT", () => {
       policyReason: "pat-fixed-lifetime-expiry",
     }),
   ]);
+});
+
+it("recognizes only explicit withdrawal replies after normalization", () => {
+  expect(withdrawsConsent(" NO AUTORIZO ")).toBe(true);
+  expect(withdrawsConsent("No acepto")).toBe(true);
+  expect(withdrawsConsent("No acepto el importe")).toBe(false);
+  expect(withdrawsConsent("Acepto")).toBe(false);
 });

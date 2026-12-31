@@ -322,6 +322,7 @@ it.effect("withholds an evaluation that cannot tell which published series conti
     yield* alarm(store, evaluated);
     const published = yield* read(store);
     expect(published.series).toHaveLength(2);
+    const original = confirmations(store);
 
     correct(store, { ...large, id: small.id });
     correct(store, { ...small, id: large.id });
@@ -330,10 +331,14 @@ it.effect("withholds an evaluation that cannot tell which published series conti
       { phase: "complete", revision: 8, evaluated_revision: 6 },
     ]);
     expect(yield* read(store)).toStrictEqual({ ...published, evaluation: updating });
+    expect(yield* alarm(store, evaluated + week + 1)).toMatchObject({ failed: 0 });
+    expect(yield* read(store)).toStrictEqual({ ...published, evaluation: updating });
+    expect(confirmations(store)).toEqual(original);
 
     correct(store, small);
     correct(store, large);
     yield* alarm(store, evaluated + 2 * week);
+    expect(confirmations(store)).toEqual(original);
     expect(yield* read(store)).toStrictEqual({
       ...published,
       evaluation: current(evaluated + 2 * week),

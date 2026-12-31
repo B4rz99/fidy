@@ -81,3 +81,9 @@ Adapter evidence comes from `../native-connections.adapter.test.ts` using Minifl
 
 The three state spaces are checked independently. Their composition, arbitrary system sizes and
 the deployed provider's behavior are outside the proofs.
+
+### Two owners and one institution
+
+The dispatch trace in `scripts/check-claims.ts` reopens two SQLite owner stores and a separate institution database. It executes the production job predicates. After lease takeover a delayed completion cannot commit, and the first remote read still holds the shared slot. Once that read ends, the waiting owner takes the second credit. A stale release cannot free that owner's read. The replacement must wait for refill.
+
+The institution database is a test implementation of Dispatch with a one-read ceiling and two credits. Its alternating turns assume both accounts keep requesting work. It supplies no production scheduler or external termination signal. Those remain tracked in #2727.

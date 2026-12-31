@@ -1,3 +1,11 @@
+import { commitLocalPlan } from "~/canonical-admission/canonical-admission";
+import { BudgetThresholdEvaluation } from "~/budgets/budgets-contract";
+import {
+  deleteLocalTransaction,
+  prepareLocalCorrection,
+  prepareLocalPair,
+} from "~/transactions/transactions";
+import { TransactionPairInput, UpdateTransactionInput } from "~/transactions/model.pure";
 import { expect, it } from "@effect/vitest";
 import { DateTime, Effect, Layer, Option, Schema } from "effect";
 import {
@@ -399,4 +407,76 @@ it.effect("returns all revisions in the full view and the outer ones in the comp
       },
     });
   })
+);
+
+it.effect(
+  "keeps one February occurrence when a matched charge changes after a timezone switch",
+  () =>
+    Effect.gen(function* () {
+      const store = yield* openStore;
+      yield* edit(store, 0, {
+        kind: "create",
+        id: gym,
+        plan: plan({ firstDate: "2026-01-31", counterparty: "Gimnasio" }),
+      });
+      const transaction = uuid(1);
+      capture(store, [payment(transaction, { at: "2026-03-01T03:00:00Z" })]);
+      const february = read(store, { month: "2026-02" });
+      const occurrence = { planId: gym, date: "2026-02-28" };
+      expect(yield* february).toMatchObject({
+        occurrences: [{ ...occurrence, status: "completed" }],
+        matches: [{ item: occurrence, fact: { id: transaction } }],
+      });
+      yield* edit(store, 1, another);
+
+      const links = (): ReadonlyArray<object> =>
+        store.exec("SELECT transaction_id,local_date FROM recurring_plan_fulfillments");
+
+      const retained = [{ transaction_id: transaction, local_date: occurrence.date }];
+      expect(links()).toEqual(retained);
+      store.exec("UPDATE users SET time_zone='Europe/Madrid'");
+
+      const input = yield* Schema.decodeEffect(UpdateTransactionInput)({
+        expectedRevision: 0,
+        changes: { money: { amount: "79000", currency: "COP" } },
+      });
+
+      const record = Effect.provideService(BudgetThresholdEvaluation, () => Effect.void);
+      yield* prepareLocalCorrection({ id: transaction, input }, user, now).pipe(
+        Effect.flatMap(commitLocalPlan),
+        record,
+        Effect.provideContext(store.services)
+      );
+      const duplicate = uuid(2);
+      capture(store, [payment(duplicate, { amount: "79000", at: "2026-03-01T03:00:00Z" })]);
+
+      const pair = yield* Schema.decodeEffect(TransactionPairInput)({
+        firstTransactionId: transaction,
+        secondTransactionId: duplicate,
+      });
+
+      const reconcile = Effect.fnUntraced(function* (link: boolean) {
+        return yield* prepareLocalPair({ link, input: pair }, user, now).pipe(
+          Effect.flatMap(commitLocalPlan),
+          record,
+          Effect.provideContext(store.services)
+        );
+      });
+
+      yield* reconcile(true);
+      expect(yield* february).toMatchObject({ invalidFulfillmentIds: [transaction], matches: [] });
+      expect(links()).toEqual(retained);
+      yield* reconcile(false);
+      yield* deleteLocalTransaction(transaction, user, now).pipe(
+        record,
+        Effect.provideContext(store.services)
+      );
+      expect(yield* february).toMatchObject({ invalidFulfillmentIds: [transaction], matches: [] });
+      expect(yield* read(store, { month: "2026-03" })).toMatchObject({ matches: [] });
+      expect(links()).toEqual(retained);
+      expect(store.exec("SELECT id FROM transactions ORDER BY id")).toEqual([
+        { id: transaction },
+        { id: duplicate },
+      ]);
+    })
 );

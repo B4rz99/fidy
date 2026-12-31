@@ -88,16 +88,20 @@ const checkAdmission = (db: DatabaseSync, state: string): void => {
   db.exec("ROLLBACK TO admission; RELEASE admission");
 };
 
+const seedJob = (db: DatabaseSync): void => {
+  db.exec(ddl(/CREATE TABLE connection_synchronizations[^\x60]+/));
+  db.exec(ddl(/CREATE UNIQUE INDEX connection_sync_pending[^"]+/));
+  db.exec(
+    "CREATE TABLE connection_accounts(id,connection_id); INSERT INTO connection_accounts VALUES('account','connection'); CREATE TABLE erasure_requests(state); INSERT INTO connection_synchronizations VALUES('job','account','grant',NULL,0,3600000,0,'pending',NULL,NULL,NULL)"
+  );
+};
+
 const scenario = (commands: readonly Action[]): Effect.Effect<void> =>
   Effect.gen(function* () {
     const db = new DatabaseSync(":memory:", { enableForeignKeyConstraints: false });
 
     try {
-      db.exec(ddl(/CREATE TABLE connection_synchronizations[^\x60]+/));
-      db.exec(ddl(/CREATE UNIQUE INDEX connection_sync_pending[^"]+/));
-      db.exec(
-        "CREATE TABLE connection_accounts(id,connection_id); INSERT INTO connection_accounts VALUES('account','connection'); CREATE TABLE erasure_requests(state); INSERT INTO connection_synchronizations VALUES('job','account','grant',NULL,0,3600000,0,'pending',NULL,NULL,NULL)"
-      );
+      seedJob(db);
 
       const read = db.prepare(
         "SELECT state,claim_token,claim_until_ms FROM connection_synchronizations"
@@ -192,3 +196,107 @@ await fc.assert(
 );
 
 await runtime.dispose();
+
+const openOwner = (path: string): DatabaseSync =>
+  new DatabaseSync(path, { enableForeignKeyConstraints: false });
+
+type StartRead = (name: string, token: string) => number | bigint;
+
+type EndRead = (token: string) => number | bigint;
+
+type Institution = Readonly<{ startRead: StartRead; endRead: EndRead }>;
+
+const institution = (coordinator: string): Institution => {
+  {
+    using bank = openOwner(coordinator);
+    bank.exec("CREATE TABLE budget(turn,remote,spent); INSERT INTO budget VALUES('alice',NULL,0)");
+  }
+
+  const startRead = (name: string, token: string): number | bigint => {
+    using bank = openOwner(coordinator);
+
+    return bank
+      .prepare(
+        "UPDATE budget SET remote=?,turn=CASE turn WHEN 'alice' THEN 'bob' ELSE 'alice' END,spent=spent+1 WHERE turn=? AND remote IS NULL AND spent<2"
+      )
+      .run(token, name).changes;
+  };
+
+  const endRead = (token: string): number | bigint => {
+    using bank = openOwner(coordinator);
+
+    return bank.prepare("UPDATE budget SET remote=NULL WHERE remote=?").run(token).changes;
+  };
+
+  return { startRead, endRead };
+};
+
+const dispatchTrace = (folder: string): void => {
+  const first = folder + "/alice.sqlite";
+  const waiting = folder + "/bob.sqlite";
+  const coordinator = folder + "/institution.sqlite";
+
+  for (const path of [first, waiting]) {
+    using owner = openOwner(path);
+    seedJob(owner);
+  }
+
+  const { startRead, endRead } = institution(coordinator);
+  {
+    using owner = openOwner(first);
+    applySql(owner, { target: "running", token: "old", now: 0 });
+    assert.equal(
+      owner.prepare("SELECT claim_token FROM connection_synchronizations").get()?.claim_token,
+      "old"
+    );
+    assert.equal(startRead("alice", "old"), 1);
+  }
+
+  {
+    using owner = openOwner(first);
+    applySql(owner, { target: "running", token: "replacement", now: lease });
+    applySql(owner, { target: "complete", token: "old", now: lease + 1 });
+    assert.equal(
+      owner.prepare("SELECT claim_token FROM connection_synchronizations").get()?.claim_token,
+      "replacement"
+    );
+    assert.equal(startRead("alice", "replacement"), 0);
+    assert.equal(startRead("bob", "waiting"), 0);
+  }
+
+  assert.equal(endRead("old"), 1);
+  assert.equal(startRead("alice", "replacement"), 0);
+  {
+    using owner = openOwner(waiting);
+    applySql(owner, { target: "running", token: "waiting", now: lease + 2 });
+    assert.equal(startRead("bob", "waiting"), 1);
+    assert.equal(endRead("old"), 0);
+    assert.equal(startRead("alice", "replacement"), 0);
+    assert.equal(endRead("waiting"), 1);
+    applySql(owner, { target: "complete", token: "waiting", now: lease + 3 });
+    assert.equal(
+      owner.prepare("SELECT state FROM connection_synchronizations").get()?.state,
+      "complete"
+    );
+  }
+
+  assert.equal(startRead("alice", "replacement"), 0);
+  using bank = openOwner(coordinator);
+  assert.equal(bank.prepare("SELECT spent FROM budget").get()?.spent, 2);
+  bank.exec("UPDATE budget SET spent=0");
+  assert.equal(startRead("alice", "replacement"), 1);
+  assert.equal(endRead("replacement"), 1);
+  using owner = openOwner(first);
+  applySql(owner, { target: "complete", token: "replacement", now: lease + 4 });
+  assert.equal(
+    owner.prepare("SELECT state FROM connection_synchronizations").get()?.state,
+    "complete"
+  );
+};
+
+await Effect.runPromise(
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    dispatchTrace(yield* fs.makeTempDirectoryScoped());
+  }).pipe(Effect.scoped, Effect.provide(NodeFileSystem.layer))
+);

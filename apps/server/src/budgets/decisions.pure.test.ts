@@ -5,6 +5,7 @@ import { IanaTimeZone } from "~/kernel/context.pure";
 import { type Currency, CurrencyMismatch, Money } from "~/kernel/money.pure";
 import {
   advanceBudgetLatch,
+  budgetMonthPeriod,
   calculateBudgetStatus,
   deriveCurrentBudgetMonth,
   hasExactBudgetProgress,
@@ -137,3 +138,7 @@ it.effect.prop(
       );
     })
 );
+
+it("starts a requested budget month at local midnight in Bogotá", () => {
+  expect(budgetMonthPeriod({ month: "2026-03", timeZone: period.timeZone })).toStrictEqual(period);
+});

@@ -124,6 +124,13 @@ const patOf = Effect.fn(function* (
     };
 });
 
+type Spend = Readonly<{ currency: string; amount: string }>;
+
+const sortedSpending = (statuses: ReadonlyArray<{ spent: Spend }>): ReadonlyArray<Spend> =>
+  statuses
+    .map(({ spent }) => spent)
+    .sort((left, right) => left.currency.localeCompare(right.currency));
+
 const statusPath = "/budget-status?timeZone=America/Bogota";
 
 it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
@@ -504,5 +511,127 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       expect(yield* rows("SELECT * FROM category_alert_groups")).toStrictEqual([]);
       expect(yield* rowsOf(db, bob)("SELECT * FROM budget_threshold_crossings")).toStrictEqual([]);
     })
+  );
+
+  test.effect(
+    "reads both budget months through a linked correction interrupting an owner rebuild",
+    () =>
+      Effect.gen(function* () {
+        const db = yield* sharedNativeTransactionJourney;
+        const [alice] = db.subjects;
+        const rows = rowsOf(db, alice);
+        const send = browserOf(db, alice);
+        yield* rows(
+          "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms) VALUES('grant',?,'processing_grant',0)",
+          alice.user
+        );
+        const created = yield* budgetIn((yield* send("POST", "/budgets", budgetInput("100"))).body);
+        const now = created.data.createdAt;
+
+        const localDate = DateTime.makeUnsafe(now).pipe(
+          DateTime.subtract({ hours: 5 }),
+          DateTime.formatIsoDate
+        );
+
+        const month = localDate.slice(0, 7);
+
+        const earlier = DateTime.subtract(DateTime.makeUnsafe(month + "-01T12:00:00Z"), {
+          days: 1,
+        });
+
+        const previous = DateTime.formatIsoDate(earlier).slice(0, 7);
+        expect((yield* send("POST", "/budgets", budgetInput("100", "USD"))).status).toBe(201);
+
+        const capture = Effect.fn(function* (currency: string, occurredAt: string) {
+          const response = yield* send("POST", "/transactions", {
+            money: { amount: "120", currency },
+            direction: "outflow",
+            categoryId: category,
+            occurredAt,
+          });
+
+          return (yield* transactionIn(response.body)).data.id;
+        });
+
+        const first = yield* capture("COP", now);
+        const second = yield* capture("COP", now);
+        yield* capture("USD", now);
+        yield* capture("COP", DateTime.formatIso(earlier));
+        const pair = { firstTransactionId: first, secondTransactionId: second };
+
+        const statuses = Schema.decodeUnknownEffect(
+          Schema.Struct({
+            data: Schema.Struct({
+              statuses: Schema.Array(
+                Schema.Struct({
+                  spent: Schema.Struct({ currency: Schema.String, amount: Schema.String }),
+                })
+              ),
+            }),
+          })
+        );
+
+        const compare = Effect.fn(function* (period: string) {
+          yield* refill(db, alice);
+          const report = yield* send("GET", statusPath + "&month=" + period);
+          const { data } = yield* statuses(report.body);
+
+          const sums = yield* rows(
+            "SELECT c.value AS currency,CAST(coalesce(sum(CAST(t.amount AS INTEGER)),0) AS TEXT) AS amount FROM json_each('[\"COP\",\"USD\"]') c LEFT JOIN transaction_effective_source t ON t.currency=c.value AND strftime('%Y-%m',t.occurred_at_ms/1000,'unixepoch','-5 hours')=? AND t.direction='outflow' AND t.category_id=? GROUP BY c.value ORDER BY c.value",
+            period,
+            category
+          );
+
+          expect(sortedSpending(data.statuses)).toEqual(sums);
+        });
+
+        const both = compare(previous).pipe(Effect.andThen(compare(month)));
+        yield* both;
+        expect((yield* send("POST", "/transactions/link", pair)).status).toBe(200);
+        yield* both;
+
+        const clear = Effect.gen(function* () {
+          yield* rows("UPDATE transaction_projection_state SET readiness='dirty'");
+          yield* rows("DELETE FROM transaction_projection_leaf");
+          yield* rows("DELETE FROM transaction_projection_bucket");
+          yield* rows("DELETE FROM transaction_projection_digit");
+          yield* rows("UPDATE transaction_projection_state SET readiness='rebuilding'");
+        });
+
+        const rebuild =
+          "INSERT INTO transaction_projection_leaf(user_id,id,amount,currency,direction,category_id,category_revision,counterparty,notes,occurred_at_ms,created_at_ms,revision) SELECT user_id,id,amount,currency,direction,category_id,category_revision,counterparty,notes,occurred_at_ms,created_at_ms,revision FROM transaction_effective_source";
+
+        yield* clear;
+        yield* rows(rebuild + " ORDER BY id LIMIT 1");
+        expect(
+          (yield* send("PUT", "/transactions/" + second, {
+            expectedRevision: 0,
+            changes: {
+              money: { currency: "USD", amount: "90" },
+              occurredAt: DateTime.formatIso(earlier),
+            },
+          })).status
+        ).toBe(200);
+        expect(yield* rows("SELECT readiness FROM transaction_projection_state")).toEqual([
+          { readiness: "dirty" },
+        ]);
+        yield* both;
+        yield* clear;
+        yield* rows(rebuild);
+        yield* rows("UPDATE transaction_projection_state SET readiness='ready'");
+        yield* both;
+        expect((yield* send("POST", "/transactions/unlink", pair)).status).toBe(200);
+        yield* both;
+        expect((yield* send("DELETE", "/transactions/" + second)).status).toBe(200);
+        yield* both;
+        expect(
+          yield* rows(
+            "SELECT threshold,count(*) AS n,count(DISTINCT budget_id) AS budgets,count(DISTINCT month_start) AS months FROM budget_threshold_crossings GROUP BY threshold ORDER BY threshold"
+          )
+        ).toEqual([
+          { threshold: 80, n: 2, budgets: 2, months: 1 },
+          { threshold: 100, n: 2, budgets: 2, months: 1 },
+        ]);
+      })
   );
 });

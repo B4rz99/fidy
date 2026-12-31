@@ -4,23 +4,37 @@ import { NodeFileSystem } from "@effect/platform-node";
 import { Effect, FileSystem, Option } from "effect";
 import * as fc from "fast-check";
 
-const [billing, oauth, access, settlement, planning, refunds, purge, recovery] =
-  await Effect.runPromise(
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
+const [
+  billing,
+  oauth,
+  access,
+  settlement,
+  planning,
+  refunds,
+  purge,
+  recovery,
+  documents,
+  receipts,
+  quotas,
+] = await Effect.runPromise(
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
 
-      return yield* Effect.all([
-        fs.readFileString("apps/server/src/subscription/internal/local-billing-work.ts"),
-        fs.readFileString("apps/server/src/oauth-confirmation/internal/local.ts"),
-        fs.readFileString("apps/server/src/subscription/internal/query-sql.ts"),
-        fs.readFileString("apps/server/src/subscription/internal/billing-settlement.ts"),
-        fs.readFileString("apps/server/src/budgets/internal/sqlite-planning.ts"),
-        fs.readFileString("apps/server/src/subscription/internal/native-refund-work.ts"),
-        fs.readFileString("apps/server/src/user-store/internal/erasure-purge.ts"),
-        fs.readFileString("apps/server/src/recovery/internal/local-support.ts"),
-      ]);
-    }).pipe(Effect.provide(NodeFileSystem.layer))
-  );
+    return yield* Effect.all([
+      fs.readFileString("apps/server/src/subscription/internal/local-billing-work.ts"),
+      fs.readFileString("apps/server/src/oauth-confirmation/internal/local.ts"),
+      fs.readFileString("apps/server/src/subscription/internal/query-sql.ts"),
+      fs.readFileString("apps/server/src/subscription/internal/billing-settlement.ts"),
+      fs.readFileString("apps/server/src/budgets/internal/sqlite-planning.ts"),
+      fs.readFileString("apps/server/src/subscription/internal/native-refund-work.ts"),
+      fs.readFileString("apps/server/src/user-store/internal/erasure-purge.ts"),
+      fs.readFileString("apps/server/src/recovery/internal/local-support.ts"),
+      fs.readFileString("apps/server/src/ingestion/internal/local-document.ts"),
+      fs.readFileString("apps/server/src/ingestion/internal/email-capture/receipts.ts"),
+      fs.readFileString("apps/server/src/quotas/quotas.ts"),
+    ]);
+  }).pipe(Effect.provide(NodeFileSystem.layer))
+);
 
 const statement = (source: string, prefix: string): string => {
   const matches = source
@@ -442,6 +456,116 @@ await fc.assert(
     }
   ),
   { seed: 2791, numRuns: 200 }
+);
+
+db.exec(`
+CREATE TABLE statement_submissions(user_id,id,used_free_statement);
+INSERT INTO statement_submissions VALUES(1,'a',1),(1,'b',1),(2,'foreign',1);
+CREATE TABLE statement_backfill(user_id PRIMARY KEY,submission_id,consumed_at_ms);
+CREATE TABLE statement_documents(id,expires_at_ms);
+CREATE TABLE ingestion_review_items(statement_submission_id,workspace_state,evidence_expires_at_ms);
+CREATE TABLE commercial_allowance_consumptions(user_id,allowance,identity,period_start_ms,accepted_at_ms,units,PRIMARY KEY(user_id,allowance,identity));
+`);
+
+const documentSql = (prefix: string): string => {
+  const fragment = documents.split("\x60").find((part) => part.startsWith(prefix));
+  assert.ok(fragment);
+
+  return fragment.replace("${pro.sql}", "?");
+};
+
+const reserveStatement = db.prepare(
+  documentSql("INSERT INTO statement_backfill(user_id,submission_id)")
+);
+
+const releasedStatements = db.prepare(
+  documentSql("SELECT s.id,EXISTS(SELECT 1 FROM statement_backfill")
+);
+
+const releaseStatement = db.prepare(
+  bind(statement(documents, "DELETE FROM statement_backfill WHERE consumed_at_ms"))
+);
+
+const recordEmail = db.prepare(
+  bind(statement(receipts, "INSERT INTO commercial_allowance_consumptions"))
+);
+
+const countSql = quotas.split('"').find((part) => part.startsWith("SELECT coalesce(sum(units),0)"));
+
+assert.ok(countSql);
+
+const balance = db.prepare(countSql);
+
+const held = db.prepare("SELECT submission_id AS id FROM statement_backfill WHERE user_id=1");
+
+const restoreStatement = (id: string, pro: number): void => {
+  const [row] = releasedStatements.all(1, JSON.stringify([id]), pro);
+
+  if (row?.taken === 0) reserveStatement.run(1, id, pro);
+};
+
+const quotaAction = fc.record({
+  id: fc.constantFrom("a", "b"),
+  action: fc.constantFrom("reserve", "restore", "release", "email"),
+  pro: fc.boolean(),
+});
+
+const boundary = Date.parse("2026-08-01T05:00:00Z");
+
+const periods = [Date.parse("2026-07-01T05:00:00Z"), boundary] as const;
+
+type MeterAction = typeof quotaAction extends fc.Arbitrary<infer Command> ? Command : never;
+
+const storeQuotaStep = ({ action, id, pro }: MeterAction, time: number, period: number): void => {
+  if (action === "email") recordEmail.run(1, id, period, time, Number(!pro));
+
+  if (action === "release") {
+    releaseStatement.run(time, time);
+    releaseStatement.run(time, time);
+  }
+
+  if (action === "reserve" && held.get() === undefined) reserveStatement.run(1, id, Number(pro));
+
+  if (action === "restore") restoreStatement(id, Number(pro));
+};
+
+const checkCounters = (expected: string, charged: ReadonlyMap<string, number>): void => {
+  assert.equal(held.get()?.id ?? "", expected);
+
+  for (const month of periods) {
+    assert.equal(
+      Object.values(balance.get(1, "forwarded_email", month) ?? {})[0],
+      Array.from(charged.values()).filter((entry) => entry === month).length
+    );
+  }
+};
+
+await fc.assert(
+  fc.property(fc.array(quotaAction, { minLength: 4, maxLength: 24 }), (actions) => {
+    db.exec("DELETE FROM statement_backfill; DELETE FROM commercial_allowance_consumptions");
+    const charged = new Map<string, number>();
+    let expected = "";
+
+    const step = (command: (typeof actions)[number], time: number, period: number): void => {
+      const { action, id, pro } = command;
+
+      storeQuotaStep(command, time, period);
+
+      if (action === "email") {
+        if (!charged.has(id)) charged.set(id, pro ? 0 : period);
+      } else if (action === "release") expected = "";
+      else if (expected === "" && !pro) expected = id;
+      checkCounters(expected, charged);
+    };
+
+    actions.forEach((command, index) => {
+      const before = index < actions.length / 2;
+      step(command, before ? boundary - 1 : boundary, before ? periods[0] : periods[1]);
+    });
+    restoreStatement("foreign", 0);
+    assert.equal(held.get()?.id ?? "", expected);
+  }),
+  { numRuns: 120, seed: 2810 }
 );
 
 db.close();
