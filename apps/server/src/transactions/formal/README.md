@@ -256,3 +256,5 @@ after commit permits a retry with the same live key and no second charge.
 The adapter injects a receipt failure during an admitted refusal. This
 model covers store publication and response loss, excluding expiry,
 external processor delivery and distributed atomic commit.
+
+The linked budget adapter scenario in `../../budgets/budgets.adapter.test.ts` exercises TX-32, TX-33 and TX-52 against a UserStore. The fixture starts a partial refresh of the real leaf table. An owner correction invalidates that snapshot and moves the effective outflow to another month and currency. Reads while dirty and after full rematerialization must match fresh sums from the effective source. The fixture controls publication and the restart of the refresh. There is no automatic repair scheduler in this test. The integer amounts and Bogotá months bound the independent sums.

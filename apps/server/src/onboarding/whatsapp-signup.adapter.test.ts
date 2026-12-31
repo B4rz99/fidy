@@ -1,3 +1,4 @@
+import * as fc from "fast-check";
 import { it } from "@effect/vitest";
 import { type Cause, Clock, DateTime, Effect, Option, Schema } from "effect";
 import { expect } from "vitest";
@@ -738,4 +739,60 @@ it.live("erases a User's accepted exchange and sends and keeps another caller's"
       )
     ).toEqual([{ bsuid: "CO.Bob" }, { bsuid: "CO.Bob" }]);
   })
+);
+
+const noRoute = (signup: Signup): void => {
+  expect(routesOf(signup)).toEqual([]);
+};
+
+const forgotten = (signup: Signup): void => {
+  expect(consentRows(signup)).toEqual([{ exchanges: 0, sends: 0, routes: 0 }]);
+};
+
+const histories = await fc.sample(
+  fc.record({
+    decision: fc.constantFrom("decline", "expire", "grant"),
+    copies: fc.integer({ min: 1, max: 3 }),
+    delay: fc.integer({ min: 1, max: 1800 }),
+  }),
+  { seed: 2808, numRuns: 12 }
+);
+
+it.live.each(histories)(
+  "retains only authorized history on $decision with $copies deliveries after $delay seconds",
+  ({ decision, copies, delay }) =>
+    Effect.gen(function* () {
+      const signup = yield* openSignup();
+      const { tap } = yield* signup.invited;
+      yield* signup.advance(delay * 1000);
+
+      if (decision === "expire") {
+        yield* signup.advance(dayMs);
+        yield* Effect.replicateEffect(signup.deliver(tap), copies);
+        noRoute(signup);
+
+        return;
+      }
+
+      const refusal = yield* signup.compose(textOf("No acepto"));
+
+      if (decision === "decline") {
+        yield* Effect.replicateEffect(signup.deliver(refusal), copies);
+        forgotten(signup);
+        yield* signup.deliver(tap);
+        noRoute(signup);
+
+        return;
+      }
+
+      yield* signup.deliver(tap);
+      const user = yield* signup.reservedUser;
+      expect(userRows(signup, user)).toEqual(oneUser);
+      yield* signup.advance(2000);
+      const withdrawal = yield* signup.compose(textOf("No acepto"));
+      yield* Effect.replicateEffect(signup.deliver(withdrawal), copies);
+      yield* signup.deliver(tap);
+      expect(userRows(signup, user)).toMatchObject([{ users: 1, consents: 2 }]);
+      expect(signup.user(user).rows("SELECT id FROM hosted_turns")).toEqual([]);
+    })
 );

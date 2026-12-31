@@ -1,5 +1,5 @@
 import { expect, it } from "@effect/vitest";
-import { DateTime, Option } from "effect";
+import { DateTime, Option, Schema } from "effect";
 import {
   DeferredForwardedEmailActivation,
   MediaAdmissionDecision,
@@ -107,3 +107,31 @@ it.each([
 ])("keeps only the structure of the email candidate %j", (content, structure) => {
   expect(redactEmailCandidate(content)).toBe(structure);
 });
+
+it.prop(
+  "keeps media charges and deferred email activation within the Bogotá allowance window",
+  {
+    pro: Schema.Boolean,
+    used: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 31 })),
+    offset: Schema.Int.check(Schema.isBetween({ minimum: -2, maximum: 2 })),
+  },
+  ({ pro, used, offset }) => {
+    const access = pro ? "pro" : "free";
+    const resumeAt = at("2026-08-01T05:00:00Z");
+    const nextResumeAt = at("2026-09-01T05:00:00Z");
+    const now = at(resumeAt.epochMilliseconds + offset);
+    const media = decideMediaAdmission({ access, consumed: used, now });
+
+    const mail = decideDeferredForwardedEmailActivation({
+      access,
+      consumed: used,
+      now,
+      resumeAt,
+      nextResumeAt,
+    });
+
+    expect(media._tag).toBe(pro || used < 2 ? "Admit" : "QuotaExhausted");
+    expect(mail._tag).toBe(pro || (offset >= 0 && used < 30) ? "Activate" : "RemainDeferred");
+    expect(emailAllowancePeriod(now).toExclusive).toEqual(offset < 0 ? resumeAt : nextResumeAt);
+  }
+);

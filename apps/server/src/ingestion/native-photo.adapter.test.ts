@@ -516,3 +516,37 @@ it.live("explains the spent Free allowance once per photo and never admits that 
     expect(journey.messages()).toHaveLength(5);
   })
 );
+
+it.live(
+  "retries a lost capacity release without capturing a queued photo twice after withdrawal",
+  () =>
+    Effect.gen(function* () {
+      const { journey, user } = yield* start();
+      const stranger = yield* journey.join({ phone: true });
+      const deliver = yield* photo(user, shown);
+      expect(yield* deliver).toBe(202);
+      user.rows(
+        "CREATE TRIGGER lost_release BEFORE DELETE ON media_capacity_receipts BEGIN SELECT RAISE(ABORT,'lost'); END"
+      );
+      user.rows(
+        "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms) VALUES('withdrawn',?,'processing_withdrawal',?)",
+        user.user,
+        yield* Clock.currentTimeMillis
+      );
+      expect((yield* Effect.exit(journey.settle))._tag).toBe("Failure");
+      expect(user.rows("SELECT id FROM media_capacity_receipts")).toHaveLength(1);
+      expect(
+        journey.directoryRows("SELECT slot FROM media_capacity_slots WHERE receipt IS NOT NULL")
+      ).toEqual([]);
+      user.rows("DROP TRIGGER lost_release");
+      user.rows("UPDATE media_capacity_receipts SET due_ms=1");
+      yield* wait(() => journey.user(user.user).runAlarm());
+      yield* journey.settle;
+      expect(yield* deliver).toBe(403);
+      expect(yield* send(user)).toBe(403);
+      expect(movements(user)).toEqual([movement]);
+      expect(movements(stranger)).toEqual([]);
+      expect(spent(user)).toEqual([freePhoto]);
+      expect(user.rows("SELECT id FROM media_capacity_receipts")).toEqual([]);
+    })
+);

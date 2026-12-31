@@ -62,7 +62,7 @@ it.each([
 const claim = (from: string, domain: string, now = 19_999): ReadonlyArray<string> =>
   claimEmailAuthentication({
     raw: new TextEncoder().encode(
-      `From: ${from}\r\nDKIM-Signature: v=1; a=rsa-sha256; d=${domain}; s=s1; h=from; x=20; bh=${new Uint8Array(32).toBase64()}; b=AQID\r\n\r\nHola`
+      `From: ${from}\r\nDKIM-Signature: v=1; a=rsa-sha256; d=${domain}; s=s1; h=from; x=20; bh=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=; b=AQID\r\n\r\nHola`
     ),
     now,
   }).pipe(

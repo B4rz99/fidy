@@ -614,6 +614,10 @@ it.live("activates a stored email on the work check only under current Consent",
       { state: "queued", outcome: "accepted", expires_at_ms: now + retentionMs },
     ]);
     expect(transactionsOf(consenting)).toHaveLength(1);
+    yield* consenting.receive(purchase());
+    yield* withdrawn.receive(purchase());
+    yield* journey.settle;
+    expect(transactionsOf(consenting)).toHaveLength(1);
     expect(Array.from(journey.buckets.email.objects.keys())).toEqual([keyOf(consenting)]);
     expect([receiptsOf(withdrawn), reviewsOf(withdrawn), transactionsOf(withdrawn)]).toEqual([
       [],

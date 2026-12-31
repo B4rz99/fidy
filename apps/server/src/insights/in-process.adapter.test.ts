@@ -534,6 +534,9 @@ it.live("reports the eligible confirmations of a closed day and none for a day i
 
     expect(user.sent(reminder)).toHaveLength(2);
     const event_id = idIn(user, "insight_events");
+    yield* evaluateSeries(user);
+    expect(user.sql("SELECT event_id FROM recurring_digest_days")).toEqual([{ event_id }]);
+    expect(count(user, "insight_events")).toBe(1);
     const report = yield* user.call("GET", `/insights/recurring/${event_id}`);
     const { data } = yield* Schema.decodeUnknownEffect(Report)(report.body);
     expect(data.payload.items.map(({ counterparty }) => counterparty)).toEqual([

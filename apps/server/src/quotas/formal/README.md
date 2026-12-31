@@ -31,3 +31,5 @@ this model. A witness reaches completion after restoration and capture.
 Adapter tests cover live and expired documents, actual revisions and
 mixed app and tool decisions. The model excludes tier changes, expiry,
 authorization, and release of the competing statement.
+
+The seeded quota trace in `scripts/check-admission.ts` exercises the production statement hold, release, restoration lookup, email ledger insertion and monthly count SQL. An independent counter tracks first acceptance across Free and Pro and the Bogotá month boundary. The trace supplies the tier and period as inputs. A statement reservation belongs to the owner independently of calendar rollover. Email units remain in the month of first acceptance. Releasing twice models a lost acknowledgement. The photo adapter separately loses the local acknowledgement after Directory release and retries while consent is withdrawn.
