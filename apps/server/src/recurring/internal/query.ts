@@ -1,7 +1,8 @@
-import { Effect, Option, Schema } from "effect";
+import { Array as Arr, Effect, Option, Schema } from "effect";
 import { Currency } from "~/kernel/money.pure";
 import { RecurringSeries, RecurringSeriesId, RecurringSeriesPage } from "~/recurring/model.pure";
-import { pageSize } from "./models";
+import type { Transaction } from "~/transactions/model.pure";
+import { Evidence, pageSize } from "./models";
 
 export const maximumCursorLength = 1024;
 
@@ -24,7 +25,10 @@ const Row = Schema.Struct({
   counterparty_key: Schema.String,
   id: RecurringSeriesId,
   series_json: Schema.String,
+  evidence: Evidence.pipe(Schema.toCodecJson, Schema.fromJsonString),
 });
+
+export const readRows = Schema.decodeUnknownEffect(Schema.Array(Row));
 
 const statusOf = (
   status: Option.Option<typeof Status.Type>
@@ -53,21 +57,35 @@ export const readStatus = (
     ? Effect.succeedNone
     : Schema.decodeUnknownEffect(Status)(raw).pipe(Effect.asSome);
 
+const categoryOf = (
+  { evidence }: typeof Row.Type,
+  latest: ReadonlyArray<Transaction>
+): Option.Option<Transaction["categoryId"]> =>
+  Arr.findFirst(latest, ({ id }) => id === evidence.latestTransactionId).pipe(
+    Option.map(({ categoryId }) => categoryId)
+  );
+
+const decodeSeries = Schema.decodeEffect(
+  RecurringSeries.pipe(Schema.toCodecJson, Schema.fromJsonString)
+);
+
 export const pageData = ({
-  raw,
+  rows,
+  latest,
   status,
-}: Readonly<{ raw: unknown; status: Option.Option<typeof Status.Type> }>): Effect.Effect<
-  Schema.Json,
-  Schema.SchemaError
-> =>
+}: Readonly<{
+  rows: ReadonlyArray<typeof Row.Type>;
+  latest: ReadonlyArray<Transaction>;
+  status: Option.Option<typeof Status.Type>;
+}>): Effect.Effect<Schema.Json, Schema.SchemaError> =>
   Effect.gen(function* () {
     const revision = Option.map(status, (value) => value.evaluatedRevision ?? value.factRevision);
-    const rows = yield* Schema.decodeUnknownEffect(Schema.Array(Row))(raw);
 
     const series = yield* Effect.forEach(rows.slice(0, pageSize), (row) =>
-      Schema.decodeEffect(RecurringSeries.pipe(Schema.toCodecJson, Schema.fromJsonString))(
-        row.series_json
-      )
+      Effect.map(decodeSeries(row.series_json), (found) => ({
+        ...found,
+        categoryId: categoryOf(row, latest),
+      }))
     );
 
     const last = rows.slice(0, pageSize).at(-1);

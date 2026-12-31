@@ -51,6 +51,28 @@ import { NeedsReviewModel } from "@/features/needs-review/model";
 import { QuickRecordCommand, QuickRecordState } from "@/features/quick-record/contract";
 import { QuickRecordModel, todayAtom } from "@/features/quick-record/model";
 import {
+  type AnswerDetected,
+  type ChangeRecurringMonth,
+  type EditRecurring,
+  type MarkPayment,
+  type OpenRecurringForm,
+  type OpenRecurringFormWindow,
+  type OpenRecurringWindow,
+  type PickRecurringDay,
+  RecurringEditing,
+  RecurringFormView,
+  RecurringScreenCommand,
+  RecurringState,
+  RecurringView,
+  RecurringWindowView,
+  type SaveRecurring,
+  type StopRecurring,
+  type UnmarkPayment,
+} from "@/features/recurring/contract";
+import { RecurringModel } from "@/features/recurring/model";
+import { recurringFormViewAtom, recurringViewAtom } from "@/features/recurring/presentation";
+import { recurringWindowViewAtom } from "@/features/recurring/window-view";
+import {
   type AnswerQuestion,
   type ChangeFilters,
   Corrections,
@@ -128,6 +150,7 @@ export const AppCommand = Schema.Union([
   PickAndUpload,
   ...UploadCommand.members,
   ...BudgetsCommand.members,
+  ...RecurringScreenCommand.members,
 ]);
 
 export type AppCommand = typeof AppCommand.Type;
@@ -155,6 +178,11 @@ export const AppState = Schema.Struct({
   budgetView: Schema.OptionFromNullOr(BudgetView),
   budgetEditorView: Schema.OptionFromNullOr(BudgetEditorView),
   budgetGroupDraftView: Schema.OptionFromNullOr(BudgetGroupDraftView),
+  recurring: RecurringState,
+  recurringEditing: RecurringEditing,
+  recurringView: Schema.OptionFromNullOr(RecurringView),
+  recurringFormView: Schema.OptionFromNullOr(RecurringFormView),
+  recurringWindowView: Schema.OptionFromNullOr(RecurringWindowView),
   openedPage: Schema.OptionFromNullOr(Schema.String),
 });
 
@@ -177,6 +205,7 @@ export type AppServices =
   | NeedsReviewModel
   | UploadModel
   | BudgetsModel
+  | RecurringModel
   | AuthenticationModel;
 
 const settle = Effect.gen(function* () {
@@ -186,6 +215,7 @@ const settle = Effect.gen(function* () {
   const transactions = yield* TransactionsModel;
   const reviews = yield* NeedsReviewModel;
   const budgets = yield* BudgetsModel;
+  const recurring = yield* RecurringModel;
 
   if (Predicate.isTagged(route, "inicio")) yield* dashboard.ensureLoaded;
 
@@ -228,6 +258,11 @@ const settle = Effect.gen(function* () {
     budgetView: registry.get(budgetViewAtom),
     budgetEditorView: registry.get(budgetEditorViewAtom),
     budgetGroupDraftView: registry.get(budgetGroupDraftViewAtom),
+    recurring: yield* recurring.state,
+    recurringEditing: yield* recurring.editing,
+    recurringView: registry.get(recurringViewAtom),
+    recurringFormView: registry.get(recurringFormViewAtom),
+    recurringWindowView: registry.get(recurringWindowViewAtom),
   };
 });
 
@@ -337,6 +372,35 @@ const budgetActions = Effect.map(BudgetsModel, (budgets) => ({
     budgets.hideFailure(key),
 }));
 
+const recurringActions = Effect.map(RecurringModel, (recurring) => ({
+  "recurring-month": ({ offset }: typeof ChangeRecurringMonth.Type): Effect.Effect<void> =>
+    recurring.changeMonth(offset),
+  "recurring-window": ({ opened }: typeof OpenRecurringWindow.Type): Effect.Effect<void> =>
+    recurring.openWindow(opened),
+  "answer-detected": ({ series, confirmed }: typeof AnswerDetected.Type): Effect.Effect<void> =>
+    recurring.answer({ series, confirmed }),
+  "mark-payment": ({ key, transaction }: typeof MarkPayment.Type): Effect.Effect<void> =>
+    recurring.mark({ key, transaction }),
+  "unmark-payment": ({ key }: typeof UnmarkPayment.Type): Effect.Effect<void> =>
+    recurring.unmark(key),
+  "stop-recurring": ({ key }: typeof StopRecurring.Type): Effect.Effect<void> =>
+    recurring.stop(key),
+  "undo-recurring": (): Effect.Effect<void> => recurring.undo,
+  "retry-recurring": (): Effect.Effect<void> => recurring.retry,
+  "hide-recurring-failure": (): Effect.Effect<void> => recurring.hideFailure,
+  "recurring-day": ({ day }: typeof PickRecurringDay.Type): Effect.Effect<void> =>
+    recurring.pickDay(day),
+  "recurring-form": ({ payment }: typeof OpenRecurringForm.Type): Effect.Effect<void> =>
+    recurring.openForm(payment),
+  "recurring-draft": ({ changes }: typeof EditRecurring.Type): Effect.Effect<void> =>
+    recurring.edit(changes),
+  "recurring-form-window": ({ window }: typeof OpenRecurringFormWindow.Type): Effect.Effect<void> =>
+    recurring.openFormWindow(window),
+  "save-recurring": ({ scope }: typeof SaveRecurring.Type): Effect.Effect<void> =>
+    recurring.save(scope),
+  "close-recurring": (): Effect.Effect<void> => recurring.closeForm,
+}));
+
 const openRoute = Effect.fnUntraced(function* (route: AppRoute) {
   yield* (yield* QuickRecordModel).openDetail(Option.none());
   yield* (yield* Navigator).open(route);
@@ -345,6 +409,7 @@ const openRoute = Effect.fnUntraced(function* (route: AppRoute) {
   yield* (yield* NeedsReviewModel).followRoute(route);
   yield* (yield* UploadModel).followRoute(route);
   yield* (yield* BudgetsModel).followRoute(route);
+  yield* (yield* RecurringModel).followRoute(route);
 });
 
 const refreshRoute = Effect.fnUntraced(function* (route: AppRoute) {
@@ -352,11 +417,13 @@ const refreshRoute = Effect.fnUntraced(function* (route: AppRoute) {
   const transactions = yield* TransactionsModel;
   const reviews = yield* NeedsReviewModel;
   const budgets = yield* BudgetsModel;
+  const recurring = yield* RecurringModel;
 
   yield* Match.value(route).pipe(
     Match.tag("movimientos", () => Effect.andThen(transactions.refresh, reviews.refresh)),
     Match.tag("por-revisar", () => reviews.refresh),
-    Match.tag("presupuestos", () => budgets.refresh),
+    Match.tag("presupuestos", () => Effect.andThen(budgets.refresh, recurring.refresh)),
+    Match.tag("recurrentes", () => recurring.refresh),
     Match.orElse(() => dashboard.reload)
   );
 });
@@ -415,6 +482,7 @@ export const runCommand = Effect.fn("AppCommand.run")(function* (
       ...(yield* reviewActions),
       ...(yield* uploadActions),
       ...(yield* budgetActions),
+      ...(yield* recurringActions),
       record: () => quickRecord.record,
       "retry-recording": () => quickRecord.retry,
       "hide-failure": ({ retryKey }) => quickRecord.hideFailure(retryKey),

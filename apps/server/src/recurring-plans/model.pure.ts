@@ -39,7 +39,7 @@ export const RecurringFrequency = Schema.Literals([
   "yearly",
 ]);
 
-const MonthDay = Schema.Union([
+export const MonthDay = Schema.Union([
   Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: maximumDay })),
   Schema.Literal("last"),
 ]);
@@ -220,11 +220,14 @@ export type RecurringEdit =
       Readonly<{ fulfillment: RecurringFulfillment }>);
 
 export const RecurringCommand = Schema.Struct({
-  expectedRevision: Schema.Int,
+  expectedRevision: Schema.Union([Schema.Int, Schema.Literal("latest")]),
   edit: RecurringEdit,
 });
 
-export type RecurringCommand = Readonly<{ expectedRevision: number; edit: RecurringEdit }>;
+export type RecurringCommand = Readonly<{
+  expectedRevision: number | "latest";
+  edit: RecurringEdit;
+}>;
 
 export const RecurringOccurrence = Schema.Struct({
   ...OccurrenceKey,

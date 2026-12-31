@@ -118,3 +118,29 @@ export const Link = ({
     </Text>
   </Control>
 );
+
+export const QuietDanger = ({
+  label,
+  ...props
+}: Readonly<
+  Pick<ComponentProps<typeof Control>, "testID" | "onPress"> & { label: string }
+>): JSX.Element => {
+  const palette = usePalette();
+
+  return (
+    <Control
+      {...props}
+      accessibilityRole="button"
+      style={({ pressed }) => ({
+        minHeight: control.minimumHeight,
+        alignItems: "center",
+        justifyContent: "center",
+        backgroundColor: pressed ? palette.secondaryPressed : "transparent",
+      })}
+    >
+      <Text variant="label" tone="primary" style={{ color: palette.errorForeground }}>
+        {label}
+      </Text>
+    </Control>
+  );
+};

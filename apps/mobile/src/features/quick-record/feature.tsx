@@ -16,6 +16,8 @@ export { CategoryPills } from "./category-pills";
 
 export { DetailPopup } from "./details";
 
+export { MonthCalendar } from "./month-calendar";
+
 export {
   AmountForm,
   DetailRow,

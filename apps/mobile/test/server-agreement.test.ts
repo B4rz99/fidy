@@ -26,6 +26,7 @@ import {
 import { MoreTransactions, RefreshDashboard } from "@/features/dashboard/contract";
 import { ConfirmReview, EditReview } from "@/features/needs-review/contract";
 import { type DraftChanges, EditDraft } from "@/features/quick-record/contract";
+import { type RecurringEntry, UnmarkPayment } from "@/features/recurring/contract";
 import type { FeedRow } from "@/features/transactions/contract";
 import {
   AnswerQuestion,
@@ -81,10 +82,14 @@ const openAsAlice = Effect.fnUntraced(function* (
     HttpClient.filterStatusOk
   );
 
-  const post = Effect.fnUntraced(function* (path: string, body: unknown) {
-    const { data } = yield* HttpClientRequest.post(new URL(path, server.api)).pipe(
+  const sendJson = (path: string, body: unknown): ReturnType<typeof asAnotherClient.execute> =>
+    HttpClientRequest.post(new URL(path, server.api)).pipe(
       HttpClientRequest.bodyJsonUnsafe(body),
-      asAnotherClient.execute,
+      asAnotherClient.execute
+    );
+
+  const post = Effect.fnUntraced(function* (path: string, body: unknown) {
+    const { data } = yield* sendJson(path, body).pipe(
       Effect.flatMap(
         HttpClientResponse.schemaBodyJson(Schema.Struct({ data: Schema.toCodecJson(Transaction) }))
       )
@@ -100,7 +105,7 @@ const openAsAlice = Effect.fnUntraced(function* (
     return yield* app.run(SaveCorrection.make({}));
   });
 
-  return { ...app, server, bearer, post, correct };
+  return { ...app, server, bearer, post, sendJson, correct };
 });
 
 const rowOf = ({ historyRows }: Pick<AppState, "historyRows">, name: string): FeedRow =>
@@ -132,6 +137,12 @@ const plannedIn = ({ groups }: BudgetView): ReadonlyArray<string> =>
 
 const planShown = ({ budgetView }: Pick<AppState, "budgetView">): ReadonlyArray<string> =>
   Option.match(budgetView, { onNone: () => [], onSome: plannedIn });
+
+const paymentIn = ({ recurringView }: Pick<AppState, "recurringView">): RecurringEntry =>
+  recurringView.pipe(
+    Option.flatMap(({ days }) => Arr.head(days.flatMap(({ entries }) => entries))),
+    Option.getOrThrow
+  );
 
 const budgetsSettled = ({ budgetEditing }: Observed): boolean =>
   budgetEditing.sent.length === 0 && Option.isNone(budgetEditing.window);
@@ -436,6 +447,46 @@ it.layer(
       expect(
         planShown(yield* plan(categoryIds.vivienda, { name: "Casa", currency: "COP" }))
       ).toStrictEqual(["Alimentación COP Restaurantes", "Casa COP Vivienda"]);
+    })
+  );
+
+  it.effect("stops counting as paid what the server had matched, once its mark is removed", () =>
+    Effect.gen(function* () {
+      const { run, until, sendJson } = yield* openAsAlice({ ledger: "full" });
+      const opened = yield* run(goTo("movimientos"));
+      const { id, day } = rowOf(opened, "El Corral");
+      const [charge] = savedAs(opened, id);
+
+      yield* sendJson("/recurring-plans/edits", {
+        expectedRevision: 0,
+        edit: {
+          kind: "create",
+          id: "60000001-0000-4000-8000-000000000001",
+          plan: {
+            name: "Almuerzos",
+            kind: "expense",
+            currency: charge?.money.currency,
+            amountMode: "fixed",
+            money: charge?.money,
+            frequency: "monthly",
+            firstDate: day,
+            timeZone: "America/Bogota",
+            counterparty: "El Corral",
+          },
+        },
+      });
+
+      const matched = paymentIn(yield* run(goTo("recurrentes")));
+
+      expect(matched).toMatchObject({ name: "Almuerzos", status: "completed" });
+
+      const unmarked = yield* run(UnmarkPayment.make({ key: matched.key }));
+
+      expect(paymentIn(unmarked).status).not.toBe("completed");
+
+      yield* until(({ recurringEditing: { sent } }) => sent.length === 0);
+
+      expect(paymentIn(yield* run(RefreshDashboard.make({}))).status).not.toBe("completed");
     })
   );
 

@@ -16,7 +16,11 @@ import { UserId } from "~/identity/model.pure";
 import { inProcessStore } from "~/user-store/in-process-store.test-fixture";
 import { ApplyRecurringCanonicalInput, RecurringWorkspaceQuery } from "./declarations";
 import { type RecurringEdit, type RecurringPlanInput } from "./model.pure";
-import { editLocalRecurringPlan, workspace } from "~/recurring-plans/internal/sqlite-plans";
+import {
+  editLocalRecurringPlan,
+  prepareLocalRecurringEdit,
+  workspace,
+} from "~/recurring-plans/internal/sqlite-plans";
 import { RecurringPlanningUnavailable } from "./recurring-plans-contract";
 
 const user = UserId.make("10000000-0000-4000-8000-000000000001");
@@ -71,6 +75,16 @@ const capture = (store: Store, payments: ReadonlyArray<Payment>): void => {
   );
 };
 
+const correctAmount = (store: Store, id: string, amount = "80001"): void => {
+  store.exec(
+    "INSERT INTO transaction_corrections(id,user_id,transaction_id,previous_revision,changed_fields,before_facts,after_facts,corrected_at_ms) VALUES('correction',?,?,0,'[\"money\"]','{}','{}',1)",
+    user,
+    id
+  );
+  store.exec("UPDATE transactions SET amount=?,revision=1 WHERE id=?", amount, id);
+  store.exec("UPDATE transaction_projection_leaf SET amount=?,revision=1 WHERE id=?", amount, id);
+};
+
 type Plan = typeof RecurringPlanInput.Encoded;
 
 const plan = (fields: Partial<Plan>): Plan => ({
@@ -106,7 +120,7 @@ const mark = (fields: Partial<Mark["fulfillment"]>): Mark => ({
 
 const Body = Schema.Struct({ data: Schema.Json });
 
-const edit = Effect.fn(function* (store: Store, expectedRevision: number, input: Edit) {
+const edit = Effect.fn(function* (store: Store, expectedRevision: number | "latest", input: Edit) {
   const command = yield* Schema.decodeEffect(
     Schema.toCodecJson(ApplyRecurringCanonicalInput.fields.payload)
   )({ expectedRevision, edit: input });
@@ -244,16 +258,7 @@ it.effect("follows linked Transactions through refusal, correction and corruptio
       invalidFulfillmentIds: [],
     });
 
-    store.exec(
-      "INSERT INTO transaction_corrections(id,user_id,transaction_id,previous_revision,changed_fields,before_facts,after_facts,corrected_at_ms) VALUES('correction',?,?,0,'[\"money\"]','{}','{}',1)",
-      user,
-      uuid(1)
-    );
-    store.exec("UPDATE transactions SET amount='80001',revision=1 WHERE id=?", uuid(1));
-    store.exec(
-      "UPDATE transaction_projection_leaf SET amount='80001',revision=1 WHERE id=?",
-      uuid(1)
-    );
+    correctAmount(store, uuid(1));
 
     expect(yield* read(store)).toMatchObject({
       document: { revision: 4, fulfillments: [{ id: uuid(900) }, { id: uuid(901) }] },
@@ -270,6 +275,33 @@ it.effect("follows linked Transactions through refusal, correction and corruptio
       uuid(2)
     );
     expect(isCanonicalRejection(yield* Effect.flip(read(store)))).toBe(false);
+  })
+);
+
+it.effect.each([
+  { undecided: "early in the previous month", days: ["2026-05-05", "2026-05-06"], date: "05" },
+  { undecided: "late in the previous month", days: ["2026-05-28", "2026-05-29"], date: "28" },
+])("tells a decided month apart from one undecided $undecided", ({ days, date }) =>
+  Effect.gen(function* () {
+    const store = yield* openStore;
+
+    capture(
+      store,
+      [...days, `2026-06-${date}`].map((day, index) =>
+        payment(uuid(index + 1), { at: `${day}T15:00:00Z` })
+      )
+    );
+    yield* edit(store, 0, {
+      kind: "create",
+      id: gym,
+      plan: plan({ counterparty: "Gimnasio", firstDate: `2026-05-${date}` }),
+    });
+
+    expect(yield* read(store)).toMatchObject({
+      occurrences: [{ date: `2026-06-${date}`, status: "completed" }],
+      matchesComplete: false,
+      monthMatchesComplete: true,
+    });
   })
 );
 
@@ -478,5 +510,236 @@ it.effect(
         { id: transaction },
         { id: duplicate },
       ]);
+    })
+);
+
+it.effect.each([{}, { transactionId: uuid(1), actualDate: "2026-06-05" }])(
+  "pays once a payment that Fidy matched before its mark arrived (%o)",
+  (chosen) =>
+    Effect.gen(function* () {
+      const store = yield* openStore;
+      yield* edit(store, 0, {
+        kind: "create",
+        id: gym,
+        plan: plan({ counterparty: "Gimnasio", firstDate: "2026-06-05" }),
+      });
+      capture(store, [payment(uuid(1), { at: "2026-06-05T15:00:00Z" })]);
+
+      expect(yield* edit(store, "latest", mark(chosen))).toMatchObject({
+        revision: 1,
+        fulfillments: [{ id: uuid(1), automatic: true }],
+      });
+      expect(yield* read(store)).toMatchObject({
+        document: { revision: 1, fulfillments: [] },
+        occurrences: [
+          { status: "completed", completed: { amount: "80000" }, fulfillments: [{ id: uuid(1) }] },
+        ],
+      });
+    })
+);
+
+it.effect("marks over the latest document a payment whose mark is no longer valid", () =>
+  Effect.gen(function* () {
+    const store = yield* openStore;
+    capture(store, [payment(uuid(1))]);
+    yield* edit(store, 0, { kind: "create", id: gym, plan: plan({ firstDate: "2026-06-05" }) });
+    yield* edit(store, 1, mark({ transactionId: uuid(1) }));
+    correctAmount(store, uuid(1));
+
+    expect(yield* edit(store, "latest", mark({ id: uuid(901) }))).toMatchObject({ revision: 3 });
+    expect(yield* read(store)).toMatchObject({
+      occurrences: [{ status: "completed", fulfillments: [{ id: uuid(901) }] }],
+      invalidFulfillmentIds: [],
+    });
+  })
+);
+
+const partOf = (amount: string, id: number): Mark =>
+  mark({ id: uuid(id), money: { amount, currency: "COP" }, settled: false });
+
+it.effect("keeps a recorded part when what is left of its payment changed", () =>
+  Effect.gen(function* () {
+    const store = yield* openStore;
+    yield* edit(store, 0, { kind: "create", id: gym, plan: plan({ amountMode: "estimated" }) });
+    yield* edit(store, 1, partOf("50000", 900));
+    yield* edit(store, 2, partOf("30000", 901));
+    yield* edit(store, 3, { kind: "reverse", fulfillmentId: uuid(900) });
+
+    const { kind, fulfillment } = partOf("30000", 902);
+
+    yield* edit(store, "latest", {
+      kind,
+      fulfillment: { ...fulfillment, settled: true },
+      replaces: uuid(901),
+    });
+
+    expect(yield* read(store)).toMatchObject({
+      occurrences: [{ status: "completed", completed: { amount: "80000" } }],
+    });
+  })
+);
+
+it.effect("asks to approve the amount that will be saved over the latest document", () =>
+  Effect.gen(function* () {
+    const store = yield* openStore;
+    yield* edit(store, 0, { kind: "create", id: gym, plan: plan({}) });
+    yield* edit(store, 1, partOf("30000", 900));
+
+    const command = yield* Schema.decodeEffect(
+      Schema.toCodecJson(ApplyRecurringCanonicalInput.fields.payload)
+    )({
+      expectedRevision: "latest",
+      edit: mark({ id: uuid(901), money: { amount: "45000", currency: "COP" } }),
+    });
+
+    const { review } = yield* prepareLocalRecurringEdit(command, user, now).pipe(
+      Effect.provideContext(store.services)
+    );
+
+    const { effect } = yield* Option.getOrThrow(review).pipe(Effect.provideContext(store.services));
+
+    expect(effect).toContain("50.000");
+    expect(effect).not.toContain("45.000");
+  })
+);
+
+it.effect("changes the later payments whose marks are not valid when it is saved", () =>
+  Effect.gen(function* () {
+    const store = yield* openStore;
+    const weekly = plan({ frequency: "weekly", firstDate: "2026-06-05" });
+    const dearer = { ...weekly, money: { amount: "95000", currency: "COP" } } as const;
+
+    capture(store, [
+      payment(uuid(1), { counterparty: "Otro", at: "2026-06-12T15:00:00Z" }),
+      payment(uuid(2), { counterparty: "Otro", at: "2026-06-19T15:00:00Z" }),
+    ]);
+    yield* edit(store, 0, { kind: "create", id: gym, plan: weekly });
+    yield* edit(
+      store,
+      1,
+      mark({ date: "2026-06-12", actualDate: "2026-06-12", transactionId: uuid(1) })
+    );
+    yield* edit(
+      store,
+      2,
+      mark({
+        id: uuid(901),
+        date: "2026-06-19",
+        actualDate: "2026-06-19",
+        transactionId: uuid(2),
+      })
+    );
+    correctAmount(store, uuid(1));
+    yield* edit(store, "latest", {
+      kind: "edit",
+      planId: gym,
+      date: "2026-06-05",
+      scope: "forward",
+      plan: dearer,
+    });
+
+    expect(yield* read(store)).toMatchObject({
+      document: { fulfillments: [{ id: uuid(901) }] },
+      occurrences: [
+        { date: "2026-06-05", plan: { money: { amount: "95000" } } },
+        { date: "2026-06-12", plan: { money: { amount: "95000" } } },
+        { date: "2026-06-19", status: "completed", plan: { money: { amount: "80000" } } },
+        { date: "2026-06-26", plan: { money: { amount: "95000" } } },
+      ],
+    });
+  })
+);
+
+it.effect("changes nothing when the latest document already has the result", () =>
+  Effect.gen(function* () {
+    const store = yield* openStore;
+    yield* edit(store, "latest", { kind: "create", id: gym, plan: plan({}) });
+    yield* edit(
+      store,
+      "latest",
+      mark({ money: { amount: "30000", currency: "COP" }, settled: false })
+    );
+    yield* edit(store, "latest", mark({ id: uuid(901) }));
+
+    expect(yield* read(store)).toMatchObject({
+      document: { revision: 3 },
+      occurrences: [{ status: "completed", completed: { amount: "80000" } }],
+    });
+
+    const stop: Edit = { kind: "lifecycle", planId: gym, date: "2026-06-10", action: "stop" };
+    yield* edit(store, "latest", stop);
+
+    const unmark: Edit = { kind: "reverse", fulfillmentId: uuid(901) };
+    yield* edit(store, "latest", unmark);
+
+    const repeated: ReadonlyArray<Edit> = [
+      { kind: "create", id: gym, plan: plan({}) },
+      { ...stop, date: "2026-06-09" },
+      unmark,
+    ];
+
+    const answers = yield* Effect.forEach(repeated, (each) => edit(store, "latest", each));
+
+    expect(answers).toMatchObject(repeated.map(() => ({ revision: 5 })));
+    expect(yield* Effect.flip(edit(store, 4, another))).toStrictEqual(refused);
+  })
+);
+
+it.effect("does not pay another payment with the Transaction of a mark it drops", () =>
+  Effect.gen(function* () {
+    const store = yield* openStore;
+    const settings = plan({ counterparty: "Gimnasio", firstDate: "2026-06-05" });
+
+    capture(store, [payment(uuid(1), { amount: "70000", at: "2026-06-05T15:00:00Z" })]);
+    yield* edit(store, 0, { kind: "create", id: gym, plan: settings });
+    yield* edit(
+      store,
+      1,
+      mark({
+        actualDate: "2026-06-05",
+        money: { amount: "70000", currency: "COP" },
+        transactionId: uuid(1),
+      })
+    );
+    correctAmount(store, uuid(1), "80000");
+    yield* edit(store, 2, { kind: "create", id: rent, plan: settings });
+    yield* edit(store, "latest", mark({ id: uuid(901) }));
+
+    expect(yield* read(store)).toMatchObject({
+      occurrences: [
+        { planId: rent, status: "unconfirmed" },
+        { planId: gym, status: "completed" },
+      ],
+    });
+  })
+);
+
+it.effect.each(["no longer valid", "already removed"])(
+  "replaces over the latest document a mark that is %s",
+  (state) =>
+    Effect.gen(function* () {
+      const store = yield* openStore;
+      capture(store, [payment(uuid(1))]);
+      yield* edit(store, 0, { kind: "create", id: gym, plan: plan({ firstDate: "2026-06-05" }) });
+      yield* edit(store, 1, mark({ transactionId: uuid(1) }));
+      correctAmount(store, uuid(1));
+
+      if (state === "already removed") {
+        yield* edit(store, 2, { kind: "reverse", fulfillmentId: uuid(900) });
+      }
+
+      yield* edit(store, "latest", {
+        ...mark({
+          id: uuid(901),
+          money: { amount: "80001", currency: "COP" },
+          transactionId: uuid(1),
+        }),
+        replaces: uuid(900),
+      });
+
+      expect(yield* read(store)).toMatchObject({
+        occurrences: [{ status: "completed", fulfillments: [{ id: uuid(901) }] }],
+        invalidFulfillmentIds: [],
+      });
     })
 );

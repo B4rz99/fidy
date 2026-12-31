@@ -13,7 +13,6 @@ import { sessionAtom } from "@/session/owner";
 import { UploadIcon } from "@/ui/icon";
 import { IconButton } from "@/ui/icon-button";
 import { Toast } from "@/ui/toast";
-import { RoomForToast } from "@/ui/toast-host";
 import {
   type FileSource,
   PhoneFiles,
@@ -108,11 +107,10 @@ const open = ({ id, outcome }: Upload): void => {
 const loadMore = (): void => run(withModel((model) => model.loadMore));
 
 export const UploadCardsFeature = (): JSX.Element => {
-  const { uploads, unseenFailures } = useAtomValue(uploadAtom);
+  const { uploads } = useAtomValue(uploadAtom);
 
   return (
     <>
-      {unseenFailures.length > 0 ? <RoomForToast /> : null}
       {uploads.map((upload) => (
         <UploadCard
           key={upload.id}

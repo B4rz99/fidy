@@ -3383,6 +3383,93 @@
         "type": "array",
         "uniqueItems": true
       },
+      "ListedRecurringSeries": {
+        "additionalProperties": false,
+        "properties": {
+          "announcement": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "eligible"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "suppressed"
+                    ],
+                    "type": "string"
+                  },
+                  "reason": {
+                    "enum": [
+                      "backfill",
+                      "cold-start"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "reason"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "cadence": {
+            "$ref": "#/components/schemas/Objects_49"
+          },
+          "categoryId": {
+            "$ref": "#/components/schemas/CategoryId"
+          },
+          "confirmedAt": {
+            "$ref": "#/components/schemas/UtcTimestamp"
+          },
+          "counterparty": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+            "type": "string"
+          },
+          "firstOccurredAt": {
+            "$ref": "#/components/schemas/UtcTimestamp"
+          },
+          "id": {
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+            "type": "string"
+          },
+          "lastOccurredAt": {
+            "$ref": "#/components/schemas/UtcTimestamp"
+          },
+          "money": {
+            "$ref": "#/components/schemas/Objects_48"
+          }
+        },
+        "required": [
+          "id",
+          "counterparty",
+          "money",
+          "cadence",
+          "firstOccurredAt",
+          "lastOccurredAt",
+          "confirmedAt",
+          "announcement"
+        ],
+        "type": "object"
+      },
       "Locale": {
         "enum": [
           "es-CO"
@@ -5625,9 +5712,19 @@
             ]
           },
           "expectedRevision": {
-            "maximum": 9007199254740991,
-            "minimum": -9007199254740991,
-            "type": "integer"
+            "anyOf": [
+              {
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              {
+                "enum": [
+                  "latest"
+                ],
+                "type": "string"
+              }
+            ]
           },
           "view": {
             "enum": [
@@ -6405,90 +6502,6 @@
         ],
         "type": "object"
       },
-      "RecurringSeries": {
-        "additionalProperties": false,
-        "properties": {
-          "announcement": {
-            "anyOf": [
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "kind": {
-                    "enum": [
-                      "eligible"
-                    ],
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "kind"
-                ],
-                "type": "object"
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "kind": {
-                    "enum": [
-                      "suppressed"
-                    ],
-                    "type": "string"
-                  },
-                  "reason": {
-                    "enum": [
-                      "backfill",
-                      "cold-start"
-                    ],
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "kind",
-                  "reason"
-                ],
-                "type": "object"
-              }
-            ]
-          },
-          "cadence": {
-            "$ref": "#/components/schemas/Objects_49"
-          },
-          "confirmedAt": {
-            "$ref": "#/components/schemas/UtcTimestamp"
-          },
-          "counterparty": {
-            "maxLength": 120,
-            "minLength": 1,
-            "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
-            "type": "string"
-          },
-          "firstOccurredAt": {
-            "$ref": "#/components/schemas/UtcTimestamp"
-          },
-          "id": {
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
-            "type": "string"
-          },
-          "lastOccurredAt": {
-            "$ref": "#/components/schemas/UtcTimestamp"
-          },
-          "money": {
-            "$ref": "#/components/schemas/Objects_48"
-          }
-        },
-        "required": [
-          "id",
-          "counterparty",
-          "money",
-          "cadence",
-          "firstOccurredAt",
-          "lastOccurredAt",
-          "confirmedAt",
-          "announcement"
-        ],
-        "type": "object"
-      },
       "RecurringSeriesPage": {
         "additionalProperties": false,
         "properties": {
@@ -6551,7 +6564,7 @@
           },
           "series": {
             "items": {
-              "$ref": "#/components/schemas/RecurringSeries"
+              "$ref": "#/components/schemas/ListedRecurringSeries"
             },
             "type": "array"
           }
@@ -11145,9 +11158,19 @@
                         ]
                       },
                       "expectedRevision": {
-                        "maximum": 9007199254740991,
-                        "minimum": -9007199254740991,
-                        "type": "integer"
+                        "anyOf": [
+                          {
+                            "maximum": 9007199254740991,
+                            "minimum": -9007199254740991,
+                            "type": "integer"
+                          },
+                          {
+                            "enum": [
+                              "latest"
+                            ],
+                            "type": "string"
+                          }
+                        ]
                       },
                       "view": {
                         "enum": [
@@ -23228,6 +23251,9 @@
                           "pattern": "^20\\d{2}-(0[1-9]|1[0-2])$",
                           "type": "string"
                         },
+                        "monthMatchesComplete": {
+                          "type": "boolean"
+                        },
                         "occurrences": {
                           "items": {
                             "$ref": "#/components/schemas/Objects_60"
@@ -23295,7 +23321,8 @@
                         "linkedTransactions",
                         "invalidFulfillmentIds",
                         "matches",
-                        "matchesComplete"
+                        "matchesComplete",
+                        "monthMatchesComplete"
                       ],
                       "type": "object"
                     },
@@ -23417,7 +23444,7 @@
     },
     "/recurring-plans/edits": {
       "post": {
-        "description": "Create/edit plans, lifecycle, occurrences, tracking, Transaction associations or suggestions. Read recurringPlans.getRecurringWorkspace for the revision and plan ID, then propose the edit; the host obtains exact approval. Reread unknown outcomes; never replay blindly. Tracking creates no Transactions and never cancels external services. Set view to compact for a response containing only the latest revision per plan; stored history is preserved.",
+        "description": "Create/edit plans, lifecycle, occurrences, tracking, Transaction associations or suggestions. Read recurringPlans.getRecurringWorkspace for the revision and plan ID, then propose the edit; the host obtains exact approval. Send the revision you read: latest is for the app, and saves over whatever is there, changing nothing when the result already is. Reread unknown outcomes; never replay blindly. Tracking creates no Transactions and never cancels external services. Set view to compact for a response containing only the latest revision per plan; stored history is preserved.",
         "operationId": "recurringPlans.applyRecurringEdit",
         "parameters": [],
         "requestBody": {
@@ -23545,7 +23572,7 @@
     },
     "/recurring-series": {
       "get": {
-        "description": "List your detected historical monthly recurring-charge patterns with explicit Currency and latest observed Money. Three unambiguous charges establish a pattern, not an active commitment. Check evaluation status before treating results as complete; follow the cursor for more patterns.",
+        "description": "List your detected historical monthly recurring-charge patterns with explicit Currency, latest observed Money and the Category of the latest charge. Three unambiguous charges establish a pattern, not an active commitment. Check evaluation status before treating results as complete; follow the cursor for more patterns.",
         "operationId": "recurring.listRecurringSeries",
         "parameters": [
           {

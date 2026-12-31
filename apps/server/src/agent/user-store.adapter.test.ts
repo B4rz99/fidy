@@ -442,7 +442,7 @@ it.effect("dismisses a reviewed recurring suggestion without claiming to cancel 
     const turns = yield* hostedTurns();
     const series = "22460000-0000-4000-8000-000000000050";
     turns.exec(
-      "INSERT INTO recurring_series(user_id,id,currency,counterparty_key,series_json,evidence_json,reference_json,valid) VALUES(?,?,'COP','streaming',?,'{}','{}',1)",
+      "INSERT INTO recurring_series(user_id,id,currency,counterparty_key,series_json,evidence_json,reference_json,valid) VALUES(?,?,'COP','streaming',?,?,'{}',1)",
       alice.user,
       series,
       json({
@@ -454,6 +454,14 @@ it.effect("dismisses a reviewed recurring suggestion without claiming to cancel 
         lastOccurredAt: "2026-11-10T15:00:00.000Z",
         confirmedAt: "2026-11-11T15:00:00.000Z",
         announcement: { kind: "eligible" },
+      }),
+      json({
+        supportingTransactionIds: [1, 2, 3].map(
+          (index) => `22460000-0000-4000-8000-00000000060${index}`
+        ),
+        latestTransactionId: "22460000-0000-4000-8000-000000000603",
+        detectorRevision: "monthly-v1",
+        evaluatedFactRevision: 1,
       })
     );
 

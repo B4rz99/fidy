@@ -4,7 +4,20 @@ import { Detail, Draft, DraftChanges } from "./draft";
 
 export { amountText, draftMoney, groupAmount } from "./amount";
 
-export { dayAt, dayBefore, dayLabel, monthLabel, phoneTimeZone, startOfDay } from "./day";
+export {
+  calendarMonth,
+  dayAt,
+  dayBefore,
+  dayLabel,
+  dayOfYear,
+  lastDayOf,
+  monthFrom,
+  monthLabel,
+  phoneTimeZone,
+  startOfDay,
+  weekDays,
+  weekdayName,
+} from "./day";
 
 export { Day, Detail, Draft, DraftChanges, emptyDraft, nonBlankText } from "./draft";
 

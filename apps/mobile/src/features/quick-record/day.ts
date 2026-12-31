@@ -54,6 +54,10 @@ export const dayLabel = ({
 export const fullDayLabel = (day: Day): string =>
   formatted(day, { weekday: "long", day: "numeric", month: "long", year: "numeric" });
 
+export const weekdayName = (day: Day): string => formatted(day, { weekday: "long" });
+
+export const dayOfYear = (day: Day): string => formatted(day, { day: "numeric", month: "long" });
+
 const firstOfMonth = (day: Day): Day => `${day.slice(0, "YYYY-MM".length)}-01`;
 
 export const monthFrom = ({ day, months }: Readonly<{ day: Day; months: number }>): Day =>
@@ -64,6 +68,11 @@ export const monthLabel = (day: Day): string => {
 
   return `${label.slice(0, 1).toLocaleUpperCase(locale)}${label.slice(1)}`;
 };
+
+export const lastDayOf = (day: Day): Day =>
+  calendarDate(firstOfMonth(day)).pipe(DateTime.endOf("month"), DateTime.formatIsoDateUtc);
+
+export const weekDays = ["DOM", "LUN", "MAR", "MIÉ", "JUE", "VIE", "SÁB"];
 
 type CalendarMonth = Readonly<{
   title: string;

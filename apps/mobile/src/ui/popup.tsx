@@ -1,5 +1,5 @@
 import { Option } from "effect";
-import { type JSX, type ReactNode, useRef } from "react";
+import { type ComponentProps, type JSX, type ReactNode, useRef } from "react";
 import {
   FlatList,
   type FlatListProps,
@@ -190,7 +190,7 @@ export const ActionPopup = ({
 }: DoneProps &
   Pick<DialogProps, "warning" | "footer"> &
   Leaving &
-  Readonly<{ done: "Listo" | "Cancelar" }>): JSX.Element => (
+  Readonly<{ done: "Listo" | "Cancelar" | "Cerrar" }>): JSX.Element => (
   <DialogWindow
     {...props}
     action={
@@ -204,6 +204,19 @@ export const ActionPopup = ({
 export const Popup = ({ children, ...props }: DoneProps): JSX.Element => (
   <ActionPopup {...props} warning={Option.none()} done="Listo" footer={null} onGone={Option.none()}>
     <PopupBody>{children}</PopupBody>
+  </ActionPopup>
+);
+
+export const Window = ({
+  children,
+  ...props
+}: PopupProps &
+  Pick<ComponentProps<typeof ActionPopup>, "done"> &
+  Pick<DialogProps, "warning">): JSX.Element => (
+  <ActionPopup {...props} onDone={props.onClose} footer={null} onGone={Option.none()}>
+    <PopupBody>
+      <View style={{ gap: spacing.md }}>{children}</View>
+    </PopupBody>
   </ActionPopup>
 );
 

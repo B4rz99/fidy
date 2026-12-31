@@ -111,6 +111,12 @@ const alertCircle = [
 
 const clock01 = ["M2 12A10 10 0 1 0 22 12A10 10 0 1 0 2 12Z", "M12 8V12L14 14"];
 
+const calendar = ["M4 6H20V20H4ZM4 10H20M8 3.5V7M16 3.5V7"];
+
+export const CalendarIcon = (props: IconProps): JSX.Element => (
+  <OutlineIcon {...props} paths={calendar} />
+);
+
 export const FileIcon = (props: IconProps): JSX.Element => (
   <OutlineIcon {...props} paths={file02} />
 );

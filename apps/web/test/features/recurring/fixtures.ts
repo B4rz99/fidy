@@ -76,6 +76,7 @@ export const workspace = wire({
   invalidFulfillmentIds: [],
   matches: [],
   matchesComplete: true,
+  monthMatchesComplete: true,
 });
 
 export const wireTransaction = wire({

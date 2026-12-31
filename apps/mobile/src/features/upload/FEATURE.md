@@ -49,8 +49,7 @@ the files. The server reads every file (see
   ["Por revisar"](../needs-review/FEATURE.md) shows them. If that cannot be read, the card stays;
   tapping it opens "Por revisar" and removes it.
 - An outcome that arrives while the User is outside Movimientos also shows as a toast. A failure shows it in
-  Movimientos too, because its card may be out of view above the list. The cards make room for that toast, so at the
-  top of the list both can be read and used.
+  Movimientos too, because its card may be out of view above the list.
 - Inicio, Movimientos and the review queue reload when a file is recorded.
 
 ## Failing

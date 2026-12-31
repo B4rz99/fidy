@@ -11,6 +11,7 @@ import {
 import { DateTime, Option, Schema } from "effect";
 import type { Account } from "./in-process-server";
 import type { ServedBudget } from "./served-budgets";
+import type { ServedRecurring } from "./served-recurring";
 import type { ServedReview } from "./served-reviews";
 
 const uuidSuffixLength = 12;
@@ -204,6 +205,7 @@ type Contents = Readonly<{
   reviews: ReadonlyArray<ServedReview>;
   reviewsPerPage: number;
   budgets: ReadonlyArray<ServedBudget>;
+  recurring: ServedRecurring;
 }>;
 
 export const accountOf = ({
@@ -212,10 +214,12 @@ export const accountOf = ({
   reviews,
   reviewsPerPage,
   budgets,
+  recurring,
 }: Contents & Readonly<{ id: string }>): Account => ({
   user: user(id),
   ledger: { transactions, version: 1 },
   reviews,
   reviewsPerPage,
   budgets,
+  recurring,
 });

@@ -2,6 +2,7 @@ import { NodeFileSystem } from "@effect/platform-node";
 import { it } from "@effect/vitest";
 import { DateTime, Effect, Schema } from "effect";
 import { afterAll, expect } from "vitest";
+import { categoryIds } from "~/categories/model.pure";
 import {
   closeSharedNativeRuntimes,
   makeSharedNativeTransactionJourney,
@@ -49,6 +50,7 @@ const openJourney = Effect.fn(function* () {
         money: { amount: "42000", currency: "COP" },
         direction: "outflow",
         counterparty: "Netflix",
+        categoryId: categoryIds.viajes,
         occurredAt,
       },
     });
@@ -129,6 +131,7 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
               money: { amount: "42000", currency: "COP" },
               firstOccurredAt: "2025-01-05T15:00:00.000Z",
               lastOccurredAt: "2025-03-05T15:00:00.000Z",
+              categoryId: categoryIds.viajes,
             },
           ],
           evaluation: {

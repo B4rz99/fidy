@@ -1,0 +1,122 @@
+appId: ${APP_ID}
+name: Confirming, marking, creating, editing and stopping recurring payments in Recurrentes
+---
+- evalScript: '${output.recurring = http.post("http://127.0.0.1:4177/seed", { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ as: "alice", recurring: "full" }) })}'
+- tapOn: "Presupuestos"
+- tapOn:
+    id: "open-recurring"
+- extendedWaitUntil:
+    visible:
+      id: "recurring-day-28"
+    timeout: 30000
+- waitForAnimationToEnd
+- takeScreenshot: 31-recurring
+- tapOn:
+    id: "recurring-day-28"
+- tapOn: "Netflix.*"
+- assertVisible: "Primer cobro.*"
+- waitForAnimationToEnd
+- takeScreenshot: 32-recurring-detected
+- tapOn:
+    id: "confirm-detected"
+- extendedWaitUntil:
+    visible: "Recurrente confirmado"
+    timeout: 5000
+- takeScreenshot: 33-recurring-confirmed
+- tapOn:
+    id: "undo-recurring"
+- assertVisible: "Netflix.*Detectado.*"
+- tapOn:
+    id: "recurring-day-28"
+- tapOn:
+    id: "recurring-day-11"
+- tapOn: "Enel.*"
+- waitForAnimationToEnd
+- takeScreenshot: 34-recurring-payment
+- tapOn:
+    id: "mark-payment"
+- extendedWaitUntil:
+    visible:
+      id: "mark-without-transaction"
+    timeout: 30000
+- waitForAnimationToEnd
+- takeScreenshot: 35-recurring-mark
+- tapOn:
+    id: "mark-without-transaction"
+- extendedWaitUntil:
+    visible: "Enel.*Completado.*"
+    timeout: 5000
+- tapOn:
+    id: "new-recurring"
+- extendedWaitUntil:
+    visible:
+      id: "recurring-form"
+    timeout: 30000
+- tapOn: "Nombre.*"
+- inputText: "Gimnasio"
+- tapOn:
+    id: "accept-name"
+- tapOn:
+    id: "key-9"
+- repeat:
+    times: 4
+    commands:
+      - tapOn:
+          id: "key-0"
+- tapOn: "Se repite.*"
+- tapOn: "Dos veces al mes"
+- tapOn:
+    id: "month-day-15"
+- tapOn:
+    id: "month-day-last"
+- waitForAnimationToEnd
+- takeScreenshot: 36-recurring-days
+- tapOn:
+    id: "accept-days"
+- assertVisible: "Se repite.*El 15 y el último.*"
+- waitForAnimationToEnd
+- takeScreenshot: 37-recurring-form
+- tapOn:
+    id: "save-recurring"
+- extendedWaitUntil:
+    visible:
+      id: "recurring-day-22"
+    timeout: 30000
+- tapOn:
+    id: "recurring-day-22"
+- tapOn: "Smart Fit.*"
+- tapOn:
+    id: "edit-recurring"
+- extendedWaitUntil:
+    visible: "Editar recurrente"
+    timeout: 30000
+- tapOn:
+    id: "key-0"
+- tapOn:
+    id: "save-recurring"
+- assertVisible: "¿Qué quieres cambiar?"
+- waitForAnimationToEnd
+- takeScreenshot: 38-recurring-scope
+- tapOn:
+    id: "save-forward"
+- extendedWaitUntil:
+    visible: "Smart Fit.*899.000.*"
+    timeout: 30000
+- tapOn: "Smart Fit.*"
+- tapOn:
+    id: "stop-recurring"
+- assertVisible: "¿Dejar de seguir Smart Fit?"
+- waitForAnimationToEnd
+- takeScreenshot: 39-recurring-stop
+- tapOn:
+    id: "confirm"
+- extendedWaitUntil:
+    visible: "Recurrente detenido"
+    timeout: 5000
+- takeScreenshot: 40-recurring-stopped
+- tapOn:
+    id: "close-recurring"
+- extendedWaitUntil:
+    visible:
+      id: "open-recurring"
+    timeout: 30000

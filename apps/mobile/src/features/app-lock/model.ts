@@ -22,6 +22,7 @@ import type { DashboardState } from "@/features/dashboard/contract";
 import { DashboardModel, dashboardAtom, feedAtom } from "@/features/dashboard/model";
 import { NeedsReviewModel } from "@/features/needs-review/model";
 import { QuickRecordModel } from "@/features/quick-record/model";
+import { RecurringModel } from "@/features/recurring/model";
 import { CorrectionModel } from "@/features/transactions/model";
 import { UploadModel, cameraOpenAtom } from "@/features/upload/model";
 import { Navigator } from "@/navigation/navigator";
@@ -146,6 +147,7 @@ type Deps = Readonly<{
   quickRecord: QuickRecordModel["Service"];
   corrections: CorrectionModel["Service"];
   budgets: BudgetsModel["Service"];
+  recurring: RecurringModel["Service"];
   reviews: NeedsReviewModel["Service"];
   uploads: UploadModel["Service"];
   navigator: Navigator["Service"];
@@ -291,6 +293,7 @@ const passWith = (deps: Deps, registry: Registry): Effect.Effect<boolean> =>
     yield* deps.quickRecord.openDetail(Option.none());
     yield* deps.corrections.followRoute(Inicio.make({}));
     yield* deps.budgets.followRoute(Inicio.make({}));
+    yield* deps.recurring.followRoute(Inicio.make({}));
     yield* deps.reviews.followRoute(Inicio.make({}));
     yield* deps.uploads.openWindow(Option.none());
     yield* publishTo(deps, registry, {});
@@ -400,6 +403,7 @@ const comeBackWith = (deps: Deps): Effect.Effect<void> =>
 
     yield* deps.reviews.reread;
     yield* deps.budgets.followMonth;
+    yield* deps.recurring.followMonth;
   });
 
 const isNoticeInView = (deps: Deps): Effect.Effect<boolean> =>
@@ -432,6 +436,7 @@ const changePresenceWith = (deps: Deps): ((presence: Presence) => Effect.Effect<
       yield* deps.quickRecord.revealFailures;
       yield* deps.corrections.revealFailures;
       yield* deps.budgets.revealFailures;
+      yield* deps.recurring.revealFailures;
       yield* deps.reviews.revealFailures;
     }
 
@@ -465,6 +470,7 @@ export class AppLockModel extends Context.Service<
       quickRecord: yield* QuickRecordModel,
       corrections: yield* CorrectionModel,
       budgets: yield* BudgetsModel,
+      recurring: yield* RecurringModel,
       reviews: yield* NeedsReviewModel,
       uploads: yield* UploadModel,
       navigator: yield* Navigator,

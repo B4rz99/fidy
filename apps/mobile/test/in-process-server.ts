@@ -40,6 +40,7 @@ import {
 import { HttpApi, HttpApiBuilder, type HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
 import { type Ledger, changeLedger, corrected, readLedger, totalsIn } from "./served-ledger";
 import { type ServedBudget, createdBudget, readPlan, updatedBudget } from "./served-budgets";
+import { type ServedRecurring, editedRecurring, readRecurring } from "./served-recurring";
 import { type ServedReview, readWorkspace, resolveReview, reviewNumbered } from "./served-reviews";
 
 const {
@@ -57,6 +58,10 @@ const { getReviewWorkspace, getReviewItem, getReviewMaterial, applyReviewEdit } 
 
 const { getBudgetStatus, createBudget, updateBudget, deleteBudget } =
   FidyApi.groups.budgets.endpoints;
+
+const { listRecurringSeries } = FidyApi.groups.recurring.endpoints;
+
+const { getRecurringWorkspace, applyRecurringEdit } = FidyApi.groups.recurringPlans.endpoints;
 
 const { disclosure, start, status, complete, startApple, completeApple } =
   AppLoginApi.groups.appProviderAuthentication.endpoints;
@@ -88,6 +93,13 @@ const ServedApi = HttpApi.make("fidy")
     )
   )
   .add(HttpApiGroup.make("budgets").add(getBudgetStatus, createBudget, updateBudget, deleteBudget))
+  .add(
+    HttpApiGroup.make("recurring").add(
+      listRecurringSeries,
+      getRecurringWorkspace,
+      applyRecurringEdit
+    )
+  )
   .add(AppLoginApi.groups.appLogin)
   .add(
     HttpApiGroup.make("appProviderAuthentication").add(
@@ -106,6 +118,7 @@ export type Account = {
   readonly reviewsPerPage: number;
   reviews: ReadonlyArray<ServedReview>;
   budgets: ReadonlyArray<ServedBudget>;
+  recurring: ServedRecurring;
 };
 
 type Receipt = Readonly<{ input: string; response: HttpServerResponse.HttpServerResponse }>;
@@ -471,6 +484,44 @@ const budgetHandlers = (served: Served): Handled<"budgets"> =>
       .handle("deleteBudget", (asked) => unplanned(served, asked))
   );
 
+const replannedRecurring = Effect.fnUntraced(function* (
+  served: Served,
+  { request, payload }: HttpApiEndpoint.Request<typeof applyRecurringEdit>
+) {
+  const account = yield* accountOf(served, request);
+  const next = editedRecurring({ recurring: account.recurring, payload });
+
+  if (Option.isNone(next)) return refused("validation_failed");
+
+  account.recurring = next.value;
+
+  return { data: next.value.document, next: [] };
+});
+
+const recurringHandlers = (served: Served): Handled<"recurring"> =>
+  HttpApiBuilder.group(ServedApi, "recurring", (handlers) =>
+    handlers
+      .handle("listRecurringSeries", ({ request }) =>
+        Effect.flatMap(accountOf(served, request), ({ recurring: { series } }) =>
+          successOf(listRecurringSeries, {
+            data: { series, evaluation: { kind: "not-evaluated" }, cursor: Option.none() },
+            next: [],
+          })
+        )
+      )
+      .handle("getRecurringWorkspace", ({ request, query: { month } }) =>
+        Effect.zipWith(
+          accountOf(served, request),
+          DateTime.now,
+          ({ recurring, ledger: { transactions }, user: { timeZone } }, now) => ({
+            data: readRecurring({ recurring, transactions, month, now, timeZone }),
+            next: [],
+          })
+        )
+      )
+      .handle("applyRecurringEdit", (asked) => replannedRecurring(served, asked))
+  );
+
 const bearerLength = 43;
 
 const pollingIntervalSeconds = 5;
@@ -704,6 +755,7 @@ export const inProcessServer = Effect.fn(function* (
         accountHandlers(served),
         reviewHandlers(served),
         budgetHandlers(served),
+        recurringHandlers(served),
         appLoginHandlers(served),
         providerHandlers(served),
       ]),
