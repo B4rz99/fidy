@@ -733,3 +733,110 @@ it.effect("rolls back both hosted writes when the final child audit is lost", ()
     ]);
   })
 );
+
+it.effect("refuses a different ordered batch under an earlier confirmation", () =>
+  Effect.gen(function* () {
+    const turns = yield* hostedTurns();
+    remember(turns, rent, "El arriendo vence el día 5");
+    const older = yield* requested(turns, reviewedPair);
+
+    const latest = yield* requested(
+      turns,
+      batch([
+        ["dashboard.initializeDashboard", {}],
+        ["memory.forget", { params: { id: rent } }],
+      ])
+    );
+
+    expect(older.command).not.toBe(latest.command);
+    const refused = yield* turns.converse(older.command);
+    expect(refused.text).toBe(unavailable);
+    unchangedPair(turns);
+    const accepted = yield* turns.converse(latest.command);
+    expect(accepted.text).toBe(confirmed);
+    expect(children(turns, accepted.turnId)).toEqual([
+      { operation: "dashboard.initializeDashboard", outcome: "success" },
+      { operation: "memory.forget", outcome: "success" },
+    ]);
+  })
+);
+
+it.effect("refuses a confirmation revoked between admission and execution", () =>
+  Effect.gen(function* () {
+    const turns = yield* hostedTurns();
+    remember(turns, rent, "El arriendo vence el día 5");
+    const { command } = yield* requested(turns, reviewedPair);
+    expect(command).toMatch(/^CONFIRMAR [a-f0-9]{64}$/u);
+    const turnId = yield* turns.start(command);
+    turns.exec("UPDATE web_sessions SET revoked_at_ms=?", turnInstant);
+    yield* turns.runAlarm;
+    unchangedPair(turns);
+    expect(executed(turns, turnId)).toEqual([]);
+    expect((yield* turns.post("/progress", { turnId })).status).toBe(401);
+  })
+);
+
+it.effect("admits one competing confirmation and retains its reply through eviction", () =>
+  Effect.gen(function* () {
+    const turns = yield* hostedTurns();
+    remember(turns, rent, "El arriendo vence el día 5");
+    const { command } = yield* requested(turns, reviewedPair);
+    expect(command).toMatch(/^CONFIRMAR [a-f0-9]{64}$/u);
+
+    const responses = yield* Effect.all(
+      [turns.post("", { text: command }), turns.post("", { text: command })],
+      { concurrency: 2 }
+    );
+
+    expect(responses.map(({ status }) => status).sort((left, right) => left - right)).toEqual([
+      202, 409,
+    ]);
+    const [row] = turns.exec("SELECT id FROM hosted_turns WHERE state='queued'");
+    const { id } = yield* Schema.decodeUnknownEffect(Schema.Struct({ id: Schema.String }))(row);
+    yield* turns.runAlarm;
+    const original = yield* turns.proposal(id);
+    expect(original.text).toBe(confirmed);
+    yield* native(() => turns.user.settled());
+    turns.user.evict();
+    const replay = yield* turns.proposal(id);
+    expect(replay).toEqual(original);
+    expect((yield* turns.deliver(id, replay.receipt)).status).toBe(200);
+    const repeated = yield* turns.converse(command);
+    expect(repeated.text).toBe(unavailable);
+    expect(executed(turns, repeated.turnId)).toEqual([]);
+    expect(turns.exec("SELECT operation FROM hosted_batch_child_audit ORDER BY position")).toEqual([
+      { operation: "memory.forget" },
+      { operation: "dashboard.initializeDashboard" },
+    ]);
+    expect(turns.exec("SELECT consumed_turn FROM hosted_confirmations")).toEqual([
+      { consumed_turn: id },
+    ]);
+  })
+);
+
+const deliveryDelays = await fc.sample(fc.integer({ min: 1, max: 1000 }), {
+  seed: 283302,
+  numRuns: 3,
+});
+
+it.effect.each(deliveryDelays)(
+  "withholds a committed response after revocation at %i ms",
+  (delay) =>
+    Effect.gen(function* () {
+      const turns = yield* hostedTurns();
+      remember(turns, rent, "El arriendo vence el día 5");
+      const { command } = yield* requested(turns, reviewedPair);
+      const result = yield* turns.answer(command);
+      expect(result.text).toBe(confirmed);
+      yield* turns.advance(delay);
+      turns.exec("UPDATE web_sessions SET revoked_at_ms=?", turnInstant + delay);
+      yield* native(() => turns.user.settled());
+      turns.user.evict();
+      const progress = yield* turns.post("/progress", { turnId: result.turnId });
+      expect(progress.status).toBe(401);
+      expect(yield* native(() => progress.text())).not.toContain(result.receipt);
+      expect((yield* turns.deliver(result.turnId, result.receipt)).status).toBe(401);
+      expect(memories(turns)).toEqual([]);
+      expect(children(turns, result.turnId)).toHaveLength(2);
+    })
+);

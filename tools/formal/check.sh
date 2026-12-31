@@ -638,6 +638,20 @@ verify 12 'Invariant Frozen is violated'
 cp original "$model.tla"
 echo 'INVARIANT Witness' >> "$model.cfg"
 verify 12 'Invariant Witness is violated'
+model=HostedReplay
+cp "$model.tla" original
+verify 0 '(^| )64 distinct states found, 0 states left on queue'
+for guard in live delivered '~expired' 'current = 1' explicit; do
+  sed "/^Execute(/,/winner' = turn/{ /^Execute(/!s/$guard/TRUE/; }" original > "$model.tla"
+  verify 12 'Invariant Permission is violated'
+done
+sed 's|lost /\\ live|lost /\\ TRUE|' original > "$model.tla"
+verify 12 'Invariant Permission is violated'
+sed 's/explicit \/\\ winner = 0/explicit \/\\ TRUE/' original > "$model.tla"
+verify 12 'Invariant Once is violated'
+cp original "$model.tla"
+echo 'INVARIANT Witness' >> "$model.cfg"
+verify 12 'Invariant Witness is violated'
 model=HostedBatch
 cp "$model.tla" original
 verify 0 '(^| )7 distinct states found, 0 states left on queue'

@@ -402,8 +402,14 @@ const projectOtherContent = (message: typeof RawOtherMessage.Type): WhatsAppInbo
     : WhatsAppUnreadable.make({ kind: type === "edit" ? "edit" : "other" });
 };
 
+const isConfirmationCommand = Schema.is(HostedTurnConfirmation.fields.command);
+
 const projectKnownContent = (message: typeof RawKnownMessage.Type): WhatsAppInboundContent => {
-  if (message.type === "text") return WhatsAppText.make({ text: message.text.body });
+  if (message.type === "text") {
+    return isConfirmationCommand(message.text.body.trim())
+      ? WhatsAppOther.make({})
+      : WhatsAppText.make({ text: message.text.body });
+  }
 
   if (message.type === "interactive") {
     return projectButtonReply(message.interactive.button_reply.id);
@@ -421,6 +427,10 @@ const projectKnownContent = (message: typeof RawKnownMessage.Type): WhatsAppInbo
     });
   }
 
+  return projectVoice(message);
+};
+
+const projectVoice = (message: typeof RawVoiceMessage.Type): WhatsAppInboundContent => {
   const kapso = Schema.decodeUnknownOption(Schema.Struct({ transcript: Schema.Unknown }))(
     message.kapso
   );
@@ -432,6 +442,8 @@ const projectKnownContent = (message: typeof RawKnownMessage.Type): WhatsAppInbo
   if (Option.isNone(transcript) || transcript.value.text.trim().length === 0) {
     return WhatsAppUnreadable.make({ kind: "voice" });
   }
+
+  if (isConfirmationCommand(transcript.value.text.trim())) return WhatsAppOther.make({});
 
   return WhatsAppVoiceTranscript.make({ text: transcript.value.text, mediaId: message.audio.id });
 };
