@@ -319,12 +319,144 @@ const observe = Effect.fnUntraced(function* (store: SettledOwner, path: string) 
   );
 });
 
+const writeState = Effect.fnUntraced(function* (user: User) {
+  return {
+    facts: yield* user.rows("SELECT * FROM transactions ORDER BY id"),
+    effective: yield* user.rows("SELECT * FROM transaction_projection_leaf ORDER BY id"),
+    revisions: yield* user.rows("SELECT fact_revision FROM transaction_projection_state"),
+    links: yield* user.rows(
+      "SELECT * FROM transaction_reconciliation_decisions ORDER BY first_transaction_id"
+    ),
+    corrections: yield* user.rows("SELECT * FROM transaction_corrections ORDER BY rowid"),
+    sources: yield* user.rows("SELECT * FROM source_attestations ORDER BY id"),
+    quota: yield* user.rows("SELECT * FROM commercial_allowance_consumptions ORDER BY rowid"),
+    receipts: yield* user.rows("SELECT * FROM canonical_request_receipts ORDER BY rowid"),
+  };
+});
+
+const writePair = (action: "link" | "unlink", second: number): Call =>
+  post("/transactions/" + action, {
+    firstTransactionId: transactionId(1),
+    secondTransactionId: transactionId(second),
+  });
+
+const correctGroup = (second: number): Call =>
+  post("/transactions/corrections", {
+    transactions: [1, second].map((index) => ({ id: transactionId(index), expectedRevision: 0 })),
+    changes: { notes: "juntas" },
+  });
+
+const changeOne = (index: number): Call => ({
+  method: "PUT",
+  path: "/transactions/" + transactionId(index),
+  body: { expectedRevision: 0, changes: { notes: "individual" } },
+});
+
+const removeOne = (index: number): Call => ({
+  method: "DELETE",
+  path: "/transactions/" + transactionId(index),
+});
+
+const writeOwners = Effect.gen(function* () {
+  const { alice, bob } = yield* hostedUsers;
+  yield* retain(alice, { index: 1 }, { index: 2 }, { index: 3 });
+  yield* retain(bob, { index: 9 });
+  yield* Effect.forEach([alice, bob], (user) =>
+    user.rows(
+      "INSERT INTO source_attestations(id,user_id,transaction_id,kind,service_market,locale,time_zone,interpretation_revision,created_at_ms) SELECT id,user_id,id,'manual','CO','es-CO','America/Bogota','capture-v1',created_at_ms FROM transactions"
+    )
+  );
+
+  return { alice, bob };
+});
+
 const sharedKeys = await fc.sample(fc.integer({ min: 1000, max: 9999 }), {
   seed: 2834,
   numRuns: 2,
 });
 
 it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
+  test.effect.each([
+    ["update", changeOne],
+    ["delete", removeOne],
+    ["bulk", correctGroup],
+    ["link", (index: number): Call => writePair("link", index)],
+    ["unlink", (index: number): Call => writePair("unlink", index)],
+  ] as const)("rejects foreign %s without changing either store", ([action, call]) =>
+    Effect.gen(function* () {
+      const { alice, bob } = yield* writeOwners;
+
+      const setup =
+        action === "unlink"
+          ? yield* alice.browser(writePair("link", 2))
+          : yield* alice.browser(list);
+
+      expect(setup.status).toBe(200);
+      const agent = yield* alice.pat("write");
+      const before = yield* writeState(alice);
+      const other = yield* writeState(bob);
+      const absent = yield* alice.browser(call(10));
+      const foreign = yield* alice.browser(call(9));
+      expect(foreign.status).toBe(404);
+      expect(foreign.body).toStrictEqual(absent.body);
+      expect(absent.status).toBe(foreign.status);
+      expect(yield* writeState(alice)).toStrictEqual(before);
+      expect(before.quota).toStrictEqual([]);
+      expect(yield* agent(call(9))).toMatchObject({ status: foreign.status, body: foreign.body });
+      yield* alice.evict;
+      yield* bob.evict;
+      const after = yield* writeState(alice);
+      expect(after.quota).toMatchObject([
+        { user_id: alice.id, allowance: "canonical_call", units: 1 },
+      ]);
+      expect(after).toStrictEqual({ ...before, quota: after.quota });
+      expect(yield* writeState(bob)).toStrictEqual(other);
+    })
+  );
+
+  test.effect(
+    "commits owned corrections, reconciliation and deletion only in the acting store",
+    () =>
+      Effect.gen(function* () {
+        const { alice, bob } = yield* writeOwners;
+        const other = yield* writeState(bob);
+        const before = yield* writeState(alice);
+        const reader = yield* alice.pat("read");
+        expect((yield* reader(changeOne(3))).status).toBe(403);
+        expect(yield* writeState(alice)).toStrictEqual(before);
+        expect((yield* alice.browser(changeOne(3))).status).toBe(200);
+        expect((yield* alice.browser(correctGroup(2))).status).toBe(200);
+        const corrected = yield* writeState(alice);
+        expect(corrected.corrections).toHaveLength(3);
+        expect(corrected.facts).toMatchObject([
+          { revision: 1, notes: "juntas" },
+          { revision: 1, notes: "juntas" },
+          { revision: 1, notes: "individual" },
+        ]);
+        expect((yield* alice.browser(writePair("link", 2))).status).toBe(200);
+        expect((yield* writeState(alice)).effective).toHaveLength(2);
+        expect((yield* alice.browser(writePair("unlink", 2))).status).toBe(200);
+        expect((yield* writeState(alice)).effective).toHaveLength(3);
+        expect((yield* alice.browser(removeOne(3))).status).toBe(200);
+        yield* alice.evict;
+        const after = yield* writeState(alice);
+        expect(after.facts).toMatchObject([
+          { deleted_at_ms: null },
+          { deleted_at_ms: null },
+          { id: transactionId(3) },
+        ]);
+        expect(
+          yield* alice.rows("SELECT id FROM transactions WHERE deleted_at_ms IS NOT NULL")
+        ).toStrictEqual([{ id: transactionId(3) }]);
+        expect(after.effective).toHaveLength(2);
+        expect(after.revisions).not.toStrictEqual(before.revisions);
+        expect(after.sources).toStrictEqual(before.sources);
+        expect(after.quota).toStrictEqual(before.quota);
+        expect(after.receipts).toStrictEqual(before.receipts);
+        expect(yield* writeState(bob)).toStrictEqual(other);
+      })
+  );
+
   test.effect("isolates query totals by currency after reconciliation and restart", () =>
     Effect.gen(function* () {
       const { alice, bob, db } = yield* hostedUsers;
