@@ -40,9 +40,9 @@ import {
   type ChooseIntent,
   LoginMethod,
   Provider,
+  WhatsApp,
 } from "@/features/authentication/contract";
 import { AuthenticationModel } from "@/features/authentication/model";
-import { WhatsApp } from "@/features/authentication/whatsapp";
 import {
   BudgetEditing,
   BudgetEditorView,

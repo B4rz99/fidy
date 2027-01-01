@@ -45,6 +45,7 @@ export const RecordingToast = ({
       })}`,
       body: failedDetail(draft, state.categories),
       retry: Option.some({ testID: "retry-recording", onPress: onRetry }),
+      tone: "error",
       onHide: () => onHide(retryKey),
     }))}
     hiddenFailures={state.hiddenFailures.length}

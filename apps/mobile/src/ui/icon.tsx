@@ -56,6 +56,16 @@ const arrowDown = ["M12 5V19M6 13L12 19L18 13"];
 
 const bell = ["M6 17V11A6 6 0 0 1 18 11V17L20 19H4Z", "M10 21.5H14"];
 
+const mail = ["M3 6H21V18H3ZM3 7L12 13L21 7"];
+
+const shield = ["M12 3L19 6V11C19 16 16 19.5 12 21C8 19.5 5 16 5 11V6ZM9 12L11.2 14.2L15 10"];
+
+const logout = ["M14 4H5V20H14M10 12H21M17 8L21 12L17 16"];
+
+const user = [
+  "M12 12A4 4 0 1 0 12 4A4 4 0 0 0 12 12ZM4.5 20C5.5 16.5 8.5 15 12 15S18.5 16.5 19.5 20",
+];
+
 const pencil = ["M4 20L5 15.5L16 4.5L19.5 8L8.5 19ZM14 6.5L17.5 10"];
 
 const plusSignCircle = ["M12 8V16M16 12H8", "M2 12A10 10 0 1 0 22 12A10 10 0 1 0 2 12Z"];
@@ -180,6 +190,18 @@ export const ArrowDownIcon = (props: IconProps): JSX.Element => (
 );
 
 export const BellIcon = (props: IconProps): JSX.Element => <OutlineIcon {...props} paths={bell} />;
+
+export const MailIcon = (props: IconProps): JSX.Element => <OutlineIcon {...props} paths={mail} />;
+
+export const ShieldIcon = (props: IconProps): JSX.Element => (
+  <OutlineIcon {...props} paths={shield} />
+);
+
+export const LogoutIcon = (props: IconProps): JSX.Element => (
+  <OutlineIcon {...props} paths={logout} />
+);
+
+export const UserIcon = (props: IconProps): JSX.Element => <OutlineIcon {...props} paths={user} />;
 
 export const PencilIcon = (props: IconProps): JSX.Element => (
   <OutlineIcon {...props} paths={pencil} />

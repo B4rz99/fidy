@@ -339,7 +339,7 @@ after "Reintentar", it goes back and the error stays without "Reintentar". Chang
 stays open until it is saved, and says so when it fails. Skipping an item can be undone
 for four seconds, and so can confirming, dismissing, marking, unmarking, or stopping a recurring payment.
 
-In Inicio, Movimientos, Presupuestos, Recurrentes, Asistente, "Registrar" and "Por revisar", toasts appear below the
+In Inicio, Movimientos, Presupuestos, Recurrentes, Asistente, Ajustes, Privacidad, "Registrar" and "Por revisar", toasts appear below the
 header so its controls stay usable. A toast floats over the content and never moves it. "Registrar" keeps
 them over the header on short phones and with large text, where they would hide the amount.
 
@@ -357,7 +357,7 @@ emphasis. Hide decorative icons from assistive technology. Category emojis in
 charts, the emojis of Asistente's suggestions and the supplied brand artwork are
 intentional exceptions to the icon family.
 The iOS and Android apps use the platform's native tab bar glyphs, including the
-filled selected state, the native back button, and native menu and picker triggers
+filled selected state, and native menu and picker triggers
 in the platform font; these native controls are intentional exceptions to the icon
 family, pill triggers, and Poppins.
 

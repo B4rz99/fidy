@@ -169,6 +169,11 @@ export class ExternalPage extends Context.Service<
   { readonly open: (url: string) => Effect.Effect<void, NativeActionFailed> }
 >()("@fidy/mobile/features/authentication/contract/ExternalPage") {}
 
+export class WhatsApp extends Context.Service<
+  WhatsApp,
+  { readonly open: (url: string) => Effect.Effect<void, NativeActionFailed> }
+>()("@fidy/mobile/features/authentication/contract/WhatsApp") {}
+
 export class Clipboard extends Context.Service<
   Clipboard,
   {

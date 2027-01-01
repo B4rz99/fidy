@@ -8,19 +8,25 @@ import {
   SignsInWithApple,
   StartingWhatsApp,
   Waiting,
+  type WhatsApp,
 } from "@/features/authentication/contract";
 import {
   AuthenticationModel,
   openWhatsApp,
   whatsAppApprover,
 } from "@/features/authentication/model";
-import type { WhatsApp } from "@/features/authentication/whatsapp";
 import { QuickRecordModel } from "@/features/quick-record/model";
 import { Navigator } from "@/navigation/navigator";
-import type { AppRoute } from "@/navigation/routes";
+import { type AppRoute, Inicio } from "@/navigation/routes";
 import type { ActionFailure, SessionFailure } from "@/session/contract";
 import type { FreshLogin } from "@/session/fresh-login";
-import { WebSessionOwner, accountErasedAtom, pausedAtom, signedIn } from "@/session/owner";
+import {
+  WebSessionOwner,
+  accountErasedAtom,
+  isUserUnavailable,
+  pausedAtom,
+  signedIn,
+} from "@/session/owner";
 import { type SharedRun, sharingRuns } from "@/session/shared-run";
 import { failureDiagnostic } from "@/transport/diagnostics";
 import {
@@ -33,7 +39,7 @@ import {
   type Part,
   SendingAction,
   type SensitiveAction,
-  contactAddress,
+  contactEmail,
 } from "./contract";
 import {
   type AccountRecord,
@@ -171,6 +177,14 @@ const loadShown = Effect.fnUntraced(function* (
   isNeeded: (part: Part<unknown>) => boolean
 ) {
   const registry = yield* deps.owner.registry;
+
+  if (isUserUnavailable(registry)) {
+    return yield* write(deps, registry, ({ account, consent }) => ({
+      account: { ...account, loading: "Failed" },
+      consent: { ...consent, loading: "Failed" },
+    }));
+  }
+
   const shown = shownBy(registry, (yield* deps.navigator.current)._tag);
   const { account, consent } = registry.get(accountRecordAtom);
 
@@ -189,7 +203,11 @@ const ensureLoadedWith = (deps: Deps): Effect.Effect<void> =>
   );
 
 const refreshWith = Effect.fn("AccountModel.refresh")(function* (deps: Deps) {
-  if (Option.isSome((yield* deps.owner.registry).get(pausedAtom))) yield* deps.owner.state;
+  const registry = yield* deps.owner.registry;
+
+  if (isUserUnavailable(registry) || Option.isSome(registry.get(pausedAtom))) {
+    yield* deps.owner.state;
+  }
 
   yield* loadShown(deps, () => true);
 });
@@ -213,10 +231,7 @@ const openWindowWith = Effect.fn("AccountModel.openWindow")(function* (
 
 const leaveWith = Effect.fn("AccountModel.leave")(function* (deps: Deps) {
   yield* cancelWith(deps);
-  yield* change(deps, ({ withdrawal }) => ({
-    ...nothingAsked,
-    withdrawal: withdrawal === "Sending" ? withdrawal : "Idle",
-  }));
+  yield* change(deps, () => nothingAsked);
 });
 
 const sendWithdrawal = Effect.fnUntraced(function* (deps: Deps, registry: Registry) {
@@ -443,9 +458,14 @@ export class AccountModel extends Context.Service<
       cancel: cancelWith(deps),
       acknowledgeErasure: Effect.flatMap(deps.owner.registry, (registry) =>
         deps.owner.writeIfCurrent(registry, accountErasedAtom, false)
-      ).pipe(Effect.withSpan("AccountModel.acknowledgeErasure")),
+      ).pipe(
+        Effect.andThen(deps.navigator.observe(Inicio.make({}))),
+        Effect.withSpan("AccountModel.acknowledgeErasure")
+      ),
       openPolicy: openPolicyWith(deps),
-      writeToFidy: openPage(deps, contactAddress).pipe(Effect.withSpan("AccountModel.writeToFidy")),
+      writeToFidy: openPage(deps, `mailto:${contactEmail}`).pipe(
+        Effect.withSpan("AccountModel.writeToFidy")
+      ),
     });
   });
 

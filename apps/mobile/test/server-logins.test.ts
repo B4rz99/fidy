@@ -36,11 +36,11 @@ import {
   type Provider,
   RecoveryCode,
   Refused,
+  WhatsApp,
   choosingLogin,
   recoveryCodeShown,
 } from "@/features/authentication/contract";
 import { AuthenticationModel } from "@/features/authentication/model";
-import { WhatsApp } from "@/features/authentication/whatsapp";
 import { nativeHttpClient } from "@/runtime";
 import { SessionFailure, SignedIn, SignedInUser, signedOut } from "@/session/contract";
 import { userStatus } from "./local-app";

@@ -27,8 +27,22 @@ the fresh login.
   the same.
 - After an erasure `erased` stays true, without a session, until the User acknowledges it.
 - A recording that was not sent before the pause waits in the phone and is sent after authorizing again.
-- Dates are in the User's words and in Bogotá time. `trialEnds` is empty once the trial is over. A case
-  without an approved text has no text in the view; its data is in the state.
+- Dates are in the User's words and in Bogotá time. Ajustes stops mentioning the trial once it is over;
+  Tu cuenta says when it ended.
+
+## Screens
+
+- **Ajustes** starts with the User's first known email or number and how they log in, then opens Tu
+  cuenta and Privacidad. The unlock switch and "Cerrar sesión" belong to the
+  [app lock](../app-lock/FEATURE.md).
+- **Eliminar cuenta** is the same screen from Tu cuenta and from the pause. With several logins it shows
+  one button for each.
+- **The login route** shows the pause or the end of an erasure instead of the login, so neither exists
+  inside the tabs. Going back to it clears what Eliminar cuenta had asked.
+- While a login goes through WhatsApp, the login's own "Confirma en WhatsApp" takes the whole screen. A
+  provider's sheet opens over the buttons, which stay disabled until the action ends.
+- A withdrawal that was not saved shows a toast with "Reintentar", which stays after leaving Privacidad. A failed load, erasure or renewal shows
+  a notice where the User asked for it.
 
 Commands: `open <tu-cuenta|privacidad|eliminar-cuenta>`, `account-window
 <authorization|withdraw|renew|close>`, `account-tick <on|off>`, `withdraw-consent`, `retry-withdrawal`,

@@ -13,6 +13,7 @@ import {
   type ExternalPage,
   type ProviderSheet,
   SignsInWithApple,
+  type WhatsApp,
 } from "@/features/authentication/contract";
 import {
   nativeClipboard,
@@ -21,7 +22,6 @@ import {
 } from "@/features/authentication/external.adapter";
 import { nativeAppleSignIn } from "@/features/authentication/apple-sign-in.adapter";
 import { nativeProviderSheet } from "@/features/authentication/provider-sheet.adapter";
-import type { WhatsApp } from "@/features/authentication/whatsapp";
 import type { PhoneFiles } from "@/features/upload/contract";
 import { nativePhoneFiles } from "@/features/upload/phone-files.adapter";
 import { Navigator } from "@/navigation/navigator";

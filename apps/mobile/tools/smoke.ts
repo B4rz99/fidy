@@ -188,6 +188,8 @@ const smoke = Effect.fn("smoke")(function* (platform: Platform, parts: ReadonlyA
     yield* step("unlocked", "maestro", maestro("maestro/unlock-opened.yaml"));
     yield* logout;
     yield* sense("forget");
+    yield* step("login", "maestro", maestro("maestro/login.yaml"));
+    yield* step("account", "maestro", maestro("maestro/account.yaml"));
   });
 
   yield* sense("forget");

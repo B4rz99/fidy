@@ -17,6 +17,7 @@ import { scheduleOnRN } from "react-native-worklets";
 import { AnnouncedOnIos } from "./announced-on-ios";
 import { Link } from "./button";
 import { TickIcon } from "./icon";
+import { type NoticeTone, noticeColors } from "./notice-colors";
 import { Text } from "./text";
 import { usePalette } from "./theme";
 import { fontFamily, rounded, spacing } from "./tokens";
@@ -168,13 +169,14 @@ const Confirmed = ({
 
 export type ToastFailure = Readonly<{
   id: string;
+  tone: Exclude<NoticeTone, "information">;
   title: string;
   body: Option.Option<string>;
   retry: Option.Option<Readonly<{ testID: string; onPress: () => void }>>;
   onHide: () => void;
 }>;
 
-const Failed = ({ title, body, retry, onHide }: ToastFailure): JSX.Element => {
+const Failed = ({ tone, title, body, retry, onHide }: ToastFailure): JSX.Element => {
   const palette = usePalette();
 
   return (
@@ -182,7 +184,7 @@ const Failed = ({ title, body, retry, onHide }: ToastFailure): JSX.Element => {
       <Message
         title={title}
         body={body}
-        color={palette.errorForeground}
+        color={noticeColors({ palette, tone }).title}
         bodyColor={palette.text}
         accessibilityActions={[{ name: "hide", label: "Ocultar" }]}
         onAccessibilityAction={onHide}
@@ -263,7 +265,7 @@ export const Toast = ({ confirmation, undo, failure, hiddenFailures }: ToastProp
         </Card>
       ) : (
         <SwipedUp key={failure.value.id} onHide={failure.value.onHide}>
-          <Card fill={palette.errorSubtle}>
+          <Card fill={noticeColors({ palette, tone: failure.value.tone }).background}>
             <Failed {...failure.value} />
           </Card>
         </SwipedUp>

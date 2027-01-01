@@ -248,6 +248,7 @@ export const RecurringToastFeature = (): JSX.Element => {
           { testID: "retry-recurring", onPress: retry },
           () => status === "Failed"
         ),
+        tone: "error",
         onHide: hideFailure,
       }))}
       hiddenFailures={sent.filter(({ status }) => status === "FailureHidden").length}

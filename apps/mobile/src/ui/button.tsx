@@ -16,7 +16,7 @@ const linkHitSlop = {
   right: spacing.sm,
 } as const;
 
-type ButtonKind = "primary" | "outline" | "destructive";
+type ButtonKind = "primary" | "outline" | "destructive" | "destructiveOutline";
 
 const buttonFill = (
   palette: ReturnType<typeof usePalette>,
@@ -37,13 +37,20 @@ const buttonBorder = (
 ): string => {
   if (kind === "outline") return palette.borderControl;
 
+  if (kind === "destructiveOutline") return palette.errorForeground;
+
   if (kind === "destructive") return palette.error;
 
   return pressed ? palette.primaryPressedBorder : palette.primaryBorder;
 };
 
 const labelColor = (palette: ReturnType<typeof usePalette>, kind: ButtonKind): string =>
-  ({ primary: palette.onPrimary, outline: palette.text, destructive: palette.onPastel })[kind];
+  ({
+    primary: palette.onPrimary,
+    outline: palette.text,
+    destructive: palette.onPastel,
+    destructiveOutline: palette.errorForeground,
+  })[kind];
 
 export const Button = ({
   label,

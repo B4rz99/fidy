@@ -1,6 +1,6 @@
 import { StartedBrowserLoginPairing, browserLoginApprovalUrl } from "@fidy/server/client";
 import { Deferred, Effect, Option, Schema } from "effect";
-import { WhatsApp } from "@/features/authentication/whatsapp";
+import { WhatsApp } from "@/features/authentication/contract";
 import { failureDiagnostic } from "@/transport/diagnostics";
 import { type FixtureName, LoginApproval, dismissedIdentity } from "./login-approval.fixture";
 import { OpenedPage } from "./opened-page.fixture";

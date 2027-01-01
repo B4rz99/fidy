@@ -30,7 +30,8 @@ import {
 import { RefreshDashboard } from "@/features/dashboard/contract";
 import { DashboardModel } from "@/features/dashboard/model";
 import { EditDraft, RecordDraft } from "@/features/quick-record/contract";
-import { signedOut } from "@/session/contract";
+import { Inicio } from "@/navigation/routes";
+import { UserUnavailable, signedOut } from "@/session/contract";
 import { WebSessionOwner } from "@/session/owner";
 import { alice, now, usualMovements } from "./fixtures";
 import type { Observed } from "./local-app";
@@ -332,6 +333,30 @@ describe("a WebSession that the server refuses", () => {
   );
 });
 
+describe("Fidy opened without a connection", () => {
+  it.effect.each(["ajustes", "tu-cuenta", "privacidad", "eliminar-cuenta"] as const)(
+    "says that %s could not be read, and reads it on refresh",
+    (route) =>
+      Effect.gen(function* () {
+        const { run, network } = yield* openApp();
+
+        network.answerAll("GET /user", noConnection);
+
+        const part = route === "privacidad" ? "consent" : "account";
+        const offline = yield* run(goTo(route));
+
+        expect(offline.session).toStrictEqual(UserUnavailable.make({}));
+        expect(offline.account[part].loading).toBe("Failed");
+
+        network.answerNormally();
+
+        const read = yield* run(refresh);
+
+        expect(read.account[part].loading).toBe("Ready");
+      })
+  );
+});
+
 describe("the lock of a paused Fidy", () => {
   it.effect("asks for the User before it reads or shows anything", () =>
     Effect.gen(function* () {
@@ -409,7 +434,11 @@ describe("Tu cuenta", () => {
 
       expect(account.account.loading).toBe("Ready");
       expect(accountView.createdOn).toStrictEqual(Option.some("31 de diciembre de 2025"));
-      expect(accountView.trialEnds).toStrictEqual(Option.none());
+      expect(accountView).toMatchObject({
+        entersWith: "Google, Microsoft, Apple y WhatsApp",
+        proof: "Para saber que eres tú, te pedimos entrar otra vez. Elige cómo.",
+        trial: Option.some({ isOver: true, text: "Terminó el 7 de enero" }),
+      });
       expect(
         accountView.logins.map(({ name, contactName, contact }) => ({ name, contactName, contact }))
       ).toStrictEqual([
@@ -419,8 +448,6 @@ describe("Tu cuenta", () => {
         { name: "WhatsApp", contactName: "WhatsApp", contact: Option.none() },
       ]);
       expect(accountView.logins[0]).toMatchObject({
-        entersWith: "Entras con Google",
-        proof: "Para saber que eres tú, te pedimos entrar otra vez con Google.",
         erase: "Entrar con Google y eliminar",
         renew: "Entrar con Google y autorizar",
       });
@@ -438,6 +465,10 @@ describe("Tu cuenta", () => {
       expect(accountView.logins).toMatchObject([
         { method: "whatsapp", contact: Option.some("+573005550142") },
       ]);
+      expect(accountView.entersWith).toBe("WhatsApp");
+      expect(accountView.proof).toBe(
+        "Para saber que eres tú, te pedimos entrar otra vez con WhatsApp."
+      );
     })
   );
 
@@ -524,6 +555,8 @@ describe("Privacidad", () => {
 
       expect(failed.session).toMatchObject(signedInAsAlice);
       expect(failed.account.withdrawal).toBe("Failed");
+      expect((yield* run(goTo("ajustes"))).account.withdrawal).toBe("Failed");
+      yield* run(goTo("privacidad"));
       expect((yield* run(HideWithdrawalFailure.make({}))).account.withdrawal).toBe("Idle");
 
       yield* run(openWindow("withdraw"));
@@ -544,6 +577,9 @@ describe("Privacidad", () => {
       const shown = yield* run(WithdrawConsent.make({}));
 
       expect(shown.account.withdrawal).toBe("Unknown");
+      expect(shown.accountView.withdrawalFailure).toStrictEqual(
+        Option.some({ tone: "warning", title: "No sabemos si se retiró tu autorización" })
+      );
       expect(shown.session).toMatchObject(signedInAsAlice);
     })
   );
@@ -578,7 +614,11 @@ describe("deleting the account", () => {
         expect(showsFeed(erased)).toBe(false);
         expect(yield* storage.memory.read).toStrictEqual(Option.none());
         expect(sessions.size).toBe(0);
-        expect((yield* run(AcknowledgeErasure.make({}))).account.erased).toBe(false);
+
+        const acknowledged = yield* run(AcknowledgeErasure.make({}));
+
+        expect(acknowledged.account.erased).toBe(false);
+        expect(acknowledged.route).toStrictEqual(Inicio.make({}));
         expect((yield* (yield* reopen).run(lookAt)).session).toStrictEqual(signedOut);
       })
   );
@@ -603,8 +643,9 @@ describe("deleting the account", () => {
       expect(reasonIn(shown)).toStrictEqual(Option.some("OtherUser"));
       expect(shown.accountView.failure).toStrictEqual(
         Option.some({
+          tone: "error",
           title: "Esa no es tu cuenta de Fidy",
-          detail: Option.some("Entra con la misma cuenta: alice@gmail.com."),
+          body: "Entra con la misma cuenta: alice@gmail.com.",
         })
       );
       expect(shown.session).toMatchObject(signedInAsAlice);
@@ -641,8 +682,9 @@ describe("deleting the account", () => {
       expect(reasonIn(shown)).toStrictEqual(Option.some("Failed"));
       expect(shown.accountView.failure).toStrictEqual(
         Option.some({
+          tone: "error",
           title: "No pudimos eliminar tu cuenta",
-          detail: Option.some("Revisa tu conexión e inténtalo de nuevo. Tu cuenta sigue igual."),
+          body: "Revisa tu conexión e inténtalo de nuevo. Tu cuenta sigue igual.",
         })
       );
       expect([...sessions.keys()]).toStrictEqual([yield* bearer]);
@@ -663,7 +705,13 @@ describe("deleting the account", () => {
 
       expect(reasonIn(shown)).toStrictEqual(Option.some("Unknown"));
       expect(shown.account.erased).toBe(false);
-      expect(shown.accountView.failure).toStrictEqual(Option.none());
+      expect(shown.accountView.failure).toStrictEqual(
+        Option.some({
+          tone: "warning",
+          title: "No sabemos si tu cuenta se eliminó",
+          body: "Revisa tu conexión e inténtalo de nuevo.",
+        })
+      );
       expect(yield* storage.memory.read).toStrictEqual(kept);
     })
   );
@@ -786,6 +834,13 @@ describe("the login of a sensitive action", () => {
 
       expect(reasonIn(dismissed)).toStrictEqual(Option.none());
       expect(reasonIn(refused)).toStrictEqual(Option.some("ApprovalRefused"));
+      expect(refused.accountView.failure).toStrictEqual(
+        Option.some({
+          tone: "error",
+          title: "No pudimos confirmar que eres tú",
+          body: "Inténtalo de nuevo. Tu cuenta sigue igual.",
+        })
+      );
       expect(network.sent(erasure)).toBe(0);
     })
   );

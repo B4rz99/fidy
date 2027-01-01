@@ -52,13 +52,14 @@ import {
   Uncertain,
   Waiting,
   WaitingForWhatsApp,
+  type WhatsApp,
   choosingLogin,
   loginChoice,
   recoveryCodeShown,
   webRecoveryUrl,
 } from "./contract";
 import { approveWithProvider } from "./provider";
-import { type WhatsApp, validityLeft } from "./whatsapp";
+import { validityLeft } from "./whatsapp";
 
 export const authenticationAtom = Atom.make<AuthenticationState>(choosingLogin).pipe(
   Atom.keepAlive

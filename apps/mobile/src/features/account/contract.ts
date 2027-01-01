@@ -61,6 +61,8 @@ export type LoginStep = typeof LoginStep.Type;
 
 export const LoginInProgress = Schema.Struct({ action: SensitiveAction, step: LoginStep });
 
+export type LoginInProgress = typeof LoginInProgress.Type;
+
 export const AttemptFailure = Schema.Struct({
   action: SensitiveAction,
   method: LoginMethod,
@@ -91,8 +93,6 @@ export const LoginTexts = Schema.Struct({
   name: Schema.String,
   contactName: Schema.String,
   contact: OptionalText,
-  entersWith: Schema.String,
-  proof: Schema.String,
   erase: Schema.String,
   renew: Schema.String,
 });
@@ -101,19 +101,31 @@ export type LoginTexts = typeof LoginTexts.Type;
 
 export const AccountView = Schema.Struct({
   logins: Schema.Array(LoginTexts),
-  trialEnds: OptionalText,
+  entersWith: Schema.String,
+  proof: Schema.String,
+  trial: Schema.OptionFromNullOr(Schema.Struct({ isOver: Schema.Boolean, text: Schema.String })),
   createdOn: OptionalText,
   acceptedOn: OptionalText,
   paused: Schema.OptionFromNullOr(
     Schema.Struct({ withdrawn: Schema.String, erases: Schema.String })
   ),
-  failure: Schema.OptionFromNullOr(Schema.Struct({ title: Schema.String, detail: OptionalText })),
+  progress: OptionalText,
+  failure: Schema.OptionFromNullOr(
+    Schema.Struct({
+      tone: Schema.Literals(["error", "warning"]),
+      title: Schema.String,
+      body: Schema.String,
+    })
+  ),
+  withdrawalFailure: Schema.OptionFromNullOr(
+    Schema.Struct({ tone: Schema.Literals(["error", "warning"]), title: Schema.String })
+  ),
   codeValidity: OptionalText,
 });
 
 export type AccountView = typeof AccountView.Type;
 
-export const contactAddress = "mailto:obarboza@fidyapp.com";
+export const contactEmail = "obarboza@fidyapp.com";
 
 export const OpenAccountWindow = Schema.TaggedStruct("account-window", {
   window: Schema.OptionFromNullOr(AccountWindow),

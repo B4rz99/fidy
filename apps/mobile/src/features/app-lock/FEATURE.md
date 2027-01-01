@@ -1,7 +1,7 @@
 # App lock
 
 Unlocking Fidy with Face ID, Touch ID or a fingerprint, the cover that hides the app in the app
-switcher, and Ajustes. `AppLockModel` owns `appLockAtom`; the screens only render it and call the
+switcher, and its setting in Ajustes, whose screen belongs to the [account](../account/FEATURE.md). `AppLockModel` owns `appLockAtom`; the screens only render it and call the
 model.
 
 The root layout shows exactly one `screen`: the lock, the opening screen, the offer, or the app.

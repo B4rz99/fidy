@@ -9,9 +9,9 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AnnouncedOnIos } from "@/ui/announced-on-ios";
-import { EntryHeading, Heading, Mascot, Screen, screenPadding } from "@/ui/brand-screen";
-import { Button, Link, pressedOpacity } from "@/ui/button";
-import { Control } from "@/ui/control";
+import { EntryHeading, Mascot, Screen, screenPadding } from "@/ui/brand-screen";
+import { Button, Link } from "@/ui/button";
+import type { Control } from "@/ui/control";
 import { decorative } from "@/ui/decorative";
 import { FaceIdIcon, FingerPrintIcon } from "@/ui/icon";
 import { NoticeView } from "@/ui/notice";
@@ -21,6 +21,7 @@ import { usePalette } from "@/ui/theme";
 import { control, largestFontScale, rounded, spacing } from "@/ui/tokens";
 import { BlurredInicio } from "./blurred-inicio";
 import type { AppLockState, BiometryKind } from "./contract";
+import { logoutLabel } from "./presentation";
 
 type BiometryLook = Readonly<{
   offer: string;
@@ -60,9 +61,6 @@ const longestSettingWordWidth = 104;
 
 const switchThumb = "#FFFFFF";
 
-const logoutLabel = ({ loggingOut }: AppLockState): string =>
-  loggingOut ? "Cerrando sesión…" : "Cerrar sesión";
-
 type Availability = Pick<ComponentProps<typeof Control>, "disabled" | "accessibilityState">;
 
 const whileLoggingOut = ({ loggingOut }: AppLockState): Availability => ({
@@ -70,7 +68,7 @@ const whileLoggingOut = ({ loggingOut }: AppLockState): Availability => ({
   accessibilityState: { busy: loggingOut },
 });
 
-const LogoutFailed = (): JSX.Element => (
+export const LogoutFailed = (): JSX.Element => (
   <NoticeView
     tone="error"
     title="No pudimos cerrar sesión"
@@ -201,14 +199,13 @@ export const EntryScreen = ({ screen, ...props }: EntryProps): JSX.Element => {
   );
 };
 
-const UnlockSetting = ({
+export const UnlockSetting = ({
   state,
   onChange,
 }: Readonly<{ state: AppLockState; onChange: (enabled: boolean) => void }>): JSX.Element => {
   const palette = usePalette();
   const { fontScale } = useWindowDimensions();
   const { setting, Icon } = looks[state.kind];
-  const enabled = state.protection === "On";
 
   return (
     <View
@@ -217,7 +214,7 @@ const UnlockSetting = ({
         flexWrap: "wrap",
         alignItems: "center",
         alignContent: "center",
-        gap: spacing.md,
+        gap: spacing.sm + spacing.xs,
         minHeight: control.recordRowHeight,
         paddingVertical: spacing.sm,
       }}
@@ -225,11 +222,11 @@ const UnlockSetting = ({
       <Icon size={settingIconSize} color={palette.text} />
       <Text
         {...decorative}
-        variant="body"
+        variant="label"
         tone="primary"
         style={{
           flex: 1,
-          minWidth: longestSettingWordWidth * Math.min(fontScale, largestFontScale.body),
+          minWidth: longestSettingWordWidth * Math.min(fontScale, largestFontScale.label),
         }}
       >
         {setting}
@@ -238,7 +235,7 @@ const UnlockSetting = ({
         <Switch
           testID="unlock-setting"
           accessibilityLabel={setting}
-          value={enabled}
+          value={state.protection === "On"}
           onValueChange={onChange}
           thumbColor={switchThumb}
           trackColor={{ true: palette.primary, false: palette.borderControl }}
@@ -246,56 +243,5 @@ const UnlockSetting = ({
         />
       </View>
     </View>
-  );
-};
-
-export const SettingsScreen = ({
-  state,
-  onChangeProtection,
-  onLogout,
-}: Readonly<{
-  state: AppLockState;
-  onChangeProtection: (enabled: boolean) => void;
-  onLogout: () => void;
-}>): JSX.Element => {
-  const palette = usePalette();
-  const insets = useSafeAreaInsets();
-
-  return (
-    <ScrollView
-      testID="settings"
-      style={{ flex: 1, backgroundColor: palette.canvas }}
-      contentContainerStyle={{
-        gap: spacing.md,
-        paddingHorizontal: screenPadding,
-        paddingBottom: insets.bottom + spacing.lg,
-      }}
-    >
-      <Heading title="Ajustes" />
-      {state.notice === "LogoutFailed" ? <LogoutFailed /> : null}
-      <View>
-        {state.protection === "Unavailable" ? null : (
-          <>
-            <UnlockSetting state={state} onChange={onChangeProtection} />
-            <View style={{ height: 1, backgroundColor: palette.border }} />
-          </>
-        )}
-        <Control
-          testID="logout"
-          accessibilityRole="button"
-          onPress={onLogout}
-          {...whileLoggingOut(state)}
-          style={({ pressed }) => ({
-            minHeight: control.recordRowHeight,
-            justifyContent: "center",
-            opacity: pressed ? pressedOpacity : 1,
-          })}
-        >
-          <Text variant="body" tone="primary">
-            {logoutLabel(state)}
-          </Text>
-        </Control>
-      </View>
-    </ScrollView>
   );
 };
