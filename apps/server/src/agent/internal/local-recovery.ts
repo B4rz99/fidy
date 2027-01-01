@@ -5,7 +5,7 @@ import { preserveStoreAlarm, withStoreCapacity } from "~/runtime/sqlite/sqlite";
 import { hostedTranscriptRetentionMs, turnReplyReserveMs } from "~/agent/agent-contract";
 import { CanonicalOperationId } from "~/canonical-operations/model.pure";
 import { type LocalTurn, Turn, turnChannel } from "./local-turn";
-import { finishTurn, propose } from "./local-turn-store";
+import { finishTurn, forgetTurnContent, propose } from "./local-turn-store";
 import { executeTurn } from "./local-inference";
 import { startWaitingTurn } from "./local-waiting";
 import { unfinishedAnswer } from "./tool-reply";
@@ -21,7 +21,7 @@ export const inspectTurns = Effect.fn(function* (current: number, storage: Durab
  )`;
 
   const [retention] = yield* sql`SELECT min(at) AS at FROM (
-   SELECT min(terminal_ms)+${hostedTranscriptRetentionMs + 1} AS at FROM hosted_turns WHERE terminal_ms IS NOT NULL AND request_text<>''
+   SELECT min(max(t.terminal_ms,s.active_ms))+${hostedTranscriptRetentionMs + 1} AS at FROM hosted_turns t JOIN hosted_agent_sessions s ON s.id=t.session_id WHERE t.terminal_ms IS NOT NULL AND t.request_text<>''
    UNION ALL SELECT min(active_ms)+${hostedTranscriptRetentionMs + 1} FROM hosted_agent_sessions WHERE compacted_text IS NOT NULL
    UNION ALL SELECT min(day_ms)+${hostedTranscriptRetentionMs + 1} FROM hosted_compaction_budgets
    UNION ALL SELECT min(expires_ms)+1 FROM hosted_confirmations
@@ -39,17 +39,13 @@ const expirePersonalTurnContent = Effect.fn(function* (now: number) {
     cutoff = now - hostedTranscriptRetentionMs;
 
   const due =
-    yield* sql`SELECT id FROM hosted_turns WHERE terminal_ms<${cutoff} AND request_text<>'' ORDER BY terminal_ms,id LIMIT 32`;
+    yield* sql`SELECT t.id FROM hosted_turns t JOIN hosted_agent_sessions s ON s.id=t.session_id WHERE t.terminal_ms<${cutoff} AND s.active_ms<${cutoff} AND t.request_text<>'' ORDER BY t.terminal_ms,t.id LIMIT 32`;
 
   yield* Effect.forEach(
     due,
     Effect.fnUntraced(function* (row) {
       const id = yield* Schema.decodeUnknownEffect(Schema.String)(row.id);
-      yield* sql`DELETE FROM hosted_transcript WHERE turn_id=${id}`;
-      yield* sql`DELETE FROM hosted_whatsapp_inbound WHERE turn_id=${id}`;
-      yield* sql`DELETE FROM hosted_whatsapp_waiting WHERE turn_id=${id}`;
-      yield* sql`DELETE FROM hosted_confirmations WHERE issued_turn=${id}`;
-      yield* sql`UPDATE hosted_turns SET request_text='',answer=NULL,receipt_digest=NULL,receipt_value=NULL,proposal_iteration=NULL WHERE id=${id}`;
+      yield* forgetTurnContent(id);
     }),
     { discard: true }
   );
@@ -131,7 +127,7 @@ const answerUnfinished = Effect.fn(function* (turn: LocalTurn, storage: DurableO
   )(yield* sql`SELECT operation,outcome FROM hosted_tool_calls WHERE turn_id=${turn.id}`);
 
   const text = unfinishedAnswer({ calls, documentInProgress: yield* documentInProgress(turn) });
-  yield* preserveStoreAlarm(storage, yield* propose(turn, text, 1));
+  yield* preserveStoreAlarm(storage, yield* propose(turn, { text, iteration: 1, cards: [] }));
 }, withStoreCapacity("required"));
 
 const settleUnfinished = Effect.fn(function* (

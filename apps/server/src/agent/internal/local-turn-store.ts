@@ -1,3 +1,4 @@
+import { type HostedCard, StoredCards } from "~/agent/cards.pure";
 import { HostedPauseNotice } from "~/insights/insights-contract";
 import { amendOnboardingAnswer } from "~/onboarding/onboarding";
 import { type LocalTurn, turnChannel } from "./local-turn";
@@ -14,7 +15,7 @@ import {
   TranscriptText,
   TranscriptTurnId,
 } from "~/agent/model.pure";
-import { dailyTurnLimits, hostedSessionIdleMilliseconds } from "~/agent/decisions.pure";
+import { dailyTurnLimits, hostedSessionIdleMilliseconds, limitDay } from "~/agent/decisions.pure";
 import { UserContext, UserId } from "~/identity/model.pure";
 import {
   type ConsentSubject,
@@ -106,7 +107,7 @@ export const finishTurn = Effect.fn(function* (
   const sql = yield* SqliteClient;
 
   const marked =
-    yield* sql`UPDATE hosted_turns SET state=${ending === "interrupted" ? ending : "failed"},terminal_ms=${now},receipt_digest=NULL,receipt_value=NULL,answer=NULL WHERE id=${turnId} AND user_id=${user} AND state IN ('queued','running','proposed') RETURNING session_id`;
+    yield* sql`UPDATE hosted_turns SET state=${ending === "interrupted" ? ending : "failed"},terminal_ms=${now},receipt_digest=NULL,receipt_value=NULL,answer=NULL,cards_json='[]' WHERE id=${turnId} AND user_id=${user} AND state IN ('queued','running','proposed') RETURNING session_id`;
 
   if (marked.length === 0) return;
   const session = yield* Schema.decodeUnknownEffect(HostedAgentSessionId)(marked[0]?.session_id);
@@ -118,6 +119,15 @@ export const finishTurn = Effect.fn(function* (
       : Entry.FailedTurnTranscriptEntry({ ...identity, reason: ending })
   );
   yield* sql`UPDATE hosted_agent_sessions SET active_ms=${now} WHERE id=${session}`;
+});
+
+export const forgetTurnContent = Effect.fn(function* (id: string) {
+  const sql = yield* SqliteClient;
+  yield* sql`DELETE FROM hosted_transcript WHERE turn_id=${id}`;
+  yield* sql`DELETE FROM hosted_whatsapp_inbound WHERE turn_id=${id}`;
+  yield* sql`DELETE FROM hosted_whatsapp_waiting WHERE turn_id=${id}`;
+  yield* sql`DELETE FROM hosted_confirmations WHERE issued_turn=${id}`;
+  yield* sql`UPDATE hosted_turns SET request_text='',answer=NULL,cards_json='[]',receipt_digest=NULL,receipt_value=NULL,proposal_iteration=NULL WHERE id=${id}`;
 });
 
 export const basisFor = Effect.fn(function* (user: UserId) {
@@ -158,23 +168,75 @@ export const turnBudget = Effect.fn(function* (user: UserId, now: number) {
   const sql = yield* SqliteClient;
   const pro = activeProUserCondition({ userId: user, nowEpochMs: now });
 
-  const day = 86400000,
-    start = now - (now % day);
+  const { startsAt, resetsAt } = limitDay(now);
 
   const [row] = yield* sql.unsafe(
     `SELECT CASE WHEN ${pro.sql} THEN 'pro' ELSE 'free' END AS tier,(SELECT count(*) FROM hosted_turns WHERE user_id=? AND start_ms>=? AND start_ms<?) AS used`,
-    [...pro.params, user, start, start + day]
+    [...pro.params, user, startsAt, resetsAt]
   );
 
   const { tier, used } = yield* Schema.decodeUnknownEffect(
     Schema.Struct({ tier: AccessTier, used: Schema.Int })
   )(row);
 
-  return { tier, spent: used >= dailyTurnLimits[tier], resetsAt: start + day };
+  return { tier, spent: used >= dailyTurnLimits[tier], resetsAt };
+});
+
+type Actor = Readonly<{
+  userId: string;
+  id: Option.Option<string>;
+  conversation: Option.Option<HostedAgentSessionId>;
+}>;
+
+const openSession = Effect.fn(function* (
+  user: UserId,
+  { id: browser, conversation }: Pick<Actor, "id" | "conversation">,
+  { basis, current }: Readonly<{ basis: string; current: number }>
+) {
+  const sql = yield* SqliteClient;
+
+  const usable = sql`NOT EXISTS(SELECT 1 FROM consent_history c WHERE c.user_id=hosted_agent_sessions.user_id AND c.record_type='processing_withdrawal' AND c.occurred_at_ms>=hosted_agent_sessions.start_ms) AND EXISTS(SELECT 1 FROM hosted_turns t WHERE t.session_id=hosted_agent_sessions.id AND t.request_text<>'') AND NOT EXISTS(SELECT 1 FROM hosted_turns t WHERE t.session_id=hosted_agent_sessions.id AND (t.browser_id IS NULL)<>${Option.isNone(browser) ? 1 : 0})`;
+
+  const [previous] = yield* Option.match(conversation, {
+    onNone: () =>
+      sql`SELECT id,1 AS usable FROM hosted_agent_sessions WHERE user_id=${user} AND active_ms>${current - hostedSessionIdleMilliseconds} AND ${usable} ORDER BY active_ms DESC,rowid DESC LIMIT 1`,
+    onSome: (id) =>
+      sql`SELECT id,${usable} AS usable FROM hosted_agent_sessions WHERE user_id=${user} AND id=${id}`,
+  });
+
+  if (previous === undefined) {
+    const session = Option.getOrElse(conversation, () => HostedAgentSessionId.make(newId()));
+    yield* sql`INSERT INTO hosted_agent_sessions(id,user_id,basis_json,start_ms,active_ms) VALUES(${session},${user},${basis},${current},${current})`;
+
+    return Option.some({ session, isNew: true });
+  }
+
+  if (previous.usable !== 1) return Option.none();
+
+  return Option.some({
+    session: yield* Schema.decodeUnknownEffect(HostedAgentSessionId)(previous.id),
+    isNew: false,
+  });
+});
+
+const maximumRefusedConversations = 32;
+
+export const refuseConversation = Effect.fn(function* (userId: string, id: HostedAgentSessionId) {
+  const user = yield* Schema.decodeEffect(UserId)(userId);
+  const basis = yield* basisFor(user);
+
+  if (Option.isNone(basis)) return;
+  const sql = yield* SqliteClient;
+  const now = yield* Clock.currentTimeMillis;
+
+  const empty = sql`user_id=${user} AND NOT EXISTS(SELECT 1 FROM hosted_turns t WHERE t.session_id=hosted_agent_sessions.id)`;
+
+  yield* sql`INSERT INTO hosted_agent_sessions(id,user_id,basis_json,start_ms,active_ms) VALUES(${id},${user},${basis.value},${now},${now}) ON CONFLICT DO NOTHING`;
+  yield* sql`DELETE FROM hosted_agent_sessions WHERE ${empty} AND rowid NOT IN(SELECT rowid FROM hosted_agent_sessions WHERE ${empty} ORDER BY active_ms DESC,rowid DESC LIMIT ${maximumRefusedConversations})`;
 });
 
 export const beginTurn = Effect.fn(function* (
-  actor: { userId: string; id: Option.Option<string> },
+  actor: Actor,
   text: TranscriptText,
   storage: DurableObjectStorage
 ) {
@@ -199,21 +261,17 @@ export const beginTurn = Effect.fn(function* (
     return channelReply(channelStatus.quota)({ status: "capacity_exceeded" });
   }
 
-  const [previous] =
-    yield* sql`SELECT id FROM hosted_agent_sessions WHERE user_id=${user} AND active_ms>${current - hostedSessionIdleMilliseconds} AND NOT EXISTS(SELECT 1 FROM consent_history c WHERE c.user_id=hosted_agent_sessions.user_id AND c.record_type='processing_withdrawal' AND c.occurred_at_ms>=hosted_agent_sessions.start_ms) ORDER BY active_ms DESC,rowid DESC LIMIT 1`;
+  const opened = yield* openSession(user, actor, { basis: basis.value, current });
 
-  const session =
-    previous === undefined
-      ? HostedAgentSessionId.make(newId())
-      : yield* Schema.decodeUnknownEffect(HostedAgentSessionId)(previous.id);
-
-  if (previous === undefined) {
-    yield* sql`INSERT INTO hosted_agent_sessions(id,user_id,basis_json,start_ms,active_ms) VALUES(${session},${user},${basis.value},${current},${current})`;
+  if (Option.isNone(opened)) {
+    return channelReply(channelStatus.conflict)({ status: "conversation_ended" });
   }
 
+  const { session, isNew } = opened.value;
   const id = TranscriptTurnId.make(newId());
   yield* sql`INSERT INTO hosted_turns(id,user_id,session_id,browser_id,start_ms,deadline_ms,request_text,state) VALUES(${id},${user},${session},${Option.getOrNull(actor.id)},${current},${current + pendingExecutionRecoveryMs},${text},'queued')`;
-  yield* (yield* HostedPauseNotice).bind({ id, user, session }, previous === undefined);
+  yield* sql`UPDATE hosted_agent_sessions SET active_ms=${current} WHERE id=${session}`;
+  yield* (yield* HostedPauseNotice).bind({ id, user, session }, isNew);
   yield* appendEntry(session, Entry.UserTranscriptEntry({ ...entryIdentity(id)(current), text }));
   yield* preserveStoreAlarm(storage, current);
 
@@ -275,7 +333,7 @@ export const observeTurn = Effect.fn(function* (
   const sql = yield* SqliteClient;
 
   const [row] =
-    yield* sql`SELECT state,answer,receipt_digest,receipt_value,session_id,deadline_ms,proposal_iteration FROM hosted_turns WHERE id=${input.turnId} AND user_id=${actor.userId} AND browser_id=${actor.id}`;
+    yield* sql`SELECT state,answer,cards_json,receipt_digest,receipt_value,session_id,deadline_ms,proposal_iteration FROM hosted_turns WHERE id=${input.turnId} AND user_id=${actor.userId} AND browser_id=${actor.id}`;
 
   if (row === undefined) {
     return channelReply(channelStatus.unauthenticated)({ status: "unauthenticated" });
@@ -335,6 +393,7 @@ export const observeTurn = Effect.fn(function* (
   return channelReply(channelStatus.accepted)({
     turnId: input.turnId,
     text: answer,
+    cards: yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Json))(row.cards_json),
     receipt,
     ...Option.match(challenge, {
       onNone: () => ({}),
@@ -352,17 +411,23 @@ export const awaitsSettlement = Effect.fn(function* (turnId: TranscriptTurnId, u
   return unsettled.length > 0;
 });
 
+export type LocalReply = Readonly<{
+  text: TranscriptText;
+  iteration: number;
+  cards: ReadonlyArray<HostedCard>;
+}>;
+
 export const propose = Effect.fn(function* (
   turn: LocalTurn,
-  text: TranscriptText,
-  iteration: number
+  { text, iteration, cards }: LocalReply
 ) {
   const current = yield* Clock.currentTimeMillis;
   yield* liveTurn(turn, current);
   const sql = yield* SqliteClient;
-  const noticed = yield* (yield* HostedPauseNotice).include(turn.id, text);
 
   const whatsapp = turnChannel(turn) === "whatsapp";
+  const isReview = !whatsapp && cards.some(({ kind }) => kind === "review");
+  const noticed = isReview ? text : yield* (yield* HostedPauseNotice).include(turn.id, text);
   const offers = whatsapp && Option.isNone(yield* visibleChallenge(turn.id, current));
 
   const answer = offers
@@ -376,7 +441,7 @@ export const propose = Effect.fn(function* (
     yield* sql`UPDATE hosted_whatsapp_inbound SET offer_ms=${current},answer_digest=${yield* receiptHash(encoded)} WHERE user_id=${turn.user_id} AND turn_id=${turn.id}`;
   }
 
-  yield* sql`UPDATE hosted_turns SET state='proposed',answer=${answer},deadline_ms=${until},proposal_iteration=${iteration} WHERE id=${turn.id} AND state='running'`;
+  yield* sql`UPDATE hosted_turns SET state='proposed',answer=${answer},cards_json=${yield* Schema.encodeEffect(StoredCards)(whatsapp ? [] : cards)},deadline_ms=${until},proposal_iteration=${iteration} WHERE id=${turn.id} AND state='running'`;
 
   return whatsapp ? current : until;
 });

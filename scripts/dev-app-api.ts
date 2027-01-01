@@ -38,6 +38,8 @@ const defaultApiPort = 4176;
 
 const defaultFixturePort = 4177;
 
+const heldReadSeconds = 40;
+
 const ApprovalRequest = Schema.Struct({
   publicCode: BrowserLoginPublicCode,
   as: Schema.Literals(appFixtureNames),
@@ -329,6 +331,7 @@ const loopback = Effect.gen(function* () {
   const api: Served = Bun.serve({
     hostname: "127.0.0.1",
     port: port("FIDY_APP_API_PORT", defaultApiPort),
+    idleTimeout: heldReadSeconds,
     fetch: (request) => run(forwardApp(runtime, request, fixtures.port ?? defaultFixturePort)),
   });
 

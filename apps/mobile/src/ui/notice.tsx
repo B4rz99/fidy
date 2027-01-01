@@ -1,25 +1,14 @@
 import type { JSX } from "react";
 import { AnnouncedOnIos } from "./announced-on-ios";
 import { Text } from "./text";
+import { type NoticeTone, noticeColors } from "./notice-colors";
 import { usePalette } from "./theme";
 import { rounded, spacing } from "./tokens";
 
-type NoticeTone = "error" | "warning" | "information";
-
 export type NoticeCopy = Readonly<{ tone: NoticeTone; title: string; body: string }>;
 
-const noticeColors = (
-  palette: ReturnType<typeof usePalette>,
-  tone: NoticeTone
-): Readonly<{ background: string; title: string }> =>
-  ({
-    error: { background: palette.errorSubtle, title: palette.errorForeground },
-    warning: { background: palette.warningSubtle, title: palette.warningForeground },
-    information: { background: palette.informationSubtle, title: palette.informationForeground },
-  })[tone];
-
 export const NoticeView = ({ tone, title, body }: NoticeCopy): JSX.Element => {
-  const colors = noticeColors(usePalette(), tone);
+  const colors = noticeColors({ palette: usePalette(), tone });
 
   return (
     <AnnouncedOnIos

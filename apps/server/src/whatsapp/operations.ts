@@ -140,10 +140,16 @@ const months = [
   "diciembre",
 ];
 
+export const formatWhatsAppMonth = (yearAndMonth: string): string => {
+  const [year, month] = yearAndMonth.split("-");
+
+  return `${months[Number(month) - 1]} de ${year}`;
+};
+
 export const formatWhatsAppDate = (date: string): string => {
   const [year, month, day] = date.split("-");
 
-  return `${Number(day)} de ${months[Number(month) - 1]} de ${year}`;
+  return `${Number(day)} de ${formatWhatsAppMonth(`${year}-${month}`)}`;
 };
 
 export const formatWhatsAppLocalDate = ({
@@ -162,16 +168,20 @@ const echoedCounterpartyLength = 40;
 
 const linkLike = /:\/\/|^www\.|@|[\p{L}\p{N}-]\.\p{L}{2,}/iu;
 
-export const formatWhatsAppCounterparty = (name: string): Option.Option<string> => {
-  const words = name
+export const formatWhatsAppWords = (text: string): string =>
+  text
     .split(/\s+/u)
     .filter((word) => !linkLike.test(word))
     .join(" ")
-    .replaceAll(/[*_~`\p{Cc}]/gu, " ")
+    .replaceAll(/[*_~`\p{Cc}\p{Cf}]/gu, " ")
     .replaceAll(/\s+/gu, " ")
     .trim();
 
-  const echoed = words.slice(0, echoedCounterpartyLength).trim();
+export const formatWhatsAppCounterparty = (name: string): Option.Option<string> => {
+  const echoed = Array.from(formatWhatsAppWords(name))
+    .slice(0, echoedCounterpartyLength)
+    .join("")
+    .trim();
 
   return /[\p{L}\p{N}]/u.test(echoed) ? Option.some(echoed) : Option.none();
 };

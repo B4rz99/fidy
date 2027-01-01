@@ -35,7 +35,12 @@ type Locale = SignedInUser["locale"];
 
 type Money = Budget["cap"];
 
-type Amounts = Readonly<{ cap: Money["amount"]; spent: Money["amount"]; currency: Currency }>;
+type Amounts = Readonly<{
+  cap: Money["amount"];
+  spent: Money["amount"];
+  currency: Currency;
+  locale: Locale;
+}>;
 
 const hundred = BigDecimal.make(100n, 0);
 
@@ -44,7 +49,7 @@ const nearRate = 80;
 const percentOf = (part: Money["amount"], whole: Money["amount"]): BigDecimal.BigDecimal =>
   part.pipe(BigDecimal.multiply(hundred), BigDecimal.divideUnsafe(whole));
 
-const figureOf = ({ cap, spent, currency }: Amounts, locale: Locale): Figure => {
+export const figureOf = ({ cap, spent, currency, locale }: Amounts): Figure => {
   const left = BigDecimal.subtract(cap, spent);
   const isOver = BigDecimal.isNegative(left);
   const percent = percentOf(spent, cap);
@@ -82,17 +87,15 @@ const sumOf = (amounts: ReadonlyArray<Money>, currency: Currency): Money["amount
 const totalsOf = ({ budgets, expenses }: MonthPlan, locale: Locale): BudgetView["totals"] =>
   Arr.sort(Arr.dedupe(budgets.map(({ cap }) => cap.currency)), Order.String).map((currency) => ({
     currency,
-    figure: figureOf(
-      {
-        currency,
-        cap: sumOf(
-          budgets.map(({ cap }) => cap),
-          currency
-        ),
-        spent: sumOf(expenses, currency),
-      },
-      locale
-    ),
+    figure: figureOf({
+      currency,
+      locale,
+      cap: sumOf(
+        budgets.map(({ cap }) => cap),
+        currency
+      ),
+      spent: sumOf(expenses, currency),
+    }),
   }));
 
 const groupKeyOf = ({ group, cap }: MonthPlan["budgets"][number]): BudgetGroupKey => ({
@@ -119,7 +122,7 @@ const groupView = (
   return {
     name,
     currency,
-    figure: figureOf({ cap, spent, currency }, locale),
+    figure: figureOf({ cap, spent, currency, locale }),
     budgets: budgets.flatMap((each) =>
       Option.fromUndefinedOr(known.get(each.category)).pipe(
         Option.map((category): BudgetRow => ({
@@ -127,7 +130,7 @@ const groupView = (
           tone: categoryTone(category.id),
           currency,
           spent: formatMoneyWithCode({ money: each.spent, locale }),
-          figure: figureOf({ cap: each.cap.amount, spent: each.spent.amount, currency }, locale),
+          figure: figureOf({ cap: each.cap.amount, spent: each.spent.amount, currency, locale }),
           share: BigDecimal.toNumberUnsafe(percentOf(each.spent.amount, whole)),
         })),
         Option.toArray

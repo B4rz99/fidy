@@ -12,6 +12,7 @@
   --fidy-text-on-brand-peach: var(--fidy-ink);
   --fidy-border-control: light-dark(#76716b, #858585);
   --fidy-border-decorative-divider: light-dark(#ded6ce, #606060);
+  --fidy-message-user-background: light-dark(#cdeb9c, var(--fidy-lime));
   --fidy-button-primary-default-background: var(--fidy-lime);
   --fidy-button-primary-default-foreground: var(--fidy-ink);
   --fidy-button-primary-default-border: light-dark(var(--fidy-ink), var(--fidy-lime));

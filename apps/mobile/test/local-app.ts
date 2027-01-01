@@ -3,6 +3,8 @@ import { HttpClient, HttpClientRequest } from "effect/http";
 import { Atom, AtomRegistry } from "effect/reactivity";
 import type { AppState } from "@/commands/catalog";
 import { appLockAtom } from "@/features/app-lock/model";
+import { assistantAtom } from "@/features/assistant/model";
+import { assistantViewAtom } from "@/features/assistant/presentation";
 import { authenticationViewAtom } from "@/features/authentication/model";
 import { budgetViewAtom } from "@/features/budgets/presentation";
 import { budgetEditingAtom, budgetsAtom } from "@/features/budgets/state";
@@ -38,6 +40,8 @@ export type Observed = Pick<
   | "recurring"
   | "recurringView"
   | "recurringEditing"
+  | "assistant"
+  | "assistantView"
 >;
 
 const observedAtom = Atom.make((get): Observed => ({
@@ -59,6 +63,8 @@ const observedAtom = Atom.make((get): Observed => ({
   recurring: get(recurringAtom),
   recurringView: get(recurringViewAtom),
   recurringEditing: get(recurringEditingAtom),
+  assistant: get(assistantAtom),
+  assistantView: get(assistantViewAtom),
 }));
 
 export const observedOnce = (

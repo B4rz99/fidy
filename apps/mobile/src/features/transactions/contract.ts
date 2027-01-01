@@ -19,7 +19,7 @@ export {
   withReplacement,
 } from "./correction";
 
-export { FeedRow, feedDays, presentFeedRows } from "./rows";
+export { FeedRow, feedDays, presentFeedRows, signedAmount, uncategorized } from "./rows";
 
 export const HistorySignedOut = Schema.TaggedStruct("SignedOut", {});
 

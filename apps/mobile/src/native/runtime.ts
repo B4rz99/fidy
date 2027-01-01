@@ -8,13 +8,13 @@ import type { Biometrics, OfferAnswer } from "@/features/app-lock/contract";
 import { nativeOfferAnswer } from "@/features/app-lock/offer-answer.adapter";
 import type {
   AppleSignIn,
+  Clipboard,
   ExternalPage,
   ProviderSheet,
-  RecoveryClipboard,
 } from "@/features/authentication/contract";
 import {
+  nativeClipboard,
   nativeExternalPage,
-  nativeRecoveryClipboard,
   nativeWhatsApp,
 } from "@/features/authentication/external.adapter";
 import { nativeAppleSignIn } from "@/features/authentication/apple-sign-in.adapter";
@@ -41,7 +41,7 @@ export type NativeApp =
   | AppleSignIn
   | WhatsApp
   | ExternalPage
-  | RecoveryClipboard
+  | Clipboard
   | Biometrics
   | OfferAnswer
   | PhoneFiles
@@ -73,7 +73,7 @@ export const nativeApp: Layer.Layer<NativeApp> = developmentBridge.pipe(
   Layer.provideMerge(nativeProviderSheet),
   Layer.provideMerge(nativeWhatsApp),
   Layer.provideMerge(nativeExternalPage),
-  Layer.provideMerge(nativeRecoveryClipboard),
+  Layer.provideMerge(nativeClipboard),
   Layer.provideMerge(nativeBiometrics),
   Layer.provideMerge(nativeOfferAnswer),
   Layer.provideMerge(nativePhoneFiles),

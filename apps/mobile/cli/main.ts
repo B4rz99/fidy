@@ -17,8 +17,10 @@ import { FetchHttpClient, HttpClient } from "effect/http";
 import {
   CategoryId,
   DashboardPeriod,
+  HostedAgentSessionId,
   NeedsReviewItemId,
   RecurringDate,
+  RecurringMonth,
   StatementSubmissionId,
   TransactionId,
 } from "@fidy/server/client";
@@ -151,6 +153,27 @@ import {
   UnmarkPayment,
 } from "@/features/recurring/contract";
 import {
+  AnswerChange,
+  AnswerLink,
+  AskToForget,
+  BudgetsLink,
+  type CardLink,
+  DraftMessage,
+  FollowLink,
+  ForgetConversation,
+  HideCopyFailure,
+  HideForgetFailure,
+  ListConversations,
+  OpenCard,
+  OpenConversation,
+  RecurringLink,
+  RetryForget,
+  RetryMessage,
+  SendMessage,
+  SpendingLink,
+  TransactionLink,
+} from "@/features/assistant/contract";
+import {
   CameraDeniedWindow,
   DismissUpload,
   FileSource,
@@ -264,6 +287,20 @@ const usage = `Usage:
     <name|kind|category|money|frequency|month-days|day|end|scope|close>
   fidy-app [--remote] save-recurring [--scope <once|forward>]
   fidy-app [--remote] close-recurring
+  fidy-app [--remote] message-draft <text>
+  fidy-app [--remote] send-message
+  fidy-app [--remote] retry-message
+  fidy-app [--remote] answer-change <accept|decline>
+  fidy-app [--remote] conversation <HostedAgentSessionId|new>
+  fidy-app [--remote] conversations <all|recent>
+  fidy-app [--remote] ask-forget-conversation <HostedAgentSessionId|close>
+  fidy-app [--remote] forget-conversation
+  fidy-app [--remote] retry-forget-conversation
+  fidy-app [--remote] hide-forget-failure
+  fidy-app [--remote] open-card <spending|budgets|recurring> <YYYY-MM>
+  fidy-app [--remote] open-card transaction <TransactionId>
+  fidy-app [--remote] follow-link <link of an answer>
+  fidy-app [--remote] hide-copy-failure
   fidy-app [--remote] unlock
   fidy-app [--remote] offer <accept|decline>
   fidy-app [--remote] protection <on|off>
@@ -331,7 +368,78 @@ const always =
   () =>
     Option.some(command);
 
+const conversationNamed = (
+  value: unknown,
+  none: string
+): Option.Option<Option.Option<HostedAgentSessionId>> =>
+  value === none
+    ? Option.some(Option.none())
+    : Option.map(argument(HostedAgentSessionId, value), Option.some);
+
+const monthLink =
+  (
+    link: typeof SpendingLink | typeof BudgetsLink | typeof RecurringLink
+  ): ((value: unknown) => Option.Option<CardLink>) =>
+  (value) =>
+    Option.map(argument(RecurringMonth, value), (month) => link.make({ month }));
+
+const cardLinks = new Map<string, (value: unknown) => Option.Option<CardLink>>([
+  ["spending", monthLink(SpendingLink)],
+  ["budgets", monthLink(BudgetsLink)],
+  ["recurring", monthLink(RecurringLink)],
+  [
+    "transaction",
+    (value): Option.Option<CardLink> =>
+      Option.map(argument(TransactionId, value), (id) => TransactionLink.make({ id })),
+  ],
+]);
+
 const commandParsers = new Map<string, CommandParser>([
+  [
+    "message-draft",
+    ([, value]): Option.Option<AppCommand> =>
+      Option.map(Option.fromUndefinedOr(value), (text) => DraftMessage.make({ text })),
+  ],
+  ["send-message", always(SendMessage.make({}))],
+  ["retry-message", always(RetryMessage.make({}))],
+  [
+    "answer-change",
+    ([, value]): Option.Option<AppCommand> =>
+      Option.map(argument(Acceptance, value), (answer) =>
+        AnswerChange.make({ accepted: answer === "accept" })
+      ),
+  ],
+  [
+    "conversation",
+    ([, value]): Option.Option<AppCommand> =>
+      Option.map(conversationNamed(value, "new"), (id) => OpenConversation.make({ id })),
+  ],
+  [
+    "conversations",
+    ([, value]): Option.Option<AppCommand> =>
+      Option.map(argument(Schema.Literals(["all", "recent"]), value), (shown) =>
+        ListConversations.make({ all: shown === "all" })
+      ),
+  ],
+  [
+    "ask-forget-conversation",
+    ([, value]): Option.Option<AppCommand> =>
+      Option.map(conversationNamed(value, "close"), (id) => AskToForget.make({ id })),
+  ],
+  ["forget-conversation", always(ForgetConversation.make({}))],
+  ["retry-forget-conversation", always(RetryForget.make({}))],
+  ["hide-forget-failure", always(HideForgetFailure.make({}))],
+  [
+    "open-card",
+    ([, kind = "", target]): Option.Option<AppCommand> =>
+      Option.map(cardLinks.get(kind)?.(target) ?? Option.none(), (link) => OpenCard.make({ link })),
+  ],
+  [
+    "follow-link",
+    ([, value]): Option.Option<AppCommand> =>
+      Option.map(argument(AnswerLink, value), (link) => FollowLink.make({ link })),
+  ],
+  ["hide-copy-failure", always(HideCopyFailure.make({}))],
   ["state", always(State.make({}))],
   ["logout", always(Logout.make({}))],
   ["more", always(MoreTransactions.make({}))],

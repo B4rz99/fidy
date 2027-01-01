@@ -412,7 +412,7 @@ it.effect("refuses a User without Consent, quota or WebSession and leaves no tra
       );
     };
 
-    const today = turnInstant - (turnInstant % dayMs);
+    const today = Date.parse("2026-12-10T00:00:00-05:00");
     past(8, today);
     past(5, today - 1);
     yield* turns.converse("Décima pregunta del día.");

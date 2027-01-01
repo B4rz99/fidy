@@ -2,16 +2,21 @@ import type { OpenAiEnvironment } from "~/ai/ai-contract";
 import { preflightRefusal, validateAdmission } from "./local-inference";
 import { Clock, Effect, Option, Schema } from "effect";
 import {
+  HostedConversationForgetRequest,
+  HostedConversationRequest,
+  HostedConversationsRequest,
   HostedTurnProgressRequest,
   HostedTurnReceipt,
   HostedTurnRequest,
 } from "~/agent/declarations";
-import { type TranscriptText, type TranscriptTurnId } from "~/agent/model.pure";
+import { type TranscriptTurnId } from "~/agent/model.pure";
+import { UserId } from "~/identity/model.pure";
 import { RequestBodyPolicy } from "~/http/http-contract";
 import { boundedJsonBody } from "~/http/http";
 import { withStoreCapacity } from "~/runtime/sqlite/sqlite";
 import {
   awaitsSettlement,
+  basisFor,
   beginTurn,
   channelReply,
   channelStatus,
@@ -20,6 +25,7 @@ import {
   unavailable,
 } from "./local-turn-store";
 import { inspectTurns } from "./local-recovery";
+import { forgetConversation, listConversations, readConversation } from "./local-conversations";
 import { type TurnSettlement, settledRead } from "./turn-settlement";
 
 const turnBody = Schema.decodeSync(RequestBodyPolicy)({
@@ -32,28 +38,75 @@ const progressBody = Schema.decodeSync(RequestBodyPolicy)({
   deadlineMilliseconds: 2000,
 });
 
+type ConversationCommand =
+  | { list: typeof HostedConversationsRequest.Type }
+  | { open: typeof HostedConversationRequest.Type }
+  | { forget: typeof HostedConversationForgetRequest.Type };
+
 type Command =
-  | { text: TranscriptText }
+  | typeof HostedTurnRequest.Type
+  | ConversationCommand
   | { turnId: TranscriptTurnId }
   | { turnId: TranscriptTurnId; receipt: string };
 
-export const browserHostedPaths = [
-  "/web/hosted-turns",
-  "/web/hosted-turns/progress",
-  "/web/hosted-turns/delivery",
-];
+type ReadCommand = (request: Request) => Effect.Effect<Option.Option<Command>>;
 
-const commandFor = (request: Request, path: string): Effect.Effect<Option.Option<Command>> => {
-  if (path === browserHostedPaths[0]) {
-    return boundedJsonBody({ request, policy: turnBody, schema: HostedTurnRequest });
+const turnCommand: ReadCommand = (request) =>
+  boundedJsonBody({ request, policy: turnBody, schema: HostedTurnRequest });
+
+const commands = new Map<string, ReadCommand>([
+  ["/web/hosted-turns", turnCommand],
+  [
+    "/web/hosted-turns/progress",
+    (request): ReturnType<ReadCommand> =>
+      boundedJsonBody({ request, policy: progressBody, schema: HostedTurnProgressRequest }),
+  ],
+  [
+    "/web/hosted-turns/delivery",
+    (request): ReturnType<ReadCommand> =>
+      boundedJsonBody({ request, policy: progressBody, schema: HostedTurnReceipt }),
+  ],
+  [
+    "/web/hosted-turns/conversations",
+    (request): ReturnType<ReadCommand> =>
+      boundedJsonBody({ request, policy: progressBody, schema: HostedConversationsRequest }).pipe(
+        Effect.map(Option.map((list) => ({ list })))
+      ),
+  ],
+  [
+    "/web/hosted-turns/conversation",
+    (request): ReturnType<ReadCommand> =>
+      boundedJsonBody({ request, policy: progressBody, schema: HostedConversationRequest }).pipe(
+        Effect.map(Option.map((open) => ({ open })))
+      ),
+  ],
+  [
+    "/web/hosted-turns/conversation/forget",
+    (request): ReturnType<ReadCommand> =>
+      boundedJsonBody({
+        request,
+        policy: progressBody,
+        schema: HostedConversationForgetRequest,
+      }).pipe(Effect.map(Option.map((forget) => ({ forget })))),
+  ],
+]);
+
+export const browserHostedPaths = [...commands.keys()];
+
+const manageConversations = Effect.fnUntraced(function* (
+  user: string,
+  command: ConversationCommand
+) {
+  if ("forget" in command) return yield* forgetConversation(user, command.forget.id);
+
+  if (Option.isNone(yield* basisFor(UserId.make(user)))) {
+    return channelReply(channelStatus.forbidden)({ status: "user_action_required" });
   }
 
-  if (path === browserHostedPaths[1]) {
-    return boundedJsonBody({ request, policy: progressBody, schema: HostedTurnProgressRequest });
-  }
-
-  return boundedJsonBody({ request, policy: progressBody, schema: HostedTurnReceipt });
-};
+  return "list" in command
+    ? yield* listConversations(user, command.list)
+    : yield* readConversation(user, command.open);
+});
 
 export const browserHosted = Effect.fn(
   function* (
@@ -66,7 +119,7 @@ export const browserHosted = Effect.fn(
     }: { storage: DurableObjectStorage; env: OpenAiEnvironment; settlement: TurnSettlement }
   ) {
     const resolve = yield* turnProof(request, owns);
-    const command = yield* commandFor(request, new URL(request.url).pathname);
+    const command = yield* (commands.get(new URL(request.url).pathname) ?? turnCommand)(request);
 
     const read = Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis;
@@ -82,12 +135,20 @@ export const browserHosted = Effect.fn(
         return settledRead(channelReply(channelStatus.invalid)({ status: "validation_failed" }));
       }
 
+      if ("list" in command.value || "open" in command.value || "forget" in command.value) {
+        return settledRead(yield* manageConversations(actor.value.userId, command.value));
+      }
+
       if ("text" in command.value) {
         return settledRead(
           yield* validateAdmission(
             env,
             yield* beginTurn(
-              { userId: actor.value.userId, id: Option.some(actor.value.id) },
+              {
+                userId: actor.value.userId,
+                id: Option.some(actor.value.id),
+                conversation: Option.fromUndefinedOr(command.value.conversation),
+              },
               command.value.text,
               storage
             )

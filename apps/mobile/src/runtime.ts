@@ -8,7 +8,7 @@ import { LoginApproval } from "@/commands/login-approval.fixture";
 import { OpenedPage } from "@/commands/opened-page.fixture";
 import { ProviderSheets } from "@/commands/provider-sheet.fixture";
 import { type Biometrics, OfferAnswer } from "@/features/app-lock/contract";
-import { type ExternalPage, RecoveryClipboard } from "@/features/authentication/contract";
+import { Clipboard, type ExternalPage } from "@/features/authentication/contract";
 import type { WhatsApp } from "@/features/authentication/whatsapp";
 import { Navigator } from "@/navigation/navigator";
 import { ApiOrigin } from "@/session/owner";
@@ -38,7 +38,7 @@ export type HeadlessApp =
   | OpenedPage
   | ExternalPage
   | WhatsApp
-  | RecoveryClipboard
+  | Clipboard
   | Navigator
   | HttpClient.HttpClient;
 
@@ -53,7 +53,7 @@ export const headlessAppOn = ({
     Layer.provideMerge(ProviderSheets.fixture),
     Layer.provideMerge(AppleSignIns.layer(fixtureOrigin)),
     Layer.provideMerge(OpenedPage.fixture),
-    Layer.provideMerge(RecoveryClipboard.memory),
+    Layer.provideMerge(Clipboard.memory),
     Layer.provideMerge(phone),
     Layer.provideMerge(nativeHttpClient),
     Layer.provide(Layer.succeed(ApiOrigin, apiOrigin))

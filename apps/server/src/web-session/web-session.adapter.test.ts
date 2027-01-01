@@ -5,7 +5,12 @@ import { categoryIds } from "~/categories/model.pure";
 import { browserOrigins } from "~/runtime/runtime-contract";
 import { inProcessPlatform } from "~/test-support/in-process-platform.test-fixture";
 import { native } from "~/test-support/user-store.test-fixture";
-import { appBearerAs, appFixtureUsers, prepareFixtureUser } from "./app-login.test-fixture";
+import {
+  appBearerAs,
+  appFixtureUsers,
+  fixtureGrantId,
+  prepareFixtureUser,
+} from "./app-login.test-fixture";
 import { type Call, browserSessionAs, sendAs } from "./browser-session.test-fixture";
 
 const { alice, bob } = appFixtureUsers;
@@ -283,8 +288,9 @@ it.live(
       const { owner, now, status, app } = yield* setup;
       const { headers } = yield* app;
       owner.exec(
-        "INSERT INTO consent_history(record_type,id,user_id,grant_record_id,occurred_at_ms) VALUES('processing_withdrawal','withdrawal',?,'fixture-grant',?)",
+        "INSERT INTO consent_history(record_type,id,user_id,grant_record_id,occurred_at_ms) VALUES('processing_withdrawal','withdrawal',?,?,?)",
         alice.userId,
+        fixtureGrantId,
         now
       );
       expect(yield* status("/categories", { headers })).toBe(401);
@@ -344,9 +350,39 @@ const cookieRoutes: ReadonlyArray<Call> = [
   { method: "POST", body: "/web/session/logout-everywhere" },
   { method: "GET", body: "/web/subscription/payment-enrollments/availability" },
   { method: "POST", body: "/web/subscription/payment-enrollments/prepare" },
-  { method: "POST", body: "/web/hosted-turns" },
   { method: "POST", body: "/web/privacy/erasure" },
 ];
+
+const hostedRoutes = [
+  "/web/hosted-turns",
+  "/web/hosted-turns/progress",
+  "/web/hosted-turns/delivery",
+  "/web/hosted-turns/conversations",
+  "/web/hosted-turns/conversation",
+  "/web/hosted-turns/conversation/forget",
+];
+
+it.live("admits an app bearer to the hosted Turns, but never beside a browser's credentials", () =>
+  Effect.gen(function* () {
+    const { status, session, app, owner } = yield* setup;
+    const own = yield* session(alice);
+    const { headers } = yield* app;
+
+    const answers = Effect.fn(function* (sent: Headers) {
+      return yield* Effect.forEach(hostedRoutes, (path) =>
+        status(path, { method: "POST", headers: sent, body: { id: "unknown" } })
+      ).pipe(Effect.map((statuses) => [...new Set(statuses)]));
+    });
+
+    expect(yield* answers({ ...headers, origin })).toEqual([401]);
+    expect(yield* answers({ ...headers, cookie: own.cookie })).toEqual([403]);
+    expect(yield* answers({ authorization: `Bearer ${tokenOf(own.cookie)}` })).toEqual([401]);
+    expect(yield* answers({})).toEqual([403]);
+    expect(yield* answers(headers)).toEqual([400, 200]);
+    owner.exec("UPDATE web_sessions SET revoked_at_ms=1");
+    expect(yield* answers(headers)).toEqual([401]);
+  })
+);
 
 it.live("gives an app bearer no authority on cookie-only browser routes", () =>
   Effect.gen(function* () {
@@ -363,8 +399,8 @@ it.live("gives an app bearer no authority on cookie-only browser routes", () =>
       );
     });
 
-    expect(yield* routeStatuses(headers)).toEqual([403, 403, 403, 403, 403]);
-    expect(yield* routeStatuses({ ...headers, origin })).toEqual([401, 401, 401, 401, 401]);
+    expect(yield* routeStatuses(headers)).toEqual([403, 403, 403, 403]);
+    expect(yield* routeStatuses({ ...headers, origin })).toEqual([401, 401, 401, 401]);
     const binding = yield* call("/web/session/binding", { headers: { ...headers, origin } });
     expect(binding.body).toBe('{"binding":null}');
     expect(

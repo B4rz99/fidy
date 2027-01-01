@@ -1,8 +1,7 @@
 import { type JSX, useState } from "react";
 import { Pressable, type PressableProps, type ViewStyle } from "react-native";
 import { usePalette } from "./theme";
-
-const focusRing = 2;
+import { focusRing } from "./tokens";
 
 export const Control = ({
   style,
@@ -21,7 +20,6 @@ export const Control = ({
       onFocus={() => setFocused(true)}
       onBlur={() => setFocused(false)}
       style={({ pressed }) => [
-        style({ pressed }),
         focused
           ? {
               outlineColor: palette.focus,
@@ -30,6 +28,7 @@ export const Control = ({
               outlineOffset: focusRing,
             }
           : null,
+        style({ pressed }),
       ]}
     />
   );

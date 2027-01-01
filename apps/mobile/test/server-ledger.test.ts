@@ -128,6 +128,21 @@ const signedOutState: AppState = {
   recurringView: Option.none(),
   recurringFormView: Option.none(),
   recurringWindowView: Option.none(),
+  assistant: {
+    loading: "Idle",
+    conversations: [],
+    more: false,
+    moreFailed: false,
+    listsAll: false,
+    open: Option.none(),
+    draft: "",
+    limited: Option.none(),
+    refreshFailed: false,
+    toForget: Option.none(),
+    notForgotten: [],
+    addressCopies: 0,
+    addressNotCopied: false,
+  },
   recurringEditing: noRecurringEditing,
   budgetEditing: noBudgetEditing,
   needsReview: {
@@ -150,6 +165,7 @@ const signedOutState: AppState = {
     latestArrival: Option.none(),
     unseenFailures: [],
   },
+  assistantView: Option.none(),
   openedPage: Option.none(),
 };
 

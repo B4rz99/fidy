@@ -10,6 +10,7 @@ import {
 } from "@fidy/server/client";
 import { DateTime, Option, Schema } from "effect";
 import type { Account } from "./in-process-server";
+import { servedAgent } from "./served-conversations";
 import type { ServedBudget } from "./served-budgets";
 import type { ServedRecurring } from "./served-recurring";
 import type { ServedReview } from "./served-reviews";
@@ -222,4 +223,5 @@ export const accountOf = ({
   reviewsPerPage,
   budgets,
   recurring,
+  agent: servedAgent(),
 });

@@ -349,17 +349,21 @@ truth.
 _Avoid_: Memory, preference, context window, CompactedConversation.
 
 **Hosted Agent Session**:
-A Fidy-owned sequence of hosted Turns for one User separated from the next Hosted Agent Session by
+A Fidy-owned sequence of hosted Turns for one User on either WhatsApp or the User's own Fidy app and
+web, never both. In the app the User starts, reopens and deletes each one by name, and reads it as a
+conversation. A Turn that names none joins the latest one of its channel, unless that one has gone
 at least 15 minutes without activity: its opening, its latest Turn becoming terminal, or a Pending
 Turn starting. A Pending Turn counts as activity from when it started rather than exempting the
 Hosted Agent Session indefinitely, because admission evaluates the boundary while holding the Turn
 lock, so every Pending Turn it can observe was abandoned. It retains the onboarding Consent basis
 accepted when it begins and may continue indefinitely while active.
 Policy or terms updates take effect when the next Hosted Agent Session begins; explicit revocation
-prevents admission of another Turn but does not interrupt a Turn already in progress. User-owned
+prevents admission of another Turn but does not interrupt a Turn already in progress, and a Hosted
+Agent Session begun before a withdrawal is never continued. Its content is forgotten 30 days after
+its last activity, or when the User deletes it; Transactions recorded in it stay. User-owned
 agents do not receive or manage Hosted Agent Sessions.
-_Avoid_: Conversation (the retained conversation crosses Hosted Agent Sessions), WhatsApp service
-window, PAT session, external-agent session.
+_Avoid_: WhatsApp service window, PAT session, external-agent session. What the User reads, and the
+interface behind it, calls it a conversation.
 
 **Queued processing work**:
 One exact same-User durable item admitted under active Processing Consent, with its original expiry,
@@ -372,7 +376,7 @@ _Avoid_: Queue message as permission, grandfathered schedule, perpetual processi
 **Turn**:
 One admitted User request and its serialized hosted attempt within one Hosted Agent Session. It is Pending
 after complete hosted preflight succeeds and the exact User entry is retained; it becomes Completed
-after a visible assistant reply is delivered, Failed after a handled model or delivery failure, or
+after the browser shows the assistant reply or the app receives it, Failed after a handled model or delivery failure, or
 Interrupted when abandoned work is recovered. Completed, Failed, and Interrupted are terminal. A
 terminal Turn may participate in a contiguous Compaction prefix; a Failed or Interrupted Turn
 contributes its exact User entry and a fixed metadata-only terminal marker. Turn identity remains

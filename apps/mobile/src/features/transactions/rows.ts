@@ -55,6 +55,12 @@ export const presentFeedRows = ({
   });
 };
 
+export const signedAmount = ({
+  direction,
+  amount,
+}: Pick<FeedRow, "direction" | "amount">): string =>
+  `${direction === "inflow" ? "+" : "−"}${amount}`;
+
 export type FeedDay = Readonly<{ label: string; rows: ReadonlyArray<FeedRow> }>;
 
 export const feedDays = ({

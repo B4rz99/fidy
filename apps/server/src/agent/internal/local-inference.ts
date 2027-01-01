@@ -1,19 +1,21 @@
 import { readLocalSubscriptionOffers } from "~/subscription/subscription";
 import { reserveBatchForwarding } from "~/ingestion/ingestion";
 import { getAtomicBatchInputSchema } from "~/operations/declarations";
-import { captureWithoutCommit } from "./capture-reply";
+import { asksToRecord, unrecordedReply } from "./capture-reply";
 import {
-  HostedToolAction,
-  committedAnswer,
+  type HostedToolAction,
+  connectionLink,
   failedQueryReply,
   forwardingReadReply,
+  isMutation,
 } from "./tool-reply";
+import { type SettledTool, committedAnswer, createdBudgets } from "./committed-answer";
 import { documentReply } from "./local-document-reply";
 import { takeChallenge, visibleChallenge } from "./local-challenge";
 import { guardModelConfirmationReply, isHostedConfirmationAttempt } from "./hosted-confirmation";
 import { type LocalInferenceServices, compact, continuity } from "./local-compaction";
 import { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
-import { Clock, Data, DateTime, Effect, Option, Predicate, Result, Schema } from "effect";
+import { Cause, Clock, Data, DateTime, Effect, Option, Predicate, Result, Schema } from "effect";
 import {
   ProactiveInsightTranscriptEntry,
   TranscriptText,
@@ -37,7 +39,7 @@ import {
   reserveSharedProviderSpend,
 } from "~/resource-admission/resource-admission";
 import { preserveStoreAlarm, withStoreCapacity } from "~/runtime/sqlite/sqlite";
-import { AgentUnavailable } from "~/agent/agent-contract";
+import { AgentUnavailable, turnReplyReserveMs } from "~/agent/agent-contract";
 import { assembleWorkingContext } from "./working-context";
 import {
   type HostedCatalog,
@@ -47,6 +49,7 @@ import {
   turnChannel,
 } from "./local-turn";
 import {
+  type LocalReply,
   channelReply,
   channelStatus,
   isResponse,
@@ -54,7 +57,9 @@ import {
   propose,
   unavailable,
 } from "./local-turn-store";
-import { applyTool } from "./local-tool";
+import { applyTool, changeContext, reviewedChange } from "./local-tool";
+import { createdBudgetCards, currentCards, latestCards, turnCards } from "./turn-cards";
+import type { HostedCard, ReviewCard } from "~/agent/cards.pure";
 
 const FailureReason = Data.taggedEnum<HostedInferenceFailureReason>();
 
@@ -166,10 +171,10 @@ const modelFor = Effect.fn(function* (env: Environment, turn: LocalTurn) {
 
 const present = Effect.fn(function* (
   turn: LocalTurn,
-  reply: { text: TranscriptText; iteration: number },
+  reply: LocalReply,
   storage: DurableObjectStorage
 ) {
-  const until = yield* propose(turn, reply.text, reply.iteration);
+  const until = yield* propose(turn, reply);
   yield* preserveStoreAlarm(storage, until);
 });
 
@@ -188,6 +193,8 @@ const confirm = Effect.fn(function* (
 ) {
   const held = yield* takeChallenge(turn);
 
+  let cards: ReadonlyArray<HostedCard> = [];
+
   let text = TranscriptText.make(
     "La confirmación ya no está disponible. Vuelve a solicitar la operación para revisar sus detalles."
   );
@@ -202,6 +209,7 @@ const confirm = Effect.fn(function* (
 
     if (Predicate.isTagged(result.outcome, "Succeeded")) {
       text = TranscriptText.make("Se confirmó y completó la operación.");
+      cards = [{ kind: "confirmed" }];
     } else if (isMemoryFull(result.outcome)) {
       text = TranscriptText.make(
         "No guardé el cambio porque la memoria está llena. Pídeme olvidar algo o usa un texto más corto."
@@ -209,13 +217,11 @@ const confirm = Effect.fn(function* (
     }
   }
 
-  yield* present(turn, { text, iteration: 1 }, storage);
+  yield* present(turn, { text, iteration: 1, cards }, storage);
 });
 
-type ToolResult = Data.TaggedEnum.Value<HostedToolAction, "Result">;
-
 const presentForwardingRead = Effect.fn(function* (
-  actions: ReadonlyArray<ToolResult>,
+  actions: ReadonlyArray<HostedToolAction>,
   { turn, iteration, storage }: Pick<ToolRound, "turn" | "iteration" | "storage">
 ) {
   const read = actions.find(
@@ -230,63 +236,146 @@ const presentForwardingRead = Effect.fn(function* (
 
   if (Option.isNone(reply)) return false;
 
-  yield* present(turn, { text: reply.value, iteration }, storage).pipe(
+  yield* present(turn, { text: reply.value, iteration, cards: [] }, storage).pipe(
     withStoreCapacity("required")
   );
 
   return true;
 });
 
-const finishActions = Effect.fn(function* (actions: ReadonlyArray<ToolResult>, round: ToolRound) {
-  const { turn, iteration, storage } = round;
+type Progress = {
+  settled: ReadonlyArray<SettledTool>;
+  cards: ReadonlyArray<HostedCard>;
+  dropped: number;
+  asksSeveral: boolean;
+};
 
-  if (
-    turnChannel(turn) === "whatsapp" &&
-    !actions.some((action) => action.mutationSucceeded) &&
-    (yield* presentForwardingRead(actions, round))
-  ) {
-    return true;
-  }
+const hasCommitted = ({ settled }: Progress): boolean =>
+  settled.some(
+    ({ action: { event } }) =>
+      Predicate.isTagged(event.outcome, "Succeeded") && isMutation(event.operation)
+  );
 
-  if (actions.some((action) => action.mutationSucceeded)) {
-    yield* Effect.gen(function* () {
-      const user = yield* liveTurn(turn, yield* Clock.currentTimeMillis);
+const committedReply = Effect.fn(function* (
+  { settled, cards, dropped, asksSeveral }: Progress,
+  round: ToolRound
+) {
+  const now = yield* Clock.currentTimeMillis;
+  const { timeZone, locale } = yield* liveTurn(round.turn, now);
+  const channel = turnChannel(round.turn);
+  const asked = { settled, startedAt: round.turn.start_ms };
 
-      const text = committedAnswer({
-        actions,
-        timeZone: user.timeZone,
-        channel: turnChannel(turn),
-      });
+  const text = committedAnswer({
+    ...asked,
+    dropped,
+    asksSeveral,
+    timeZone,
+    locale,
+    channel,
+    now,
+  });
 
-      yield* present(turn, { text, iteration }, storage);
-    }).pipe(withStoreCapacity("required"));
+  if (channel === "whatsapp") return { text, cards: [] };
+  const context = yield* changeContext(round, now);
 
-    return true;
-  }
+  const read = yield* currentCards({
+    context,
+    calls: settled.flatMap(({ action, call }) =>
+      !isMutation(call.operation) && Predicate.isTagged(action.event.outcome, "Succeeded")
+        ? [call]
+        : []
+    ),
+  });
 
-  const refused = turnChannel(turn) === "whatsapp" ? failedQueryReply(actions) : Option.none();
+  const created = yield* createdBudgetCards({ context, created: createdBudgets(asked) });
 
-  if (Option.isSome(refused)) {
-    yield* present(turn, { text: refused.value, iteration }, storage).pipe(
-      withStoreCapacity("required")
-    );
-
-    return true;
-  }
-
-  return false;
+  return {
+    text,
+    cards: [
+      ...cards.filter(({ kind }) => kind === "transaction"),
+      ...latestCards({ earlier: read, later: created }),
+    ],
+  };
 });
 
-const invalidToolGroup = (
+const presentCommitted = Effect.fn(function* (progress: Progress, round: ToolRound) {
+  yield* Effect.gen(function* () {
+    const reply = yield* committedReply(progress, round);
+    yield* present(round.turn, { ...reply, iteration: round.iteration }, round.storage);
+  }).pipe(withStoreCapacity("required"));
+});
+
+const presentReview = Effect.fn(function* (
+  { effect, review }: Readonly<{ effect: TranscriptText; review: ReviewCard }>,
+  progress: Progress,
+  round: ToolRound
+) {
+  const { turn, iteration, storage } = round;
+
+  if (!progress.settled.some(({ call }) => isMutation(call.operation))) {
+    return yield* present(turn, { text: effect, iteration, cards: [review] }, storage);
+  }
+
+  const { text, cards } = yield* committedReply(progress, round);
+
+  const both = Schema.decodeOption(TranscriptText)(`${text}\n\n${effect}`);
+
+  yield* present(
+    turn,
+    {
+      text: Option.getOrElse(both, () => effect),
+      iteration,
+      cards: [{ kind: "earlier", text }, ...cards, review],
+    },
+    storage
+  );
+});
+
+const finishEarly = Effect.fn(function* (
+  actions: ReadonlyArray<HostedToolAction>,
+  progress: Progress,
+  round: ToolRound
+) {
+  const { turn, iteration, storage } = round;
+
+  if (actions.some((action) => Option.isSome(connectionLink(action)))) {
+    yield* presentCommitted(progress, round);
+
+    return true;
+  }
+
+  if (turnChannel(turn) !== "whatsapp" || hasCommitted(progress)) return false;
+
+  if (yield* presentForwardingRead(actions, round)) return true;
+  const refused = failedQueryReply(actions);
+
+  if (Option.isNone(refused)) return false;
+
+  yield* present(turn, { text: refused.value, iteration, cards: [] }, storage).pipe(
+    withStoreCapacity("required")
+  );
+
+  return true;
+});
+
+const needsConfirmation = (operation: string, catalog: HostedCatalog): boolean =>
+  catalog.find((op) => op.id === operation)?.policy.agentConfirmation === "required";
+
+const repeatsIds = (calls: ReadonlyArray<HostedTextToolCall>): boolean =>
+  new Set(calls.map((tool) => tool.id)).size !== calls.length;
+
+const asksSeveralConfirmations = (
   calls: ReadonlyArray<HostedTextToolCall>,
   catalog: HostedCatalog
-): boolean =>
-  new Set(calls.map((tool) => tool.id)).size !== calls.length ||
-  (calls.length > 1 &&
-    calls.some(
-      (tool) =>
-        catalog.find((op) => op.id === tool.operation)?.policy.agentConfirmation === "required"
-    ));
+): boolean => calls.filter((tool) => needsConfirmation(tool.operation, catalog)).length > 1;
+
+const needingConfirmationLast = (
+  calls: ReadonlyArray<HostedTextToolCall>,
+  catalog: HostedCatalog
+): ReadonlyArray<HostedTextToolCall> => [
+  ...calls.filter((tool) => !needsConfirmation(tool.operation, catalog)),
+  ...calls.filter((tool) => needsConfirmation(tool.operation, catalog)),
+];
 
 const reserveToolRoutes = Effect.fn(function* (
   tool: HostedTextToolCall,
@@ -320,8 +409,7 @@ const ToolFailureCode = Schema.Struct({
 
 const applyToolCall = Effect.fn(function* (
   tool: HostedTextToolCall,
-  round: ToolRound,
-  env: Environment
+  { round, progress, env }: Readonly<{ round: ToolRound; progress: Progress; env: Environment }>
 ) {
   const { turn, iteration, storage, catalog } = round;
   yield* reserveToolRoutes(tool, round, env.DIRECTORY);
@@ -332,18 +420,21 @@ const applyToolCall = Effect.fn(function* (
       : Option.none();
 
   const applied = yield* Effect.gen(function* () {
-    const event = yield* applyTool(tool, {
+    const action = {
       turn,
       iteration,
       storage,
       catalog,
       commercial: { origin: env.BROWSER_ORIGIN, offers },
-    });
+    };
+
+    const event = yield* applyTool(tool, action);
 
     const challenge = yield* visibleChallenge(turn.id, yield* Clock.currentTimeMillis);
 
     if (Option.isSome(challenge)) {
-      yield* present(turn, { text: challenge.value.effect, iteration }, storage);
+      const review = yield* reviewedChange(tool, action);
+      yield* presentReview({ effect: challenge.value.effect, review }, progress, round);
     }
 
     return { event, presented: Option.isSome(challenge) };
@@ -361,43 +452,41 @@ const applyToolCall = Effect.fn(function* (
     iteration,
   });
 
-  if (applied.presented) return Option.none<ToolResult>();
+  if (applied.presented) return false;
 
-  return Option.some(
-    HostedToolAction.Result({
-      event: applied.event,
-      mutationSucceeded:
-        Predicate.isTagged(applied.event.outcome, "Succeeded") &&
-        catalog.find((op) => op.id === tool.operation)?.policy.kind === "mutation",
-    })
-  );
+  const cards = turnCards({ call: tool, outcome: applied.event.outcome });
+
+  progress.settled = [
+    ...progress.settled,
+    { action: { event: applied.event }, call: tool, iteration },
+  ];
+  progress.cards = latestCards({ earlier: progress.cards, later: cards });
+
+  return true;
 });
 
 const runTools = Effect.fn(function* (
   calls: ReadonlyArray<HostedTextToolCall>,
-  round: ToolRound,
-  env: Environment
+  { round, progress, env }: Readonly<{ round: ToolRound; progress: Progress; env: Environment }>
 ) {
-  if (invalidToolGroup(calls, round.catalog)) return yield* new AgentUnavailable();
-
-  const applied = yield* Effect.reduce(
-    calls,
-    () => Option.some<ReadonlyArray<ToolResult>>([]),
-    (actions, tool) =>
-      Option.match(actions, {
-        onNone: () => Effect.succeedNone,
-        onSome: (prior) =>
-          applyToolCall(tool, round, env).pipe(
-            Effect.map(Option.map((action) => [...prior, action]))
-          ),
-      })
+  const goesOn = yield* Effect.reduce(
+    needingConfirmationLast(calls, round.catalog),
+    () => true,
+    (unanswered, tool) =>
+      unanswered ? applyToolCall(tool, { round, progress, env }) : Effect.succeed(false)
   );
 
-  if (Option.isNone(applied)) return Option.none();
+  if (!goesOn) return Option.none();
 
-  if (yield* finishActions(applied.value, round)) return Option.none();
+  const actions = calls.flatMap(({ id }) =>
+    progress.settled.flatMap(({ action, iteration }) =>
+      iteration === round.iteration && action.event.toolCallId === id ? [action] : []
+    )
+  );
 
-  return Option.some(applied.value.map(({ event }) => event));
+  if (yield* finishEarly(actions, progress, round)) return Option.none();
+
+  return Option.some(actions.map(({ event }) => event));
 });
 
 type RoundProgress = { repairUsed: boolean; mutationAttempted: boolean };
@@ -451,18 +540,33 @@ const providerRound = Effect.fn(function* (
 
 const finishReply = Effect.fn(function* (
   result: HostedTextResult<LocalInferenceServices>,
-  { turn, storage, iteration }: ToolRound
+  round: ToolRound,
+  progress: Progress
 ) {
+  const { turn, storage, iteration } = round;
+
   if (result.finishReason !== "stop") return yield* new AgentUnavailable();
   const answer = yield* Schema.decodeUnknownEffect(TranscriptText)(result.text);
+
+  const tried = progress.settled.filter(({ call }) => isMutation(call.operation));
+
+  const triedOnlyToRecord =
+    tried.length > 0 &&
+    tried.every(({ call }) => call.operation === "transactions.createTransaction");
+
+  if (triedOnlyToRecord && asksToRecord(turn.request_text)) {
+    return yield* presentCommitted(progress, round);
+  }
+
+  const unsaved =
+    tried.length > 0 ? Option.none() : unrecordedReply({ request: turn.request_text, answer });
 
   return yield* present(
     turn,
     {
-      text: Option.getOrElse(captureWithoutCommit({ request: turn.request_text }), () =>
-        guardModelConfirmationReply(answer)
-      ),
+      text: Option.getOrElse(unsaved, () => guardModelConfirmationReply(answer)),
       iteration,
+      cards: Option.isSome(unsaved) ? [] : progress.cards,
     },
     storage
   ).pipe(withStoreCapacity("required"));
@@ -471,67 +575,142 @@ const finishReply = Effect.fn(function* (
 const validToolRound = (result: HostedTextResult<LocalInferenceServices>, total: number): boolean =>
   result.finishReason === "tool-calls" && total <= maximumToolCallsPerTurn;
 
-const includesMutation = (
-  calls: ReadonlyArray<HostedTextToolCall>,
-  catalog: HostedCatalog
-): boolean =>
-  calls.some((tool) => catalog.find((op) => op.id === tool.operation)?.policy.kind === "mutation");
-
 type RoundState = {
   prepared: PreparedHostedText<LocalInferenceServices>;
   iteration: number;
   total: number;
-  settled: boolean;
+  finished: boolean;
+  progress: Progress;
   previous: RoundProgress;
 };
 
 type RoundScope = Omit<ToolRound, "iteration"> & Readonly<{ env: Environment }>;
+
+const settleCommitted = Effect.fn(function* (rounds: RoundState, round: ToolRound) {
+  if (!hasCommitted(rounds.progress)) return yield* new AgentUnavailable();
+
+  yield* presentCommitted(rounds.progress, round);
+  rounds.finished = true;
+});
+
+const settleDirectChanges = Effect.fn(function* (
+  changes: ReadonlyArray<HostedTextToolCall>,
+  { rounds, round, env }: Readonly<{ rounds: RoundState; round: ToolRound; env: Environment }>
+) {
+  const { progress } = rounds;
+  const direct = changes.filter((tool) => !needsConfirmation(tool.operation, round.catalog));
+
+  progress.asksSeveral = true;
+
+  const events = yield* runTools(direct, { round, progress, env });
+
+  if (Option.isSome(events)) yield* presentCommitted(progress, round);
+  rounds.finished = true;
+});
+
+const continueWith = Effect.fn(function* (
+  next: Result.Result<PreparedHostedText<LocalInferenceServices>, HostedInferenceError>,
+  rounds: RoundState,
+  round: ToolRound
+) {
+  if (Result.isSuccess(next)) {
+    rounds.prepared = next.success;
+
+    return;
+  }
+
+  yield* Effect.logWarning({
+    component: "agent",
+    operation: "prepareRound",
+    outcome: next.failure.reason._tag,
+  });
+
+  yield* hasCommitted(rounds.progress) ? settleCommitted(rounds, round) : next.failure;
+});
 
 const completeRound = Effect.fn(function* (
   result: HostedTextResult<LocalInferenceServices>,
   rounds: RoundState,
   { turn, storage, env, catalog }: RoundScope
 ) {
-  const { iteration } = rounds;
+  const { iteration, progress } = rounds;
+  const round = { turn, storage, iteration, catalog };
+  const committed = hasCommitted(progress);
 
   if (result.toolCalls.length === 0) {
-    yield* finishReply(result, { turn, storage, iteration, catalog });
-    rounds.settled = true;
+    yield* committed ? presentCommitted(progress, round) : finishReply(result, round, progress);
+    rounds.finished = true;
 
     return;
   }
 
   rounds.total += result.toolCalls.length;
+  const changes = result.toolCalls.filter(({ operation }) => isMutation(operation));
 
-  if (!validToolRound(result, rounds.total)) {
-    return yield* new AgentUnavailable();
+  if (!validToolRound(result, rounds.total) || repeatsIds(result.toolCalls)) {
+    progress.dropped = changes.length;
+
+    return yield* settleCommitted(rounds, round);
   }
 
-  rounds.previous.mutationAttempted ||= includesMutation(result.toolCalls, catalog);
-  const events = yield* runTools(result.toolCalls, { turn, iteration, storage, catalog }, env);
+  if (asksSeveralConfirmations(result.toolCalls, catalog)) {
+    return yield* settleDirectChanges(changes, { rounds, round, env });
+  }
+
+  rounds.previous.mutationAttempted ||= changes.length > 0;
+  const events = yield* runTools(result.toolCalls, { round, progress, env });
 
   if (Option.isNone(events)) {
-    rounds.settled = true;
+    rounds.finished = true;
 
     return;
   }
 
-  rounds.prepared = yield* result.continuation.prepare(events.value);
+  const next = yield* Effect.result(result.continuation.prepare(events.value));
+
+  yield* continueWith(next, rounds, round);
+});
+
+const roundAfterChangeMs = 20_000;
+
+const presentationMs = 2_000;
+
+const boundedRound = Effect.fn(function* (rounds: RoundState, round: ToolRound) {
+  const attempt = providerRound(rounds.prepared, round, rounds.previous);
+
+  if (!hasCommitted(rounds.progress)) return yield* attempt.pipe(Effect.asSome);
+
+  const left =
+    round.turn.deadline_ms - turnReplyReserveMs - presentationMs - (yield* Clock.currentTimeMillis);
+
+  return yield* attempt.pipe(
+    Effect.timeout(Math.max(0, Math.min(roundAfterChangeMs, left))),
+    Effect.tapError((failure) =>
+      Cause.isTimeoutError(failure)
+        ? Effect.logWarning({
+            component: "agent",
+            operation: "roundAfterChange",
+            outcome: "deadline_exceeded",
+          })
+        : Effect.void
+    ),
+    Effect.option
+  );
 });
 
 const advanceRound = Effect.fn(function* (rounds: RoundState, scope: RoundScope) {
-  const step = yield* providerRound(
-    rounds.prepared,
-    {
-      turn: scope.turn,
-      storage: scope.storage,
-      catalog: scope.catalog,
-      iteration: rounds.iteration,
-    },
-    rounds.previous
-  );
+  const round = {
+    turn: scope.turn,
+    storage: scope.storage,
+    catalog: scope.catalog,
+    iteration: rounds.iteration,
+  };
 
-  return yield* RoundStep.$match(step, {
+  const step = yield* boundedRound(rounds, round);
+
+  if (Option.isNone(step)) return yield* settleCommitted(rounds, round);
+
+  return yield* RoundStep.$match(step.value, {
     Retry: ({ prepared }) =>
       Effect.sync(() => {
         rounds.prepared = prepared;
@@ -562,19 +741,27 @@ const runRounds = Effect.fn(function* (
     prepared,
     iteration: 1,
     total: 0,
-    settled: false,
+    finished: false,
+    progress: { settled: [], cards: [], dropped: 0, asksSeveral: false },
     previous: { repairUsed: false, mutationAttempted: false },
   };
 
   yield* Effect.whileLoop({
-    while: () => !rounds.settled && rounds.iteration <= maximumHostedTurnIterations,
+    while: () => !rounds.finished && rounds.iteration <= maximumHostedTurnIterations,
     body: () => advanceRound(rounds, { turn, storage, env, catalog }),
     step: () => {
       rounds.iteration++;
     },
   });
 
-  if (!rounds.settled) return yield* new AgentUnavailable();
+  if (rounds.finished) return;
+
+  yield* settleCommitted(rounds, {
+    turn,
+    storage,
+    catalog,
+    iteration: maximumHostedTurnIterations,
+  });
 });
 
 export const executeTurn = Effect.fn(function* (

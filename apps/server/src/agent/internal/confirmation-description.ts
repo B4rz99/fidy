@@ -37,6 +37,7 @@ import {
   formatWhatsAppDate as dateText,
   formatWhatsAppLocalDate as localDateText,
   formatWhatsAppMoney as moneyText,
+  formatWhatsAppMonth as monthText,
   formatWhatsAppTimeZone as timeZoneName,
 } from "~/whatsapp/operations";
 
@@ -45,7 +46,7 @@ export type ConfirmationRead = (
   input: Schema.Json
 ) => Effect.Effect<Option.Option<Schema.Json>, never, SqliteClient>;
 
-type Context = Readonly<{ read: ConfirmationRead; timeZone: string }>;
+export type Context = Readonly<{ read: ConfirmationRead; timeZone: string }>;
 
 const allPresent = <Item, Value>(
   items: Iterable<Item>,
@@ -61,9 +62,9 @@ const allPresent = <Item, Value>(
       })
   );
 
-const addressed = Schema.Struct({ params: Schema.Struct({ id: Schema.String }) });
+export const addressed = Schema.Struct({ params: Schema.Struct({ id: Schema.String }) });
 
-const quote = (text: string): string => `«${text.replaceAll(/[«»\p{Cc}\p{Cf}]/gu, " ")}»`;
+export const quote = (text: string): string => `«${text.replaceAll(/[«»\p{Cc}\p{Cf}]/gu, " ")}»`;
 
 const quoteUntrusted = (text: string): string => {
   const shown = Option.getOrElse(counterpartyText(text.replaceAll(/[«»\p{Cf}]/gu, " ")), () => "");
@@ -74,7 +75,7 @@ const quoteUntrusted = (text: string): string => {
 const decode = <A>(schema: Schema.Decoder<A>, input: unknown): Option.Option<A> =>
   Schema.decodeUnknownOption(schema)(input);
 
-const load =
+export const load =
   (context: Context) =>
   <A>(
     operation: string,
@@ -90,8 +91,6 @@ const budgetName = (budget: Budget): Option.Option<string> =>
     categoryText(budget.categoryId),
     (name) => `${name}, de ${moneyText(budget.cap)}, grupo ${quote(budget.groupName)}`
   );
-
-const monthText = (month: string): string => dateText(`${month}-01`).replace(/^1 de /u, "");
 
 const newBudget = ({
   categoryId,

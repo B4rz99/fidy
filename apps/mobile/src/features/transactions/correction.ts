@@ -11,6 +11,7 @@ import {
   nonBlankText,
   startOfDay,
 } from "@/features/quick-record/contract";
+import { Asistente, Movimientos } from "@/navigation/routes";
 
 const StoredTransaction = Transaction.pipe(Schema.toCodecJson);
 
@@ -31,6 +32,7 @@ export const OpenedCorrection = Schema.Struct({
   opened: Schema.OptionFromNullOr(Detail),
   missingAmount: Schema.Boolean,
   question: Schema.OptionFromNullOr(Question),
+  from: Schema.Union([Asistente, Movimientos]),
 });
 
 export type OpenedCorrection = typeof OpenedCorrection.Type;

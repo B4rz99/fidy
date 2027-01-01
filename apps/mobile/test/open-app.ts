@@ -9,6 +9,7 @@ import {
   Latch,
   Layer,
   Queue,
+  Redacted,
   Schema,
   type Scope,
 } from "effect";
@@ -22,7 +23,7 @@ import { ProviderSheets } from "@/commands/provider-sheet.fixture";
 import { Sensor, type SensorAnswer } from "@/commands/biometrics.fixture";
 import { appCore } from "@/composition";
 import { Biometrics, type ConfirmationPurpose } from "@/features/app-lock/contract";
-import { RecoveryClipboard } from "@/features/authentication/contract";
+import { Clipboard, NativeActionFailed } from "@/features/authentication/contract";
 import { Navigator } from "@/navigation/navigator";
 import { type HeadlessApp, type Phone, newPhone } from "@/runtime";
 import { SessionFailure } from "@/session/contract";
@@ -167,20 +168,49 @@ const makePhone = Effect.fnUntraced(function* (
   };
 });
 
+type PhoneClipboard = {
+  readonly copied: Array<string>;
+  isBroken: boolean;
+  readonly layer: Layer.Layer<Clipboard>;
+};
+
+const makeClipboard = (): PhoneClipboard => {
+  const clipboard: PhoneClipboard = {
+    copied: [],
+    isBroken: false,
+    layer: Layer.succeed(
+      Clipboard,
+      Clipboard.of({
+        copy: (text) =>
+          Effect.suspend(() => {
+            if (clipboard.isBroken) return Effect.fail(NativeActionFailed.make({}));
+
+            clipboard.copied.push(Redacted.value(text));
+
+            return Effect.void;
+          }),
+      })
+    ),
+  };
+
+  return clipboard;
+};
+
 type Installed = Readonly<{
   client: HttpClient.HttpClient;
   servers: Readonly<{ api: string; fixtures: string }>;
   phone: Layer.Layer<Phone>;
+  clipboard: Layer.Layer<Clipboard>;
 }>;
 
-const appOn = ({ client, servers, phone }: Installed): Layer.Layer<HeadlessApp> =>
+const appOn = ({ client, servers, phone, clipboard }: Installed): Layer.Layer<HeadlessApp> =>
   appCore.pipe(
     Layer.provideMerge(Navigator.memory),
     Layer.provideMerge(LoginApproval.layer(servers.fixtures)),
     Layer.provideMerge(ProviderSheets.fixture),
     Layer.provideMerge(AppleSignIns.layer(servers.fixtures)),
     Layer.provideMerge(OpenedPage.fixture),
-    Layer.provideMerge(RecoveryClipboard.memory),
+    Layer.provideMerge(clipboard),
     Layer.provideMerge(phone),
     Layer.provideMerge(Layer.succeed(HttpClient.HttpClient, client)),
     Layer.provide(Layer.succeed(ApiOrigin, servers.api))
@@ -280,8 +310,15 @@ export const openApp = Effect.fn(function* (opening: Partial<Opening> = {}) {
 
   const { services, prompts, prompted } = yield* makePhone(storage.service, sensor);
 
+  const clipboard = makeClipboard();
+
   const start = startApp(
-    { client: network.client, servers: origins, phone: Layer.succeedContext(services) },
+    {
+      client: network.client,
+      servers: origins,
+      phone: Layer.succeedContext(services),
+      clipboard: clipboard.layer,
+    },
     clock.phone
   );
 
@@ -295,6 +332,7 @@ export const openApp = Effect.fn(function* (opening: Partial<Opening> = {}) {
         .map((at) => Duration.toSeconds(Duration.millis(at - now.epochMilliseconds))),
     sessions,
     accounts,
+    clipboard,
     storage,
     clock,
     prompts,
@@ -316,7 +354,12 @@ export const openServedApp = Effect.fn(function* (
   const { services } = yield* makePhone(storage.service, "match");
 
   const start = startApp(
-    { client: network.client, servers, phone: Layer.succeedContext(services) },
+    {
+      client: network.client,
+      servers,
+      phone: Layer.succeedContext(services),
+      clipboard: Clipboard.memory,
+    },
     clock.phone
   );
 

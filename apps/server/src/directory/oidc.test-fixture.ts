@@ -12,6 +12,7 @@ import { Clock, Effect, Option, Schema } from "effect";
 import { Base64Url } from "effect/encoding";
 import { digestBytes } from "~/secret-material/secret-material";
 import { answerEntries, recordEntry } from "~/test-support/fixture-ledger.test-fixture";
+import { assistantModelReply } from "~/agent/assistant-model.test-fixture";
 import {
   FixtureReceiptEntries,
   fixtureReceiptUrl,
@@ -348,6 +349,8 @@ const receiptModel = Effect.fn(function* (request: Request, ledger: DurableObjec
   if (new URL(request.url).hostname !== "api.openai.com") return Option.none<Response>();
 
   const body = yield* Effect.tryPromise(() => request.text());
+
+  if (!body.includes('"response_format"')) return Option.some(yield* assistantModelReply(body));
 
   if (!body.includes('"receipt_reading"')) return Option.some(new Response(null, { status: 400 }));
 

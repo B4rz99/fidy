@@ -28,8 +28,8 @@ import { resolveLocalCategory, retainLocalCategory } from "~/categories/categori
 import { newId } from "~/secret-material/secret-material";
 import {
   formatWhatsAppCategory,
-  formatWhatsAppDate,
   formatWhatsAppMoney,
+  formatWhatsAppMonth,
 } from "~/whatsapp/operations";
 import { budgetsFromRows } from "./budget-row";
 
@@ -218,7 +218,19 @@ const joinGroup = Effect.fn(function* (
   yield* followCurrency(user, { who: sql`b.id=${id}`, like: peer.id, month: from });
 });
 
-const refuseRepeated = Effect.fn(function* (user: UserId) {
+const repeatedField = {
+  categoryId: "Choose a Category without a Budget in that Currency.",
+  groupName: "Choose a groupName whose Currency the Category's other Budgets do not use.",
+  "group.currency": "Choose a Currency that the other Budgets of its Categories do not use.",
+  month: "Choose a month in which the Category has no other Budget in that Currency.",
+} as const;
+
+type RepeatedField = keyof typeof repeatedField;
+
+const refuseRepeated = Effect.fn(function* (
+  user: UserId,
+  { month: from, changed }: Readonly<{ month: string; changed: RepeatedField }>
+) {
   const sql = yield* SqliteClient;
 
   const repeated = yield* sql`WITH pairs AS (
@@ -229,11 +241,26 @@ const refuseRepeated = Effect.fn(function* (user: UserId) {
     SELECT one,one_base,two,two_base,start AS month FROM pairs UNION
     SELECT p.one,p.one_base,p.two,p.two_base,g.month FROM pairs p JOIN budget_month_plan_records g
       ON g.kind='currency' AND g.user_id=${user} AND g.budget_id IN (p.one,p.two) AND g.month>p.start
-  ) SELECT 1 FROM periods p WHERE
+  ) SELECT p.month FROM periods p WHERE
     COALESCE((SELECT g.currency FROM budget_month_plan_records g WHERE g.kind='currency' AND g.user_id=${user} AND g.budget_id=p.one AND g.month<=p.month ORDER BY g.month DESC LIMIT 1),p.one_base)=
-    COALESCE((SELECT g.currency FROM budget_month_plan_records g WHERE g.kind='currency' AND g.user_id=${user} AND g.budget_id=p.two AND g.month<=p.month ORDER BY g.month DESC LIMIT 1),p.two_base) LIMIT 1`;
+    COALESCE((SELECT g.currency FROM budget_month_plan_records g WHERE g.kind='currency' AND g.user_id=${user} AND g.budget_id=p.two AND g.month<=p.month ORDER BY g.month DESC LIMIT 1),p.two_base) ORDER BY p.month LIMIT 1`.pipe(
+    Effect.flatMap(
+      Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ month: Schema.String })))
+    )
+  );
 
-  if (repeated.length > 0) return yield* invalidBudget();
+  const [first] = repeated;
+
+  if (first === undefined) return;
+
+  return yield* validationRejectionWithFields({
+    message: "The Category already has a Budget in that Currency.",
+    fields: [
+      changed === "categoryId" && first.month > from
+        ? { path: "month", message: `Its other Budget uses that Currency from ${first.month}.` }
+        : { path: changed, message: repeatedField[changed] },
+    ],
+  });
 });
 
 const refuseImprecise = Effect.fn(function* (user: UserId, id: BudgetId) {
@@ -277,10 +304,14 @@ type Settled = Readonly<{
   month: string;
   current: number;
   status: LocalMutationResult["status"];
+  changed: RepeatedField;
 }>;
 
-const settleBudget = Effect.fn(function* (user: UserId, { id, month, current, status }: Settled) {
-  yield* refuseRepeated(user);
+const settleBudget = Effect.fn(function* (
+  user: UserId,
+  { id, month, current, status, changed }: Settled
+) {
+  yield* refuseRepeated(user, { month, changed });
   yield* refuseImprecise(user, id);
   const saved = yield* findBudget(user, month, id);
 
@@ -343,7 +374,13 @@ export const prepareBudgetCreation = Effect.fn(function* (
         yield* insertBudget(user, { id, group, input, reference, current });
       }
 
-      return yield* settleBudget(user, { id, month, current, status: createdStatus });
+      return yield* settleBudget(user, {
+        id,
+        month,
+        current,
+        status: createdStatus,
+        changed: "categoryId",
+      });
     }).pipe(sql.withTransaction),
   });
 });
@@ -455,7 +492,7 @@ const budgetChangeText = (
   const { month, categoryId = budget.categoryId, cap = budget.cap, group } = input;
   const name = group === undefined ? input.groupName : group.name;
 
-  return ` Nuevo presupuesto: ${categoryLabel(categoryId)}, de ${formatWhatsAppMoney(cap)} para ${formatWhatsAppDate(`${month}-01`).replace(/^1 de /u, "")}${name === undefined ? "" : `, grupo «${name}»`}${members.length === 0 ? "" : `. El grupo incluye ${members.map(categoryLabel).join(", ")}`}${group?.currency === undefined ? "" : `. La moneda del grupo será ${group.currency}; se conservan los importes sin conversión`}`;
+  return ` Nuevo presupuesto: ${categoryLabel(categoryId)}, de ${formatWhatsAppMoney(cap)} para ${formatWhatsAppMonth(month)}${name === undefined ? "" : `, grupo «${name}»`}${members.length === 0 ? "" : `. El grupo incluye ${members.map(categoryLabel).join(", ")}`}${group?.currency === undefined ? "" : `. La moneda del grupo será ${group.currency}; se conservan los importes sin conversión`}`;
 };
 
 const budgetReview = Effect.fn(function* ({ user, budget, action, proposed }: BudgetReview) {
@@ -514,6 +551,14 @@ const changeTargets = Effect.fn(function* (
   };
 });
 
+const changedField = ({ group, categoryId, groupName }: UpdateBudgetInput): RepeatedField => {
+  if (group !== undefined) return "group.currency";
+
+  if (categoryId !== undefined) return "categoryId";
+
+  return groupName === undefined ? "month" : "groupName";
+};
+
 export const prepareBudgetChange = Effect.fn(function* (
   { id, input }: Readonly<{ id: BudgetId; input: UpdateBudgetInput }>,
   user: UserId,
@@ -546,7 +591,13 @@ export const prepareBudgetChange = Effect.fn(function* (
         ? changeBudget(user, { budget, input, current })
         : changeGroup(user, { budget, month, group, current });
 
-      return yield* settleBudget(user, { id, month, current, status: updatedStatus });
+      return yield* settleBudget(user, {
+        id,
+        month,
+        current,
+        status: updatedStatus,
+        changed: changedField(input),
+      });
     }).pipe(sql.withTransaction),
   });
 });

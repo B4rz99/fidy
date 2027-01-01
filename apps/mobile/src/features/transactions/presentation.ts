@@ -67,12 +67,6 @@ export const shownCorrectionAtom = Atom.make((get): Option.Option<OpenedCorrecti
   )
 );
 
-export const signedAmount = ({
-  direction,
-  amount,
-}: Pick<FeedRow, "direction" | "amount">): string =>
-  `${direction === "inflow" ? "+" : "−"}${amount}`;
-
 export const transactionName = ({
   transaction: { counterparty, categoryId },
   categories,

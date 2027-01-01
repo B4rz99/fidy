@@ -34,6 +34,8 @@ The route puts a `notice` above the list: the movements waiting for review, from
 
 - Tapping a Transaction opens the "+" form with its facts, in the `correccion` route above the tabs.
   It has no automatic Category, and the amount keeps the Transaction's Currency and its decimals.
+- A card in Asistente can open a Transaction this list has not loaded: it is read first, and Movimientos
+  opens when it no longer exists. Leaving that correction returns to Asistente.
 - "Guardar" waits for a change. An amount of zero is refused. Leaving with changes asks first: the back
   button and Android's system back ask, and the iOS edge swipe is off while there are changes.
 - The original time stays when the day does not change; another day starts at midnight there.

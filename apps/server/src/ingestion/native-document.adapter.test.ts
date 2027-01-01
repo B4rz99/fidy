@@ -906,7 +906,7 @@ it.live("answers a statement sent after the day's last Turn and keeps nothing of
     expect(yield* file(user, "media_statement_mixed")).toBe(202);
     yield* journey.settle;
     expect(journey.messages().slice(1)).toEqual([
-      "Ya usaste tus 10 mensajes de hoy. Escríbeme otra vez después de las 7 p. m. o pasa a Pro.",
+      "Ya usaste tus 10 mensajes de hoy. Escríbeme otra vez mañana o pasa a Pro.",
     ]);
     expect(user.rows("SELECT id FROM statement_documents")).toEqual([]);
     expect(freeStatement(user)).toEqual([]);

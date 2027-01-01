@@ -81,6 +81,7 @@ const captureWorkflow =
   `Interpreta registros compactos de importe, propósito o contraparte, incluidas las expresiones ` +
   `mil y k, como egresos en la moneda contextual y solicitudes de crear una Transaction. ` +
   `Usa transactions.createTransaction antes de confirmar el registro. ` +
+  `Si no puedes saber el importe, responde solo con la pregunta, sin nada más. ` +
   `Si falta la moneda en una captura de este contexto de lanzamiento, usa COP y conserva cualquier moneda explícita. ` +
   `Usa `;
 
@@ -96,7 +97,10 @@ const confirmationWorkflow =
   `herramienta y deja que el host gestione las operaciones que requieren confirmación. ` +
   `Para preparar un cambio solicitado, llama ahora a la herramienta con sus argumentos: ` +
   `el host emitirá el desafío antes de ejecutar si corresponde. No sustituyas esa llamada ` +
-  `por una propuesta en texto ni copies comandos CONFIRMAR de turnos anteriores. `;
+  `por una propuesta en texto ni copies comandos CONFIRMAR de turnos anteriores. ` +
+  `Si el Usuario pide varios cambios, haz primero las búsquedas y luego todos los cambios, juntos cuando puedas; ` +
+  `deja para el final los que requieren confirmación. Si son varios, llámalos todos en la misma respuesta: el host explica que se confirman de a uno. ` +
+  `No repitas un cambio que ya se completó en este turno. `;
 
 const onboardingOffers =
   `El host agrega una sola vez, al final de tu primera respuesta después de la primera Transaction del Usuario, la pregunta sobre registrar automáticamente los gastos que llegan a su correo. ` +

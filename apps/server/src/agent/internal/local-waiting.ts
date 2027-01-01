@@ -62,7 +62,7 @@ const answerSpentTurns = Effect.fn(function* (event: Inbound, storage: DurableOb
       resetsAt,
       limit: dailyTurnLimits[tier],
       askedAt: event.occurredAt,
-      text: dailyTurnsSpentText({ tier, now, resetsAt }),
+      text: dailyTurnsSpentText(tier),
     }),
     storage
   );
@@ -71,7 +71,11 @@ const answerSpentTurns = Effect.fn(function* (event: Inbound, storage: DurableOb
 });
 
 const startInboundTurn = Effect.fn(function* (event: Inbound, storage: DurableObjectStorage) {
-  const turn = yield* beginTurn({ userId: event.userId, id: Option.none() }, event.text, storage);
+  const turn = yield* beginTurn(
+    { userId: event.userId, id: Option.none(), conversation: Option.none() },
+    event.text,
+    storage
+  );
 
   if (isResponse(turn)) {
     return turn.status === channelStatus.quota ? yield* answerSpentTurns(event, storage) : turn;

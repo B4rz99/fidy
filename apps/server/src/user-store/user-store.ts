@@ -1583,6 +1583,11 @@ export const userStoreHistory: BaselinedStoreHistory = {
       id: "hourly-photos-spent-notice",
       statements: noticesAdmitting("'PhotoOutcome','DailyTurnsSpent','HourlyPhotosSpent'"),
     },
+    {
+      version: 66,
+      id: "hosted-turn-cards",
+      statements: ["ALTER TABLE hosted_turns ADD COLUMN cards_json TEXT NOT NULL DEFAULT '[]'"],
+    },
   ],
 };
 

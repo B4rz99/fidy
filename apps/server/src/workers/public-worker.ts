@@ -244,6 +244,9 @@ const hostedBrowserPaths = new Set<string>([
   "/web/hosted-turns",
   "/web/hosted-turns/delivery",
   "/web/hosted-turns/progress",
+  "/web/hosted-turns/conversations",
+  "/web/hosted-turns/conversation",
+  "/web/hosted-turns/conversation/forget",
 ]);
 
 const enrollmentPath = (path: string): boolean => Option.isSome(paymentEnrollmentTransport(path));
@@ -469,6 +472,7 @@ const forwardsSession = (request: Request, path: string): boolean =>
 
 const credentialPath = (path: string): boolean =>
   path === userPath ||
+  hostedBrowserPaths.has(path) ||
   path === appLoginPaths.logout ||
   filePath(path) ||
   transactionPath(path) ||
@@ -776,13 +780,15 @@ const oauthBrowserPath = (path: string): boolean =>
     oauthPaths.revokeAll,
   ].some((owned) => owned === path);
 
-const bearerUserRead = (request: Request, path: string): boolean =>
-  path === userPath && request.headers.has("authorization") && !request.headers.has("cookie");
+const appBearerRequest = (request: Request, path: string): boolean =>
+  (path === userPath || hostedBrowserPaths.has(path)) &&
+  request.headers.has("authorization") &&
+  !request.headers.has("cookie");
 
 const requiresBrowserOrigin = (request: Request, path: string): boolean =>
   dedicatedBrowserPath(path) ||
   oauthBrowserPath(path) ||
-  (sessionPaths.has(path) && !bearerUserRead(request, path)) ||
+  (sessionPaths.has(path) && !appBearerRequest(request, path)) ||
   enrollmentPath(path) ||
   (cookieAdmittedPath(path) && request.headers.has("cookie")) ||
   patBrowserRoute(path);

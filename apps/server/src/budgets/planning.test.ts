@@ -67,6 +67,26 @@ const usesCurrency = (currency: Currency): ReturnType<typeof validationRejection
     ],
   });
 
+const repeatsCategory = validationRejectionWithFields({
+  message: "The Category already has a Budget in that Currency.",
+  fields: [{ path: "categoryId", message: "Choose a Category without a Budget in that Currency." }],
+});
+
+const repeatsAfterChanging = (
+  path: string,
+  message: string
+): ReturnType<typeof validationRejectionWithFields> =>
+  validationRejectionWithFields({
+    message: "The Category already has a Budget in that Currency.",
+    fields: [{ path, message }],
+  });
+
+const repeatsFrom = (month: string): ReturnType<typeof validationRejectionWithFields> =>
+  validationRejectionWithFields({
+    message: "The Category already has a Budget in that Currency.",
+    fields: [{ path: "month", message: `Its other Budget uses that Currency from ${month}.` }],
+  });
+
 const missing = notFoundRejection("Budget or Category unavailable.");
 
 const MoneyView = Schema.Struct({ amount: Schema.String, currency: Currency });
@@ -496,7 +516,7 @@ it.effect(
           revise(created.budget, { cap: { amount: "100", currency: "EUR" } }),
           revise(neighbor.budget, { cap: cop("7") }),
         ])
-      ).toStrictEqual([refusedInput, refusedInput, refusedInput, refusedInput]);
+      ).toStrictEqual([repeatsCategory, repeatsCategory, refusedInput, refusedInput]);
 
       const august = instant("2026-08-01T05:00:00Z");
 
@@ -576,7 +596,7 @@ it.effect(
       const repeated = { categoryId: groceries, cap: cop("9") };
       expect(
         yield* refusals([create(repeated), create({ ...repeated, month: "2026-08" })])
-      ).toStrictEqual([refusedInput, refusedInput]);
+      ).toStrictEqual([repeatsCategory, repeatsCategory]);
 
       const july = food(["dining 100", "groceries 50"]);
       expect(yield* plan("2026-07")).toStrictEqual({ initialized: true, caps: july });
@@ -804,7 +824,14 @@ it.effect(
         )
       );
 
-      expect(yield* refusals(repeats)).toStrictEqual(repeats.map(() => refusedInput));
+      expect(yield* refusals(repeats)).toStrictEqual([
+        repeatsCategory,
+        repeatsCategory,
+        repeatsFrom("2026-09"),
+        repeatsCategory,
+        repeatsFrom("2026-11"),
+        repeatsFrom("2026-11"),
+      ]);
       expect(store.exec("SELECT id FROM budgets")).toStrictEqual([{ id: member.id }]);
       expect((yield* plan("2026-10")).initialized).toBe(false);
 
@@ -855,7 +882,17 @@ it.effect(
             group: { from: "Casa", name: "Casa", currency: "COP" },
           }),
         ])
-      ).toStrictEqual([refusedInput, refusedInput, refusedInput]);
+      ).toStrictEqual([
+        repeatsAfterChanging(
+          "month",
+          "Choose a month in which the Category has no other Budget in that Currency."
+        ),
+        repeatsCategory,
+        repeatsAfterChanging(
+          "group.currency",
+          "Choose a Currency that the other Budgets of its Categories do not use."
+        ),
+      ]);
 
       expect(yield* caps("2026-08")).toStrictEqual(["dining 90 COP Casa"]);
       expect(yield* caps("2026-10")).toStrictEqual(["dining 7 COP Viaje", "dining 100 USD Casa"]);

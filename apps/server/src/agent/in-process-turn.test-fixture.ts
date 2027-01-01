@@ -171,10 +171,52 @@ const publicIngress =
       })
     );
 
+export type FixtureReply =
+  | ReadonlyArray<FixtureCall>
+  | Readonly<{ says: string }>
+  | Readonly<{ repeats: FixtureCall }>
+  | "stops"
+  | "fails"
+  | "hangs";
+
+const scriptedReply = (reply: FixtureReply, round: number): Promise<Response> | Response => {
+  if (reply === "hangs") return Promise.withResolvers<Response>().promise;
+
+  if (reply === "fails") return new Response(null, { status: 500 });
+
+  const said = reply === "stops" ? { says: "Listo." } : reply;
+
+  const asked = "says" in said ? [] : said;
+
+  const calls = "repeats" in asked ? [asked.repeats, asked.repeats] : asked;
+
+  const choice =
+    "says" in said
+      ? { message: { role: "assistant", content: said.says }, finish_reason: "stop" }
+      : {
+          message: {
+            role: "assistant",
+            content: null,
+            tool_calls: calls.map((call, index) => ({
+              id: "repeats" in said ? "repeated" : `round-${round}-${index}`,
+              type: "function",
+              function: { name: call.name, arguments: JSON.stringify(call.arguments) },
+            })),
+          },
+          finish_reason: "tool_calls",
+        };
+
+  return Response.json({
+    choices: [choice],
+    usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 },
+  });
+};
+
 type Provider = Readonly<{
   provider: InProcessObject<ProviderEnvironment>;
   control: (path: string, body?: Schema.Json) => Effect.Effect<Response>;
   modelCalls: (calls: ReadonlyArray<FixtureCall>) => Effect.Effect<Response>;
+  modelReplies: (replies: ReadonlyArray<FixtureReply>) => void;
   inferenceStarted: Effect.Effect<void>;
   modelRequests: ReadonlyArray<Pick<Request, "text">>;
 }>;
@@ -182,6 +224,7 @@ type Provider = Readonly<{
 const startProvider = (ingress: Ingress): Provider => {
   const started = Deferred.makeUnsafe<void>();
   const modelRequests: Array<Pick<Request, "text">> = [];
+  const script: Array<FixtureReply> = [];
 
   const provider = new InProcessNamespace<ProviderEnvironment>(HostedProviderControl, () =>
     checked(isProviderEnvironment)({ INGRESS: { fetch: ingress } })
@@ -193,6 +236,9 @@ const startProvider = (ingress: Ingress): Provider => {
     if (new URL(request.url).hostname === "api.openai.com") {
       modelRequests.push(request.clone());
       Deferred.doneUnsafe(started, Effect.void);
+      const reply = script.shift();
+
+      if (reply !== undefined) return Promise.resolve(scriptedReply(reply, script.length));
     }
 
     return provider.fetch(request);
@@ -210,6 +256,9 @@ const startProvider = (ingress: Ingress): Provider => {
     provider,
     control,
     modelRequests,
+    modelReplies: (replies): void => {
+      script.push(...replies);
+    },
     inferenceStarted: Deferred.await(started),
     modelCalls: (calls) =>
       control(
