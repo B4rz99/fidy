@@ -17,7 +17,7 @@ import {
   reviewChoice,
 } from "~/test-support/native-grant.test-fixture";
 import { native } from "~/test-support/user-store.test-fixture";
-import type { Notice } from "./model.pure";
+import type { ReadableNotice } from "./model.pure";
 import { listedOf, readingAgent } from "./notice-agent.test-fixture";
 
 const expiringTemplate = "fidy_oauth_connection_expiring";
@@ -62,7 +62,7 @@ const sendsOf = (
 ): Effect.Effect<number, Schema.SchemaError> =>
   Effect.map(templates, (names) => names.filter((name) => name === template).length);
 
-const shownTo = Effect.fn(function* (journey: OfferJourney, kind: Notice["_tag"]) {
+const shownTo = Effect.fn(function* (journey: OfferJourney, kind: ReadableNotice["_tag"]) {
   return (yield* listedOf(yield* readingAgent(journey), kind)).map(({ notice }) => notice);
 });
 

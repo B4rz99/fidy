@@ -319,7 +319,9 @@ verify 12 'Invariant SafeResponse is violated'
 
 model=Consent
 cp "$model.tla" original
-verify 0 '(^| )344 distinct states found, 0 states left on queue'
+verify 0 '(^| )345 distinct states found, 0 states left on queue'
+sed '/^Admit ==/,/^Next ==/s@ active$@ (active \\/ ~granted)@' original > "$model.tla"
+verify 12 'Invariant Admission is violated'
 for condition in otherUser expired staleProof wrongDocument auditFailure; do
   sed "s/condition # \"$condition\"/TRUE/" original > "$model.tla"
   verify 12 'Invariant Evidence is violated'

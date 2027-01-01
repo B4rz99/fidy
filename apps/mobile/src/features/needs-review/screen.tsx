@@ -48,6 +48,7 @@ export type ReviewScreenProps = Readonly<{
   today: Day;
   covered: boolean;
   onBack: () => void;
+  onOpenMovements: () => void;
   onRetry: () => void;
   onEdit: (changes: FactChanges) => void;
   onOpenFact: (fact: Option.Option<ReviewFact>) => void;
@@ -104,12 +105,7 @@ const Head = ({ state, onBack }: Pick<ReviewScreenProps, "state" | "onBack">): J
         paddingRight: screenPadding,
       }}
     >
-      <IconButton
-        testID="back"
-        label="Volver a Movimientos"
-        icon={ArrowLeftIcon}
-        onPress={onBack}
-      />
+      <IconButton testID="back" label="Volver" icon={ArrowLeftIcon} onPress={onBack} />
       {state.pendingCount === 0 ? null : (
         <>
           <Progress step={step} total={total} />
@@ -389,7 +385,7 @@ const Reviewing = ({
 
 const tickSize = 40;
 
-const CaughtUp = ({ onBack }: Pick<ReviewScreenProps, "onBack">): JSX.Element => (
+const CaughtUp = ({ onOpenMovements }: Pick<ReviewScreenProps, "onOpenMovements">): JSX.Element => (
   <View
     style={{
       flex: 1,
@@ -412,16 +408,16 @@ const CaughtUp = ({ onBack }: Pick<ReviewScreenProps, "onBack">): JSX.Element =>
       No tienes movimientos por revisar.
     </Text>
     <View style={{ marginTop: spacing.sm, minHeight: control.minimumHeight }}>
-      <Button kind="primary" label="Ver mis movimientos" onPress={onBack} />
+      <Button kind="primary" label="Ver mis movimientos" onPress={onOpenMovements} />
     </View>
   </View>
 );
 
 const Between = ({
   state: { loading, opening, pendingCount },
-  onBack,
+  onOpenMovements,
   onRetry,
-}: Pick<ReviewScreenProps, "state" | "onBack" | "onRetry">): JSX.Element => {
+}: Pick<ReviewScreenProps, "state" | "onOpenMovements" | "onRetry">): JSX.Element => {
   const { text } = usePalette();
 
   if (loading === "Failed" || opening === "Failed") {
@@ -433,7 +429,7 @@ const Between = ({
   }
 
   return loading === "Ready" && pendingCount === 0 ? (
-    <CaughtUp onBack={onBack} />
+    <CaughtUp onOpenMovements={onOpenMovements} />
   ) : (
     <ActivityIndicator accessibilityLabel="Cargando movimientos por revisar" color={text} />
   );

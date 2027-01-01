@@ -1,5 +1,5 @@
 import { expect, it } from "@effect/vitest";
-import { Option, Schema } from "effect";
+import { Option, Schema, Struct } from "effect";
 import { TranscriptText } from "~/agent/model.pure";
 import { Sha256Digest } from "~/consent/model.pure";
 import { NeedsReviewItemId } from "~/ingestion/model.pure";
@@ -9,14 +9,18 @@ import {
   composeNoticeMessage,
   decideNotice,
   decideNoticeAdmission,
+  keepsContent,
+  outcomeOnceSeen,
   scheduleNotice,
 } from "./decisions.pure";
 import {
+  ManualForwardResult,
   Notice,
   NoticeDecision,
   type NoticeFacts,
   NoticeMessage,
   NoticeOutcome,
+  ReadableNotice,
 } from "./model.pure";
 
 const hour = 3_600_000;
@@ -35,7 +39,11 @@ const notices = Notice.cases;
 
 const forwarding = notices.ForwardingAddress.make({ enablement: id, address: text });
 
-const forwardOutcome = notices.ManualForwardOutcome.make({ receipt: id, text });
+const forwardOutcome = notices.ManualForwardOutcome.make({
+  receipt: id,
+  text,
+  outcome: ManualForwardResult.cases.NeedsReview.make({}),
+});
 
 const gmail = notices.GmailForwardingVerified.make({ digest });
 
@@ -186,6 +194,12 @@ it("schedules each Notice from its staging instant or its trial end", () => {
     expiresAt: stagedAt + day,
     retainUntil: stagedAt + 7 * day,
   });
+  expect(scheduleNotice({ notice: unsupported, stagedAt })).toEqual({
+    naturalKey: digest,
+    notBefore: stagedAt,
+    expiresAt: stagedAt + day,
+    retainUntil: stagedAt + 7 * day,
+  });
   expect(scheduleNotice({ notice: gmail, stagedAt })).toEqual({
     naturalKey: digest,
     notBefore: stagedAt,
@@ -321,4 +335,43 @@ it("tells the User to update the Gmail filter when the supported senders change"
       ),
     })
   );
+});
+
+it.each<readonly [string, Notice, boolean]>([
+  ["Welcome", welcome, true],
+  ["ForwardingAddress", forwarding, true],
+  ["ManualForwardOutcome", forwardOutcome, true],
+  ["UnsupportedSender", unsupported, true],
+  ["GmailForwardingVerified", gmail, true],
+  ["ProviderLinkReminder", reminder, true],
+  ["SupportedSendersChanged", sendersChanged, true],
+  ["OAuthConnectionExpiring", expiring, true],
+  ["TrialPeriodEnding", trialEnding, true],
+  ["CaptureNeedsReview", review, true],
+  ["WhatsAppConnected", connected, false],
+  ["PhotoOutcome", photo(now), false],
+  ["HourlyPhotosSpent", hourlyPhotos(now), false],
+  ["DailyTurnsSpent", turnsSpent(now), false],
+])("keeps the content of a settled %s only when it can be read: %#", (_kind, notice, keeps) => {
+  expect(keepsContent(notice)).toBe(keeps);
+});
+
+it("withdraws a seen Notice only while nothing was sent or settled", () => {
+  const settled = Option.some<NoticeOutcome>("unreachable");
+
+  expect(outcomeOnceSeen({ outcome: Option.none(), started: false })).toEqual(
+    Option.some("withdrawn")
+  );
+  expect(outcomeOnceSeen({ outcome: Option.none(), started: true })).toEqual(Option.none());
+  expect(outcomeOnceSeen({ outcome: settled, started: false })).toEqual(settled);
+  expect(outcomeOnceSeen({ outcome: settled, started: true })).toEqual(settled);
+});
+
+it("keeps in a readable Notice only the content that it shows", () => {
+  const readable = Schema.decodeUnknownSync(ReadableNotice);
+
+  expect([readable(forwarding), readable(forwardOutcome)]).toStrictEqual([
+    Struct.omit(forwarding, ["enablement"]),
+    Struct.omit(forwardOutcome, ["receipt", "text"]),
+  ]);
 });

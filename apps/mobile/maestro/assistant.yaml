@@ -8,6 +8,20 @@ name: Asking Fidy, recording, confirming a change and deleting a conversation in
 - waitForAnimationToEnd
 - takeScreenshot: 41-assistant-start
 - tapOn:
+    id: "open-notices"
+- extendedWaitUntil:
+    visible: "Abrir Por revisar"
+    timeout: 30000
+- assertVisible: "Nuevo.*"
+- waitForAnimationToEnd
+- takeScreenshot: 41-assistant-notices
+- tapOn:
+    id: "close-conversation"
+- extendedWaitUntil:
+    visible: "¿En qué te ayudo?"
+    timeout: 30000
+- assertNotVisible: "Avisos, .* sin leer"
+- tapOn:
     id: "idea-Pregunta"
 - extendedWaitUntil:
     visible: "Ver en Inicio"

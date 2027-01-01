@@ -1,19 +1,21 @@
 import { Option } from "effect";
 import type { JSX } from "react";
-import { Text as NativeText, View } from "react-native";
+import { View } from "react-native";
 import Animated, { type CSSAnimationKeyframes, useReducedMotion } from "react-native-reanimated";
 import { AnnouncedOnIos } from "@/ui/announced-on-ios";
 import { Button } from "@/ui/button";
 import { decorative } from "@/ui/decorative";
+import { LinkedText } from "@/ui/linked-text";
+import { linkActions, linksIn } from "@/ui/links";
 import { Text } from "@/ui/text";
 import type { NoticeCopy } from "@/ui/notice";
 import { noticeColors } from "@/ui/notice-colors";
 import { usePalette } from "@/ui/theme";
-import { fontFamily, rounded, spacing } from "@/ui/tokens";
+import { rounded, spacing } from "@/ui/tokens";
 import { AnnouncedLatest } from "./announced-latest";
 import { FactsCardView, ReviewCardView } from "./cards";
-import { type CardLink, type TurnView, isPage } from "./contract";
-import { answerPieces, isLink, thinking } from "./presentation";
+import { type CardLink, type TurnView } from "./contract";
+import { thinking } from "./presentation";
 
 const dotSize = 7;
 
@@ -170,41 +172,16 @@ const Answer = ({
   isLatest,
   onFollowLink,
 }: Readonly<{ text: string; isLatest: boolean }> &
-  Pick<TurnActions, "onFollowLink">): JSX.Element => {
-  const pieces = answerPieces(text);
-  const links = pieces.filter(isLink);
-
-  return (
-    <AnnouncedLatest isLatest={isLatest} message={`Fidy: ${text}`}>
-      <Text
-        variant="body"
-        tone="primary"
-        selectable={links.length === 0}
-        accessibilityLabel={`Fidy: ${text}`}
-        accessibilityActions={links.map((link) => ({
-          name: link,
-          label: isPage(link) ? "Abrir el enlace" : "Copiar la dirección",
-        }))}
-        onAccessibilityAction={({ nativeEvent }) => onFollowLink(nativeEvent.actionName)}
-      >
-        {pieces.map((piece, index) =>
-          isLink(piece) ? (
-            <NativeText
-              key={index}
-              accessibilityRole="link"
-              onPress={() => onFollowLink(piece)}
-              style={{ fontFamily: fontFamily.semibold, textDecorationLine: "underline" }}
-            >
-              {piece}
-            </NativeText>
-          ) : (
-            piece
-          )
-        )}
-      </Text>
-    </AnnouncedLatest>
-  );
-};
+  Pick<TurnActions, "onFollowLink">): JSX.Element => (
+  <AnnouncedLatest isLatest={isLatest} message={`Fidy: ${text}`}>
+    <LinkedText
+      {...{ text, onFollowLink }}
+      {...linkActions({ text, onFollowLink })}
+      selectable={linksIn(text).length === 0}
+      accessibilityLabel={`Fidy: ${text}`}
+    />
+  </AnnouncedLatest>
+);
 
 export type TurnActions = Readonly<{
   onRetry: () => void;

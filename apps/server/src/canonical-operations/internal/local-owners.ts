@@ -364,14 +364,6 @@ export const localBatchOwners = new Map<string, Prepare>([
   owner("insights.updateReminderSchedule", ({ payload }, { user, current, storage }) =>
     prepareLocalReminder(payload, { user, current, storage })
   ),
-  owner("notices.markNoticesSeen", ({ payload }, { user }) =>
-    Effect.succeed(
-      prepareLocalWrite({
-        targets: ["notices"],
-        commit: markLocalNoticesSeen(user, payload.ids),
-      })
-    )
-  ),
   owner("memory.remember", ({ payload }, { user, current }) =>
     prepareLocalMemory({ kind: "remember", text: payload.text }, user, current)
   ),
@@ -380,6 +372,14 @@ export const localBatchOwners = new Map<string, Prepare>([
   ),
   owner("memory.forget", ({ params }, { user, current }) =>
     prepareLocalMemory({ kind: "forget", id: params.id }, user, current)
+  ),
+  owner("notices.markNoticesSeen", ({ payload }, { user, current }) =>
+    Effect.succeed(
+      prepareLocalWrite({
+        targets: payload.ids.map((id) => `notice:${id}`),
+        commit: markLocalNoticesSeen({ ids: payload.ids, user, current }),
+      })
+    )
   ),
   owner("ingestion.enableEmailForwarding", (_input, { user, storage }) =>
     prepareLocalForwardingEnable(user, storage)

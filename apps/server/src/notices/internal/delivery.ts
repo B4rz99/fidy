@@ -9,7 +9,7 @@ import {
   type NoticeMessage,
   type NoticeOutcome,
 } from "~/notices/model.pure";
-import { decideNotice, retryNoticeAt } from "~/notices/decisions.pure";
+import { decideNotice, keepsContent, retryNoticeAt } from "~/notices/decisions.pure";
 import type { InsightUnavailable } from "~/insights/insights-contract";
 import {
   StoreAlarm,
@@ -74,7 +74,7 @@ const settle = Effect.fn(function* ({ row, notice }: Staged, outcome: NoticeOutc
   const sql = yield* SqliteClient;
 
   const settled =
-    yield* sql`UPDATE notices SET outcome=${outcome},due_ms=NULL WHERE id=${row.id} AND outcome IS NULL RETURNING 1`;
+    yield* sql`UPDATE notices SET outcome=${outcome},notice_json=CASE WHEN ${keepsContent(notice) ? 1 : 0} THEN notice_json END,due_ms=NULL WHERE id=${row.id} AND outcome IS NULL RETURNING 1`;
 
   if (settled.length === 1) {
     yield* Effect.logInfo({ component: "notice-delivery", kind: notice._tag, outcome });
@@ -129,10 +129,9 @@ const prepare = Effect.fn(function* (row: NoticeRow, channel: NoticeChannel) {
     return Option.none<Ready>();
   }
 
-  const unseen =
-    yield* sql`SELECT 1 FROM notices WHERE id=${row.id} AND (seen_ms IS NULL OR started_ms IS NOT NULL)`;
+  const pending = yield* sql`SELECT 1 FROM notices WHERE id=${row.id} AND outcome IS NULL`;
 
-  const found = unseen.length === 0 ? Option.none() : yield* channel.reach(row.user_id);
+  const found = pending.length === 0 ? Option.none() : yield* channel.reach(row.user_id);
 
   if (Option.isNone(found) || found.value.erasing) {
     yield* settle(staged, "withdrawn");
@@ -205,17 +204,7 @@ const deliverOne = Effect.fn(function* (row: NoticeRow, channel: NoticeChannel) 
     return;
   }
 
-  yield* withStoreCapacity("required")(
-    Effect.gen(function* () {
-      yield* settle(staged, sent);
-
-      if (sent === "accepted") {
-        const sql = yield* SqliteClient;
-        const sentAt = yield* Clock.currentTimeMillis;
-        yield* sql`UPDATE notices SET seen_ms=${sentAt} WHERE id=${row.id} AND seen_ms IS NULL`;
-      }
-    })
-  );
+  yield* withStoreCapacity("required")(settle(staged, sent));
 });
 
 const DueRows = Schema.Array(NoticeRow);

@@ -19,7 +19,7 @@ export const noticeWasStaged = Effect.fn(function* ({ user, kind, naturalKey }: 
 });
 
 export type ForwardingAddressStanding = Readonly<{
-  status: "none" | "unsettled" | "accepted" | "uncertain" | "failed";
+  status: "none" | "unsettled" | "accepted" | "uncertain" | "undelivered";
 }>;
 
 export const forwardingAddressStanding = Effect.fn(function* (user: UserId) {
@@ -37,5 +37,5 @@ export const forwardingAddressStanding = Effect.fn(function* (user: UserId) {
 
   if (row.outcome === "ambiguous") return { status: "uncertain" } as const;
 
-  return { status: "failed" } as const;
+  return { status: "undelivered" } as const;
 });

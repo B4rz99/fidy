@@ -1,4 +1,4 @@
-import { Effect, Match, Option, Predicate, Schema } from "effect";
+import { Effect, Equal, Match, Option, Predicate, Schema } from "effect";
 import { AppLockCommand, AppLockState } from "@/features/app-lock/contract";
 import { AppLockModel } from "@/features/app-lock/model";
 import {
@@ -15,6 +15,15 @@ import {
 } from "@/features/assistant/contract";
 import { AssistantModel } from "@/features/assistant/model";
 import { assistantViewAtom } from "@/features/assistant/presentation";
+import {
+  type FollowNotice,
+  NoticesCommand,
+  NoticesState,
+  NoticesView,
+  type OpenNotices,
+} from "@/features/notices/contract";
+import { NoticesModel } from "@/features/notices/model";
+import { noticesViewAtom } from "@/features/notices/presentation";
 import {
   type AcceptConsent,
   AuthenticationCommand,
@@ -166,6 +175,7 @@ export const AppCommand = Schema.Union([
   ...BudgetsCommand.members,
   ...RecurringScreenCommand.members,
   ...AssistantCommand.members,
+  ...NoticesCommand.members,
 ]);
 
 export type AppCommand = typeof AppCommand.Type;
@@ -200,6 +210,8 @@ export const AppState = Schema.Struct({
   recurringWindowView: Schema.OptionFromNullOr(RecurringWindowView),
   assistant: AssistantState,
   assistantView: Schema.OptionFromNullOr(AssistantView),
+  notices: NoticesState,
+  noticesView: Schema.OptionFromNullOr(NoticesView),
   openedPage: Schema.OptionFromNullOr(Schema.String),
 });
 
@@ -224,6 +236,7 @@ export type AppServices =
   | BudgetsModel
   | RecurringModel
   | AssistantModel
+  | NoticesModel
   | AuthenticationModel;
 
 const settle = Effect.gen(function* () {
@@ -245,6 +258,7 @@ const settle = Effect.gen(function* () {
   if (Predicate.isTagged(route, "movimientos")) yield* transactions.ensureLoaded;
 
   yield* reviews.ensureLoaded;
+  yield* (yield* NoticesModel).ensureLoaded;
 
   const registry = yield* (yield* WebSessionOwner).registry;
   const feed = yield* dashboard.feed;
@@ -286,6 +300,8 @@ const settle = Effect.gen(function* () {
     recurringWindowView: registry.get(recurringWindowViewAtom),
     assistant: yield* assistant.state,
     assistantView: registry.get(assistantViewAtom),
+    notices: yield* (yield* NoticesModel).state,
+    noticesView: registry.get(noticesViewAtom),
   };
 });
 
@@ -446,9 +462,18 @@ const assistantActions = Effect.map(AssistantModel, (assistant) => ({
   "hide-copy-failure": (): Effect.Effect<void> => assistant.hideCopyFailure,
 }));
 
-const openRoute = Effect.fnUntraced(function* (route: AppRoute) {
-  yield* (yield* QuickRecordModel).openDetail(Option.none());
-  yield* (yield* Navigator).open(route);
+const showStart = Effect.fnUntraced(function* (assistant: AssistantModel["Service"]) {
+  const { open } = yield* assistant.state;
+
+  if (Option.isSome(open)) yield* assistant.openConversation(Option.none());
+});
+
+const noticeActions = Effect.zipWith(NoticesModel, AssistantModel, (notices, assistant) => ({
+  notices: ({ open }: typeof OpenNotices.Type): Effect.Effect<void> =>
+    open ? Effect.andThen(showStart(assistant), notices.open(true)) : notices.open(false),
+}));
+
+const enterRoute = Effect.fnUntraced(function* (route: AppRoute) {
   yield* (yield* AppLockModel).followRoute(route);
   yield* (yield* CorrectionModel).followRoute(route);
   yield* (yield* NeedsReviewModel).followRoute(route);
@@ -456,7 +481,21 @@ const openRoute = Effect.fnUntraced(function* (route: AppRoute) {
   yield* (yield* BudgetsModel).followRoute(route);
   yield* (yield* RecurringModel).followRoute(route);
   yield* (yield* AssistantModel).followRoute(route);
+  yield* (yield* NoticesModel).reread;
 });
+
+const routeActions = {
+  open: Effect.fnUntraced(function* ({ route }: typeof Open.Type) {
+    yield* (yield* QuickRecordModel).openDetail(Option.none());
+    yield* (yield* Navigator).open(route);
+  }),
+  "leave-reviews": Effect.fnUntraced(function* () {
+    yield* (yield* NeedsReviewModel).leave;
+  }),
+  "follow-notice": Effect.fnUntraced(function* ({ action }: typeof FollowNotice.Type) {
+    yield* (yield* NoticesModel).follow(action);
+  }),
+};
 
 const refreshRoute = Effect.fnUntraced(function* (route: AppRoute) {
   const dashboard = yield* DashboardModel;
@@ -465,9 +504,10 @@ const refreshRoute = Effect.fnUntraced(function* (route: AppRoute) {
   const budgets = yield* BudgetsModel;
   const recurring = yield* RecurringModel;
   const assistant = yield* AssistantModel;
+  const notices = yield* NoticesModel;
 
   yield* Match.value(route).pipe(
-    Match.tag("asistente", () => assistant.refresh),
+    Match.tag("asistente", () => Effect.andThen(assistant.refresh, notices.refresh)),
     Match.tag("movimientos", () => Effect.andThen(transactions.refresh, reviews.refresh)),
     Match.tag("por-revisar", () => reviews.refresh),
     Match.tag("presupuestos", () => Effect.andThen(budgets.refresh, recurring.refresh)),
@@ -487,6 +527,14 @@ const loadMoreAt = Effect.fnUntraced(function* (route: AppRoute) {
   yield* Predicate.isTagged(route, "movimientos")
     ? (yield* TransactionsModel).loadMore
     : (yield* DashboardModel).loadMore;
+});
+
+const enterReached = Effect.fnUntraced(function* (command: AppCommand, left: AppRoute) {
+  const reached = yield* (yield* Navigator).current;
+
+  if (Predicate.isTagged(command, "open") || !Equal.equals(reached, left)) {
+    yield* enterRoute(reached);
+  }
 });
 
 export const runCommand = Effect.fn("AppCommand.run")(function* (
@@ -520,7 +568,6 @@ export const runCommand = Effect.fn("AppCommand.run")(function* (
       protection: ({ enabled }) => lock.setProtection(enabled),
       offer: ({ accepted }) => (accepted ? lock.setProtection(true) : lock.declineOffer),
       presence: ({ presence }) => lock.changePresence(presence),
-      open: ({ route }) => openRoute(route),
       period: ({ period }) => dashboard.selectPeriod(period),
       focus: ({ bar }) => dashboard.focusBar(bar),
       category: ({ category }) => dashboard.openCategory(category),
@@ -534,11 +581,15 @@ export const runCommand = Effect.fn("AppCommand.run")(function* (
       ...(yield* budgetActions),
       ...(yield* recurringActions),
       ...(yield* assistantActions),
+      ...(yield* noticeActions),
+      ...routeActions,
       record: () => quickRecord.record,
       "retry-recording": () => quickRecord.retry,
       "hide-failure": ({ retryKey }) => quickRecord.hideFailure(retryKey),
     })
   );
+
+  yield* enterReached(command, route);
 
   return {
     session: yield* owner.state,

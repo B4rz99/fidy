@@ -525,6 +525,7 @@ const remainingReplayableChildren = new Set([
   "ingestion.abandonStatementSubmission",
   "ingestion.resolveNeedsReviewItem",
   "ingestion.skipNeedsReviewItem",
+  "notices.markNoticesSeen",
 ]);
 
 export const replayableBatchChild = (id: string): boolean =>

@@ -4,6 +4,7 @@ import {
   describeConfirmation,
 } from "./confirmation-description";
 import { reviewCard } from "./confirmation-facts";
+import { markNoticesSeenOperation } from "./tool-reply";
 import { meterHistory } from "./local-history";
 import { stageChallenge } from "./local-challenge";
 import {
@@ -259,7 +260,9 @@ const ownerForTool = Effect.fnUntraced(function* (
             confirmationFacts(facts, child, { action, now }).pipe(
               Effect.mapError((cause) => new CanonicalAdmissionUnavailable({ cause }))
             ),
-          allowed: (child) => action.catalog.some((op) => op.id === child.id),
+          allowed: (child) =>
+            child.id !== markNoticesSeenOperation &&
+            action.catalog.some((op) => op.id === child.id),
         })
       )
     : yield* prepareHostedOwner(operation, input, context);
@@ -309,7 +312,10 @@ const admitTool = Effect.fn(function* (
     return { kind: "failed" as const, outcome: failure("paywall_required") };
   }
 
-  if ((yield* admitLocalRequest({ user: turn.user_id, current: now })).length !== 1) {
+  if (
+    action.confirmed === undefined &&
+    (yield* admitLocalRequest({ user: turn.user_id, current: now })).length !== 1
+  ) {
     return { kind: "failed" as const, outcome: failure("rate_limited") };
   }
 
@@ -321,6 +327,10 @@ const hostedCaller: SuggestedOperationCaller = {
   tier: "free",
 };
 
+const seenOnceAnswered = Outcome.Succeeded({
+  output: { status: "pending, marked once the User receives your answer" },
+});
+
 const executeOwner = Effect.fn(function* (
   tool: HostedTextToolCall,
   input: CanonicalToolEvidence,
@@ -331,6 +341,8 @@ const executeOwner = Effect.fn(function* (
   if (admitted.kind === "failed") return admitted.outcome;
 
   const { operation, now } = admitted;
+
+  if (operation.id === markNoticesSeenOperation) return seenOnceAnswered;
 
   const prepared = yield* ownerForTool(operation, input, { tool, action, now }).pipe(
     Effect.map((plan) => ({ kind: "plan" as const, plan })),

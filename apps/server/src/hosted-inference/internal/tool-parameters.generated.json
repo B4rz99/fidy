@@ -5519,7 +5519,8 @@
               "items": {
                 "$ref": "#/$defs/NoticeId",
                 "description": "Shape: string(uuid)"
-              }
+              },
+              "maxItems": 50
             }
           },
           "required": [
@@ -8453,7 +8454,8 @@
                                 "minItems": 1,
                                 "items": {
                                   "$ref": "#/$defs/NoticeId"
-                                }
+                                },
+                                "maxItems": 50
                               }
                             },
                             "required": [

@@ -4,6 +4,7 @@ import { Clock, Effect, Fiber, Schema } from "effect";
 import { expect } from "vitest";
 import {
   alice,
+  grantProcessingForJourney,
   makeNativeTransactionJourney,
 } from "~/test-support/financial-user-store.test-fixture";
 import {
@@ -40,6 +41,8 @@ const open = Effect.fn(function* (deployment: Readonly<Record<string, string>> =
     nativeConnectionPlatform,
     deployment
   );
+
+  yield* grantProcessingForJourney(journey);
 
   const { runtime } = journey;
 

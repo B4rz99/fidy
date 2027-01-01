@@ -125,6 +125,11 @@ const userOfFirstRelease = Effect.gen(function* () {
     now
   );
   yield* rows(
+    "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms) VALUES('grant',?,'processing_grant',?)",
+    user,
+    now
+  );
+  yield* rows(
     `INSERT INTO web_sessions SELECT ?,?,id,?,created_at_ms,created_at_ms+600000,created_at_ms+3600000,created_at_ms+${90 * day},NULL FROM users`,
     session,
     newId(),

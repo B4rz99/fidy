@@ -465,30 +465,37 @@
     {
       "owner": "user",
       "version": 67,
-      "id": "notices",
-      "checksum": "961f6530f13045ded0136ecb70d42c12fb189542462d9f4d38dd88107b178836",
-      "layout": "4471c58cc09bf24b885907ab22c4979e925782276032fd148e0126762b0ee04a"
+      "id": "readable-notices",
+      "checksum": "e9d27c608cb9ec1ded165567d261ca99aec5df849161908c63f6b3c7349168b6",
+      "layout": "9d12b52f187a31883ceb7a6a300904004f5c35ff0732edc9f57eeaeeb766e521"
     },
     {
       "owner": "user",
       "version": 68,
-      "id": "forwarding-verification-standing",
-      "checksum": "6d43991c90ee253051fd6f82380d1d5a26bb442de289b24a2a2fc27972463dee",
-      "layout": "5f70decb251b87b06d8553ce02f4ce0924ae9c05e5db493161e221a59717dd1d"
+      "id": "notices",
+      "checksum": "249fe8895f1dd379b76369d33d13da03f4c08b900070975d4abc7924efb389ea",
+      "layout": "8d1d1ddb0725eeb1353d64d0c05de2bd23eec171f24ee9e5ca1d5d5233ea5242"
     },
     {
       "owner": "user",
       "version": 69,
-      "id": "forwarding-announced-filter-revision",
-      "checksum": "1f277071ecfd241af6f8a8c6bd9f50d075f29a0247d90b869d33cf8ff0e3497f",
-      "layout": "f037671de88fc95d8f3891663479b09a0511c3a44a90b40db2bb44d0f36ccb26"
+      "id": "forwarding-verification-standing",
+      "checksum": "017c38795604cdd7eed7f3c2245e5129138f59adbd5b19adfacc02ee2563714a",
+      "layout": "e5111e07a7c136dcdc04c7ed9545c3fcbf6eafbe85508d5b48938af4be733744"
     },
     {
       "owner": "user",
       "version": 70,
+      "id": "forwarding-announced-filter-revision",
+      "checksum": "d4e2664ba72df0aec63d989da3a8b6897d8492ed918bba3d35adf6b15fa8a531",
+      "layout": "dffb3e88228d1f14b211c3c6eed4b004c042fe67dcfd4f5c410fb55edd6e1baa"
+    },
+    {
+      "owner": "user",
+      "version": 71,
       "id": "oauth-approval-generation",
-      "checksum": "1e318f1478795892f3ba186a3fc50afd02c99f999c1c71f90e3354e551b1328c",
-      "layout": "eb8e838479c803b8c91036433f5592df8192c80496636043e81871ff142ea208"
+      "checksum": "2f68bb5ff846a72747799934cf8893c7e567e2d8f2742f7cf9506a5e1c43dfc0",
+      "layout": "71194235b2ee03efdb8dc57382832f4b8eb29d97be10f92d35745d77780eaacf"
     }
   ],
   "statements": [
@@ -576,7 +583,7 @@
     "CREATE TABLE provider_spend_attempts(phase TEXT NOT NULL,at_ms INTEGER NOT NULL,units INTEGER NOT NULL CHECK(units>=0)) STRICT",
     "CREATE TABLE hosted_agent_sessions(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),basis_json TEXT NOT NULL,start_ms INTEGER NOT NULL,active_ms INTEGER NOT NULL,\n    compacted_text TEXT,compacted_through INTEGER NOT NULL DEFAULT 0) STRICT",
     "CREATE TABLE hosted_compaction_budgets(user_id TEXT NOT NULL REFERENCES users(id),day_ms INTEGER NOT NULL,used INTEGER NOT NULL CHECK(used BETWEEN 1 AND 3),PRIMARY KEY(user_id,day_ms)) STRICT",
-    "CREATE TABLE hosted_turns(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),session_id TEXT NOT NULL REFERENCES hosted_agent_sessions(id),browser_id TEXT REFERENCES web_sessions(id),\n    start_ms INTEGER NOT NULL,deadline_ms INTEGER NOT NULL,request_text TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('queued','running','proposed','completed','interrupted','failed')),answer TEXT,receipt_digest TEXT,receipt_value TEXT,proposal_iteration INTEGER,terminal_ms INTEGER, cards_json TEXT NOT NULL DEFAULT '[]') STRICT",
+    "CREATE TABLE hosted_turns(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),session_id TEXT NOT NULL REFERENCES hosted_agent_sessions(id),browser_id TEXT REFERENCES web_sessions(id),\n    start_ms INTEGER NOT NULL,deadline_ms INTEGER NOT NULL,request_text TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('queued','running','proposed','completed','interrupted','failed')),answer TEXT,receipt_digest TEXT,receipt_value TEXT,proposal_iteration INTEGER,terminal_ms INTEGER, cards_json TEXT NOT NULL DEFAULT '[]', told_notices_json TEXT NOT NULL DEFAULT '[]') STRICT",
     "CREATE TABLE hosted_transcript(sequence INTEGER PRIMARY KEY AUTOINCREMENT,session_id TEXT NOT NULL REFERENCES hosted_agent_sessions(id),turn_id TEXT NOT NULL REFERENCES hosted_turns(id) ON DELETE CASCADE,entry_json TEXT NOT NULL CHECK(json_valid(entry_json))) STRICT",
     "CREATE TABLE hosted_tool_calls(turn_id TEXT NOT NULL REFERENCES hosted_turns(id) ON DELETE CASCADE,tool_call_id TEXT NOT NULL,operation TEXT NOT NULL,outcome TEXT NOT NULL,occurred_ms INTEGER NOT NULL,\n    PRIMARY KEY(turn_id,tool_call_id)) STRICT",
     "CREATE TABLE reminder_channels(grant_id TEXT PRIMARY KEY REFERENCES proactive_grants(id),portfolio TEXT NOT NULL,bsuid TEXT NOT NULL,endpoint TEXT NOT NULL) STRICT",

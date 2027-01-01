@@ -2,7 +2,7 @@ import { Clock, Effect, Option, Result } from "effect";
 import { TranscriptText } from "~/agent/model.pure";
 import type { Sha256Digest } from "~/consent/model.pure";
 import type { UserId } from "~/identity/model.pure";
-import { Notice } from "~/notices/model.pure";
+import { ManualForwardResult, Notice } from "~/notices/model.pure";
 import { formatWhatsAppCategory, formatWhatsAppMoney } from "~/whatsapp/operations";
 import { GmailForwardingHttp } from "~/outbound-http/operations";
 import { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
@@ -12,7 +12,7 @@ import {
 } from "~/resource-admission/resource-admission";
 import { withStoreCapacity } from "~/runtime/sqlite/sqlite";
 import type { LocalIngestionEnvironment } from "~/ingestion/ingestion-contract";
-import { echoedCounterparty } from "~/ingestion/internal/counterparty-echo";
+import { echoedCounterparty, safeCounterparty } from "~/ingestion/internal/counterparty-echo";
 import { EmailOutcome } from "./reading";
 import { previewNoticeAdmission, stageNotice } from "~/notices/notices";
 
@@ -46,6 +46,23 @@ const manualForwardText = (outcome: EmailOutcome): TranscriptText =>
       ),
   });
 
+const manualForwardResult = (outcome: EmailOutcome): ManualForwardResult =>
+  EmailOutcome.$match(outcome, {
+    NeedsReview: () => ManualForwardResult.cases.NeedsReview.make({}),
+    Uncategorized: () => ManualForwardResult.cases.NeedsReview.make({}),
+    Duplicate: ({ extraction }) =>
+      ManualForwardResult.cases.Duplicate.make({
+        money: extraction.money,
+        counterparty: safeCounterparty(extraction.counterparty),
+      }),
+    Captured: ({ extraction, categoryId }) =>
+      ManualForwardResult.cases.Captured.make({
+        money: extraction.money,
+        counterparty: safeCounterparty(extraction.counterparty),
+        categoryId,
+      }),
+  });
+
 export const stageManualForwardOutcome = (
   input: Readonly<{
     user: UserId;
@@ -58,6 +75,7 @@ export const stageManualForwardOutcome = (
     Notice.cases.ManualForwardOutcome.make({
       receipt: input.receipt,
       text: manualForwardText(input.outcome),
+      outcome: manualForwardResult(input.outcome),
     })
   );
 

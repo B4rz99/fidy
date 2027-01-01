@@ -1,6 +1,8 @@
 import { type HostedCard, StoredCards } from "~/agent/cards.pure";
 import { currentWhatsAppInbound } from "./whatsapp-decision";
 import { HostedPauseNotice } from "~/insights/insights-contract";
+import { NoticeId } from "~/notices/model.pure";
+import { markLocalNoticesSeen } from "~/notices/notices";
 import { amendOnboardingAnswer } from "~/onboarding/onboarding";
 import { type LocalTurn, turnChannel } from "./local-turn";
 import { visibleChallenge } from "./local-challenge";
@@ -326,6 +328,44 @@ const expiredReply = (
     ? channelReply(channelStatus.unauthenticated)({ status: "unauthenticated" })
     : channelReply(channelStatus.unavailable)({ status: "interrupted" });
 
+const ToldNotices = NoticeId.pipe(Schema.Array, Schema.fromJsonString);
+
+export const keepToldNotices = Effect.fn(function* (
+  { id }: LocalTurn,
+  notices: ReadonlyArray<NoticeId>
+) {
+  const sql = yield* SqliteClient;
+
+  yield* sql`UPDATE hosted_turns SET told_notices_json=${yield* Schema.encodeEffect(ToldNotices)(notices)} WHERE id=${id} AND state='running'`;
+});
+
+const ToldTurn = Schema.Struct({ told: ToldNotices });
+
+export const markToldNotices = Effect.fn(function* (
+  { userId, turnId }: Readonly<{ userId: string; turnId: string }>,
+  now: number
+) {
+  const sql = yield* SqliteClient;
+
+  const turns = yield* Schema.decodeUnknownEffect(Schema.Array(ToldTurn))(
+    yield* sql`SELECT told_notices_json AS told FROM hosted_turns WHERE id=${turnId} AND user_id=${userId}`
+  );
+
+  yield* markLocalNoticesSeen({
+    ids: turns.flatMap(({ told }) => told),
+    user: yield* Schema.decodeEffect(UserId)(userId),
+    current: now,
+  });
+});
+
+const acknowledgeAnswer = Effect.fnUntraced(function* (
+  turn: Parameters<typeof markToldNotices>[0],
+  now: number
+) {
+  yield* (yield* HostedPauseNotice).acknowledge(turn.turnId);
+  yield* markToldNotices(turn, now);
+});
+
 export const observeTurn = Effect.fn(function* (
   actor: { id: string; userId: string },
   input: { turnId: TranscriptTurnId } | { turnId: TranscriptTurnId; receipt: string },
@@ -378,7 +418,7 @@ export const observeTurn = Effect.fn(function* (
       })
     );
     yield* sql`UPDATE hosted_agent_sessions SET active_ms=${now} WHERE id=${session}`;
-    yield* (yield* HostedPauseNotice).acknowledge(input.turnId);
+    yield* acknowledgeAnswer({ userId: actor.userId, turnId: input.turnId }, now);
 
     return channelReply(channelStatus.ok)({ status: "completed" });
   }

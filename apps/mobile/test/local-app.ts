@@ -10,6 +10,7 @@ import { budgetViewAtom } from "@/features/budgets/presentation";
 import { budgetEditingAtom, budgetsAtom } from "@/features/budgets/state";
 import { dashboardAtom, feedAtom, feedRowsAtom } from "@/features/dashboard/model";
 import { needsReviewAtom } from "@/features/needs-review/model";
+import { noticesViewAtom } from "@/features/notices/presentation";
 import { quickRecordAtom } from "@/features/quick-record/state";
 import { correctionsAtom } from "@/features/transactions/correction";
 import { historyAtom } from "@/features/transactions/model";
@@ -42,6 +43,7 @@ export type Observed = Pick<
   | "recurringEditing"
   | "assistant"
   | "assistantView"
+  | "noticesView"
 >;
 
 const observedAtom = Atom.make((get): Observed => ({
@@ -65,6 +67,7 @@ const observedAtom = Atom.make((get): Observed => ({
   recurringEditing: get(recurringEditingAtom),
   assistant: get(assistantAtom),
   assistantView: get(assistantViewAtom),
+  noticesView: get(noticesViewAtom),
 }));
 
 export const observedOnce = (

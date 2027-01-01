@@ -73,7 +73,7 @@ export const issueManualPAT = ({
       ],
     },
     subject: ConsentSubject.User({ userId: session.user_id }),
-    requirement: "unrevoked",
+    requirement: "active",
   });
 
   return {
@@ -114,7 +114,7 @@ export const approvePairingGrant = ({
       ],
     },
     subject: ConsentSubject.User({ userId: session.user_id }),
-    requirement: "unrevoked",
+    requirement: "active",
   });
 };
 
@@ -135,7 +135,7 @@ export const claimPairingGrant = (
       ],
     },
     subject: ConsentSubject.Owner({ column: "pat_pairings.user_id" }),
-    requirement: "unrevoked",
+    requirement: "active",
   });
 
   return {
@@ -362,7 +362,7 @@ export const livePATCredential = ({
       bindings: [subject.patId, subject.userId, subject.digest, current],
     },
     subject: ConsentSubject.Owner({ column: "pats.user_id" }),
-    requirement: "unrevoked",
+    requirement: "active",
   });
 
 export const livePATAuthority = ({

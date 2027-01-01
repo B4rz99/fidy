@@ -13,13 +13,13 @@ import { RecurringGroup } from "~/recurring/declarations";
 import { InsightsGroup } from "~/insights/declarations";
 import { IngestionGroup } from "~/ingestion/declarations";
 import { MemoryGroup } from "~/memory/declarations";
+import { NoticesGroup } from "~/notices/declarations";
 import { makeOperationsGroup } from "~/operations/declarations";
 import { SubscriptionGroup } from "~/subscription/declarations";
 import { PATsGroup } from "~/tokens/declarations";
 import { QuotasGroup } from "~/quotas/declarations";
 import { RecoveryGroup } from "~/recovery/declarations";
 import { TransactionsGroup } from "~/transactions/declarations";
-import { NoticesGroup } from "~/notices/declarations";
 import { OnboardingGroup } from "~/onboarding/declarations";
 
 const OrdinaryFidyApi = HttpApi.make("fidy")

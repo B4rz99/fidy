@@ -2,7 +2,7 @@ import { type Data, Option, Predicate, Schema } from "effect";
 import { type CanonicalToolOutcome, TranscriptText } from "~/agent/model.pure";
 import type { CanonicalOperationId } from "~/canonical-operations/model.pure";
 import { ConnectInstitutionResult } from "~/connections/model.pure";
-import { operationCatalog } from "~/api";
+import { type OperationId, operationCatalog } from "~/api";
 import type {
   HostedContinuationEvent,
   HostedConversationChannel,
@@ -13,7 +13,10 @@ type HostedToolEvent = Data.TaggedEnum.Value<HostedContinuationEvent, "ToolResul
 
 export type HostedToolAction = Readonly<{ event: HostedToolEvent }>;
 
-export const isMutation = (operation: string): boolean =>
+export const markNoticesSeenOperation: OperationId = "notices.markNoticesSeen";
+
+export const isChange = (operation: string): boolean =>
+  operation !== markNoticesSeenOperation &&
   operationCatalog.byId.get(operation)?.policy.kind === "mutation";
 
 const queryAbsence = Schema.Struct({ error: Schema.Struct({ code: Schema.Literal("not_found") }) });
@@ -103,7 +106,7 @@ const uncommittedOutcomes: ReadonlyArray<string> = [
 type SettledCall = Readonly<{ operation: CanonicalOperationId; outcome: string }>;
 
 export const mayHaveChanged = ({ operation, outcome }: SettledCall): boolean =>
-  isMutation(operation) && !uncommittedOutcomes.includes(outcome);
+  isChange(operation) && !uncommittedOutcomes.includes(outcome);
 
 export const unfinishedAnswer = ({
   calls,

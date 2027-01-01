@@ -16,7 +16,13 @@ import { ApiOrigin, type WebSessionOwner } from "./owner";
 
 export type LedgerClient = Pick<
   HttpApiClient.ForApi<typeof FidyApi, BearerMissing>,
-  "transactions" | "categories" | "ingestion" | "budgets" | "recurring" | "recurringPlans"
+  | "transactions"
+  | "categories"
+  | "ingestion"
+  | "budgets"
+  | "recurring"
+  | "recurringPlans"
+  | "notices"
 >;
 
 export const makeLedgerClient: Effect.Effect<
@@ -36,6 +42,7 @@ export const makeLedgerClient: Effect.Effect<
     budgets: HttpApiClient.group(FidyApi, { ...options, group: "budgets" }),
     recurring: HttpApiClient.group(FidyApi, { ...options, group: "recurring" }),
     recurringPlans: HttpApiClient.group(FidyApi, { ...options, group: "recurringPlans" }),
+    notices: HttpApiClient.group(FidyApi, { ...options, group: "notices" }),
   }).pipe(Effect.provideContext(authorization));
 });
 
@@ -69,7 +76,9 @@ const historyTools: ReadonlyArray<string> = [
 ];
 
 export const nextCursor = (page: HistoryPage): Option.Option<string> =>
-  Option.fromUndefinedOr(page.next.find((suggestion) => "tool" in suggestion && historyTools.includes(suggestion.tool))).pipe(
+  Option.fromUndefinedOr(
+    page.next.find((suggestion) => "tool" in suggestion && historyTools.includes(suggestion.tool))
+  ).pipe(
     Option.flatMap((suggestion) => ("args" in suggestion ? suggestion.args : Option.none())),
     Option.flatMap(continuation),
     Option.map(({ query }) => query.cursor)

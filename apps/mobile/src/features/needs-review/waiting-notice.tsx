@@ -1,13 +1,11 @@
 import type { JSX } from "react";
-import { View, useWindowDimensions } from "react-native";
 import { Control } from "@/ui/control";
+import { CountBadge } from "@/ui/count-badge";
 import { ArrowRightIcon } from "@/ui/icon";
 import { Text } from "@/ui/text";
 import { usePalette } from "@/ui/theme";
-import { control, fontFamily, largestFontScale, rounded, spacing } from "@/ui/tokens";
+import { control, rounded, spacing } from "@/ui/tokens";
 import { waitingTitle } from "./presentation";
-
-const countSize = 20;
 
 const arrowSize = 24;
 
@@ -17,7 +15,6 @@ export const WaitingNotice = ({
 }: Readonly<{ count: number; onPress: () => void }>): JSX.Element => {
   const palette = usePalette();
   const title = waitingTitle(count);
-  const { fontScale } = useWindowDimensions();
 
   return (
     <Control
@@ -36,27 +33,7 @@ export const WaitingNotice = ({
         backgroundColor: pressed ? palette.secondaryPressed : palette.surface,
       })}
     >
-      <View
-        style={{
-          minWidth: countSize * Math.min(fontScale, largestFontScale.caption),
-          alignItems: "center",
-          paddingHorizontal: spacing.xs,
-          borderRadius: rounded.full,
-          backgroundColor: palette.primary,
-        }}
-      >
-        <Text
-          variant="caption"
-          tone="primary"
-          style={{
-            fontFamily: fontFamily.semibold,
-            lineHeight: countSize,
-            color: palette.onPrimary,
-          }}
-        >
-          {count}
-        </Text>
-      </View>
+      <CountBadge count={count} />
       <Text variant="label" tone="primary" style={{ flex: 1 }}>
         {title}
       </Text>

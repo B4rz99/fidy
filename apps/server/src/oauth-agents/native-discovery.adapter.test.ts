@@ -17,7 +17,7 @@ import {
   tool,
 } from "./connection.test-fixture";
 import { oauthResource } from "./declarations";
-import { discoveryCases, readDiscovery, readMutationDiscovery } from "./discovery.test-fixture";
+import { discoveryCases, readDiscovery } from "./discovery.test-fixture";
 
 afterAll(closeSharedNativeRuntimes);
 
@@ -44,8 +44,7 @@ const Listing = Schema.Struct({
 
 const listing = Schema.decodeUnknownEffect(Listing);
 
-const isQuery = (name: string): boolean =>
-  readDiscovery.includes(name) && !readMutationDiscovery.includes(name);
+const isQuery = (name: string): boolean => readDiscovery.includes(name);
 
 const hinted = (names: ReadonlyArray<string>): ReadonlyArray<object> =>
   names.toSorted().map((name) => ({
@@ -209,7 +208,7 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       expect(result.tools.map(({ name }) => name)).toEqual([...readDiscovery, batch].toSorted());
       expect(
         result.tools.flatMap((tool) => (tool.annotations.readOnlyHint ? [] : [tool.name]))
-      ).toEqual([...readMutationDiscovery, batch]);
+      ).toEqual([batch]);
     })
   );
 });

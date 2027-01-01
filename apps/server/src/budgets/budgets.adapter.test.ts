@@ -5,6 +5,7 @@ import { afterAll, expect } from "vitest";
 import {
   category,
   closeSharedNativeRuntimes,
+  grantProcessingForJourney,
   nativeBrowserWrite,
   seedNativePAT,
   sharedNativeTransactionJourney,
@@ -136,7 +137,7 @@ const statusPath = "/budget-status?timeZone=America/Bogota";
 it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
   test.effect("keeps a Budget with its User and audits every refused operation", () =>
     Effect.gen(function* () {
-      const db = yield* sharedNativeTransactionJourney;
+      const db = yield* sharedNativeTransactionJourney.pipe(Effect.tap(grantProcessingForJourney));
       const [alice, bob] = db.subjects;
       const owner = browserOf(db, alice);
       const stranger = browserOf(db, bob);
@@ -193,7 +194,7 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
 
   test.effect("limits a PAT to the Budget operations of its scope", () =>
     Effect.gen(function* () {
-      const db = yield* sharedNativeTransactionJourney;
+      const db = yield* sharedNativeTransactionJourney.pipe(Effect.tap(grantProcessingForJourney));
       const [alice] = db.subjects;
       const reader = yield* patOf(db, alice, { shortId: "budgread", scopes: ["read"] });
       const writer = yield* patOf(db, alice, { shortId: "budgwrit", scopes: ["write"] });
@@ -219,7 +220,7 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
 
   test.effect("stores one PAT Budget write per retry key, or nothing without its Audit entry", () =>
     Effect.gen(function* () {
-      const db = yield* sharedNativeTransactionJourney;
+      const db = yield* sharedNativeTransactionJourney.pipe(Effect.tap(grantProcessingForJourney));
       const [alice] = db.subjects;
       const rows = rowsOf(db, alice);
       const pat = yield* patOf(db, alice, { shortId: "budgetry", scopes: ["write"] });
@@ -268,7 +269,7 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
 
   test.effect("commits Budget changes of an atomic batch together or not at all", () =>
     Effect.gen(function* () {
-      const db = yield* sharedNativeTransactionJourney;
+      const db = yield* sharedNativeTransactionJourney.pipe(Effect.tap(grantProcessingForJourney));
       const [alice] = db.subjects;
       const rows = rowsOf(db, alice);
       const send = browserOf(db, alice);

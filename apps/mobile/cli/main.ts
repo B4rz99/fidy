@@ -100,6 +100,7 @@ import {
   EditReview,
   FactChanges,
   HideReviewFailure,
+  LeaveReviews,
   OpenReviewFact,
   RetryReview,
   ReviewFact,
@@ -154,7 +155,6 @@ import {
 } from "@/features/recurring/contract";
 import {
   AnswerChange,
-  AnswerLink,
   AskToForget,
   BudgetsLink,
   type CardLink,
@@ -173,6 +173,7 @@ import {
   SpendingLink,
   TransactionLink,
 } from "@/features/assistant/contract";
+import { FollowNotice, NoticeAction, OpenNotices } from "@/features/notices/contract";
 import {
   CameraDeniedWindow,
   DismissUpload,
@@ -186,6 +187,7 @@ import {
 import { RouteName, routeNamed } from "@/navigation/routes";
 import { nativeHttpClient } from "@/runtime";
 import { failureDiagnostic } from "@/transport/diagnostics";
+import { TextLink } from "@/ui/links";
 import { CommandReply, defaultSocket, sendCommand, serveHost } from "./host";
 import { sendRemoteCommand } from "./remote";
 
@@ -238,6 +240,7 @@ const usage = `Usage:
   fidy-app [--remote] confirm
   fidy-app [--remote] skip
   fidy-app [--remote] undo-skip
+  fidy-app [--remote] leave-reviews
   fidy-app [--remote] retry-review
   fidy-app [--remote] hide-review-failure <NeedsReviewItemId>
   fidy-app [--remote] upload <statement|camera|photo> --file <path|cancel|deny|fail>
@@ -301,6 +304,8 @@ const usage = `Usage:
   fidy-app [--remote] open-card transaction <TransactionId>
   fidy-app [--remote] follow-link <link of an answer>
   fidy-app [--remote] hide-copy-failure
+  fidy-app [--remote] notices <open|close>
+  fidy-app [--remote] follow-notice <Review|GmailGuide|SupportedBanks>
   fidy-app [--remote] unlock
   fidy-app [--remote] offer <accept|decline>
   fidy-app [--remote] protection <on|off>
@@ -309,6 +314,7 @@ const usage = `Usage:
   fidy-app seed --as <alice|bob> --ledger <full|worst-case|history>
   fidy-app seed --as <alice|bob> --reviews <full|worst-case|many>
   fidy-app seed --as <alice|bob> --recurring <full|worst-case>
+  fidy-app seed --as <alice|bob> --notices <full|worst-case>
   fidy-app seed --receipt <read|incomplete|several|unreadable>
 
 --remote drives the development build running in a simulator instead of the headless host.`;
@@ -437,9 +443,21 @@ const commandParsers = new Map<string, CommandParser>([
   [
     "follow-link",
     ([, value]): Option.Option<AppCommand> =>
-      Option.map(argument(AnswerLink, value), (link) => FollowLink.make({ link })),
+      Option.map(argument(TextLink, value), (link) => FollowLink.make({ link })),
   ],
   ["hide-copy-failure", always(HideCopyFailure.make({}))],
+  [
+    "notices",
+    ([, value]): Option.Option<AppCommand> =>
+      Option.map(argument(Schema.Literals(["open", "close"]), value), (shown) =>
+        OpenNotices.make({ open: shown === "open" })
+      ),
+  ],
+  [
+    "follow-notice",
+    ([, value]): Option.Option<AppCommand> =>
+      Option.map(argument(NoticeAction, value), (action) => FollowNotice.make({ action })),
+  ],
   ["state", always(State.make({}))],
   ["logout", always(Logout.make({}))],
   ["more", always(MoreTransactions.make({}))],
@@ -485,6 +503,7 @@ const commandParsers = new Map<string, CommandParser>([
   ["confirm", always(ConfirmReview.make({}))],
   ["skip", always(SkipReview.make({}))],
   ["undo-skip", always(UndoSkip.make({}))],
+  ["leave-reviews", always(LeaveReviews.make({}))],
   ["retry-review", always(RetryReview.make({}))],
   [
     "hide-review-failure",
@@ -1010,6 +1029,7 @@ const Seeding = Schema.Union([
   Schema.Struct({ as: FixtureName, ledger: Schema.NonEmptyString }),
   Schema.Struct({ as: FixtureName, reviews: Schema.NonEmptyString }),
   Schema.Struct({ as: FixtureName, recurring: Schema.NonEmptyString }),
+  Schema.Struct({ as: FixtureName, notices: Schema.NonEmptyString }),
 ]);
 
 const SeedOutput = Schema.fromJsonString(
@@ -1025,6 +1045,7 @@ const seed = Effect.gen(function* () {
     receipt: Option.getOrUndefined(flagValue(args, "--receipt")),
     reviews: Option.getOrUndefined(flagValue(args, "--reviews")),
     recurring: Option.getOrUndefined(flagValue(args, "--recurring")),
+    notices: Option.getOrUndefined(flagValue(args, "--notices")),
     ledger: Option.getOrUndefined(flagValue(args, "--ledger")),
   });
 

@@ -10,14 +10,15 @@ export {
   dayBefore,
   dayLabel,
   dayOfYear,
+  groupByDay,
   lastDayOf,
-  longDay,
   monthFrom,
   monthLabel,
   phoneTimeZone,
   startOfDay,
   weekDays,
   weekdayName,
+  withoutObviousYear,
 } from "./day";
 
 export { Day, Detail, Draft, DraftChanges, emptyDraft, nonBlankText } from "./draft";

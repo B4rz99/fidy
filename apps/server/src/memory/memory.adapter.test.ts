@@ -5,6 +5,7 @@ import { afterAll, expect } from "vitest";
 import {
   type NativeSubject,
   closeSharedNativeRuntimes,
+  grantProcessingForJourney,
   makeSharedNativeTransactionJourney,
   seedNativePAT,
 } from "~/test-support/financial-user-store.test-fixture";
@@ -79,6 +80,7 @@ const refusal = (status: number, code: string): Refusal => ({
 
 const journey = Effect.gen(function* () {
   const db = yield* makeSharedNativeTransactionJourney(loggedPlatform);
+  yield* grantProcessingForJourney(db);
   const [alice, bob] = db.subjects;
 
   const send = (

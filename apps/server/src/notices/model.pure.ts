@@ -1,5 +1,7 @@
-import { Data, type Option, Schema } from "effect";
+import { Data, type Option, Schema, Struct } from "effect";
+import { CategoryId } from "~/categories/model.pure";
 import type { IanaTimeZone } from "~/kernel/context.pure";
+import { Money, type ReadonlyMoney } from "~/kernel/money.pure";
 import type { DeliveryWindow } from "~/kernel/time.pure";
 import { TranscriptText } from "~/agent/model.pure";
 import { NeedsReviewItemId } from "~/ingestion/model.pure";
@@ -12,11 +14,32 @@ export const NoticeId = Schema.String.check(Schema.isUUID())
 
 export type NoticeId = typeof NoticeId.Type;
 
+const recognizedExpense = {
+  money: Money,
+  counterparty: Schema.OptionFromOptionalKey(Schema.NonEmptyString),
+};
+
+export const ManualForwardResult = Schema.TaggedUnion({
+  Captured: { ...recognizedExpense, categoryId: CategoryId },
+  Duplicate: recognizedExpense,
+  NeedsReview: {},
+});
+
+type WithReadonlyMoney<Result> = Result extends { readonly money: Money }
+  ? Omit<Result, "money"> & Readonly<{ money: ReadonlyMoney }>
+  : Result;
+
+export type ManualForwardResult = WithReadonlyMoney<typeof ManualForwardResult.Type>;
+
 export const Notice = Schema.TaggedUnion({
   Welcome: {},
   WhatsAppConnected: {},
   ForwardingAddress: { enablement: Schema.String.check(Schema.isUUID()), address: TranscriptText },
-  ManualForwardOutcome: { receipt: Schema.String.check(Schema.isUUID()), text: TranscriptText },
+  ManualForwardOutcome: {
+    receipt: Schema.String.check(Schema.isUUID()),
+    text: TranscriptText,
+    outcome: ManualForwardResult,
+  },
   PhotoOutcome: { message: Schema.NonEmptyString, askedAt: Schema.Int, text: TranscriptText },
   HourlyPhotosSpent: { message: Schema.NonEmptyString, askedAt: Schema.Int, text: TranscriptText },
   DailyTurnsSpent: {
@@ -38,9 +61,36 @@ export const Notice = Schema.TaggedUnion({
   CaptureNeedsReview: { item: NeedsReviewItemId },
 });
 
-export type Notice = typeof Notice.Type;
+type ForwardOutcome = typeof Notice.cases.ManualForwardOutcome.Type;
+
+export type Notice =
+  | Exclude<typeof Notice.Type, ForwardOutcome>
+  | (Omit<ForwardOutcome, "outcome"> & Readonly<{ outcome: ManualForwardResult }>);
 
 export type NoticeKind = Notice["_tag"];
+
+export const ReadableNotice = Schema.TaggedUnion({
+  Welcome: {},
+  ForwardingAddress: Struct.pick(Notice.cases.ForwardingAddress.fields, ["address"]),
+  ManualForwardOutcome: Struct.pick(Notice.cases.ManualForwardOutcome.fields, ["outcome"]),
+  UnsupportedSender: {},
+  GmailForwardingVerified: {},
+  ProviderLinkReminder: {},
+  SupportedSendersChanged: Struct.pick(Notice.cases.SupportedSendersChanged.fields, ["criteria"]),
+  OAuthConnectionExpiring: Struct.pick(Notice.cases.OAuthConnectionExpiring.fields, [
+    "connectionId",
+    "expiresAt",
+    "reconnectPath",
+  ]),
+  TrialPeriodEnding: Struct.pick(Notice.cases.TrialPeriodEnding.fields, ["trialEndsAt"]),
+  CaptureNeedsReview: Struct.pick(Notice.cases.CaptureNeedsReview.fields, ["item"]),
+}).annotate({ identifier: "ReadableNotice" });
+
+export type ReadableNotice = typeof ReadableNotice.Type;
+
+export const readableNoticeKinds = Struct.keys(
+  ReadableNotice.cases
+) satisfies ReadonlyArray<NoticeKind>;
 
 export type TemplateNoticeKind = Extract<
   NoticeKind,

@@ -1,4 +1,4 @@
-import { AuthenticatedAppPairing, type Transaction } from "@fidy/server/client";
+import { AuthenticatedAppPairing, type ListedNotice, type Transaction } from "@fidy/server/client";
 import { vi } from "@effect/vitest";
 import {
   Clock,
@@ -252,6 +252,7 @@ export type Opening = Readonly<{
   reviewsPerPage: number;
   budgets: ReadonlyArray<ServedBudget>;
   recurring: ServedRecurring;
+  notices: ReadonlyArray<ListedNotice>;
   session: "Open" | "Protected" | "None";
   sensor: SensorAnswer;
   waits: "Skipped" | "Held";
@@ -265,6 +266,7 @@ const usualOpening: Opening = {
   reviewsPerPage: 50,
   budgets: [],
   recurring: servedRecurring(),
+  notices: [],
   session: "Open",
   sensor: "unenrolled",
   waits: "Skipped",
@@ -293,6 +295,7 @@ export const openApp = Effect.fn(function* (opening: Partial<Opening> = {}) {
       reviews: [],
       budgets: [],
       recurring: servedRecurring(),
+      notices: [],
     }),
   };
 

@@ -126,4 +126,5 @@ export const completesHostedTurn = (policy: OperationPolicyValue): boolean => {
 
 export const needsHostedConfirmation = ({
   agentConfirmation,
-}: Pick<OperationPolicyValue, "agentConfirmation">): boolean => agentConfirmation !== "not-required";
+}: Pick<OperationPolicyValue, "agentConfirmation">): boolean =>
+  agentConfirmation !== "not-required";

@@ -1591,23 +1591,35 @@ export const userStoreHistory: BaselinedStoreHistory = {
     },
     {
       version: 67,
+      id: "readable-notices",
+      statements: [
+        "DELETE FROM whatsapp_notices WHERE kind='ManualForwardOutcome' AND outcome IS NULL",
+        ...noticesAdmitting("'PhotoOutcome','DailyTurnsSpent','HourlyPhotosSpent'").map(
+          (statement) => statement.replace(",CHECK(outcome IS NULL OR notice_json IS NULL)", "")
+        ),
+        "ALTER TABLE whatsapp_notices ADD COLUMN seen_ms INTEGER",
+        "ALTER TABLE hosted_turns ADD COLUMN told_notices_json TEXT NOT NULL DEFAULT '[]'",
+      ],
+    },
+    {
+      version: 68,
       id: "notices",
       statements: noticeSchema(),
     },
     {
-      version: 68,
+      version: 69,
       id: "forwarding-verification-standing",
       statements: [
         "ALTER TABLE forwarding_addresses ADD COLUMN verification_confirmed_at_ms INTEGER",
       ],
     },
     {
-      version: 69,
+      version: 70,
       id: "forwarding-announced-filter-revision",
       statements: ["ALTER TABLE forwarding_addresses ADD COLUMN announced_filter_revision TEXT"],
     },
     {
-      version: 70,
+      version: 71,
       id: "oauth-approval-generation",
       statements: [
         "ALTER TABLE oauth_connections ADD COLUMN code_generation INTEGER NOT NULL DEFAULT 0",

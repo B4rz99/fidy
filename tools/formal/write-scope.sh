@@ -11,11 +11,19 @@ trap 'rm -rf "$dir"' EXIT
 cat >"$dir/decision.ts" <<ENTRY
 import { decideOperationAccess } from "$root/apps/server/src/canonical-policy/operations.ts"
 import { OperationAccessCaller, userOwnedAgentScoped } from "$root/apps/server/src/canonical-policy/declarations.ts"
+import { CanonicalCapability } from "$root/apps/server/src/canonical-operations/model.pure.ts"
 
-export const decide = (pat: boolean, write: boolean) =>
+export const requirements = CanonicalCapability.literals
+export const grants = [
+  ["read"], ["write"], ["dashboard"],
+  ["read", "write"], ["read", "dashboard"], ["write", "dashboard"],
+  ["read", "write", "dashboard"],
+] as const
+
+export const decide = (pat: boolean, grant: number, requirement: number) =>
   decideOperationAccess(
-    userOwnedAgentScoped("write"),
-    OperationAccessCaller[pat ? "PAT" : "OAuthAgent"]({ capabilities: [write ? "write" : "read"] })
+    userOwnedAgentScoped(requirements[requirement]),
+    OperationAccessCaller[pat ? "PAT" : "OAuthAgent"]({ capabilities: grants[grant] })
   )._tag
 ENTRY
 
@@ -25,41 +33,57 @@ cat >scope.tla.ts <<'MODEL'
 import { decide } from "./decision.mjs"
 
 let pat = false
-let write = false
-let outcome = decide(pat, write)
+let grant = 0
+let requirement = 0
+let outcome = decide(pat, grant, requirement)
 
 export const switchCaller = () => {
   pat = !pat
-  outcome = decide(pat, write)
+  outcome = decide(pat, grant, requirement)
 }
 
-export const switchScope = () => {
-  write = !write
-  outcome = decide(pat, write)
+export const nextGrant = () => {
+  grant = (grant + 1) % 7
+  outcome = decide(pat, grant, requirement)
 }
 
-export const correctScope = () => outcome === (write ? "Allowed" : "Denied")
+export const nextRequirement = () => {
+  requirement = (requirement + 1) % 3
+  outcome = decide(pat, grant, requirement)
+}
+
+export const correctScope = () => {
+  const approved = requirement === grant || grant === 6 ||
+    (grant === 3 && requirement !== 2) ||
+    (grant === 4 && requirement !== 1) ||
+    (grant === 5 && requirement !== 0)
+  return outcome === (approved ? "Allowed" : "Denied")
+}
 MODEL
 
 time node --input-type=module <<'NODE'
 import assert from "node:assert/strict"
-import { decide } from "./decision.mjs"
-import { correctScope, switchCaller, switchScope } from "./scope.tla.ts"
+import { decide, grants, requirements } from "./decision.mjs"
+import { correctScope, nextGrant, nextRequirement, switchCaller } from "./scope.tla.ts"
 
-for (const [pat, write, expected] of [
-  [false, false, "Denied"],
-  [true, false, "Denied"],
-  [true, true, "Allowed"],
-  [false, true, "Allowed"],
-]) {
-  const label = (pat ? "PAT" : "OAuth") + " / " + (write ? "write" : "read")
-  assert.equal(decide(pat, write), expected, label)
-  assert.equal(correctScope(), true, label)
-  console.log(label, expected)
-  if (pat === write) switchCaller()
-  else switchScope()
+assert.deepEqual(requirements, ["read", "write", "dashboard"])
+const normalized = grants.map(grant => requirements.filter(scope => grant.includes(scope)))
+assert.deepEqual(grants, normalized)
+assert.equal(new Set(grants.map(grant => grant.join(","))).size, 7)
+for (const pat of [false, true]) {
+  for (const [g, capabilities] of grants.entries()) {
+    for (const [r, required] of requirements.entries()) {
+      const label = [pat ? "PAT" : "OAuth", capabilities.join("+"), required].join(" / ")
+      const expected = capabilities.includes(required) ? "Allowed" : "Denied"
+      assert.equal(decide(pat, g, r), expected, label)
+      assert.equal(correctScope(), true, label)
+      nextRequirement()
+    }
+    nextGrant()
+  }
+  switchCaller()
 }
-assert.equal(correctScope(), true)
+console.log("42 grant decisions passed")
 NODE
 
 if [[ ${1:-} == --node-only ]]; then exit 0; fi
@@ -80,7 +104,7 @@ check() {
 }
 
 check scope.tla.ts 0 'Model checking completed. No error has been found.'
-grep -E '(^| )4 distinct states found, 0 states left on queue' result
+grep -E '(^| )42 distinct states found, 0 states left on queue' result
 cp scope.tla.ts witness.tla.ts
-echo 'export const neverGranted = () => !(pat && write && outcome === "Allowed")' >> witness.tla.ts
+echo 'export const neverGranted = () => !(pat && grant === 1 && requirement === 1 && outcome === "Allowed")' >> witness.tla.ts
 check witness.tla.ts 12 'Invariant neverGranted is violated'

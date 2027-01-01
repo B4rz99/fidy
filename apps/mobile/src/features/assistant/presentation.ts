@@ -1,17 +1,24 @@
 import type { Category, HostedCard } from "@fidy/server/client";
 import { formatMoneyWithCode } from "@fidy/server/money";
-import { Array as Arr, DateTime, Match, Option, Order, Predicate, Schema } from "effect";
+import { Array as Arr, DateTime, Match, Option, Order, Predicate } from "effect";
 import { Atom } from "effect/reactivity";
 import { figureOf } from "@/features/budgets/model";
-import { dayAt, dayLabel, longDay, monthFrom, monthLabel } from "@/features/quick-record/contract";
+import {
+  dayAt,
+  dayLabel,
+  groupByDay,
+  monthFrom,
+  monthLabel,
+  withoutObviousYear,
+} from "@/features/quick-record/contract";
 import { quickRecordAtom, todayAtom } from "@/features/quick-record/model";
 import { frequencyLabels } from "@/features/recurring/model";
 import { presentFeedRows, signedAmount, uncategorized } from "@/features/transactions/contract";
 import type { SignedInUser } from "@/session/contract";
 import { sessionAtom } from "@/session/owner";
 import { categoryEmoji } from "@/ui/category-tone";
+import { linksIn } from "@/ui/links";
 import {
-  AnswerLink,
   type AssistantView,
   BudgetsLink,
   type CardLine,
@@ -25,7 +32,6 @@ import {
   SpendingLink,
   TransactionLink,
   type TurnView,
-  answerLinkPattern,
 } from "./contract";
 import { inicioPeriod } from "./open-card";
 import {
@@ -55,24 +61,7 @@ type Money = Parameters<typeof formatMoneyWithCode>[0]["money"];
 
 const recentCount = 3;
 
-const monthsInYear = 12;
-
-const monthNumber = (day: string): number => {
-  const [year = 0, month = 0] = day.split("-").map(Number);
-
-  return year * monthsInYear + month;
-};
-
 const monthOf = (day: string): string => day.slice(0, "YYYY-MM".length);
-
-const withoutObviousYear = ({
-  label,
-  day,
-  today,
-}: Readonly<{ label: string; day: string; today: string }>): string =>
-  Math.abs(monthNumber(day) - monthNumber(today)) < monthsInYear
-    ? label.replace(/ de \d{4}$/u, "")
-    : label;
 
 const monthText = (month: string, { today }: Shown): string =>
   withoutObviousYear({ label: monthLabel(`${month}-01`), day: month, today });
@@ -345,11 +334,6 @@ const withoutEarlier = (answer: string, earlier: Option.Option<string>): string 
   return answer.startsWith(told) ? answer.slice(told.length) : answer;
 };
 
-export const answerPieces = (text: string): ReadonlyArray<string> =>
-  text.split(answerLinkPattern).filter((piece) => piece !== "");
-
-export const isLink = Schema.is(AnswerLink);
-
 const presentTurn = (
   { key, text, answer, status, change, cards }: ShownTurn,
   shown: Shown
@@ -370,7 +354,7 @@ const presentTurn = (
     status,
     change,
     earlier,
-    links: Option.toArray(answer).flatMap(answerPieces).filter(isLink),
+    links: Option.toArray(answer).flatMap(linksIn),
     answer: asked.pipe(
       Option.map((reviewed) => reviewCopy[reviewed.change].question),
       Option.orElse(() => Option.map(answer, (told) => withoutEarlier(told, earlier)))
@@ -455,27 +439,15 @@ const listedConversations = ({
   );
 };
 
-const dayTitle = (day: string, today: string): string => {
-  const label = dayLabel({ chosen: Option.some(day), today });
-
-  if (!/^\d/u.test(label)) return label;
-
-  return withoutObviousYear({ label: longDay(day), day, today });
-};
-
 const byDay = (
   conversations: ReadonlyArray<Listed>,
   { user: { timeZone }, today }: Shown
-): AssistantView["days"] => {
-  const dayOf = ({ at }: Listed): string => dayAt({ instant: DateTime.makeUnsafe(at), timeZone });
-
-  return Arr.isReadonlyArrayNonEmpty(conversations)
-    ? Arr.groupWith(conversations, (left, right) => dayOf(left) === dayOf(right)).map((group) => ({
-        label: dayTitle(dayOf(group[0]), today),
-        conversations: group.map(({ row }) => row),
-      }))
-    : [];
-};
+): AssistantView["days"] =>
+  groupByDay({
+    entries: conversations,
+    dayOf: ({ at }) => dayAt({ instant: DateTime.makeUnsafe(at), timeZone }),
+    today,
+  }).map(({ label, entries }) => ({ label, conversations: entries.map(({ row }) => row) }));
 
 export const assistantViewAtom = Atom.make((get): Option.Option<AssistantView> => {
   const session = get(sessionAtom);

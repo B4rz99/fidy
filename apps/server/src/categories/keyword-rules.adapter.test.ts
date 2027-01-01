@@ -5,6 +5,7 @@ import { afterAll, expect } from "vitest";
 import {
   type NativeSubject,
   closeSharedNativeRuntimes,
+  grantProcessingForJourney,
   seedNativePAT,
   sharedNativeTransactionJourney,
 } from "~/test-support/financial-user-store.test-fixture";
@@ -78,6 +79,7 @@ const fromOtherOrigins = (
 
 const journey = Effect.gen(function* () {
   const db = yield* sharedNativeTransactionJourney;
+  yield* grantProcessingForJourney(db);
   const [alice, bob] = db.subjects;
 
   const rows = (sql: string): Effect.Effect<ReadonlyArray<unknown>> => native(() => db.exec(sql));

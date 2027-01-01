@@ -36,7 +36,9 @@ const go = (route: AppRoute): void =>
 
 const openQueue = (): void => go(PorRevisar.make({}));
 
-const leaveQueue = (): void => go(Movimientos.make({}));
+const leaveQueue = (): void => run(withModel((model) => model.leave));
+
+const openMovements = (): void => go(Movimientos.make({}));
 
 const refresh = (): void => run(withModel((model) => model.refresh));
 
@@ -107,6 +109,7 @@ export const NeedsReviewFeature = (): JSX.Element => (
     today={useAtomValue(reviewTodayAtom)}
     covered={useAtomValue(appLockAtom).covered}
     onBack={leaveQueue}
+    onOpenMovements={openMovements}
     onRetry={refresh}
     onEdit={edit}
     onOpenFact={openFact}

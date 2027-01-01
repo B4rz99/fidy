@@ -1,6 +1,6 @@
 import { expect, it } from "@effect/vitest";
 import { DateTime, Schema } from "effect";
-import { AllowanceKind, AllowanceMeter, CanonicalRetryKey } from "./model.pure";
+import { AllowanceKind, AllowanceMeter, CanonicalRetryKey, QuotaStatus } from "./model.pure";
 
 it("accepts 1 to 128 URL-safe ASCII characters as a retry key", () => {
   const accepted = ["a", "azAZ09_-", "k".repeat(128)];
@@ -45,4 +45,21 @@ it("carries limited and uncapped meters through JSON with an ISO period", () => 
   expect(Schema.decodeSync(codec)(Schema.encodeSync(codec)(Uncapped.make({})))).toEqual(
     Uncapped.make({})
   );
+});
+
+it("reports quotas only for the free and pro AccessTiers", () => {
+  const [, Uncapped] = AllowanceMeter.members;
+  const meter = Uncapped.make({});
+
+  const accepted = ["free", "pro", "trial"].filter((accessTier) =>
+    Schema.is(QuotaStatus)({
+      accessTier,
+      forwardedEmails: meter,
+      mediaSubmissions: meter,
+      hostedHistoryTurns: meter,
+      canonicalCalls: meter,
+    })
+  );
+
+  expect(accepted).toEqual(["free", "pro"]);
 });

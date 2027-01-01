@@ -3,13 +3,17 @@ import { Effect, Fiber, Option, Schema } from "effect";
 import { expect } from "vitest";
 import { native } from "~/test-support/user-store.test-fixture";
 import { HostedConversation, HostedConversations } from "./declarations";
+import { TranscriptText } from "./model.pure";
 import {
   type FixtureCall,
   type FixtureReply,
   alice,
   bob,
   hostedTurns,
+  keepUnseenNotice,
+  markSeen,
   turnInstant,
+  unseenNotice,
 } from "./in-process-turn.test-fixture";
 
 type Turns = Effect.Success<ReturnType<typeof hostedTurns>>;
@@ -953,7 +957,7 @@ it.effect.each([
   })
 );
 
-it.effect("tells the Forwarding address when email is activated from the app", () =>
+it.effect("tells the Forwarding address when email is activated, and its Notice is seen", () =>
   Effect.gen(function* () {
     const turns = yield* hostedTurns();
     turns.exec("UPDATE forwarding_addresses SET route_registered=1");
@@ -967,6 +971,9 @@ it.effect("tells the Forwarding address when email is activated from the app", (
     expect(yield* answersOf(turns)).toEqual([
       `Tu dirección de reenvío es ${address}. Desde tu correo, reenvíale el correo de una compra reciente de tu banco y te aviso cuando la registre.`,
     ]);
+    expect(
+      turns.exec("SELECT seen_ms IS NOT NULL AS seen FROM notices WHERE kind='ForwardingAddress'")
+    ).toEqual([{ seen: 1 }]);
   })
 );
 
@@ -1681,5 +1688,114 @@ it.effect("makes a change only from the conversation that asked for it", () =>
     yield* say(turns, lunch, command);
 
     expect(yield* savedCards(turns)).toMatchObject([[{ kind: "review" }], [{ kind: "confirmed" }]]);
+  })
+);
+
+it.effect("makes a confirmed change when other requests have used up the User's burst", () =>
+  Effect.gen(function* () {
+    const turns = yield* hostedTurns();
+
+    yield* spend(turns, {
+      amount: 100,
+      categoryId: market,
+      occurredAt: "2026-12-10T14:00:00.000Z",
+    });
+
+    const [{ id }] = yield* Schema.decodeUnknownEffect(
+      Schema.Tuple([Schema.Struct({ id: Schema.String })])
+    )(turns.exec("SELECT id FROM transactions"));
+
+    yield* turns.modelCalls([
+      { name: "transactions__deleteTransaction", arguments: { params: { id } } },
+    ]);
+    yield* say(turns, lunch, "Elimínalo.");
+
+    const [{ command }] = yield* Schema.decodeUnknownEffect(
+      Schema.Tuple([Schema.Struct({ command: Schema.String })])
+    )(turns.exec("SELECT command FROM hosted_confirmations"));
+
+    turns.exec(
+      "INSERT OR REPLACE INTO canonical_request_buckets(subject,virtual_at_ms) SELECT 'user:'||id,? FROM users",
+      turnInstant + 60_000
+    );
+
+    yield* say(turns, lunch, command);
+
+    expect(yield* savedCards(turns)).toMatchObject([[{ kind: "review" }], [{ kind: "confirmed" }]]);
+  })
+);
+
+it.effect("tells in its own words the Notices it marks seen", () =>
+  Effect.gen(function* () {
+    const turns = yield* hostedTurns();
+    yield* keepUnseenNotice(turns);
+    const says = "Tienes un aviso: no reconocí el remitente del correo que reenviaste.";
+
+    turns.modelReplies([[{ name: "notices__listNotices", arguments: {} }], [markSeen], { says }]);
+
+    yield* say(turns, lunch, "¿Qué avisos tengo?");
+
+    const { turns: told } = yield* read(turns, { id: lunch });
+    expect(told.map(({ answer }) => answer)).toEqual([Option.some(says)]);
+    expect(turns.exec("SELECT id FROM notices WHERE seen_ms IS NOT NULL")).toEqual([
+      { id: unseenNotice },
+    ]);
+  })
+);
+
+it.effect.each<{ title: string; asks: string; rest: ReadonlyArray<FixtureReply> }>([
+  { title: "the answer fails", asks: "¿Qué avisos tengo?", rest: ["fails", "fails", "fails"] },
+  {
+    title: "the answer tells only a change",
+    asks: "¿Qué avisos tengo?",
+    rest: [[newBudget(market, 100_000, "2026-12")], { says: "Listo." }],
+  },
+  {
+    title: "its answer is replaced",
+    asks: "Registra mi almuerzo de 20 mil y dime qué avisos tengo",
+    rest: [{ says: "Registré tu almuerzo." }],
+  },
+])("keeps a Notice unseen when $title", ({ asks, rest }) =>
+  Effect.gen(function* () {
+    const turns = yield* hostedTurns();
+    yield* keepUnseenNotice(turns);
+    turns.modelReplies([[{ name: "notices__listNotices", arguments: {} }], [markSeen], ...rest]);
+
+    yield* Effect.exit(say(turns, lunch, asks));
+
+    expect(turns.exec("SELECT id FROM notices WHERE seen_ms IS NOT NULL")).toEqual([]);
+  })
+);
+
+it.effect("keeps a Notice unseen until the app has the answer that tells it", () =>
+  Effect.gen(function* () {
+    const turns = yield* hostedTurns();
+    yield* keepUnseenNotice(turns);
+    turns.modelReplies([[markSeen], { says: "Tienes un aviso." }]);
+
+    const { turnId, receipt } = yield* turns.answer("¿Qué avisos tengo?");
+    expect(turns.exec("SELECT id FROM notices WHERE seen_ms IS NOT NULL")).toEqual([]);
+
+    yield* turns.deliver(turnId, receipt);
+    expect(turns.exec("SELECT id FROM notices WHERE seen_ms IS NOT NULL")).toEqual([
+      { id: unseenNotice },
+    ]);
+  })
+);
+
+it.effect("answers, and marks nothing, when Notices are marked inside a batch", () =>
+  Effect.gen(function* () {
+    const turns = yield* hostedTurns();
+    yield* keepUnseenNotice(turns);
+
+    turns.modelReplies([
+      [together("notices.markNoticesSeen", markSeen.arguments)],
+      { says: "Tienes un aviso." },
+    ]);
+
+    yield* say(turns, lunch, "¿Qué avisos tengo?");
+
+    expect((yield* read(turns, { id: lunch })).turns).toHaveLength(1);
+    expect(turns.exec("SELECT id FROM notices WHERE seen_ms IS NOT NULL")).toEqual([]);
   })
 );

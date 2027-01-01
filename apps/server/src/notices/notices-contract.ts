@@ -15,8 +15,7 @@ export const noticeSchema = (): ReadonlyArray<string> => [
   outcome TEXT CHECK(outcome IN('accepted','rejected','ambiguous','window_closed','withdrawn','unreachable','expired')),seen_ms INTEGER,
   UNIQUE(user_id,kind,natural_key),CHECK((outcome IS NULL)=(due_ms IS NOT NULL))) STRICT`,
   `INSERT INTO notices(id,user_id,kind,natural_key,notice_json,correlation,staged_ms,not_before_ms,expires_ms,retain_until_ms,due_ms,attempts,started_ms,outcome,seen_ms)
-  SELECT id,user_id,kind,natural_key,notice_json,correlation,staged_ms,not_before_ms,expires_ms,retain_until_ms,due_ms,attempts,started_ms,outcome,
-  CASE WHEN outcome IS NOT NULL OR notice_json IS NULL THEN coalesce(started_ms,staged_ms) ELSE NULL END FROM whatsapp_notices`,
+  SELECT id,user_id,kind,natural_key,notice_json,correlation,staged_ms,not_before_ms,expires_ms,retain_until_ms,due_ms,attempts,started_ms,outcome,seen_ms FROM whatsapp_notices`,
   "DROP TABLE whatsapp_notices",
   "CREATE INDEX notice_due ON notices(due_ms) WHERE outcome IS NULL",
   "CREATE INDEX notice_retention ON notices(retain_until_ms) WHERE outcome IS NOT NULL",

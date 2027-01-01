@@ -437,7 +437,7 @@ const deliverThenOffer = Effect.fn(
       return { attempted: delivered.attempted, failed: delivered.failed };
     }
 
-    if (forwarding.status === "uncertain" || forwarding.status === "failed") {
+    if (forwarding.status === "uncertain" || forwarding.status === "undelivered") {
       const address = yield* forwardingAddressOf(user);
 
       yield* replaceLocalProposedAnswer({

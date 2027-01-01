@@ -5,6 +5,7 @@ import { ActivityIndicator, RefreshControl, SectionList, View } from "react-nati
 import Swipeable, { type SwipeableMethods } from "react-native-gesture-handler/ReanimatedSwipeable";
 import { Confirmation } from "@/ui/popup";
 import { Control } from "@/ui/control";
+import { NotRefreshed } from "@/ui/not-refreshed";
 import { Retry } from "@/ui/retry";
 import { Text } from "@/ui/text";
 import { usePalette } from "@/ui/theme";
@@ -152,15 +153,15 @@ export const NotRead = ({ onRetry }: Retrying): JSX.Element => (
   <Retry title="No pudimos cargar tus conversaciones." onRetry={onRetry} />
 );
 
-export const NotRefreshed = ({
-  refreshing,
-  onRetry,
-}: Retrying & Readonly<{ refreshing: boolean }>): JSX.Element =>
-  refreshing ? (
-    <LoadingConversations />
-  ) : (
-    <Retry title="No pudimos actualizar tus conversaciones." onRetry={onRetry} />
-  );
+export const NotRefreshedConversations = (
+  props: Retrying & Readonly<{ refreshing: boolean }>
+): JSX.Element => (
+  <NotRefreshed
+    {...props}
+    loading="Cargando conversaciones"
+    title="No pudimos actualizar tus conversaciones."
+  />
+);
 
 export const GroupTitle = ({ children }: Readonly<{ children: string }>): JSX.Element => (
   <Text
@@ -198,12 +199,16 @@ export const AllConversations = ({
       stickySectionHeadersEnabled={false}
       contentInsetAdjustmentBehavior="automatic"
       contentContainerStyle={{ paddingHorizontal: spacing.md, paddingBottom: spacing.md }}
-      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
+      refreshControl={
+        <RefreshControl refreshing={refreshing && !refreshFailed} onRefresh={onRefresh} />
+      }
       onEndReached={onLoadMore}
       renderSectionHeader={({ section }) => <GroupTitle>{section.label}</GroupTitle>}
       renderItem={({ item }) => <SwipedConversation conversation={item} {...actions} />}
       ListHeaderComponent={
-        refreshFailed ? <NotRefreshed {...{ refreshing }} onRetry={onRefresh} /> : undefined
+        refreshFailed ? (
+          <NotRefreshedConversations {...{ refreshing }} onRetry={onRefresh} />
+        ) : undefined
       }
       ListFooterComponent={
         <View style={{ paddingTop: spacing.md }}>

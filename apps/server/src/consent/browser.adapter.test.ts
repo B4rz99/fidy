@@ -109,7 +109,7 @@ const authorizationOf = (reference: string, disclosure: DisclosureSnapshot): Ans
   body: { authorization: { reference, acceptedAtMs, disclosure } },
 });
 
-const scenario = Effect.gen(function* () {
+const beforeGrant = Effect.gen(function* () {
   const db = yield* sharedNativeTransactionJourney;
   const [alice, bob] = db.subjects;
 
@@ -137,7 +137,7 @@ const scenario = Effect.gen(function* () {
       JSON.stringify(disclosure)
     );
 
-  yield* grant(alice, webGrant, webSignupDisclosure());
+  const grantAlice = grant(alice, webGrant, webSignupDisclosure());
   yield* grant(bob, whatsappGrant, whatsappSignupDisclosure());
 
   const call = Effect.fn(function* (subject: NativeSubject, action: Action, init?: RequestInit) {
@@ -167,7 +167,24 @@ const scenario = Effect.gen(function* () {
     );
   });
 
-  return { db, alice, bob, sql, call, evidence, ageSession };
+  return { db, alice, bob, sql, call, evidence, ageSession, grantAlice };
+});
+
+const readHistory = Effect.fnUntraced(function* (
+  db: Effect.Success<typeof sharedNativeTransactionJourney>,
+  index: number
+) {
+  const response = yield* native(() => db.browser(index));
+  yield* native(() => response.arrayBuffer());
+
+  return response.status;
+});
+
+const scenario = Effect.gen(function* () {
+  const user = yield* beforeGrant;
+  yield* user.grantAlice;
+
+  return user;
 });
 
 type Scenario = Effect.Success<typeof scenario>;
@@ -547,6 +564,37 @@ const decidesAtomically = Effect.fn(function* (
 
 it.layer(Layer.merge(NodeFileSystem.layer, Reactivity.layer), { excludeTestServices: true })(
   (test) => {
+    test.effect(
+      "CN-01 rechecks the same read across missing, granted, withdrawn and renewed Consent",
+      () =>
+        Effect.gen(function* () {
+          const user = yield* beforeGrant;
+          const { alice, bob, db, evidence } = user;
+
+          const both = Effect.all([readHistory(db, 0), readHistory(db, 1)]);
+          const absent = yield* evidence(alice);
+          const peer = yield* evidence(bob);
+
+          expect(yield* user.call(alice, "status")).toMatchObject({
+            status: 200,
+            body: { status: "Missing" },
+          });
+          expect(yield* user.sql(alice, "SELECT record_type FROM consent_history")).toEqual([]);
+          expect(yield* both).toEqual([401, 200]);
+          expect(yield* evidence(alice)).toEqual(absent);
+          yield* user.grantAlice;
+          expect(yield* both).toEqual([200, 200]);
+          const withdrawn = yield* user.call(alice, "withdraw", withdrawing(webGrant));
+          expect(withdrawn.status).toBe(200);
+          const { withdrawal } = yield* Schema.decodeUnknownEffect(Withdrawn)(withdrawn.body);
+          expect(yield* both).toEqual([401, 200]);
+          const renewed = yield* user.call(alice, "renew", renewing(withdrawal.reference));
+          expect(renewed.status).toBe(200);
+          expect(yield* both).toEqual([200, 200]);
+          expect(yield* evidence(bob)).toEqual(peer);
+        })
+    );
+
     test.effect(
       "withdraws and renews processing Consent once per decision, for its own User only",
       () =>

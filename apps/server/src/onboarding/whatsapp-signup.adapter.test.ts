@@ -195,13 +195,19 @@ it.live.each([
     expect(consentRows(signup)).toEqual([{ exchanges: 0, sends: 0, routes: 0 }]);
 
     yield* signup.advance(dayMs);
-    yield* signup.invited;
+    const fresh = yield* signup.invited;
+    expect(fresh.id).not.toBe(id);
     expect(yield* signup.send(acceptance, { reply: id })).toBe(200);
     expect((yield* signup.sent).slice(-2)).toMatchObject([
       invitationTo("CO.Alice"),
       invitationTo("CO.Alice"),
     ]);
     expect(routesOf(signup)).toEqual([]);
+
+    expect(yield* signup.send(acceptance, { reply: fresh.id })).toBe(200);
+    const owner = yield* signup.reservedUser;
+    expect(userRows(signup, owner)).toStrictEqual(oneUser);
+    expect(routesOf(signup)).toStrictEqual([established(owner)]);
   })
 );
 

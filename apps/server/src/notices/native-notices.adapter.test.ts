@@ -9,7 +9,7 @@ import { connected, connectedJourney, tool } from "~/oauth-agents/connection.tes
 import { newId } from "~/secret-material/secret-material";
 import { closeSharedNativeRuntimes } from "~/test-support/financial-user-store.test-fixture";
 import { native } from "~/test-support/user-store.test-fixture";
-import { Notice } from "./model.pure";
+import { ManualForwardResult, Notice } from "./model.pure";
 import { listedNotices, markSeen } from "./notice-agent.test-fixture";
 
 afterAll(closeSharedNativeRuntimes);
@@ -65,6 +65,7 @@ const manualForward = (): Notice =>
   Notice.cases.ManualForwardOutcome.make({
     receipt: newId(),
     text: TranscriptText.make("Registré $36.900 en Comercio (Restaurantes)."),
+    outcome: ManualForwardResult.cases.NeedsReview.make({}),
   });
 
 it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {

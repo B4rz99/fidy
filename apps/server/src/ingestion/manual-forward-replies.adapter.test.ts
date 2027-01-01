@@ -1,10 +1,9 @@
 import { it } from "@effect/vitest";
 import { Clock, DateTime, Effect, Exit, Schema } from "effect";
 import { afterEach, expect, vi } from "vitest";
-import { newId } from "~/secret-material/secret-material";
 import { manualForward } from "~/test-support/forwarding-journey.test-fixture";
 import { portfolio } from "./in-process-core.test-fixture";
-import { type InProcessUser, startJourney } from "./in-process-user.test-fixture";
+import { type InProcessUser, openWindow, startJourney } from "./in-process-user.test-fixture";
 
 const hourMs = 3_600_000;
 
@@ -37,41 +36,10 @@ const Disclosed = Schema.Struct({
   }),
 });
 
-const openWindow = (user: InProcessUser, instant: number): void => {
-  const [session, turn] = [newId(), newId()];
-  user.rows("UPDATE users SET whatsapp_verified_at_ms=? WHERE id=?", instant - hourMs, user.user);
-  user.rows(
-    "INSERT INTO hosted_agent_sessions(id,user_id,basis_json,start_ms,active_ms) VALUES(?,?,'{}',?,?)",
-    session,
-    user.user,
-    instant,
-    instant
-  );
-  user.rows(
-    "INSERT INTO hosted_turns(id,user_id,session_id,start_ms,deadline_ms,request_text,state) VALUES(?,?,?,?,?,'hola','completed')",
-    turn,
-    user.user,
-    session,
-    instant,
-    instant
-  );
-  user.rows(
-    "INSERT INTO hosted_whatsapp_inbound(turn_id,user_id,portfolio,bsuid,message,endpoint,occurred_ms,correlation) VALUES(?,?,?,?,?,?,?,?)",
-    turn,
-    user.user,
-    portfolio,
-    user.recipient,
-    "wamid." + turn,
-    portfolio,
-    instant,
-    turn
-  );
-};
-
 const start = Effect.fn(function* (sinceLastMessage = 0) {
   const journey = startJourney();
   const user = yield* journey.join({ phone: true });
-  openWindow(user, (yield* Clock.currentTimeMillis) - sinceLastMessage);
+  openWindow({ user, instant: (yield* Clock.currentTimeMillis) - sinceLastMessage });
   journey.replies("category", [{ confidence: "confident", category: "Restaurantes" }]);
   const response = yield* user.app("/ingestion/email-forwarding");
   const body = yield* Effect.tryPromise(() => response.json());
@@ -192,7 +160,7 @@ it.live("explains an unsupported sender once per email and three times a day", (
     expect(user.rows("SELECT id FROM forwarded_email_receipts")).toEqual([]);
 
     vi.setSystemTime(now + 24 * hourMs);
-    openWindow(user, now + 24 * hourMs);
+    openWindow({ user, instant: now + 24 * hourMs });
     expect(yield* refuse(5)).toEqual([422, 4]);
   })
 );

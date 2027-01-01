@@ -179,6 +179,20 @@ describe("the movements waiting for review", () => {
     })
   );
 
+  it.effect("open from the list already read when it cannot be read again", () =>
+    Effect.gen(function* () {
+      const { run, network } = yield* openApp({ reviews: manyReviews(1) });
+
+      yield* run(goTo("movimientos"));
+      network.answerAll(workspace, unavailable);
+
+      const opened = yield* run(goTo("por-revisar"));
+
+      expect(shows(1)(opened)).toBe(true);
+      expect(opened.needsReview.loading).toBe("Ready");
+    })
+  );
+
   it.effect("open with the command that brings Fidy back, also with unlock off", () =>
     Effect.gen(function* () {
       const { run, network } = yield* openApp({ reviews: usualReviews });

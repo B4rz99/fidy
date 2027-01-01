@@ -1,33 +1,17 @@
 {
   "files": {
     "src/insights/decisions.pure.ts": {
-      "sourceSha256": "725d083ebfbe811771b726b88120c4b33f6316be026e53a78b4971dec8f87d45",
+      "sourceSha256": "2bb7161ec187c1337cf38fafe849c355c059e52fc0ae938c2c430901ec878f38",
       "mutants": [
         {
           "location": {
             "end": {
-              "column": 80,
-              "line": 101
-            },
-            "start": {
-              "column": 3,
-              "line": 101
-            }
-          },
-          "mutatorName": "CallExpression",
-          "replacement": ";",
-          "original": "throw new Error(\"Reminder calendar could not locate an anchored occurrence\");",
-          "reason": "Daily Cron advances through local calendar dates, including a skipped or repeated date at an offset transition. The three-day anchor residue is reached before seven candidates. Changing the bound equality or counter direction therefore preserves the first matching occurrence; the exhaustion statement is unreachable for valid instructions."
-        },
-        {
-          "location": {
-            "end": {
               "column": 60,
-              "line": 88
+              "line": 90
             },
             "start": {
               "column": 25,
-              "line": 88
+              "line": 90
             }
           },
           "mutatorName": "EqualityOperator",
@@ -39,11 +23,11 @@
           "location": {
             "end": {
               "column": 74,
-              "line": 88
+              "line": 90
             },
             "start": {
               "column": 62,
-              "line": 88
+              "line": 90
             }
           },
           "mutatorName": "AssignmentOperator",
@@ -54,56 +38,56 @@
         {
           "location": {
             "end": {
-              "column": 71,
-              "line": 217
+              "column": 80,
+              "line": 105
             },
             "start": {
-              "column": 7,
-              "line": 217
+              "column": 3,
+              "line": 105
             }
           },
-          "mutatorName": "EqualityOperator",
-          "replacement": "input.now.epochMilliseconds > input.expiresAt.epochMilliseconds",
-          "original": "input.now.epochMilliseconds >= input.expiresAt.epochMilliseconds",
-          "reason": "The later eligible-at expiry check also rejects these instants: eligible is at least max(now, scheduledAt), and delivery-window adjustments only advance it. Removing the early check or changing its equality boundary preserves the decision."
+          "mutatorName": "CallExpression",
+          "replacement": ";",
+          "original": "throw new Error(\"Reminder calendar could not locate an anchored occurrence\");",
+          "reason": "Daily Cron advances through local calendar dates, including a skipped or repeated date at an offset transition. The three-day anchor residue is reached before seven candidates. Changing the bound equality or counter direction therefore preserves the first matching occurrence; the exhaustion statement is unreachable for valid instructions."
         },
         {
           "location": {
             "end": {
               "column": 71,
-              "line": 217
+              "line": 221
             },
             "start": {
               "column": 7,
-              "line": 217
+              "line": 221
             }
           },
           "mutatorName": "ConditionalExpression",
           "replacement": "false",
           "original": "input.now.epochMilliseconds >= input.expiresAt.epochMilliseconds",
           "reason": "The later eligible-at expiry check also rejects these instants: eligible is at least max(now, scheduledAt), and delivery-window adjustments only advance it. Removing the early check or changing its equality boundary preserves the decision."
+        },
+        {
+          "location": {
+            "end": {
+              "column": 71,
+              "line": 221
+            },
+            "start": {
+              "column": 7,
+              "line": 221
+            }
+          },
+          "mutatorName": "EqualityOperator",
+          "replacement": "input.now.epochMilliseconds > input.expiresAt.epochMilliseconds",
+          "original": "input.now.epochMilliseconds >= input.expiresAt.epochMilliseconds",
+          "reason": "The later eligible-at expiry check also rejects these instants: eligible is at least max(now, scheduledAt), and delivery-window adjustments only advance it. Removing the early check or changing its equality boundary preserves the decision."
         }
       ]
     },
     "src/recurring-plans/decisions.pure.ts": {
-      "sourceSha256": "8107164bd9073e1819a4707c6f94ef1279867e4a2fa62fea1c3b83af51225147",
+      "sourceSha256": "940e81a785cda40dde5bf2b68b7eea83ed8909246df66b15a50c761a5afd59da",
       "mutants": [
-        {
-          "location": {
-            "end": {
-              "column": 18,
-              "line": 584
-            },
-            "start": {
-              "column": 14,
-              "line": 584
-            }
-          },
-          "mutatorName": "BooleanLiteral",
-          "replacement": "false",
-          "original": "true",
-          "reason": "RecurringFilters has a closed set of schema-decoded keys. Every other key returned earlier; accountId is the sole remaining valid key. Making that final test unconditional, or changing the unreachable default, cannot change a validated filter result."
-        },
         {
           "location": {
             "end": {
@@ -315,11 +299,11 @@
         {
           "location": {
             "end": {
-              "column": 83,
+              "column": 79,
               "line": 377
             },
             "start": {
-              "column": 81,
+              "column": 77,
               "line": 377
             }
           },
@@ -331,34 +315,34 @@
         {
           "location": {
             "end": {
-              "column": 87,
+              "column": 83,
               "line": 378
             },
             "start": {
-              "column": 85,
+              "column": 81,
               "line": 378
             }
           },
           "mutatorName": "ArrayDeclaration",
           "replacement": "[\"Stryker was here\"]",
           "original": "[]",
-          "reason": "The fallback array is only used when no fulfillment matches the occurrence key. The injected string has no matching planId or date and is filtered out before totals are summed, so the occurrence is unchanged."
+          "reason": "The fallback array is only used when no exception matches the occurrence key. The injected string has no matching planId or date, so occurrenceAt ignores it and returns the same occurrence."
         },
         {
           "location": {
             "end": {
-              "column": 40,
+              "column": 36,
               "line": 392
             },
             "start": {
-              "column": 38,
+              "column": 34,
               "line": 392
             }
           },
           "mutatorName": "ArrayDeclaration",
           "replacement": "[\"Stryker was here\"]",
           "original": "[]",
-          "reason": "The extra sentinel only adds an undefined date to the candidate Set. expectedInMonth compares that undefined date with the month bounds and drops it, leaving the same projected occurrences."
+          "reason": "The fallback array is only used when no exception matches the occurrence key. The injected string has no matching planId or date, so occurrenceAt ignores it and returns the same occurrence."
         },
         {
           "location": {
@@ -438,17 +422,17 @@
           "mutatorName": "ArrayDeclaration",
           "replacement": "[\"Stryker was here\"]",
           "original": "[]",
-          "reason": "The extra allocated string sentinel is not a UUID and cannot equal any validated RecurringMatchFact identity. It therefore excludes no additional candidate."
+          "reason": "The fallback array is only used when no exception matches the occurrence key. The injected string has no matching planId or date, so occurrenceAt ignores it and returns the same occurrence."
         },
         {
           "location": {
             "end": {
               "column": 30,
-              "line": 582
+              "line": 598
             },
             "start": {
               "column": 11,
-              "line": 582
+              "line": 598
             }
           },
           "mutatorName": "ConditionalExpression",
@@ -459,12 +443,44 @@
         {
           "location": {
             "end": {
+              "column": 18,
+              "line": 600
+            },
+            "start": {
+              "column": 14,
+              "line": 600
+            }
+          },
+          "mutatorName": "BooleanLiteral",
+          "replacement": "false",
+          "original": "true",
+          "reason": "RecurringFilters has a closed set of schema-decoded keys. Every other key returned earlier; accountId is the sole remaining valid key. Making that final test unconditional, or changing the unreachable default, cannot change a validated filter result."
+        },
+        {
+          "location": {
+            "end": {
+              "column": 20,
+              "line": 1047
+            },
+            "start": {
+              "column": 5,
+              "line": 1046
+            }
+          },
+          "mutatorName": "ConditionalExpression",
+          "replacement": "case \"reverse\":",
+          "original": "case \"reverse\":\n      return false;",
+          "reason": "Without the return the switch ends and gives undefined. recurringEditOver only negates the result, so undefined and false both keep the edit."
+        },
+        {
+          "location": {
+            "end": {
               "column": 26,
-              "line": 932
+              "line": 1072
             },
             "start": {
               "column": 7,
-              "line": 932
+              "line": 1072
             }
           },
           "mutatorName": "ConditionalExpression",
@@ -475,44 +491,23 @@
       ]
     },
     "src/agent/decisions.pure.ts": {
-      "sourceSha256": "698ab50ac492552fc381e1f721e5e4b88a1e6b0e711fade3d8813e7a94c2bcd3",
+      "sourceSha256": "b922e300f6b65e3aab13fd8c9cf6cd60d1ea1ac3601e407e3dac4c6ccb01b109",
       "mutants": [
         {
           "location": {
             "end": {
               "column": 50,
-              "line": 70
+              "line": 91
             },
             "start": {
               "column": 39,
-              "line": 70
+              "line": 91
             }
           },
           "mutatorName": "EqualityOperator",
           "replacement": "pending <= 0",
           "original": "pending < 0",
           "reason": "The outer pending === 0 branch has already returned None. In the remaining branch pending can only be negative or positive, so pending < 0 and pending <= 0 choose the same terminal entry."
-        }
-      ]
-    },
-    "src/categories/decisions.pure.ts": {
-      "sourceSha256": "9a2fcc0e4614e3ef7fccf0b81b2572762daa73b38280bcfe1eacb831d66b4e16",
-      "mutants": [
-        {
-          "location": {
-            "start": {
-              "line": 87,
-              "column": 11
-            },
-            "end": {
-              "line": 87,
-              "column": 62
-            }
-          },
-          "mutatorName": "ConditionalExpression",
-          "replacement": "true",
-          "original": "change.operation === \"categories.updateKeywordRule\"",
-          "reason": "Create commands have no ruleId, whereas all existing rule identities are defined UUIDs. Some(undefined) excludes no rule, just as None does; the enclosing delete guard bypasses this check for deletion."
         }
       ]
     },
@@ -538,17 +533,17 @@
       ]
     },
     "src/ingestion/decisions.pure.ts": {
-      "sourceSha256": "7af06aad3a375958745ed2886a86adf5b1165cf38c0ba127868573b94f7ad73f",
+      "sourceSha256": "de37a15f62b393b9e7aabbb28c4bdce1a903d5a2c80828f66afc24a628f82216",
       "mutants": [
         {
           "location": {
             "end": {
               "column": 30,
-              "line": 74
+              "line": 70
             },
             "start": {
               "column": 3,
-              "line": 72
+              "line": 68
             }
           },
           "mutatorName": "LogicalOperator",
@@ -560,27 +555,11 @@
           "location": {
             "end": {
               "column": 34,
-              "line": 73
+              "line": 69
             },
             "start": {
               "column": 3,
-              "line": 72
-            }
-          },
-          "mutatorName": "LogicalOperator",
-          "replacement": "actual.year === expected.year || actual.month === expected.month",
-          "original": "actual.year === expected.year &&\n  actual.month === expected.month",
-          "reason": "CaptureOccurrence constrains month, day and clock spelling before interpretation. Valid clock components cannot normalize; calendar overflow changes both month and day, so the remaining comparisons still reject it. DST gaps and overlaps are independently rejected by makeZoned(disambiguation: reject)."
-        },
-        {
-          "location": {
-            "end": {
-              "column": 34,
-              "line": 73
-            },
-            "start": {
-              "column": 3,
-              "line": 72
+              "line": 68
             }
           },
           "mutatorName": "ConditionalExpression",
@@ -591,12 +570,28 @@
         {
           "location": {
             "end": {
-              "column": 32,
-              "line": 72
+              "column": 34,
+              "line": 69
             },
             "start": {
               "column": 3,
-              "line": 72
+              "line": 68
+            }
+          },
+          "mutatorName": "LogicalOperator",
+          "replacement": "actual.year === expected.year || actual.month === expected.month",
+          "original": "actual.year === expected.year &&\n  actual.month === expected.month",
+          "reason": "CaptureOccurrence constrains month, day and clock spelling before interpretation. Valid clock components cannot normalize; calendar overflow changes both month and day, so the remaining comparisons still reject it. DST gaps and overlaps are independently rejected by makeZoned(disambiguation: reject)."
+        },
+        {
+          "location": {
+            "end": {
+              "column": 32,
+              "line": 68
+            },
+            "start": {
+              "column": 3,
+              "line": 68
             }
           },
           "mutatorName": "ConditionalExpression",
@@ -608,11 +603,11 @@
           "location": {
             "end": {
               "column": 34,
-              "line": 73
+              "line": 69
             },
             "start": {
               "column": 3,
-              "line": 73
+              "line": 69
             }
           },
           "mutatorName": "ConditionalExpression",
@@ -624,11 +619,11 @@
           "location": {
             "end": {
               "column": 30,
-              "line": 74
+              "line": 70
             },
             "start": {
               "column": 3,
-              "line": 74
+              "line": 70
             }
           },
           "mutatorName": "ConditionalExpression",
@@ -640,11 +635,11 @@
           "location": {
             "end": {
               "column": 32,
-              "line": 75
+              "line": 71
             },
             "start": {
               "column": 3,
-              "line": 75
+              "line": 71
             }
           },
           "mutatorName": "ConditionalExpression",
@@ -656,11 +651,11 @@
           "location": {
             "end": {
               "column": 36,
-              "line": 76
+              "line": 72
             },
             "start": {
               "column": 3,
-              "line": 76
+              "line": 72
             }
           },
           "mutatorName": "ConditionalExpression",
@@ -672,48 +667,32 @@
           "location": {
             "end": {
               "column": 36,
-              "line": 77
+              "line": 73
             },
             "start": {
               "column": 3,
-              "line": 77
+              "line": 73
             }
           },
           "mutatorName": "ConditionalExpression",
           "replacement": "true",
           "original": "actual.second === expected.second",
           "reason": "CaptureOccurrence constrains month, day and clock spelling before interpretation. Valid clock components cannot normalize; calendar overflow changes both month and day, so the remaining comparisons still reject it. DST gaps and overlaps are independently rejected by makeZoned(disambiguation: reject)."
-        },
-        {
-          "location": {
-            "end": {
-              "column": 92,
-              "line": 796
-            },
-            "start": {
-              "column": 84,
-              "line": 796
-            }
-          },
-          "mutatorName": "ArrowFunction",
-          "replacement": "() => undefined",
-          "original": "() => \"\"",
-          "reason": "An absent amount becomes undefined instead of empty text, but reviewText decodes either through ReviewDraft.amount and returns empty text for decoding failure. Both paths therefore produce the same empty draft amount."
         }
       ]
     },
     "src/insights/model.pure.ts": {
-      "sourceSha256": "16fc03a476829206eeaafa7cf737b4cc55a1183f5aaedee84fbff0c51bbe593e",
+      "sourceSha256": "92b53159132ff0964cf15f6166acfb7d78a30826ae7859e0a6dfbf241dc6dbe5",
       "mutants": [
         {
           "location": {
             "end": {
               "column": 57,
-              "line": 212
+              "line": 215
             },
             "start": {
               "column": 12,
-              "line": 212
+              "line": 215
             }
           },
           "mutatorName": "EqualityOperator",
@@ -725,11 +704,11 @@
           "location": {
             "end": {
               "column": 100,
-              "line": 215
+              "line": 218
             },
             "start": {
               "column": 59,
-              "line": 215
+              "line": 218
             }
           },
           "mutatorName": "EqualityOperator",
@@ -741,11 +720,11 @@
           "location": {
             "end": {
               "column": 55,
-              "line": 217
+              "line": 220
             },
             "start": {
               "column": 10,
-              "line": 217
+              "line": 220
             }
           },
           "mutatorName": "EqualityOperator",
@@ -756,7 +735,7 @@
       ]
     },
     "src/insights/weekly-summary/model.pure.ts": {
-      "sourceSha256": "a2a0bc358554b6fb5c8d8f68fdc34084e41e5d470a3b72a27de9e50ac82a53ff",
+      "sourceSha256": "4b920a018e0633f57545034b342eb566f1a972d29fff17907c90dbc1c01c837c",
       "mutants": [
         {
           "location": {
@@ -793,7 +772,7 @@
       ]
     },
     "src/insights/weekly-summary/decisions.pure.ts": {
-      "sourceSha256": "72139ff038e933150b24e927026cceac206beab26e7a6dcb5bd6518eca05ddf1",
+      "sourceSha256": "9d506d2a68bd5108d28bdbf85f9b1ed8d88de8999f5c49f6349bbbda679cd05e",
       "mutants": [
         {
           "location": {
@@ -963,7 +942,7 @@
       ]
     },
     "src/recurring-plans/model.pure.ts": {
-      "sourceSha256": "38a4886ea67c35cbedf45f150035c95176d09e1d7ded091db6aa337b07e3138f",
+      "sourceSha256": "5274fc860fad6b0bde50c0b6c0dbc2516d0c69bc8e7c606d88d5ced0ac7af16f",
       "mutants": [
         {
           "location": {
@@ -980,27 +959,6 @@
           "replacement": "true",
           "original": "plan.endDate !== undefined",
           "reason": "When endDate is absent, undefined < firstDate is false. Removing the undefined conjunct therefore preserves the validation result and refusal message."
-        }
-      ]
-    },
-    "src/subscription/model.pure.ts": {
-      "sourceSha256": "fb331c94cf1121e37e593060b93ac333ae6869fa5f95bf3617fe832585520e48",
-      "mutants": [
-        {
-          "location": {
-            "end": {
-              "column": 37,
-              "line": 98
-            },
-            "start": {
-              "column": 9,
-              "line": 98
-            }
-          },
-          "mutatorName": "OptionalChaining",
-          "replacement": "offers[index].billingPeriod",
-          "original": "offers[index]?.billingPeriod",
-          "reason": "The Subscription offer schema requires exactly three entries and this loop uses the three corresponding fixed period indices. Each indexed offer exists before the refinement runs."
         }
       ]
     },
@@ -1419,17 +1377,17 @@
       ]
     },
     "src/budgets/decisions.pure.ts": {
-      "sourceSha256": "e083e34229cca375e3ae2b8756096d73a89d77194373c18f39e2698c5592ae92",
+      "sourceSha256": "705262473b23371ab160aef23c2b8d444b913a1f53c917f2bf9a0eceb8eaba50",
       "mutants": [
         {
           "location": {
             "end": {
               "column": 59,
-              "line": 78
+              "line": 90
             },
             "start": {
               "column": 28,
-              "line": 78
+              "line": 90
             }
           },
           "mutatorName": "EqualityOperator",
@@ -1440,17 +1398,17 @@
       ]
     },
     "src/notices/decisions.pure.ts": {
-      "sourceSha256": "4a9b0e4dbb8ea536ebedef5f9799e73682375cb9150e1b0c70e66325f2752e6b",
+      "sourceSha256": "81a21d7b2d82738bfbf944275477ad666f21034bb1a7ff3c1e35b0248ddc7241",
       "mutants": [
         {
           "location": {
             "end": {
               "column": 17,
-              "line": 66
+              "line": 73
             },
             "start": {
               "column": 12,
-              "line": 66
+              "line": 73
             }
           },
           "mutatorName": "BooleanLiteral",
@@ -1461,17 +1419,17 @@
       ]
     },
     "src/ingestion/model.pure.ts": {
-      "sourceSha256": "3c5d7df6b3c94a9c2fcff81d965bc808d95b777520b5729de850f319578147eb",
+      "sourceSha256": "7e42511d40cd851ca34cdac4e309591757dd545283d886384aeb8943f949019c",
       "mutants": [
         {
           "location": {
             "end": {
               "column": 49,
-              "line": 858
+              "line": 866
             },
             "start": {
               "column": 21,
-              "line": 858
+              "line": 866
             }
           },
           "mutatorName": "Regex",
@@ -1483,11 +1441,11 @@
           "location": {
             "end": {
               "column": 82,
-              "line": 866
+              "line": 874
             },
             "start": {
               "column": 16,
-              "line": 866
+              "line": 874
             }
           },
           "mutatorName": "Regex",
@@ -1499,11 +1457,11 @@
           "location": {
             "end": {
               "column": 82,
-              "line": 866
+              "line": 874
             },
             "start": {
               "column": 16,
-              "line": 866
+              "line": 874
             }
           },
           "mutatorName": "Regex",
@@ -1515,11 +1473,11 @@
           "location": {
             "end": {
               "column": 82,
-              "line": 866
+              "line": 874
             },
             "start": {
               "column": 16,
-              "line": 866
+              "line": 874
             }
           },
           "mutatorName": "Regex",
@@ -1530,97 +1488,65 @@
       ]
     },
     "src/ingestion/internal/email-admission.pure.ts": {
-      "sourceSha256": "ae83a26b4ff1760d9ccd4e16688c2584da6837acf4852a76c4170112584773db",
+      "sourceSha256": "8bd5604c5db0a06e14d3e3f328a19f49860e021d259cccf3d029e701a3cb8b03",
       "mutants": [
         {
           "location": {
             "end": {
-              "column": 49,
-              "line": 11
+              "column": 57,
+              "line": 13
             },
             "start": {
-              "column": 21,
-              "line": 11
+              "column": 26,
+              "line": 13
             }
           },
           "mutatorName": "Regex",
-          "replacement": "/^(?:from|de)\\s*:\\s*(.+)/iu",
-          "original": "/^(?:from|de)\\s*:\\s*(.+)$/iu",
-          "reason": "contentLines splits on newlines and trims every line before senderField runs, so the field value has no trailing newline. A greedy dot-plus already consumes the rest of the line, making the end anchor observationally identical."
+          "replacement": "/[\\s*]*([^\\s*](?:.*[^\\s*])?)/u",
+          "original": "/^[\\s*]*([^\\s*](?:.*[^\\s*])?)/u",
+          "reason": "The leading class takes every space and asterisk, so a field with any other character always matches at index 0 without the anchor. A mandatory end only refuses a field whose text is one character, and parseMailbox refuses that as well because it has no at sign."
         },
         {
           "location": {
             "end": {
-              "column": 62,
-              "line": 40
+              "column": 57,
+              "line": 13
             },
             "start": {
-              "column": 42,
-              "line": 40
+              "column": 26,
+              "line": 13
             }
           },
-          "mutatorName": "MethodExpression",
-          "replacement": "word.endsWith('\"')",
-          "original": "word.startsWith('\"')",
-          "reason": "The mailbox tokenizer emits quoted tokens only as complete opening-to-closing pairs and emits no quote characters in any other token. Every possible word therefore starts with a quote exactly when it ends with one."
+          "mutatorName": "Regex",
+          "replacement": "/^[\\s*]*([^\\s*](?:.*[^\\s*]))/u",
+          "original": "/^[\\s*]*([^\\s*](?:.*[^\\s*])?)/u",
+          "reason": "The leading class takes every space and asterisk, so a field with any other character always matches at index 0 without the anchor. A mandatory end only refuses a field whose text is one character, and parseMailbox refuses that as well because it has no at sign."
         },
         {
           "location": {
             "end": {
-              "column": 63,
-              "line": 46
-            },
-            "start": {
-              "column": 53,
-              "line": 46
-            }
-          },
-          "mutatorName": "ConditionalExpression",
-          "replacement": "false",
-          "original": "angles > 1",
-          "reason": "When two or more words start with an angle bracket, angleAddress rejects either because the last word does not start with one or because another angle word remains in the earlier words and fails the excludes-angle-or-at check. Removing this guard therefore cannot change any result."
-        },
-        {
-          "location": {
-            "end": {
-              "column": 33,
-              "line": 69
-            },
-            "start": {
-              "column": 31,
-              "line": 69
-            }
-          },
-          "mutatorName": "ArrayDeclaration",
-          "replacement": "[\"Stryker was here\"]",
-          "original": "[]",
-          "reason": "The sentinel string does not begin with a from or de sender field, so searching this placeholder header finds no sender exactly as searching an empty header does."
-        },
-        {
-          "location": {
-            "end": {
-              "column": 98,
-              "line": 20
+              "column": 99,
+              "line": 22
             },
             "start": {
               "column": 22,
-              "line": 20
+              "line": 22
             }
           },
           "mutatorName": "Regex",
-          "replacement": "/\"(?:[^\"\\\\]|\\\\.)*\"|\\((?:[^()\\\\]|\\\\.)*\\)|<[^<>]*>|[,;:]|[^\\s\"()<>,;:]+|\\s/gu",
-          "original": "/\"(?:[^\"\\\\]|\\\\.)*\"|\\((?:[^()\\\\]|\\\\.)*\\)|<[^<>]*>|[,;:]|[^\\s\"()<>,;:]+|\\s+/gu",
+          "replacement": "/\"(?:[^\"\\\\]|\\\\.)*\"|\\((?:[^()\\\\]|\\\\.)*\\)|<[^<>]*>|[,;:]|[^\\s\"()<>,;:]+|\\s/guy",
+          "original": "/\"(?:[^\"\\\\]|\\\\.)*\"|\\((?:[^()\\\\]|\\\\.)*\\)|<[^<>]*>|[,;:]|[^\\s\"()<>,;:]+|\\s+/guy",
           "reason": "Whitespace runs are tokenized only to reconstruct the original value and are then discarded as non-meaningful tokens. Splitting a run into single-character whitespace tokens preserves the joined value and filters out every one of those tokens identically."
         },
         {
           "location": {
             "end": {
               "column": 29,
-              "line": 27
+              "line": 29
             },
             "start": {
               "column": 19,
-              "line": 27
+              "line": 29
             }
           },
           "mutatorName": "Regex",
@@ -1632,32 +1558,96 @@
           "location": {
             "end": {
               "column": 29,
-              "line": 27
+              "line": 29
             },
             "start": {
               "column": 19,
-              "line": 27
+              "line": 29
             }
           },
           "mutatorName": "Regex",
           "replacement": "/^[,;:]/u",
           "original": "/^[,;:]$/u",
           "reason": "No token other than a one-character separator token can start or end with a comma, semicolon or colon: quoted, comment and angle tokens close with their delimiter, and unquoted tokens exclude those characters. Both loosened anchors therefore match the same separator tokens as the anchored pattern."
+        },
+        {
+          "location": {
+            "end": {
+              "column": 64,
+              "line": 41
+            },
+            "start": {
+              "column": 44,
+              "line": 41
+            }
+          },
+          "mutatorName": "MethodExpression",
+          "replacement": "word.endsWith('\"')",
+          "original": "word.startsWith('\"')",
+          "reason": "The mailbox tokenizer emits quoted tokens only as complete opening-to-closing pairs and emits no quote characters in any other token. Every possible word therefore starts with a quote exactly when it ends with one."
+        },
+        {
+          "location": {
+            "end": {
+              "column": 63,
+              "line": 48
+            },
+            "start": {
+              "column": 53,
+              "line": 48
+            }
+          },
+          "mutatorName": "ConditionalExpression",
+          "replacement": "false",
+          "original": "angles > 1",
+          "reason": "When two or more words start with an angle bracket, angleAddress rejects either because the last word does not start with one or because another angle word remains in the earlier words and fails the excludes-angle-or-at check. Removing this guard therefore cannot change any result."
+        },
+        {
+          "location": {
+            "end": {
+              "column": 33,
+              "line": 68
+            },
+            "start": {
+              "column": 31,
+              "line": 68
+            }
+          },
+          "mutatorName": "ArrayDeclaration",
+          "replacement": "[\"Stryker was here\"]",
+          "original": "[]",
+          "reason": "The sentinel string does not begin with a from or de sender field, so searching this placeholder header finds no sender exactly as searching an empty header does."
         }
       ]
     },
     "src/ingestion/internal/dkim.pure.ts": {
-      "sourceSha256": "4100eac2aaa62cc8a7799ce615f1b4f77d44b8eefcd0e4fb84d6cfb38fd124a6",
+      "sourceSha256": "38eee15ff2e3b5b13cc2f279eb78a2f45088a9b4c270effde3c22deb83cf2b31",
       "mutants": [
         {
           "location": {
             "end": {
+              "column": 42,
+              "line": 43
+            },
+            "start": {
+              "column": 23,
+              "line": 43
+            }
+          },
+          "mutatorName": "EqualityOperator",
+          "replacement": "index <= text.length",
+          "original": "index < text.length",
+          "reason": "The additional step writes past the end of a Uint8Array, which ignores the write, so the bytes are the same."
+        },
+        {
+          "location": {
+            "end": {
               "column": 26,
-              "line": 60
+              "line": 65
             },
             "start": {
               "column": 17,
-              "line": 60
+              "line": 65
             }
           },
           "mutatorName": "EqualityOperator",
@@ -1669,11 +1659,11 @@
           "location": {
             "end": {
               "column": 20,
-              "line": 65
+              "line": 70
             },
             "start": {
               "column": 11,
-              "line": 65
+              "line": 70
             }
           },
           "mutatorName": "EqualityOperator",
@@ -1684,50 +1674,577 @@
         {
           "location": {
             "end": {
-              "column": 48,
-              "line": 36
-            },
-            "start": {
-              "column": 24,
-              "line": 36
-            }
-          },
-          "mutatorName": "ArithmeticOperator",
-          "replacement": "bytes.length * byteChunk",
-          "original": "bytes.length / byteChunk",
-          "reason": "Extra chunks created past the byte length receive empty subarrays from Uint8Array.subarray, so String.fromCharCode produces an empty string for each and join returns the identical binary text. Every chunk index before the real end uses the same offsets."
-        },
-        {
-          "location": {
-            "end": {
-              "column": 51,
-              "line": 269
-            },
-            "start": {
-              "column": 30,
-              "line": 269
-            }
-          },
-          "mutatorName": "ConditionalExpression",
-          "replacement": "true",
-          "original": "from[0] !== undefined",
-          "reason": "from is a dense filter result, so from[0] is always defined whenever from.length equals one. For every other length the first conjunct short-circuits before this test, leaving the original and mutated conditions equivalent."
-        },
-        {
-          "location": {
-            "end": {
               "column": 45,
-              "line": 125
+              "line": 136
             },
             "start": {
               "column": 23,
-              "line": 125
+              "line": 136
             }
           },
           "mutatorName": "ArrayDeclaration",
           "replacement": "[]",
           "original": "[\"relaxed\", \"relaxed\"]",
           "reason": "Destructuring an empty canonicalization pair yields undefined for both methods. canonicalHeader only tests for the literal simple, so undefined and relaxed both select relaxedHeader; canonicalBody likewise selects the relaxed body for both. The implementation therefore behaves identically."
+        },
+        {
+          "location": {
+            "end": {
+              "column": 51,
+              "line": 273
+            },
+            "start": {
+              "column": 30,
+              "line": 273
+            }
+          },
+          "mutatorName": "ConditionalExpression",
+          "replacement": "true",
+          "original": "from[0] !== undefined",
+          "reason": "from is a dense filter result, so from[0] is always defined whenever from.length equals one. For every other length the first conjunct short-circuits before this test, leaving the original and mutated conditions equivalent."
+        }
+      ]
+    },
+    "src/ingestion/internal/statement-currency.pure.ts": {
+      "sourceSha256": "6a34a2badcec8ef262f3fbb6c43b8ba42e539a05bcbe6b4a6394649a99313269",
+      "mutants": [
+        {
+          "location": {
+            "end": {
+              "column": 86,
+              "line": 32
+            },
+            "start": {
+              "column": 23,
+              "line": 32
+            }
+          },
+          "mutatorName": "Regex",
+          "replacement": "/(?:unidad|unit|units|oro|gold|marcos?|leones|cordoba|real)$/u",
+          "original": "/^(?:unidad|unit|units|oro|gold|marcos?|leones|cordoba|real)$/u",
+          "reason": "The test only matters for a word that is a known Currency name; any other word has no names either way. The only known names that end in one of these nouns are the nouns themselves."
+        },
+        {
+          "location": {
+            "end": {
+              "column": 78,
+              "line": 61
+            },
+            "start": {
+              "column": 22,
+              "line": 61
+            }
+          },
+          "mutatorName": "Regex",
+          "replacement": "/(?:ALL|BAM|BOB|CUP|GEL|MAD|MOP|PEN|RON|SOS|TOP|TRY)$/u",
+          "original": "/^(?:ALL|BAM|BOB|CUP|GEL|MAD|MOP|PEN|RON|SOS|TOP|TRY)$/u",
+          "reason": "currencyCode has already accepted this exact text in prose, so it is a three-letter Currency code. A three-letter text that starts or ends with a three-letter code is that code."
+        },
+        {
+          "location": {
+            "end": {
+              "column": 78,
+              "line": 61
+            },
+            "start": {
+              "column": 22,
+              "line": 61
+            }
+          },
+          "mutatorName": "Regex",
+          "replacement": "/^(?:ALL|BAM|BOB|CUP|GEL|MAD|MOP|PEN|RON|SOS|TOP|TRY)/u",
+          "original": "/^(?:ALL|BAM|BOB|CUP|GEL|MAD|MOP|PEN|RON|SOS|TOP|TRY)$/u",
+          "reason": "currencyCode has already accepted this exact text in prose, so it is a three-letter Currency code. A three-letter text that starts or ends with a three-letter code is that code."
+        },
+        {
+          "location": {
+            "end": {
+              "column": 37,
+              "line": 124
+            },
+            "start": {
+              "column": 35,
+              "line": 124
+            }
+          },
+          "mutatorName": "ArrayDeclaration",
+          "replacement": "[\"Stryker was here\"]",
+          "original": "[]",
+          "reason": "Destructuring qualifiers from the injected text gives undefined. The start of a word is always a text, so the extra undefined member of the Set is never found."
+        },
+        {
+          "location": {
+            "end": {
+              "column": 77,
+              "line": 149
+            },
+            "start": {
+              "column": 75,
+              "line": 149
+            }
+          },
+          "mutatorName": "ArrayDeclaration",
+          "replacement": "[\"Stryker was here\"]",
+          "original": "[]",
+          "reason": "When a text holds certain mentions, mentionsIn returns only those and never reads the assumed ones. This branch always adds a certain mention, so the extra assumed entry is never seen."
+        },
+        {
+          "location": {
+            "end": {
+              "column": 21,
+              "line": 170
+            },
+            "start": {
+              "column": 10,
+              "line": 170
+            }
+          },
+          "mutatorName": "ArrowFunction",
+          "replacement": "() => undefined",
+          "original": "() => false",
+          "reason": "The result is only tested for truth, by Array.some or by a conditional, and undefined is as false as false."
+        },
+        {
+          "location": {
+            "end": {
+              "column": 91,
+              "line": 191
+            },
+            "start": {
+              "column": 89,
+              "line": 191
+            }
+          },
+          "mutatorName": "ArrayDeclaration",
+          "replacement": "[\"Stryker was here\"]",
+          "original": "[]",
+          "reason": "When a text holds certain mentions, mentionsIn returns only those and never reads the assumed ones. This branch always adds a certain mention, so the extra assumed entry is never seen."
+        },
+        {
+          "location": {
+            "end": {
+              "column": 74,
+              "line": 197
+            },
+            "start": {
+              "column": 72,
+              "line": 197
+            }
+          },
+          "mutatorName": "ArrayDeclaration",
+          "replacement": "[\"Stryker was here\"]",
+          "original": "[]",
+          "reason": "When a text holds certain mentions, mentionsIn returns only those and never reads the assumed ones. This branch always adds a certain mention, so the extra assumed entry is never seen."
+        },
+        {
+          "location": {
+            "end": {
+              "column": 102,
+              "line": 249
+            },
+            "start": {
+              "column": 3,
+              "line": 249
+            }
+          },
+          "mutatorName": "Regex",
+          "replacement": "/^(?:valor(?:es)|vlr|vr|montos?|importes?|total(?:es)?|amount|value|compras?|consumos?|cargos?)$/u",
+          "original": "/^(?:valor(?:es)?|vlr|vr|montos?|importes?|total(?:es)?|amount|value|compras?|consumos?|cargos?)$/u",
+          "reason": "The only word that stops matching is valor. When it is the first word, the second condition tests it again with an exact pattern over every word, so the heading is still an amount."
+        },
+        {
+          "location": {
+            "end": {
+              "column": 35,
+              "line": 289
+            },
+            "start": {
+              "column": 19,
+              "line": 289
+            }
+          },
+          "mutatorName": "Regex",
+          "replacement": "/\\s[-|]\\s[^]*/u",
+          "original": "/\\s[-|]\\s[^]*$/u",
+          "reason": "The class [^] matches any character, so the greedy repetition always reaches the end of the text with or without the anchor."
+        },
+        {
+          "location": {
+            "end": {
+              "column": 23,
+              "line": 348
+            },
+            "start": {
+              "column": 12,
+              "line": 348
+            }
+          },
+          "mutatorName": "ArrowFunction",
+          "replacement": "() => undefined",
+          "original": "() => false",
+          "reason": "The result is only tested for truth, by Array.some or by a conditional, and undefined is as false as false."
+        },
+        {
+          "location": {
+            "end": {
+              "column": 21,
+              "line": 350
+            },
+            "start": {
+              "column": 10,
+              "line": 350
+            }
+          },
+          "mutatorName": "ArrowFunction",
+          "replacement": "() => undefined",
+          "original": "() => false",
+          "reason": "The result is only tested for truth, by Array.some or by a conditional, and undefined is as false as false."
+        }
+      ]
+    },
+    "src/ingestion/internal/statement-cells.pure.ts": {
+      "sourceSha256": "c93c4c1b35d324b63b8b0be686b37d4b42b138b10d3aa3c0aef51e8fc62cec54",
+      "mutants": [
+        {
+          "location": {
+            "end": {
+              "column": 35,
+              "line": 206
+            },
+            "start": {
+              "column": 9,
+              "line": 206
+            }
+          },
+          "mutatorName": "ConditionalExpression",
+          "replacement": "true",
+          "original": "actual.year === parts.year",
+          "reason": "The month is a one- or two-digit number, or zero for an unknown name, and the day has at most two digits. The year only changes when the month overflows or the day runs past December or before January, and each of those also changes the month, which the next comparison rejects."
+        },
+        {
+          "location": {
+            "end": {
+              "column": 37,
+              "line": 207
+            },
+            "start": {
+              "column": 9,
+              "line": 207
+            }
+          },
+          "mutatorName": "ConditionalExpression",
+          "replacement": "true",
+          "original": "actual.month === parts.month",
+          "reason": "A month outside 1 to 12 also changes the year. A day outside its month moves to another month and also changes the day number, because at most 99 days are written. The remaining year and day comparisons reject the same dates."
+        },
+        {
+          "location": {
+            "end": {
+              "column": 33,
+              "line": 208
+            },
+            "start": {
+              "column": 9,
+              "line": 208
+            }
+          },
+          "mutatorName": "ConditionalExpression",
+          "replacement": "true",
+          "original": "actual.day === parts.day",
+          "reason": "A day outside its month always moves the date to another month, because a written day is between 0 and 99. The month comparison therefore rejects every date whose day changed."
+        },
+        {
+          "location": {
+            "end": {
+              "column": 40,
+              "line": 250
+            },
+            "start": {
+              "column": 10,
+              "line": 250
+            }
+          },
+          "mutatorName": "ConditionalExpression",
+          "replacement": "true",
+          "original": "year.length === fullYearLength",
+          "reason": "The date patterns only give years of one to four digits or an empty text. Two digits returned earlier, and every other length below four gives a year under 1000, which calendarDay rejects as earlier than 2000."
+        },
+        {
+          "location": {
+            "end": {
+              "column": 79,
+              "line": 302
+            },
+            "start": {
+              "column": 77,
+              "line": 302
+            }
+          },
+          "mutatorName": "ArrayDeclaration",
+          "replacement": "[\"Stryker was here\"]",
+          "original": "[]",
+          "reason": "Destructuring skips index 0, where the injected text stands, so the three parts keep their empty defaults."
+        },
+        {
+          "location": {
+            "end": {
+              "column": 71,
+              "line": 384
+            },
+            "start": {
+              "column": 17,
+              "line": 384
+            }
+          },
+          "mutatorName": "Regex",
+          "replacement": "/[a-z]{0,7}\\.?,?(?: del?)?[-/ ]?(?:20\\d{2}(?!\\d))?/iu",
+          "original": "/^[a-z]{0,7}\\.?,?(?: del?)?[-/ ]?(?:20\\d{2}(?!\\d))?/iu",
+          "reason": "Every part of the pattern is optional, so it always matches at index 0, and replace without the global flag only uses that first match."
+        }
+      ]
+    },
+    "src/ingestion/statement-reading.pure.ts": {
+      "sourceSha256": "3d97df407f9f24a9bda5cc29217418ccb578d12925c574d87b4c3798a0d1484a",
+      "mutants": [
+        {
+          "location": {
+            "end": {
+              "column": 47,
+              "line": 204
+            },
+            "start": {
+              "column": 29,
+              "line": 204
+            }
+          },
+          "mutatorName": "EqualityOperator",
+          "replacement": "signals.length >= 1",
+          "original": "signals.length > 1",
+          "reason": "A row with one signal has that signal in this column, with a plus or a minus sign. Its label is therefore already among the positives or the negatives, and seen includes it."
+        },
+        {
+          "location": {
+            "end": {
+              "column": 64,
+              "line": 230
+            },
+            "start": {
+              "column": 62,
+              "line": 230
+            }
+          },
+          "mutatorName": "ArrayDeclaration",
+          "replacement": "[\"Stryker was here\"]",
+          "original": "[]",
+          "reason": "The injected signal equals no signal in the evidence, so it has no labels and unanimous gives no meaning for it."
+        },
+        {
+          "location": {
+            "end": {
+              "column": 38,
+              "line": 346
+            },
+            "start": {
+              "column": 23,
+              "line": 346
+            }
+          },
+          "mutatorName": "ConditionalExpression",
+          "replacement": "false",
+          "original": "column === null",
+          "reason": "A null column compares as zero, so it is at least zero and below any positive width. A width of zero already rejects the layout, because its date column is never null here."
+        },
+        {
+          "location": {
+            "end": {
+              "column": 45,
+              "line": 351
+            },
+            "start": {
+              "column": 30,
+              "line": 351
+            }
+          },
+          "mutatorName": "ConditionalExpression",
+          "replacement": "false",
+          "original": "header === null",
+          "reason": "A null header is not at least twenty, and indexing the rows with it gives undefined, so the check of the header row refuses the same layout."
+        },
+        {
+          "location": {
+            "end": {
+              "column": 27,
+              "line": 474
+            },
+            "start": {
+              "column": 9,
+              "line": 474
+            }
+          },
+          "mutatorName": "ArrowFunction",
+          "replacement": "() => undefined",
+          "original": "() => invalidFacts",
+          "reason": "The facts are already decoded Money, Counterparty, direction and instant, and movementIn refuses a zero amount, so the Money is positive. TransactionExtraction accepts all of them and this fallback is never called."
+        },
+        {
+          "location": {
+            "end": {
+              "column": 49,
+              "line": 549
+            },
+            "start": {
+              "column": 18,
+              "line": 549
+            }
+          },
+          "mutatorName": "OptionalChaining",
+          "replacement": "sheet.rows[plan.header].fields",
+          "original": "sheet.rows[plan.header]?.fields",
+          "reason": "The sheet always has this row: layoutPlan refuses a layout whose header row is missing, and every other plan reads row 0 of a sheet that has at least one row. Neither the optional access nor its fallback is ever used."
+        },
+        {
+          "location": {
+            "end": {
+              "column": 55,
+              "line": 549
+            },
+            "start": {
+              "column": 53,
+              "line": 549
+            }
+          },
+          "mutatorName": "ArrayDeclaration",
+          "replacement": "[\"Stryker was here\"]",
+          "original": "[]",
+          "reason": "The sheet always has this row: layoutPlan refuses a layout whose header row is missing, and every other plan reads row 0 of a sheet that has at least one row. Neither the optional access nor its fallback is ever used."
+        },
+        {
+          "location": {
+            "end": {
+              "column": 21,
+              "line": 610
+            },
+            "start": {
+              "column": 10,
+              "line": 610
+            }
+          },
+          "mutatorName": "ConditionalExpression",
+          "replacement": "false",
+          "original": "extra === 0",
+          "reason": "With no extra fields the slice holds one field, so the found index is 0 or -1 and both select the same column."
+        },
+        {
+          "location": {
+            "end": {
+              "column": 55,
+              "line": 620
+            },
+            "start": {
+              "column": 17,
+              "line": 620
+            }
+          },
+          "mutatorName": "MethodExpression",
+          "replacement": "field.replaceAll(\"\\u2212\", \"-\")",
+          "original": "field.replaceAll(\"\\u2212\", \"-\").trim()",
+          "reason": "Spaces are not digits. The sign pattern skips any non-digits before the sign and after the last digit, so untrimmed text gives the same signs."
+        },
+        {
+          "location": {
+            "end": {
+              "column": 49,
+              "line": 652
+            },
+            "start": {
+              "column": 47,
+              "line": 652
+            }
+          },
+          "mutatorName": "ArrayDeclaration",
+          "replacement": "[\"Stryker was here\"]",
+          "original": "[]",
+          "reason": "Separate columns are only learned by looking up the signals of their own two columns, and the injected text equals neither."
+        },
+        {
+          "location": {
+            "end": {
+              "column": 99,
+              "line": 686
+            },
+            "start": {
+              "column": 97,
+              "line": 686
+            }
+          },
+          "mutatorName": "ArrayDeclaration",
+          "replacement": "[\"Stryker was here\"]",
+          "original": "[]",
+          "reason": "The known columns are only compared with numeric column indexes, and the injected text equals none."
+        },
+        {
+          "location": {
+            "end": {
+              "column": 26,
+              "line": 730
+            },
+            "start": {
+              "column": 7,
+              "line": 730
+            }
+          },
+          "mutatorName": "EqualityOperator",
+          "replacement": "index <= plan.header",
+          "original": "index < plan.header",
+          "reason": "The entries above the table and in its body never include the header row, so index is never equal to plan.header."
+        },
+        {
+          "location": {
+            "end": {
+              "column": 36,
+              "line": 830
+            },
+            "start": {
+              "column": 10,
+              "line": 830
+            }
+          },
+          "mutatorName": "OptionalChaining",
+          "replacement": "sheet.rows[header].fields",
+          "original": "sheet.rows[header]?.fields",
+          "reason": "The sheet always has this row: layoutPlan refuses a layout whose header row is missing, and every other plan reads row 0 of a sheet that has at least one row. Neither the optional access nor its fallback is ever used."
+        },
+        {
+          "location": {
+            "end": {
+              "column": 42,
+              "line": 830
+            },
+            "start": {
+              "column": 40,
+              "line": 830
+            }
+          },
+          "mutatorName": "ArrayDeclaration",
+          "replacement": "[\"Stryker was here\"]",
+          "original": "[]",
+          "reason": "The sheet always has this row: layoutPlan refuses a layout whose header row is missing, and every other plan reads row 0 of a sheet that has at least one row. Neither the optional access nor its fallback is ever used."
+        },
+        {
+          "location": {
+            "end": {
+              "column": 22,
+              "line": 842
+            },
+            "start": {
+              "column": 20,
+              "line": 842
+            }
+          },
+          "mutatorName": "ArrayDeclaration",
+          "replacement": "[\"Stryker was here\"]",
+          "original": "[]",
+          "reason": "readStatement receives at least one sheet, and headingsOf returns an array for each, so the first headings are never undefined."
         }
       ]
     }

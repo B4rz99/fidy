@@ -23,7 +23,7 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })("in workerd", (it)
     Effect.gen(function* () {
       const runtime = yield* (yield* nativePurgePlatform)();
       const { exec, now, local, user } = yield* seed(runtime, alice);
-      yield* seed(runtime, bob);
+      const peer = yield* seed(runtime, bob);
       const samples = yield* native(() => runtime.getR2Bucket("SAMPLE_BUCKET", "core"));
       const removed = "samples/" + sample(2);
 
@@ -49,11 +49,11 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })("in workerd", (it)
           user.fetch("https://fixture.invalid/" + path, { method: "POST", body: "" })
         ).pipe(Effect.map(({ status }) => status));
 
-      yield* exec(
-        "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms) VALUES('grant',?,'processing_grant',?)",
-        alice.user,
-        now
-      );
+      const grant =
+        "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms) VALUES('grant',?,'processing_grant',?)";
+
+      yield* exec(grant, alice.user, now);
+      yield* peer.exec(grant, bob.user, peer.now);
       yield* fixture("hold-sample");
       yield* decide(1, "approved");
 

@@ -6,13 +6,13 @@ import { uncategorizedEmoji } from "@/features/recurring/model";
 import { Button } from "@/ui/button";
 import { CategoryTile, EmojiTile } from "@/ui/category-tile";
 import { TickIcon } from "@/ui/icon";
+import { OpenRow } from "@/ui/open-row";
 import { useStacked } from "@/ui/stacked";
 import { Amount, Text } from "@/ui/text";
 import { usePalette } from "@/ui/theme";
 import { control, rounded, spacing } from "@/ui/tokens";
 import { AnnouncedLatest } from "./announced-latest";
 import type { CardLine, CardLink, FactsCard, ReviewRow, TurnView } from "./contract";
-import { OpenRow } from "./open-row";
 import { noChange } from "./presentation";
 
 const rowPadding = 12;

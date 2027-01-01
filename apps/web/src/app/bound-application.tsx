@@ -71,9 +71,7 @@ export const BoundApplication = ({
     makeClients({ apiOrigin, session, expired: expireAuthentication })
   );
 
-  const [initialValues] = useState(() =>
-    initialApplicationValues({ ...clients, initial })
-  );
+  const [initialValues] = useState(() => initialApplicationValues({ ...clients, initial }));
 
   const makeEnrollmentClient = useCallback(
     () => makeSubscriptionEnrollmentClient({ apiOrigin, session }),

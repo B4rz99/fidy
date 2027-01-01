@@ -1,5 +1,5 @@
 import type { JSX, ReactNode } from "react";
-import { Image, Platform, ScrollView, View } from "react-native";
+import { Image, Platform, ScrollView, type TextProps, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import logo from "../../assets/login/fidy-logo.png";
 import mascot from "../../assets/login/mascot.png";
@@ -59,8 +59,11 @@ export const Heading = ({ title }: Readonly<{ title: string }>): JSX.Element => 
   <Text {...heading}>{title}</Text>
 );
 
-export const FittedHeading = ({ title }: Readonly<{ title: string }>): JSX.Element => (
-  <Text {...heading} numberOfLines={1} adjustsFontSizeToFit>
+export const FittedHeading = ({
+  title,
+  ...layout
+}: Readonly<{ title: string }> & Partial<Pick<TextProps, "onLayout">>): JSX.Element => (
+  <Text {...heading} {...layout} numberOfLines={1} adjustsFontSizeToFit>
     {title}
   </Text>
 );

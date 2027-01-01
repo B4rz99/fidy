@@ -3,14 +3,18 @@ import { expect } from "vitest";
 import { connected, tool } from "~/oauth-agents/connection.test-fixture";
 import type { OfferJourney } from "~/onboarding/offer-journey.test-fixture";
 import { native } from "~/test-support/user-store.test-fixture";
-import { Notice } from "./model.pure";
+import { ReadableNotice } from "./model.pure";
 
 type Agent = Pick<Effect.Success<ReturnType<typeof connected>>, "call">;
 
 const Listed = Schema.Struct({
   structuredContent: Schema.Struct({
     data: Schema.Array(
-      Schema.Struct({ id: Schema.String, notice: Notice, seenAt: Schema.NullOr(Schema.String) })
+      Schema.Struct({
+        id: Schema.String,
+        notice: Schema.toCodecJson(ReadableNotice),
+        seenAt: Schema.NullOr(Schema.String),
+      })
     ),
   }),
 });
@@ -21,7 +25,7 @@ export const listedNotices = Effect.fn(function* ({ call }: Agent) {
   return (yield* Schema.decodeUnknownEffect(Listed)(listed)).structuredContent.data;
 });
 
-export const listedOf = Effect.fn(function* (agent: Agent, kind: Notice["_tag"]) {
+export const listedOf = Effect.fn(function* (agent: Agent, kind: ReadableNotice["_tag"]) {
   return (yield* listedNotices(agent)).filter(({ notice }) => notice._tag === kind);
 });
 

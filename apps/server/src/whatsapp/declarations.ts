@@ -495,5 +495,5 @@ export type WhatsAppLifecycleAuthentication = Readonly<{
 
 export type WhatsAppStatusLookupAdmission = (
   request: Pick<WhatsAppDeliveryLookup, "businessPhoneNumberId" | "messageId" | "receivedAt"> &
-    Readonly<{ status: "sent" | "delivered" | "failed" }>
+    Readonly<{ status: "sent" | "delivered" | "failed" | "read" }>
 ) => Effect.Effect<void, WhatsAppStatusUnavailable>;

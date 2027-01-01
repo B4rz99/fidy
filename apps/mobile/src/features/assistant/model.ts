@@ -24,6 +24,7 @@ import {
 import { HttpApiClient } from "effect/http-api";
 import type { AtomRegistry } from "effect/reactivity";
 import { Clipboard, ExternalPage } from "@/features/authentication/contract";
+import { NoticesModel } from "@/features/notices/model";
 import { QuickRecordModel } from "@/features/quick-record/model";
 import { TransactionsModel } from "@/features/transactions/model";
 import type { AppRoute } from "@/navigation/routes";
@@ -31,13 +32,13 @@ import { ifStillCurrent, newUuid } from "@/session/ledger-client";
 import { ApiOrigin, WebSessionOwner, isUserUnavailable, signedIn } from "@/session/owner";
 import { failureDiagnostic } from "@/transport/diagnostics";
 import { BearerTransport } from "@/transport/http";
+import { isPage } from "@/ui/links";
 import { cardOpener } from "./open-card";
 import {
   type AssistantState,
   type CardLink,
   type ChatTurn,
   type ConversationSummary,
-  isPage,
 } from "./contract";
 import {
   type Chat,
@@ -82,6 +83,7 @@ type Deps = Talking &
     forgetting: FiberSet.FiberSet;
     clipboard: Clipboard["Service"];
     pages: ExternalPage["Service"];
+    notices: NoticesModel["Service"];
     oneDeletionAtATime: Semaphore.Semaphore;
     loadCategories: Effect.Effect<void>;
   }>;
@@ -478,6 +480,8 @@ const openWith = Effect.fn("AssistantModel.openConversation")(function* (
 
   if (Option.isSome(id) && !isKnown) return yield* Effect.logWarning("No such conversation");
 
+  if (Option.isSome(id)) yield* deps.notices.open(false);
+
   const opened = Option.flatMap(id, (wanted) =>
     Arr.findFirst(conversations, (each) => each.id === wanted)
   );
@@ -615,6 +619,7 @@ const sendWith = Effect.fn("AssistantModel.send")(function* (deps: Deps) {
     return yield* retryWith(deps);
   }
 
+  yield* deps.notices.open(false);
   yield* writeChat({ owner: deps.owner, registry, update: () => ({ draft: "" }) });
   yield* addMessage(deps, registry, { body: body.value, text: Option.some(body.value) });
 });
@@ -803,6 +808,7 @@ const followLinkWith = (deps: Deps, link: string): Effect.Effect<void> =>
 const makeDeps = Effect.gen(function* () {
   const owner = yield* WebSessionOwner;
   const transactions = yield* TransactionsModel;
+  const notices = yield* NoticesModel;
 
   const client: HostedClient = yield* HttpApiClient.group(HostedTurnApi, {
     group: "hostedTurn",
@@ -817,14 +823,15 @@ const makeDeps = Effect.gen(function* () {
     oneAtATime: yield* Semaphore.make(1),
     speaker: yield* Ref.make(Option.none<Registry>()),
     afterAnswer: (registry): Effect.Effect<void> =>
-      Effect.andThen(
-        Effect.suspend(() => list(talking, registry, Option.none())),
-        transactions.reloadRecords
+      Effect.suspend(() => list(talking, registry, Option.none())).pipe(
+        Effect.andThen(transactions.reloadRecords),
+        Effect.andThen(notices.reread)
       ),
   };
 
   return {
     ...talking,
+    notices,
     loadCategories: (yield* QuickRecordModel).loadCategories,
     listing: yield* FiberHandle.make(),
     opening: yield* FiberHandle.make(),

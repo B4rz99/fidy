@@ -1,9 +1,9 @@
 import type { JSX } from "react";
-import { Control } from "@/ui/control";
-import { ArrowRightIcon } from "@/ui/icon";
-import { Text } from "@/ui/text";
-import { usePalette } from "@/ui/theme";
-import { control, spacing } from "@/ui/tokens";
+import { Control } from "./control";
+import { ArrowRightIcon } from "./icon";
+import { Text } from "./text";
+import { usePalette } from "./theme";
+import { control, spacing } from "./tokens";
 
 const smallIcon = 20;
 

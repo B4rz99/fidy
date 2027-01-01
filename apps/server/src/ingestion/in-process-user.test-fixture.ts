@@ -207,6 +207,46 @@ const phoneRows = (core: InProcessCore, { user, recipient }: Identity, now: numb
   );
 };
 
+const windowLeadMs = 3_600_000;
+
+export const openWindow = ({
+  user,
+  instant,
+}: Readonly<{ user: InProcessUser; instant: number }>): void => {
+  const [session, turn] = [newId(), newId()];
+  user.rows(
+    "UPDATE users SET whatsapp_verified_at_ms=? WHERE id=?",
+    instant - windowLeadMs,
+    user.user
+  );
+  user.rows(
+    "INSERT INTO hosted_agent_sessions(id,user_id,basis_json,start_ms,active_ms) VALUES(?,?,'{}',?,?)",
+    session,
+    user.user,
+    instant,
+    instant
+  );
+  user.rows(
+    "INSERT INTO hosted_turns(id,user_id,session_id,start_ms,deadline_ms,request_text,state) VALUES(?,?,?,?,?,'hola','completed')",
+    turn,
+    user.user,
+    session,
+    instant,
+    instant
+  );
+  user.rows(
+    "INSERT INTO hosted_whatsapp_inbound(turn_id,user_id,portfolio,bsuid,message,endpoint,occurred_ms,correlation) VALUES(?,?,?,?,?,?,?,?)",
+    turn,
+    user.user,
+    portfolio,
+    user.recipient,
+    "wamid." + turn,
+    portfolio,
+    instant,
+    turn
+  );
+};
+
 const opened = (object: Pick<InProcessCore["directory"], "fetch">): Promise<Response> =>
   object.fetch("https://fixture.invalid/open");
 

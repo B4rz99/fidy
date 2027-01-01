@@ -6,6 +6,7 @@ import {
   type NativeSubject,
   category,
   closeSharedNativeRuntimes,
+  grantProcessingForJourney,
   seedNativePAT,
   sharedNativeTransactionJourney,
 } from "~/test-support/financial-user-store.test-fixture";
@@ -76,6 +77,7 @@ const untouched = { budgets: null, dashboards: 0, rules: 0, transactions: 0 };
 
 const setup = Effect.gen(function* () {
   const db = yield* sharedNativeTransactionJourney;
+  yield* grantProcessingForJourney(db);
 
   const exec = (
     { user }: NativeSubject,
@@ -210,10 +212,6 @@ const replaysForOneDay = Effect.fn(function* (
   yield* exec(
     owner,
     "UPDATE users SET trial_started_at_ms=created_at_ms,trial_ends_at_ms=created_at_ms+604800000"
-  );
-  yield* exec(
-    owner,
-    "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms) SELECT id,id,'processing_grant',1 FROM users"
   );
   const send = yield* agent(owner, "bbbbbbbb");
   const { intervalMs } = canonicalRequestProtection;

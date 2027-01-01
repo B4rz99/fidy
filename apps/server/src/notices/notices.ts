@@ -1,8 +1,10 @@
 export { deliverNotices, repairNoticeAlarm } from "~/notices/internal/delivery";
 
 export {
+  addressNoticesToldIn,
   markLocalNoticesSeen,
   readLocalNotices,
+  recordNoticeReceived,
   unreadNoticesNext,
 } from "~/notices/internal/local-notices";
 

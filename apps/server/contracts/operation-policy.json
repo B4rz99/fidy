@@ -785,7 +785,7 @@
       "policy": {
         "access": {
           "scope": {
-            "capability": "read",
+            "capability": "write",
             "evaluation": "operation"
           },
           "type": "user-owned-agent-scoped"

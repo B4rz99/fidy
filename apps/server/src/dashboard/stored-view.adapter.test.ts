@@ -5,6 +5,7 @@ import { Effect, Schema } from "effect";
 import { afterAll, afterEach, beforeEach, expect, vi } from "vitest";
 import {
   closeSharedNativeRuntimes,
+  grantProcessingForJourney,
   makeSharedNativeTransactionJourney,
 } from "~/test-support/financial-user-store.test-fixture";
 import { inProcessUserPlatform } from "~/test-support/in-process-platform.test-fixture";
@@ -117,6 +118,7 @@ const correct = (
 
 const opened = Effect.fn(function* (...widgets: Parameters<ReturnType<typeof showWidgets>>[1]) {
   const db = yield* makeSharedNativeTransactionJourney(inProcessUserPlatform);
+  yield* grantProcessingForJourney(db);
   const [alice, bob] = db.subjects;
   yield* showWidgets(db)(alice, widgets);
 
@@ -335,16 +337,10 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
 
   test.effect("moves a Transaction across the month boundary with the User's time zone", () =>
     Effect.gen(function* () {
-      const { db, alice, call, view } = yield* opened(total);
+      const { db, call, view } = yield* opened(total);
       yield* native(() =>
         db.exec(
           "UPDATE users SET trial_started_at_ms=created_at_ms,trial_ends_at_ms=created_at_ms+604800000"
-        )
-      );
-      yield* native(() =>
-        db.exec(
-          "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms) VALUES('grant',?,'processing_grant',1)",
-          alice.user
         )
       );
       yield* capture(call, { occurredAt: "2026-03-01T03:00:00.000Z" });

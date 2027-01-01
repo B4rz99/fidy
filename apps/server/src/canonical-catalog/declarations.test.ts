@@ -117,15 +117,13 @@ it("trims a remembered text in typed input and in a batch child", () => {
   expect(batchChild("memory.remember", input)).toMatchObject({ value: { input: trimmed } });
 });
 
-it("lets read alone change nothing but which Notices were seen", () => {
+it("keeps every operation that needs only read a query outside the atomic batch", () => {
   const reads = operationCatalog.operations.filter(({ policy }) =>
     Option.contains(userOwnedAgentCapability(policy.access), "read")
   );
 
   const children = new Set(atomicBatchChildOperations(operationCatalog));
 
-  const seen = reads.filter(({ id }) => id === "notices.markNoticesSeen");
-
-  expect(reads.filter(({ policy }) => policy.kind !== "query")).toEqual(seen);
-  expect(reads.filter((operation) => children.has(operation))).toEqual(seen);
+  expect(new Set(reads.map(({ policy }) => policy.kind))).toEqual(new Set(["query"]));
+  expect(reads.filter((operation) => children.has(operation))).toEqual([]);
 });

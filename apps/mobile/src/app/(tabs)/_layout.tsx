@@ -6,15 +6,16 @@ import { Platform } from "react-native";
 import { AssistantToastFeature } from "@/features/assistant/feature";
 import { BudgetToastFeature } from "@/features/budgets/feature";
 import { ReviewToastFeature, WaitingCount } from "@/features/needs-review/feature";
+import { UnseenNotices } from "@/features/notices/feature";
 import { RecordingToastFeature } from "@/features/quick-record/feature";
 import { RecurringToastFeature } from "@/features/recurring/feature";
 import { CorrectionToastFeature } from "@/features/transactions/feature";
 import { UploadToastFeature, UploadWindowFeature } from "@/features/upload/feature";
 import { observeRoute } from "@/native/app-runtime";
-import { Recurrentes, routeAt, routeHref, tabs } from "@/navigation/routes";
+import { Recurrentes, type Tab, routeAt, routeHref, tabs } from "@/navigation/routes";
 import { usePalette } from "@/ui/theme";
 import { ToastHost } from "@/ui/toast-host";
-import { fontFamily } from "@/ui/tokens";
+import { fontFamily, iosTabBadge } from "@/ui/tokens";
 
 const segmentOf = (pathname: string): string => (pathname === "/" ? "index" : pathname.slice(1));
 
@@ -36,6 +37,17 @@ const Toasts = (): JSX.Element => (
   </>
 );
 
+const badgeOf = (
+  tab: Tab["name"],
+  counts: Readonly<Partial<Record<Tab["name"], number>>>
+): Option.Option<JSX.Element> =>
+  Option.fromUndefinedOr(counts[tab]).pipe(
+    Option.filter((count) => count > 0),
+    Option.map((count) => (
+      <NativeTabs.Trigger.Badge key={tab}>{String(count)}</NativeTabs.Trigger.Badge>
+    ))
+  );
+
 export default function TabsLayout(): JSX.Element {
   const palette = usePalette();
   const [focused, setFocused] = useState("index");
@@ -55,31 +67,38 @@ export default function TabsLayout(): JSX.Element {
     <ToastHost screen={screen} toasts={<Toasts />}>
       <WaitingCount>
         {(waiting) => (
-          <NativeTabs
-            tintColor={palette.text}
-            labelStyle={{
-              fontFamily: fontFamily.regular,
-              ...Platform.select({ android: { fontSize: 10 } }),
-            }}
-            backgroundColor={palette.canvas}
-            badgeBackgroundColor={palette.primary}
-            badgeTextColor={palette.onPrimary}
-            indicatorColor={palette.secondaryPressed}
-            labelVisibilityMode="labeled"
-            screenListeners={observeFocus}
-          >
-            {tabs.map((tab) => (
-              <NativeTabs.Trigger key={tab.name} name={segmentOf(tab.pathname)}>
-                <NativeTabs.Trigger.Label hidden={tab.hiddenLabel}>
-                  {tab.label}
-                </NativeTabs.Trigger.Label>
-                <NativeTabs.Trigger.Icon sf={tab.symbol} md={tab.material} />
-                {tab.name === "movimientos" && waiting > 0 ? (
-                  <NativeTabs.Trigger.Badge>{String(waiting)}</NativeTabs.Trigger.Badge>
-                ) : null}
-              </NativeTabs.Trigger>
-            ))}
-          </NativeTabs>
+          <UnseenNotices>
+            {(unseen) => (
+              <NativeTabs
+                tintColor={palette.text}
+                labelStyle={{
+                  fontFamily: fontFamily.regular,
+                  ...Platform.select({ android: { fontSize: 10 } }),
+                }}
+                backgroundColor={palette.canvas}
+                badgeBackgroundColor={Platform.select({
+                  ios: iosTabBadge,
+                  default: palette.primary,
+                })}
+                badgeTextColor={palette.onPrimary}
+                indicatorColor={palette.secondaryPressed}
+                labelVisibilityMode="labeled"
+                screenListeners={observeFocus}
+              >
+                {tabs.map((tab) => (
+                  <NativeTabs.Trigger key={tab.name} name={segmentOf(tab.pathname)}>
+                    <NativeTabs.Trigger.Label hidden={tab.hiddenLabel}>
+                      {tab.label}
+                    </NativeTabs.Trigger.Label>
+                    <NativeTabs.Trigger.Icon sf={tab.symbol} md={tab.material} />
+                    {Option.getOrNull(
+                      badgeOf(tab.name, { movimientos: waiting, asistente: unseen })
+                    )}
+                  </NativeTabs.Trigger>
+                ))}
+              </NativeTabs>
+            )}
+          </UnseenNotices>
         )}
       </WaitingCount>
       <UploadWindowFeature />

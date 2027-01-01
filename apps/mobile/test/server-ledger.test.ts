@@ -166,6 +166,8 @@ const signedOutState: AppState = {
     unseenFailures: [],
   },
   assistantView: Option.none(),
+  notices: { loading: "Idle", notices: [], refreshFailed: false, open: false, newIds: [] },
+  noticesView: Option.none(),
   openedPage: Option.none(),
 };
 

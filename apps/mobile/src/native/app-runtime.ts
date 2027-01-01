@@ -5,6 +5,7 @@ import { followPresence } from "@/features/app-lock/presence.adapter";
 import { AssistantModel } from "@/features/assistant/model";
 import { BudgetsModel } from "@/features/budgets/model";
 import { NeedsReviewModel } from "@/features/needs-review/model";
+import { NoticesModel } from "@/features/notices/model";
 import { RecurringModel } from "@/features/recurring/model";
 import { UploadModel } from "@/features/upload/model";
 import { CorrectionModel } from "@/features/transactions/model";
@@ -33,6 +34,7 @@ export const observeRoute = (route: AppRoute): void =>
       const budgets = yield* BudgetsModel;
       const recurring = yield* RecurringModel;
       const assistant = yield* AssistantModel;
+      const notices = yield* NoticesModel;
 
       yield* Effect.all(
         [
@@ -43,6 +45,7 @@ export const observeRoute = (route: AppRoute): void =>
           budgets.followRoute(route),
           recurring.followRoute(route),
           assistant.followRoute(route),
+          notices.reread,
         ],
         { concurrency: "unbounded", discard: true }
       );

@@ -20,6 +20,10 @@ import {
   seedFixtureReviews,
 } from "../apps/server/src/ingestion/review-queue.test-fixture";
 import {
+  fixtureNotices,
+  seedFixtureNotices,
+} from "../apps/server/src/notices/notices.test-fixture";
+import {
   fixtureRecurring,
   seedFixtureRecurring,
 } from "../apps/server/src/recurring/recurring-months.test-fixture";
@@ -58,6 +62,10 @@ const SeedRequest = Schema.Union([
   Schema.Struct({
     as: Schema.Literals(appFixtureNames),
     recurring: Schema.Literals(fixtureRecurring),
+  }),
+  Schema.Struct({
+    as: Schema.Literals(appFixtureNames),
+    notices: Schema.Literals(fixtureNotices),
   }),
   Schema.Struct({ receipt: Schema.Literals(fixtureReceipts) }),
 ]);
@@ -139,6 +147,8 @@ const seed = Effect.fn(function* (runtime: Miniflare, body: unknown) {
     yield* seedFixtureLedger(runtime, user, request.value.ledger);
   } else if ("recurring" in request.value) {
     yield* seedFixtureRecurring(runtime, user, request.value.recurring);
+  } else if ("notices" in request.value) {
+    yield* seedFixtureNotices(runtime, user.userId, request.value.notices);
   } else yield* seedFixtureReviews(runtime, user.userId, request.value.reviews);
 
   return new Response(null, { status: noContent });

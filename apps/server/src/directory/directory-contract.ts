@@ -307,7 +307,7 @@ export const statusLookupAdmissionUrl = "https://directory.invalid/external/kaps
 export const StatusLookupCoordinates = Schema.Struct({
   endpoint: callbackIdentifier,
   messageId: callbackIdentifier,
-  status: Schema.Literals(["sent", "delivered", "failed"]),
+  status: Schema.Literals(["sent", "delivered", "failed", "read"]),
 });
 
 export const emailCapacityUrl = "https://directory.invalid/forwarded-email/capacity";

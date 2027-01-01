@@ -6,16 +6,18 @@
   Notice record and its seen state.
 
 The Fidy app adds push. A Notice belongs where the User's conversation is: WhatsApp sends it there,
-the User's own agents read it through the canonical query, and the app's hosted agent can show it
-in the chat. Pushing Notices would duplicate what those surfaces already show. Push is only useful
+the User's own agents read it through the canonical query, and the app lists it
+in Asistente. Pushing Notices would duplicate what those surfaces already show. Push is only useful
 when the User is on no Fidy surface and something time-bound needs attention, which today means the
 proactive messages: the reminders and the weekly summary.
 
 ## Decision
 
-- **Notices are never pushed.** The app's hosted agent shows unread Notices in its chat through the
-  same canonical query agents use. A Notice seen in the app, WhatsApp or an agent, MCP included, is
-  no longer new anywhere.
+- **Notices are never pushed.** The app lists Notices in Asistente through the same canonical query
+  agents use, its hosted agent included. A Notice seen in the app, WhatsApp or an agent, MCP included, is
+  no longer new anywhere. The four kinds that only concern WhatsApp itself (its connection, a photo
+  outcome, the hour's photo limit and the end of the day's Turns) are not listed there. Marking a
+  Notice seen needs the `write` scope, so a read-only agent reads Notices but leaves them new.
 - **Push delivers proactive messages only,** under each message's existing Consent decision and the
   OS permission. A User with a PushRegistration and a WhatsAppIdentity chooses push or WhatsApp per
   proactive message type, so nothing arrives twice; an app-only User receives them by push.

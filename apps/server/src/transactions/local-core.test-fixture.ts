@@ -327,6 +327,11 @@ const seedSession = Effect.fnUntraced(function* ({ id, rows, routes }: Owner, in
     now
   );
   rows(
+    "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms) VALUES(?1,?1,'processing_grant',?2)",
+    id,
+    now
+  );
+  rows(
     "INSERT INTO web_sessions(id,pairing_id,user_id,token_digest,created_at_ms,fresh_until_ms,idle_expires_at_ms,hard_expires_at_ms) VALUES (?,?,?,?,?,?,?,?)",
     session,
     numbered("c0000000", index),

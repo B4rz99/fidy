@@ -1,8 +1,10 @@
 import { Option } from "effect";
 import type { JSX } from "react";
 import { RefreshControl, ScrollView, View } from "react-native";
+import { NoticesRowFeature } from "@/features/notices/feature";
 import { Control } from "@/ui/control";
 import { decorative } from "@/ui/decorative";
+import { OpenRow } from "@/ui/open-row";
 import { useStacked } from "@/ui/stacked";
 import { Text } from "@/ui/text";
 import { usePalette } from "@/ui/theme";
@@ -13,10 +15,9 @@ import {
   GroupTitle,
   LoadingConversations,
   NotRead,
-  NotRefreshed,
+  NotRefreshedConversations,
   SwipedConversation,
 } from "./conversations";
-import { OpenRow } from "./open-row";
 import { ChatNotice } from "./turn";
 
 type Idea = Readonly<{ mark: string; title: string; text: string; sends: boolean }>;
@@ -122,7 +123,7 @@ const Recent = ({
   <>
     {loading === "Failed" ? <NotRead onRetry={onRefresh} /> : null}
     {loading === "Loading" ? <LoadingConversations /> : null}
-    {refreshFailed ? <NotRefreshed {...{ refreshing }} onRetry={onRefresh} /> : null}
+    {refreshFailed ? <NotRefreshedConversations {...{ refreshing }} onRetry={onRefresh} /> : null}
     {recent.length === 0 ? null : (
       <View>
         <GroupTitle>Conversaciones recientes</GroupTitle>
@@ -174,6 +175,7 @@ export const Start = ({
     }}
     refreshControl={<RefreshControl refreshing={refreshing} onRefresh={recent.onRefresh} />}
   >
+    <NoticesRowFeature />
     <Ideas {...{ onAsk, onFill }} nextMonth={recent.view.nextMonth} />
     {Option.match(limited, {
       onNone: () => null,

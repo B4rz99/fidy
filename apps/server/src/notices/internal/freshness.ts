@@ -33,10 +33,10 @@ export const noticeStillWanted = Effect.fn(function* (notice: string, now: numbe
   const sql = yield* SqliteClient;
   const wanted = noticeWantedCondition(now);
 
-  const rows = yield* sql.unsafe(
-    `SELECT 1 FROM notices n WHERE n.id=? AND (n.seen_ms IS NULL OR n.started_ms IS NOT NULL) AND ${wanted.sql}`,
-    [notice, ...wanted.params]
-  );
+  const rows = yield* sql.unsafe(`SELECT 1 FROM notices n WHERE n.id=? AND ${wanted.sql}`, [
+    notice,
+    ...wanted.params,
+  ]);
 
   return rows.length === 1;
 });

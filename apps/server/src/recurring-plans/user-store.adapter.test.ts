@@ -5,6 +5,7 @@ import { afterAll, expect } from "vitest";
 import {
   category,
   closeSharedNativeRuntimes,
+  grantProcessingForJourney,
   makeSharedNativeTransactionJourney,
   nativeBrowserWrite,
   seedNativePAT,
@@ -133,6 +134,7 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
   test.effect("commits an audited edit once per retry key and only for its User", () =>
     Effect.gen(function* () {
       const db = yield* makeSharedNativeTransactionJourney(nativeTransactionReadPlatform);
+      yield* grantProcessingForJourney(db);
       const [alice] = db.subjects;
       const agent = yield* connectAgent(db, "planedit");
 
@@ -203,6 +205,7 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
   test.effect("replays full-size answers byte for byte until their receipts expire", () =>
     Effect.gen(function* () {
       const db = yield* makeSharedNativeTransactionJourney(nativeTransactionReadPlatform);
+      yield* grantProcessingForJourney(db);
       const [alice] = db.subjects;
       const agent = yield* connectAgent(db, "planfull");
       yield* seedPlans(db, alice.user, 100);
@@ -271,6 +274,7 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
   test.effect("reads a compact workspace without scanning the User's Transactions", () =>
     Effect.gen(function* () {
       const db = yield* makeSharedNativeTransactionJourney(nativeTransactionReadPlatform);
+      yield* grantProcessingForJourney(db);
       const [alice] = db.subjects;
       yield* seedPlans(db, alice.user, 20);
       yield* native(() =>
