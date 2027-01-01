@@ -1,7 +1,7 @@
 name: Assign verification changes
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
     paths:
       - ".github/workflows/assign-verification.yml"
@@ -47,6 +47,7 @@ permissions:
 
 jobs:
   assign:
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
       - name: Add B4rz99 as assignee
