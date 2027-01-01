@@ -322,25 +322,32 @@ it.live(
     })
 );
 
-it.live("invites a caller who taps someone else's invitation and keeps it for its recipient", () =>
-  Effect.gen(function* () {
-    const signup = yield* openSignup();
-    const { id, tap } = yield* signup.invited;
-    const stolen = { reply: id, caller: "CO.Bob" };
+it.live(
+  "ID-06 invites a caller who taps someone else's invitation and keeps it for its recipient",
+  () =>
+    Effect.gen(function* () {
+      const signup = yield* openSignup();
+      const { id, tap } = yield* signup.invited;
+      const stolen = { reply: id, caller: "CO.Bob" };
 
-    expect(yield* signup.send(acceptance, stolen)).toBe(200);
-    expect(yield* signup.send(acceptance, stolen)).toBe(200);
-    expect((yield* signup.sent).slice(1)).toMatchObject([
-      invitationTo("CO.Bob"),
-      invitationTo("CO.Bob"),
-    ]);
-    expect(routesOf(signup)).toEqual([]);
+      expect(yield* signup.send(acceptance, stolen)).toBe(200);
+      expect(yield* signup.send(acceptance, stolen)).toBe(200);
+      expect((yield* signup.sent).slice(1)).toMatchObject([
+        invitationTo("CO.Bob"),
+        invitationTo("CO.Bob"),
+      ]);
+      expect(routesOf(signup)).toEqual([]);
 
-    expect(yield* signup.deliver({ ...tap, occurredMs: yield* Clock.currentTimeMillis })).toBe(200);
-    expect(signup.directory.rows("SELECT bsuid,established FROM whatsapp_routes")).toEqual([
-      { bsuid: "CO.Alice", established: 1 },
-    ]);
-  })
+      expect(yield* signup.deliver({ ...tap, occurredMs: yield* Clock.currentTimeMillis })).toBe(
+        200
+      );
+      expect(signup.directory.rows("SELECT bsuid,established FROM whatsapp_routes")).toEqual([
+        { bsuid: "CO.Alice", established: 1 },
+      ]);
+      const owner = yield* signup.reservedUser;
+      expect(userRows(signup, owner)).toStrictEqual(oneUser);
+      expect(routesOf(signup)).toStrictEqual([established(owner)]);
+    })
 );
 
 it.live.each([

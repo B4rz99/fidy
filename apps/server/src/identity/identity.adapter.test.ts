@@ -1,6 +1,9 @@
 import { it } from "@effect/vitest";
 import { Clock, Effect, Schema } from "effect";
+import { User, UserPreferences } from "./model.pure";
 import { expect } from "vitest";
+import { operationCatalog } from "~/api";
+import { publishOperationAccess } from "~/canonical-policy/declarations";
 import { inProcessPlatform } from "~/test-support/in-process-platform.test-fixture";
 import { signedWebhook } from "~/test-support/signed-whatsapp.test-fixture";
 import { native } from "~/test-support/user-store.test-fixture";
@@ -54,6 +57,110 @@ const preferencesSetup = Effect.gen(function* () {
 
   return { runtime, objects, call, read };
 });
+
+const profile = Schema.fromJsonString(Schema.Struct({ data: Schema.toCodecJson(User) }));
+
+it("ID-01 ID-02 scopes every assembled Identity operation to its User", () => {
+  const inventory = operationCatalog.operations
+    .filter(({ id }) => id.startsWith("identity."))
+    .map(({ id, method, route, policy }) => ({
+      id,
+      method,
+      route,
+      access: publishOperationAccess(policy.access),
+    }))
+    .toSorted((left, right) => left.id.localeCompare(right.id));
+
+  expect(inventory).toStrictEqual([
+    {
+      id: "identity.getCurrentUser",
+      method: "GET",
+      route: "/user",
+      access: {
+        type: "user-owned-agent-scoped",
+        scope: { evaluation: "operation", capability: "read" },
+      },
+    },
+    {
+      id: "identity.updateUserPreferences",
+      method: "PATCH",
+      route: "/user/preferences",
+      access: {
+        type: "user-owned-agent-scoped",
+        scope: { evaluation: "operation", capability: "write" },
+      },
+    },
+  ]);
+});
+
+it.live("ID-01 ID-02 ID-07 keeps two current Users and their preferences independent", () =>
+  Effect.gen(function* () {
+    const { runtime, call } = yield* preferencesSetup;
+    yield* prepareFixtureUser(runtime, bob);
+    const { headers } = yield* browserSessionAs(runtime, bob);
+
+    const second = Effect.fnUntraced(function* (path: string, method: string, body?: unknown) {
+      return yield* sendAs(runtime, path, { method, body, headers });
+    });
+
+    const get = Effect.fnUntraced(function* (request: typeof call) {
+      const reply = yield* request("/user", "GET");
+      expect(reply.status).toBe(200);
+
+      return (yield* Schema.decodeEffect(profile)(reply.body)).data;
+    });
+
+    const first = yield* get(call);
+    const other = yield* get(second);
+    expect(first).toMatchObject({
+      id: alice.userId,
+      serviceMarket: "CO",
+      timeZone: "America/Bogota",
+    });
+    expect(other).toMatchObject({
+      id: bob.userId,
+      serviceMarket: "CO",
+      timeZone: "America/Bogota",
+    });
+    const fixture = Schema.decodeUnknownEffect(UserPreferences);
+    const west = yield* fixture(lima);
+    const east = yield* fixture({ locale: "es-CO", timeZone: "Asia/Tokyo" });
+
+    const update = Effect.fnUntraced(function* (
+      request: typeof call,
+      preferences: UserPreferences
+    ) {
+      const changed = yield* request("/user/preferences", "PATCH", preferences);
+      expect(changed.status).toBe(200);
+
+      return (yield* Schema.decodeEffect(profile)(changed.body)).data;
+    });
+
+    const mine = { ...first, ...west };
+    const theirs = { ...other, ...east };
+    expect(yield* update(call, west)).toStrictEqual(mine);
+    expect(yield* get(second)).toStrictEqual(other);
+    expect(yield* update(second, east)).toStrictEqual(theirs);
+    expect(yield* get(call)).toStrictEqual(mine);
+
+    const invalid = yield* call("/user/preferences", "PATCH", {
+      locale: "es-CO",
+      timeZone: "Unknown/Invalid",
+    });
+
+    expect(invalid.status).toBe(400);
+    expect(yield* get(call)).toStrictEqual(mine);
+    expect(yield* get(second)).toStrictEqual(theirs);
+
+    const failed = yield* second("/operations/atomic-batch", "POST", {
+      calls: [preferencesCall, failingCall],
+    });
+
+    expect(failed.status).toBe(400);
+    expect(yield* get(second)).toStrictEqual(theirs);
+    expect(yield* get(call)).toStrictEqual(mine);
+  })
+);
 
 it.live("reads the User of a PAT with the read scope", () =>
   Effect.gen(function* () {
