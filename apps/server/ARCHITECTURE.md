@@ -166,8 +166,8 @@ evidence and starts the send in one transaction that rechecks Consent, erasure a
 window. A failure before the start is logged and retried until the
 Notice expires; a started send is never repeated, so ambiguous and rejected sends are final. Window
 text outside the 24-hour window, which a photo opens like any other WhatsApp message, is dropped and logged. The Gmail verification, the linking
-reminder, the OAuthConnection-expiry warning and the TrialPeriod-ending warning use the approved
-templates of the single `NOTICE_TEMPLATES_JSON` configuration; the linking reminder waits for the
+reminder, the OAuthConnection-expiry warning, the TrialPeriod-ending warning and the capture that
+needs review use the approved templates of the single `NOTICE_TEMPLATES_JSON` configuration; the linking reminder waits for the
 last three days of the TrialPeriod and the delivery window, and is withdrawn when a
 ProviderCredential was linked or a paid Subscription is active, because payment is web-only and
 that User already saw the linking prompt. The OAuthConnection-expiry warning becomes due three days

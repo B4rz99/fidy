@@ -156,9 +156,7 @@ const verifying = (
 ): ReturnType<typeof watchingWaits<void, "rejected">> => {
   network.answers = [...answers];
 
-  return watchingWaits(
-    awaitProviderVerification({ status, pairing: until, poll: makeProviderPoller() })
-  );
+  return watchingWaits(awaitProviderVerification({ status, pairing: until }));
 };
 
 beforeEach(() => {

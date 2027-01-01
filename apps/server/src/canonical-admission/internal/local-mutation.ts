@@ -13,7 +13,7 @@ import type { PATScopes } from "~/tokens/model.pure";
 import { recordOAuthCall } from "~/audit/operations";
 import { liveOAuthCommitAuthority } from "~/oauth-agents/operations";
 import { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
-import type { StoreAlarm, StoreCapacityUnavailable } from "~/runtime/sqlite/sqlite-contract";
+import type { StoreCapacityUnavailable } from "~/runtime/sqlite/sqlite-contract";
 import { preserveStoreAlarm, withStoreAdmission, withStoreCapacity } from "~/runtime/sqlite/sqlite";
 import { CanonicalRetryKey, QuotaStatus, canonicalRetryLifetimeMs } from "~/quotas/model.pure";
 import { Clock, DateTime, Effect, Match, Option, Predicate, Schema } from "effect";
@@ -43,7 +43,6 @@ import {
   type CanonicalOutcome,
   type CanonicalRejection,
   type CanonicalWireOutcome,
-  CurrentUpgradeDestination,
   CurrentCaller,
   type LocalMutationResult,
   canonicalRejectionStatus,
@@ -218,7 +217,7 @@ type Mutation<A, E> = Readonly<{
     input: A,
     userId: UserId,
     current: number
-  ) => Effect.Effect<LocalMutationResult, E | CanonicalRejection, SqliteClient | StoreAlarm>;
+  ) => Effect.Effect<LocalMutationResult, E | CanonicalRejection, SqliteClient>;
 }>;
 
 type Subject = Exclude<
@@ -457,10 +456,7 @@ export const charge = Effect.fn(function* (call: Call) {
         call,
         exhausted({
           current,
-          next: upgradeDestinationNext({
-            destination: yield* CurrentUpgradeDestination,
-            kind: "quota_exhausted",
-          }),
+          next: yield* upgradeDestinationNext("quota_exhausted"),
         })
       )
     );
@@ -577,22 +573,19 @@ export const complete = Effect.fn(function* (
   const { subject, operation, current } = call;
   const { retain } = outcome;
 
-  const final =
+  const responseBody =
     outcome.outcome === "success"
-      ? {
-          ...outcome,
-          body: yield* unreadNoticesNext({
-            operation: operation.id,
-            user: subject.userId,
-            body: outcome.body,
-            caller: yield* CurrentCaller,
-          }),
-        }
-      : outcome;
+      ? yield* unreadNoticesNext({
+          operation: operation.id,
+          user: subject.userId,
+          body: outcome.body,
+          caller: yield* CurrentCaller,
+        })
+      : outcome.body;
 
-  yield* validateOutput(operation, final.status, final.body);
-  yield* audit(call, final.outcome);
-  const body = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Json))(final.body);
+  yield* validateOutput(operation, outcome.status, responseBody);
+  yield* audit(call, outcome.outcome);
+  const body = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Json))(responseBody);
 
   if (Option.isSome(invocation.digest)) {
     const sql = yield* SqliteClient;
@@ -601,7 +594,7 @@ export const complete = Effect.fn(function* (
     const storage = receiptStorage(operation.id, retain, body);
     yield* oneStored(
       yield* sql`INSERT INTO canonical_request_receipts(user_id,retry_key_digest,operation,input_digest,accepted_at_ms,status,body)
-      VALUES(${subject.userId},${invocation.digest.value},${operation.id},${invocation.inputHash},${current},${final.status},${Option.getOrNull(storage.parent)}) RETURNING status`
+      VALUES(${subject.userId},${invocation.digest.value},${operation.id},${invocation.inputHash},${current},${outcome.status},${Option.getOrNull(storage.parent)}) RETURNING status`
     );
 
     if (storage.agent) {
@@ -614,7 +607,7 @@ export const complete = Effect.fn(function* (
   }
 
   return attachStanding({
-    response: bodyResponse(final.status, body),
+    response: bodyResponse(outcome.status, body),
     status: yield* localStanding(subject.userId, current),
     current,
   });
@@ -688,7 +681,7 @@ const authorizedWork = Effect.fn(function* <E>({
   call: Call;
   invocation: Invocation;
   admission: Effect.Effect<void, StoreCapacityUnavailable>;
-  work: () => Effect.Effect<LocalMutationResult, E | CanonicalRejection, SqliteClient | StoreAlarm>;
+  work: () => Effect.Effect<LocalMutationResult, E | CanonicalRejection, SqliteClient>;
 }>) {
   const confirmation = yield* confirmCall(call);
 
@@ -739,10 +732,7 @@ const policyRefusal = Effect.fn(function* (call: Call) {
     yield* reject(
       call,
       paywallTierRefusal({
-        next: upgradeDestinationNext({
-          destination: yield* CurrentUpgradeDestination,
-          kind: "paywall_required",
-        }),
+        next: yield* upgradeDestinationNext("paywall_required"),
       })
     )
   );

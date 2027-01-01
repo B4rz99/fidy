@@ -1,5 +1,5 @@
 import { ConsentSubject } from "./consent-subject";
-import type { OAuthExpirationReview } from "~/oauth-agents/model.pure";
+import type { OAuthConnectionId, OAuthExpirationReview } from "~/oauth-agents/model.pure";
 import {
   type OAuthConnected,
   type OAuthReviewChoice,
@@ -26,11 +26,11 @@ import {
   ApprovalUnavailable,
   ApproverRefused,
   type OAuthApprovalRefusal,
-  OAuthApprover,
+  type OAuthApprover,
   ProcessingConsentInactive,
   ReviewNotApprovable,
 } from "~/oauth-agents/oauth-agents-contract";
-import { ClaimedReview, type Directory, RoutedCode, register } from "./native-registration";
+import { type Directory, FrozenReview, RoutedCode, register } from "./native-registration";
 
 const approvalInput = (choice: OAuthReviewChoice, current: number): OAuthExpirationReview => ({
   current,
@@ -51,27 +51,22 @@ const activeConsent = Effect.fnUntraced(function* (user: UserId) {
   return (yield* sql.unsafe(query.sql, query.params)).length === 1;
 });
 
-const approverUser = (approver: OAuthApprover): UserId =>
-  UserId.make(
-    OAuthApprover.$match(approver, {
-      SignedIn: ({ session }) => session.user_id,
-      ProviderVerified: ({ verified }) => verified.user,
-    })
-  );
+export const signedInApprover = (
+  session: Readonly<{ id: string; user_id: UserId }>
+): OAuthApprover => ({
+  user: session.user_id,
+  evidenceSession: session.id,
+  creates: false,
+  admit: Effect.fnUntraced(
+    function* (current) {
+      const sql = yield* SqliteClient;
+      const fresh = freshSessionConditions({ session, current });
+      const rows = yield* sql.unsafe(`SELECT 1 WHERE ${fresh.sql}`, fresh.params);
 
-const admitApprover = Effect.fnUntraced(function* (approver: OAuthApprover, current: number) {
-  const sql = yield* SqliteClient;
-
-  return yield* OAuthApprover.$match(approver, {
-    SignedIn: ({ session }) =>
-      Effect.gen(function* () {
-        const fresh = freshSessionConditions({ session, current });
-        const rows = yield* sql.unsafe(`SELECT 1 WHERE ${fresh.sql}`, fresh.params);
-
-        if (rows.length !== 1) return yield* new ApproverRefused();
-      }),
-    ProviderVerified: ({ verified }) => verified.admit,
-  });
+      if (rows.length !== 1) return yield* new ApproverRefused();
+    },
+    Effect.catchTag("SqlError", () => Effect.fail(new ApprovalUnavailable()))
+  ),
 });
 
 const ExistingConnection = Schema.Struct({
@@ -89,8 +84,8 @@ type WriteInput = Readonly<{
   user: UserId;
   approver: OAuthApprover;
   choice: OAuthReviewChoice;
-  claimed: typeof ClaimedReview.Type;
-  connectionId: typeof ClaimedReview.Type.connection_id;
+  claimed: typeof FrozenReview.Type;
+  connectionId: OAuthConnectionId;
   generation: number;
   digest: Uint8Array;
   codeExpires: number;
@@ -115,7 +110,7 @@ const rotationGuard = `WHERE oauth_connections.user_id=excluded.user_id
       AND oauth_connections.code_consumed_at_ms IS NULL
       AND oauth_connections.code_generation<excluded.code_generation`;
 
-const connectionValues = ({
+const upsertConnection = ({
   user,
   choice,
   claimed,
@@ -130,7 +125,7 @@ const connectionValues = ({
   const refreshAllowed =
     claimed.metadata_json.grant_types?.includes("refresh_token") === true ? 1 : 0;
 
-  return protectConsentStatement({
+  const values = protectConsentStatement({
     subject: ConsentSubject.User({ userId: user }),
     requirement: "active",
     statement: {
@@ -154,26 +149,17 @@ const connectionValues = ({
       ],
     },
   });
-};
 
-const upsertConnection = (input: ConnectionInput): OwnedStatement => {
-  const insertion = connectionValues(input);
-
-  return protectConsentStatement({
-    subject: ConsentSubject.User({ userId: input.user }),
-    requirement: "active",
-    statement: {
-      sql: `INSERT INTO oauth_connections (id,request_id,user_id,client_id,claimed_client_name,redirect_uri,resource,scopes_json,approved_at_ms,expires_at_ms,refresh_allowed,code_digest,code_challenge,code_expires_at_ms,code_generation)
-      ${insertion.sql}
+  return {
+    sql: `INSERT INTO oauth_connections (id,request_id,user_id,client_id,claimed_client_name,redirect_uri,resource,scopes_json,approved_at_ms,expires_at_ms,refresh_allowed,code_digest,code_challenge,code_expires_at_ms,code_generation)
+      ${values.sql}
       ON CONFLICT(request_id) DO UPDATE SET
         code_digest=excluded.code_digest,
-        code_challenge=excluded.code_challenge,
         code_expires_at_ms=excluded.code_expires_at_ms,
         code_generation=excluded.code_generation
       ${rotationGuard}`,
-      params: insertion.params,
-    },
-  });
+    params: values.params,
+  };
 };
 
 const readApprovableReview = Effect.fnUntraced(function* (input: WriteInput, current: number) {
@@ -224,15 +210,6 @@ const classifyUnwritten = Effect.fnUntraced(function* (input: WriteInput) {
   return yield* new ReviewNotApprovable({ reason: "choice" });
 });
 
-const evidenceSession = (input: WriteInput): { id: string; user_id: string } =>
-  OAuthApprover.$match(input.approver, {
-    SignedIn: ({ session }) => session,
-    ProviderVerified: ({ verified }) => ({
-      id: "provider-verified",
-      user_id: verified.user,
-    }),
-  });
-
 const insertFirstGrant = Effect.fnUntraced(function* (
   input: WriteInput,
   expiresAt: number,
@@ -243,7 +220,7 @@ const insertFirstGrant = Effect.fnUntraced(function* (
   const evidence = grantOAuthConsent({
     id: newId(),
     connectionId: input.connectionId,
-    session: evidenceSession(input),
+    session: { id: input.approver.evidenceSession, user_id: input.user },
     current,
     scopes: input.choice.scopes,
     expiresAt,
@@ -264,7 +241,7 @@ const writeApprovalTransaction = Effect.fnUntraced(function* (input: WriteInput)
   }
 
   yield* readApprovableReview(input, current);
-  yield* admitApprover(input.approver, current);
+  yield* input.approver.admit(current);
 
   const [prior] =
     yield* sql`SELECT id FROM oauth_connections WHERE request_id=${input.choice.requestId}`;
@@ -317,7 +294,7 @@ const claimReview = Effect.fnUntraced(function* (input: ApprovalInput, user: Use
       requestId: input.choice.requestId,
       scopes: input.choice.scopes,
     },
-    ClaimedReview
+    FrozenReview
   );
 
   if (Option.isNone(claimed)) {
@@ -352,7 +329,7 @@ const routeApprovalCode = Effect.fnUntraced(function* (input: ApprovalInput, use
 });
 
 const approvalCallback = (
-  claimed: typeof ClaimedReview.Type,
+  claimed: typeof FrozenReview.Type,
   code: Redacted.Redacted<string>
 ): string => {
   const callback = new URL(claimed.request_json.redirect_uri);
@@ -373,12 +350,7 @@ const approveOAuthReviewInternal = Effect.fn(function* (input: ApprovalInput) {
     return yield* new ReviewNotApprovable({ reason: "choice" });
   }
 
-  const user = approverUser(input.approver);
-
-  const creates = OAuthApprover.$match(input.approver, {
-    SignedIn: () => false,
-    ProviderVerified: ({ verified }) => verified.creates,
-  });
+  const { user, creates } = input.approver;
 
   if (!creates && !(yield* activeConsent(user))) {
     return yield* new ProcessingConsentInactive();

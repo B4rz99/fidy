@@ -1,7 +1,7 @@
 import { type ProviderPairing, pairingProof, whenAdmitted } from "@/browser/pairing-proof";
 import { PairingSettlement, settlePairing } from "@/browser/pairing-redemption";
 import { authenticationEndedEvent } from "@/session/authentication-channel";
-import { Cause, Clock, Data, DateTime, Effect, Option, type Redacted, Schema } from "effect";
+import { Cause, Data, Effect, Option, type Redacted, Schema } from "effect";
 import { HttpClientError } from "effect/http";
 import type { Atom } from "effect/reactivity";
 import {
@@ -22,8 +22,6 @@ import {
   type ProviderPopup,
   awaitProviderVerification,
   closeProviderPopup,
-  makeProviderPoller,
-  linkEndpoints,
   providerEndpoints,
 } from "./popup";
 
@@ -48,6 +46,7 @@ export type ProviderIssue =
   | "popupBlocked"
   | "cancelled"
   | "refused"
+  | "startRefused"
   | "consentWithdrawn"
   | "uncertain"
   | "owned"
@@ -59,6 +58,7 @@ export const issueSeverity: Readonly<Record<ProviderIssue, "warning" | "error">>
   uncertain: "warning",
   stale: "error",
   refused: "error",
+  startRefused: "error",
   consentWithdrawn: "error",
   owned: "error",
 };
@@ -74,40 +74,21 @@ export type ProviderResult = Data.TaggedEnum<{
 export const ProviderResult = Data.taggedEnum<ProviderResult>();
 
 export type ProviderSignInState = Data.TaggedEnum<{
-  Ready: Readonly<{
-    issue: Option.Option<ProviderIssue>;
-    last: Option.Option<AuthenticationProvider>;
-  }>;
+  Ready: Readonly<{ issue: Option.Option<ProviderIssue> }>;
   Pending: Readonly<{ provider: AuthenticationProvider }>;
-  Disclosed: Readonly<{
-    provider: AuthenticationProvider;
-    code: Redacted.Redacted<BackupRecoveryCode>;
-  }>;
-  Settled: Readonly<{ provider: AuthenticationProvider; result: ProviderResult }>;
+  Disclosed: Readonly<{ code: Redacted.Redacted<BackupRecoveryCode> }>;
+  Settled: Readonly<{ result: ProviderResult }>;
 }>;
 
 export const ProviderSignInState = Data.taggedEnum<ProviderSignInState>();
 
-export const initialProviderSignInState = ProviderSignInState.Ready({
-  issue: Option.none(),
-  last: Option.none(),
-});
+const initialState = ProviderSignInState.Ready({ issue: Option.none() });
 
-export const providerCatalog: Readonly<
-  Record<AuthenticationProvider, Readonly<{ label: string }>>
-> = {
-  google: { label: "Google" },
-  microsoft: { label: "Microsoft" },
-  apple: { label: "Apple" },
-};
+const issueState = (issue: ProviderIssue): ProviderSignInState =>
+  ProviderSignInState.Ready({ issue: Option.some(issue) });
 
-const retryableIssues: ReadonlyArray<ProviderIssue> = ["popupBlocked", "cancelled", "refused"];
-
-export const retryableIssue = (issue: ProviderIssue): boolean => retryableIssues.includes(issue);
-
-const actionableIssues: ReadonlyArray<ProviderIssue> = ["stale"];
-
-export const actionableIssue = (issue: ProviderIssue): boolean => actionableIssues.includes(issue);
+const settledState = (result: ProviderResult): ProviderSignInState =>
+  ProviderSignInState.Settled({ result });
 
 type Client = WebAuthClient["Service"];
 
@@ -124,24 +105,24 @@ type Attempt = {
   current: ProviderSignInState;
 };
 
+type AttemptStart = Readonly<{
+  provider: AuthenticationProvider;
+  purpose: ProviderPurpose;
+  revision: Option.Option<string>;
+  popup: ProviderPopup;
+}>;
+
 export type ProviderSignInCommand = Data.TaggedEnum<{
-  Start: Readonly<{
-    generation: number;
-    provider: AuthenticationProvider;
-    purpose: ProviderPurpose;
-    revision: Option.Option<string>;
-    popup: ProviderPopup;
-  }>;
+  Start: AttemptStart & Readonly<{ generation: number }>;
   Acknowledge: Readonly<{ generation: number }>;
 }>;
 
-export const ProviderSignInCommand = Data.taggedEnum<ProviderSignInCommand>();
+const ProviderSignInCommand = Data.taggedEnum<ProviderSignInCommand>();
 
 type Owner = {
   attempt: Attempt;
   listeners: Set<() => void>;
   settled: (result: ProviderResult) => void;
-  authenticated: () => void;
   sessionIssued: Effect.Effect<boolean>;
 };
 
@@ -149,18 +130,7 @@ const requireCurrentAttempt = (attempt: Attempt, generation: number): Effect.Eff
   attempt.active && attempt.generation === generation ? Effect.void : Effect.interrupt;
 
 const lostIssue = (purpose: Option.Option<ProviderPurpose>): ProviderIssue =>
-  Option.isSome(purpose) && ProviderPurpose.$is("Approval")(purpose.value)
-    ? "refused"
-    : "uncertain";
-
-const signupPayload = (
-  proof: ReturnType<typeof pairingProof>,
-  revision: Option.Option<string>
-): StartPayload => ({
-  ...proof,
-  intent: "signup",
-  consentRevision: Option.getOrElse(revision, () => ""),
-});
+  Option.exists(purpose, ProviderPurpose.$is("Approval")) ? "refused" : "uncertain";
 
 const startPayload = (
   purpose: ProviderPurpose,
@@ -168,210 +138,131 @@ const startPayload = (
   revision: Option.Option<string>
 ): StartPayload => {
   const proof = pairingProof(pairing);
+  const consentRevision = Option.getOrElse(revision, () => "");
 
   return ProviderPurpose.$match(purpose, {
     Account: ({ intent }): StartPayload =>
-      intent === "signup" ? signupPayload(proof, revision) : { ...proof, intent },
+      intent === "signup" ? { ...proof, intent, consentRevision } : { ...proof, intent },
     Link: (): StartPayload => ({ ...proof, intent: "link" }),
     Approval: ({ choice }): StartPayload => ({
       ...proof,
       intent: "oauth",
-      consentRevision: Option.getOrElse(revision, () => ""),
+      consentRevision,
       requestId: choice.requestId,
     }),
   });
 };
 
-type FinishOutcome =
-  | Readonly<{ type: "settled"; result: ProviderResult }>
-  | Readonly<{ type: "disclosed"; code: Redacted.Redacted<BackupRecoveryCode> }>
-  | Readonly<{ type: "issue"; issue: ProviderIssue }>
-  | Readonly<{ type: "lost" }>;
+type FinishInput = Readonly<{
+  api: Client;
+  sessionIssued: Effect.Effect<boolean>;
+  provider: AuthenticationProvider;
+  pairing: ProviderPairing;
+}>;
 
-const lostOutcome = (cause: Cause.Cause<unknown>): Effect.Effect<FinishOutcome, never> =>
-  cause.pipe(Effect.logDebug, Effect.as({ type: "lost" }));
+const refusalState =
+  (classify: (error: unknown) => ProviderSignInState) =>
+  (cause: Cause.Cause<unknown>): Effect.Effect<ProviderSignInState> =>
+    Effect.logDebug(cause).pipe(
+      Effect.as(
+        Option.match(Cause.findErrorOption(cause), {
+          onNone: () => issueState("uncertain"),
+          onSome: classify,
+        })
+      )
+    );
 
-const approvalRefusal = (error: unknown): Option.Option<FinishOutcome> => {
-  if (HttpClientError.isHttpClientError(error)) return Option.none();
+const approvalRefusal = (error: unknown): ProviderSignInState => {
+  if (HttpClientError.isHttpClientError(error)) return issueState("uncertain");
 
-  if (Schema.is(OAuthInvalid)(error)) {
-    return Option.some<FinishOutcome>({
-      type: "settled",
-      result: ProviderResult.ReviewUnavailable(),
-    });
-  }
+  if (Schema.is(OAuthInvalid)(error)) return settledState(ProviderResult.ReviewUnavailable());
 
-  if (Schema.is(OAuthConsentWithdrawn)(error)) {
-    return Option.some<FinishOutcome>({ type: "issue", issue: "consentWithdrawn" });
-  }
-
-  return Option.some<FinishOutcome>({ type: "issue", issue: "refused" });
-};
-
-const refusalOutcome = (
-  cause: Cause.Cause<unknown>,
-  classify: (error: unknown) => Option.Option<FinishOutcome>
-): Effect.Effect<FinishOutcome, never> => {
-  const classified = Option.flatMap(Cause.findErrorOption(cause), classify);
-
-  if (Option.isSome(classified)) return Effect.succeed(classified.value);
-
-  return lostOutcome(cause);
+  return issueState(Schema.is(OAuthConsentWithdrawn)(error) ? "consentWithdrawn" : "refused");
 };
 
 const finishApproval = (
-  input: Readonly<{
-    api: Client;
-    purpose: Data.TaggedEnum.Value<ProviderPurpose, "Approval">;
-    provider: AuthenticationProvider;
-    pairing: ProviderPairing;
-  }>
-): Effect.Effect<FinishOutcome, never> =>
-  input.api.oauthReview
-    .connect({
-      payload: {
-        choice: input.purpose.choice,
-        provider: { provider: input.provider, ...pairingProof(input.pairing) },
-      },
-    })
+  { api, provider, pairing }: FinishInput,
+  choice: OAuthReviewChoice
+): Effect.Effect<ProviderSignInState> =>
+  api.oauthReview
+    .connect({ payload: { choice, provider: { provider, ...pairingProof(pairing) } } })
     .pipe(
-      Effect.map((success): FinishOutcome => ({
-        type: "settled",
-        result: ProviderResult.Connected({ callback: success.callback }),
-      })),
-      Effect.catchCause((cause) => refusalOutcome(cause, approvalRefusal))
+      Effect.map(({ callback }) => settledState(ProviderResult.Connected({ callback }))),
+      Effect.catchCause(refusalState(approvalRefusal))
     );
 
-const linkRefusal = (error: unknown): Option.Option<FinishOutcome> => {
-  if (HttpClientError.isHttpClientError(error)) return Option.none();
+const linkRefusal = (error: unknown): ProviderSignInState => {
+  if (HttpClientError.isHttpClientError(error) || Schema.isSchemaError(error)) {
+    return issueState("uncertain");
+  }
 
   if (Schema.is(ProviderLinkConflict)(error)) {
-    if (error.status === "owned") {
-      return Option.some<FinishOutcome>({ type: "issue", issue: "owned" });
-    }
-
-    return Option.some<FinishOutcome>({
-      type: "settled",
-      result: ProviderResult.AlreadyLinked(),
-    });
+    return error.status === "owned"
+      ? issueState("owned")
+      : settledState(ProviderResult.AlreadyLinked());
   }
 
-  if (Schema.is(ProviderLinkStale)(error)) {
-    return Option.some<FinishOutcome>({ type: "issue", issue: "stale" });
-  }
-
-  return Option.some<FinishOutcome>({ type: "issue", issue: "refused" });
+  return issueState(Schema.is(ProviderLinkStale)(error) ? "stale" : "refused");
 };
 
-const finishLink = (
-  input: Readonly<{
-    api: Client;
-    provider: AuthenticationProvider;
-    pairing: ProviderPairing;
-  }>
-): Effect.Effect<FinishOutcome, never> => {
-  if (input.provider === "apple") return Effect.succeed({ type: "issue", issue: "refused" });
+const finishLink = ({
+  api,
+  provider,
+  pairing,
+}: FinishInput): Effect.Effect<ProviderSignInState> => {
+  if (provider === "apple") return Effect.succeed(issueState("refused"));
 
-  return linkEndpoints({ client: input.api, provider: input.provider })
-    .link({ payload: pairingProof(input.pairing) })
-    .pipe(
-      Effect.map((linked): FinishOutcome => ({
-        type: "disclosed",
-        code: linked.backupRecoveryCode,
-      })),
-      Effect.catchCause((cause) => refusalOutcome(cause, linkRefusal))
-    );
+  const { link, linkMicrosoft } = api.providerAuthentication;
+
+  return (provider === "google" ? link : linkMicrosoft)({ payload: pairingProof(pairing) }).pipe(
+    Effect.map(({ backupRecoveryCode }): ProviderSignInState =>
+      ProviderSignInState.Disclosed({ code: backupRecoveryCode })
+    ),
+    Effect.catchCause(refusalState(linkRefusal))
+  );
 };
 
-const redeem = (
-  input: Readonly<{
-    api: Client;
-    pairing: ProviderPairing;
-    sessionIssued: Effect.Effect<boolean>;
-  }>
-): Effect.Effect<"authenticated" | "lost"> =>
-  settlePairing({
-    client: input.api,
-    pairing: input.pairing,
-    sessionIssued: input.sessionIssued,
-    approved: Effect.never,
-  }).pipe(
+const redeem = ({
+  api,
+  pairing,
+  sessionIssued,
+}: Pick<FinishInput, "api" | "pairing" | "sessionIssued">): Effect.Effect<ProviderSignInState> =>
+  settlePairing({ client: api, pairing, sessionIssued, approved: Effect.never }).pipe(
     Effect.map((settlement) =>
-      PairingSettlement.$is("Authenticated")(settlement) ? "authenticated" : "lost"
+      PairingSettlement.$is("Authenticated")(settlement)
+        ? settledState(ProviderResult.Authenticated())
+        : issueState("uncertain")
     )
   );
 
-type Completion = WebAuthSuccess<"providerAuthentication", "complete">;
+const Invalid = Schema.Struct({ status: Schema.Literal("invalid") });
 
-const accountCompletionOutcome = (
-  completion: Completion | "lost" | "refused"
-): Option.Option<FinishOutcome> => {
-  if (completion === "lost") return Option.some({ type: "lost" });
+const completionDeclined = Schema.is(Schema.Union([Invalid, ProviderRequestLimited]));
 
-  if (completion === "refused") return Option.some({ type: "issue", issue: "refused" });
-
-  if (completion.status === "created" || completion.status === "disclosed") {
-    return Option.some({ type: "disclosed", code: completion.backupRecoveryCode });
-  }
-
-  return Option.none();
-};
-
-const completionDeclined = Schema.is(
-  Schema.Union([Schema.Struct({ status: Schema.Literal("invalid") }), ProviderRequestLimited])
-);
-
-const finishAccount = (
-  input: Readonly<{
-    api: Client;
-    sessionIssued: Effect.Effect<boolean>;
-    provider: AuthenticationProvider;
-    pairing: ProviderPairing;
-  }>
-): Effect.Effect<FinishOutcome, never> =>
-  Effect.gen(function* () {
-    const completion = yield* providerEndpoints({ client: input.api, provider: input.provider })
-      .complete({ payload: pairingProof(input.pairing) })
-      .pipe(
-        whenAdmitted(input.pairing),
-        Effect.tapError(Effect.logDebug),
-        Effect.catchIf(
-          (failure) => completionDeclined(failure),
-          () => Effect.succeed("refused" as const)
-        ),
-        Effect.tapCause(Effect.logDebug),
-        Effect.catchCause(() => Effect.succeed("lost" as const))
-      );
-
-    const outcome = accountCompletionOutcome(completion);
-
-    if (Option.isSome(outcome)) return outcome.value;
-
-    const redeemed = yield* redeem(input);
-
-    return redeemed === "authenticated"
-      ? ({ type: "settled", result: ProviderResult.Authenticated() } as const)
-      : ({ type: "lost" } as const);
-  });
+const finishAccount = (input: FinishInput): Effect.Effect<ProviderSignInState> =>
+  providerEndpoints({ client: input.api, provider: input.provider })
+    .complete({ payload: pairingProof(input.pairing) })
+    .pipe(
+      whenAdmitted(input.pairing),
+      Effect.flatMap((completion) =>
+        completion.status === "approved"
+          ? redeem(input)
+          : Effect.succeed<ProviderSignInState>(
+              ProviderSignInState.Disclosed({ code: completion.backupRecoveryCode })
+            )
+      ),
+      Effect.catchCause(
+        refusalState((error) => issueState(completionDeclined(error) ? "refused" : "uncertain"))
+      )
+    );
 
 const finishAttempt = (
-  input: Readonly<{
-    api: Client;
-    sessionIssued: Effect.Effect<boolean>;
-    purpose: ProviderPurpose;
-    provider: AuthenticationProvider;
-    pairing: ProviderPairing;
-  }>
-): Effect.Effect<FinishOutcome, never> =>
-  ProviderPurpose.$match(input.purpose, {
-    Approval: (approval) =>
-      finishApproval({
-        api: input.api,
-        purpose: approval,
-        provider: input.provider,
-        pairing: input.pairing,
-      }),
-    Link: () => finishLink({ api: input.api, provider: input.provider, pairing: input.pairing }),
+  purpose: ProviderPurpose,
+  input: FinishInput
+): Effect.Effect<ProviderSignInState> =>
+  ProviderPurpose.$match(purpose, {
+    Approval: ({ choice }) => finishApproval(input, choice),
+    Link: () => finishLink(input),
     Account: () => finishAccount(input),
   });
 
@@ -380,12 +271,20 @@ const publishOwned = (owner: Owner, state: ProviderSignInState): void => {
   owner.listeners.forEach((listener) => listener());
 };
 
-const publishCurrent = (owner: Owner, generation: number, state: ProviderSignInState): boolean => {
-  if (!owner.attempt.active || owner.attempt.generation !== generation) return false;
+const fireSettled = (owner: Owner, result: ProviderResult): void => {
+  try {
+    owner.settled(result);
+  } catch {
+    return undefined;
+  }
+};
+
+const publishCurrent = (owner: Owner, generation: number, state: ProviderSignInState): void => {
+  if (!owner.attempt.active || owner.attempt.generation !== generation) return;
 
   publishOwned(owner, state);
 
-  return true;
+  if (ProviderSignInState.$is("Settled")(state)) fireSettled(owner, state.result);
 };
 
 const retireAttempt = (owner: Owner): void => {
@@ -397,98 +296,36 @@ const retireAttempt = (owner: Owner): void => {
   owner.attempt.popup = Option.none();
 };
 
-const pairingExpired = (pairing: ProviderPairing): Effect.Effect<boolean, never, never> =>
-  Effect.map(Clock.currentTimeMillis, (now) => DateTime.toEpochMillis(pairing.expiresAt) <= now);
-
-const readyIssue = (
-  input: Readonly<{ owner: Owner; cause: Cause.Cause<unknown> }>
+const failureIssue = (
+  { finishing, purpose }: Attempt,
+  cause: Cause.Cause<unknown>
 ): ProviderIssue => {
-  const typed = Cause.findErrorOption(input.cause);
-  const cancelled = Option.exists(typed, (error) => error === "cancelled");
+  if (finishing) return lostIssue(purpose);
 
-  if (cancelled && !input.owner.attempt.finishing) return "cancelled";
+  const error = Cause.findErrorOption(cause);
 
-  if (input.owner.attempt.finishing) return lostIssue(input.owner.attempt.purpose);
+  if (Option.contains(error, "cancelled")) return "cancelled";
 
-  return "refused";
+  return Option.exists(purpose, ProviderPurpose.$is("Approval")) &&
+    Option.exists(error, Schema.is(Invalid))
+    ? "startRefused"
+    : "refused";
 };
 
-const outcomeState = (
-  provider: AuthenticationProvider,
-  outcome: FinishOutcome
-): ProviderSignInState => {
-  switch (outcome.type) {
-    case "settled":
-      return ProviderSignInState.Settled({ provider, result: outcome.result });
-    case "disclosed":
-      return ProviderSignInState.Disclosed({ provider, code: outcome.code });
-    case "issue":
-      return ProviderSignInState.Ready({
-        issue: Option.some(outcome.issue),
-        last: Option.some(provider),
-      });
-    case "lost":
-      return ProviderSignInState.Ready({
-        issue: Option.some("uncertain"),
-        last: Option.some(provider),
-      });
-  }
-};
-
-const fireSettled = (owner: Owner, result: ProviderResult): void => {
-  try {
-    if (ProviderResult.$is("Authenticated")(result)) owner.authenticated();
-    owner.settled(result);
-  } catch {
-    return undefined;
-  }
-};
-
-const applyOutcome = (
-  input: Readonly<{
-    owner: Owner;
-    generation: number;
-    provider: AuthenticationProvider;
-    outcome: FinishOutcome;
-  }>
-): void => {
-  if (!publishCurrent(input.owner, input.generation, outcomeState(input.provider, input.outcome))) {
-    return;
-  }
-
-  if (input.outcome.type === "settled") fireSettled(input.owner, input.outcome.result);
-};
-
-const failAttempt = (
-  input: Readonly<{
-    owner: Owner;
-    generation: number;
-    provider: AuthenticationProvider;
-    cause: Cause.Cause<unknown>;
-  }>
-): Effect.Effect<void> => {
-  const { owner, generation, provider, cause } = input;
-
-  if (Cause.hasInterruptsOnly(cause) || owner.attempt.generation !== generation) {
-    return Effect.void;
-  }
-
-  const issue = readyIssue({ owner, cause });
-
-  return Effect.sync(() => {
-    publishCurrent(
-      owner,
-      generation,
-      ProviderSignInState.Ready({ issue: Option.some(issue), last: Option.some(provider) })
-    );
-  });
-};
+const failAttempt =
+  (owner: Owner, generation: number) =>
+  (cause: Cause.Cause<unknown>): Effect.Effect<void> =>
+    Cause.hasInterruptsOnly(cause)
+      ? Effect.void
+      : Effect.sync(() =>
+          publishCurrent(owner, generation, issueState(failureIssue(owner.attempt, cause)))
+        );
 
 type StartCommand = Data.TaggedEnum.Value<ProviderSignInCommand, "Start">;
 
 const executeVerification = (
   input: Readonly<{
-    owner: Owner;
+    attempt: Attempt;
     command: StartCommand;
     api: Client;
     pairing: ProviderPairing;
@@ -498,8 +335,7 @@ const executeVerification = (
   "cancelled" | "rejected" | Effect.Error<ReturnType<ProviderEndpoints["start"]>>
 > =>
   Effect.gen(function* () {
-    const { owner, command, api, pairing } = input;
-    const attempt = owner.attempt;
+    const { attempt, command, api, pairing } = input;
     const endpoints = providerEndpoints({ client: api, provider: command.provider });
 
     const authorization = yield* endpoints.start({
@@ -511,175 +347,71 @@ const executeVerification = (
     if (command.popup.closed) return yield* Effect.fail("cancelled" as const);
     command.popup.location.replace(authorization.authorizationUrl);
 
-    yield* awaitProviderVerification({
-      status: endpoints.status,
-      pairing,
-      poll: makeProviderPoller(),
-    });
+    yield* awaitProviderVerification({ status: endpoints.status, pairing });
   });
 
-const executeStart = (
-  input: Readonly<{ owner: Owner; command: StartCommand; client: WebAuthClient }>
-): Effect.Effect<void> =>
+const executeStart = ({
+  owner,
+  command,
+  client,
+}: Readonly<{ owner: Owner; command: StartCommand; client: WebAuthClient }>): Effect.Effect<void> =>
   Effect.gen(function* () {
-    const { owner, command, client } = input;
-    const attempt = owner.attempt;
-    yield* requireCurrentAttempt(attempt, command.generation);
+    const { attempt, sessionIssued } = owner;
+    const { generation, provider, purpose } = command;
+    yield* requireCurrentAttempt(attempt, generation);
     const api = yield* client;
 
     const pairing = yield* api.browserLogin.startPairing();
-    yield* requireCurrentAttempt(attempt, command.generation);
+    yield* requireCurrentAttempt(attempt, generation);
     attempt.pairing = Option.some(pairing);
 
-    yield* executeVerification({ owner, command, api, pairing });
+    yield* executeVerification({ attempt, command, api, pairing });
 
-    yield* requireCurrentAttempt(attempt, command.generation);
+    yield* requireCurrentAttempt(attempt, generation);
     closeProviderPopup(command.popup);
     attempt.finishing = true;
-    yield* requireCurrentAttempt(attempt, command.generation);
 
-    const outcome = yield* finishAttempt({
-      api,
-      sessionIssued: owner.sessionIssued,
-      purpose: command.purpose,
-      provider: command.provider,
-      pairing,
-    });
+    const finished = yield* finishAttempt(purpose, { api, sessionIssued, provider, pairing });
 
-    yield* Effect.sync(() =>
-      applyOutcome({ owner, generation: command.generation, provider: command.provider, outcome })
-    );
+    yield* Effect.sync(() => publishCurrent(owner, generation, finished));
   }).pipe(
-    Effect.ensuring(Effect.sync(() => closeProviderPopup(input.command.popup))),
+    Effect.ensuring(Effect.sync(() => closeProviderPopup(command.popup))),
     Effect.tapCause(Effect.logDebug),
-    Effect.catchCause((cause) =>
-      failAttempt({
-        owner: input.owner,
-        generation: input.command.generation,
-        provider: input.command.provider,
-        cause,
-      })
-    )
+    Effect.catchCause(failAttempt(owner, command.generation))
   );
 
-const acknowledgeExpired = (owner: Owner, generation: number): void => {
-  publishCurrent(
-    owner,
-    generation,
-    ProviderSignInState.Ready({
-      issue: owner.attempt.purpose.pipe(lostIssue, Option.some),
-      last: Option.some(owner.attempt.provider),
-    })
-  );
-};
-
-const settleAcknowledged = (owner: Owner, generation: number, redeemed: boolean): void => {
-  const provider = owner.attempt.provider;
-
-  if (!redeemed) {
-    acknowledgeExpired(owner, generation);
-
-    return;
-  }
-
-  const result = ProviderResult.Authenticated();
-  publishOwned(owner, ProviderSignInState.Settled({ provider, result }));
-  fireSettled(owner, result);
-};
-
-const publishCurrentAttempt = (owner: Owner, generation: number): boolean =>
-  owner.attempt.active && owner.attempt.generation === generation;
-
-const executeAcknowledge = (
-  input: Readonly<{ owner: Owner; generation: number; client: WebAuthClient }>
-): Effect.Effect<void> =>
+const executeAcknowledge = ({
+  owner,
+  generation,
+  client,
+}: Readonly<{ owner: Owner; generation: number; client: WebAuthClient }>): Effect.Effect<void> =>
   Effect.gen(function* () {
-    const { owner, generation, client } = input;
-    const attempt = owner.attempt;
+    const { attempt, sessionIssued } = owner;
     yield* requireCurrentAttempt(attempt, generation);
 
     if (Option.isNone(attempt.pairing)) return;
 
     const pairing = attempt.pairing.value;
     const api = yield* client;
+    const redeemed = yield* redeem({ api, pairing, sessionIssued });
 
-    if (yield* pairingExpired(pairing)) {
-      yield* Effect.sync(() => acknowledgeExpired(owner, generation));
-
-      return;
-    }
-
-    const redeemed = yield* redeem({ api, pairing, sessionIssued: owner.sessionIssued });
-
-    yield* Effect.sync(() => {
-      if (publishCurrentAttempt(owner, generation)) {
-        settleAcknowledged(owner, generation, redeemed === "authenticated");
-      }
-    });
-  }).pipe(
-    Effect.tapCause(Effect.logDebug),
-    Effect.catchCause((cause) =>
-      failAttempt({
-        owner: input.owner,
-        generation: input.generation,
-        provider: input.owner.attempt.provider,
-        cause,
-      })
-    )
-  );
-
-const makeCommandHandler = (
-  client: WebAuthClient,
-  owner: Owner
-): ((command: ProviderSignInCommand) => Effect.Effect<void>) => {
-  const handler = (command: ProviderSignInCommand): Effect.Effect<void> =>
-    ProviderSignInCommand.$match(command, {
-      Start: (start) => executeStart({ owner, command: start, client }),
-      Acknowledge: ({ generation }) => executeAcknowledge({ owner, generation, client }),
-    });
-
-  return handler;
-};
-
-export type ProviderSignInOwnerInput = Readonly<{
-  client: WebAuthClient;
-  onSettled: (result: ProviderResult) => void;
-  onAuthenticated: () => void;
-  sessionIssued: Effect.Effect<boolean>;
-}>;
+    yield* Effect.sync(() => publishCurrent(owner, generation, redeemed));
+  }).pipe(Effect.tapCause(Effect.logDebug), Effect.catchCause(failAttempt(owner, generation)));
 
 export type ProviderSignInOwner = Readonly<{
   atom: Atom.AtomResultFn<ProviderSignInCommand, void, never>;
   state: () => ProviderSignInState;
   subscribe: (listener: () => void) => () => void;
   active: () => boolean;
-  begin: (
-    input: Readonly<{
-      provider: AuthenticationProvider;
-      purpose: ProviderPurpose;
-      revision: Option.Option<string>;
-      popup: ProviderPopup;
-    }>
-  ) => Option.Option<ProviderSignInCommand>;
-  popupBlocked: (provider: AuthenticationProvider) => void;
+  begin: (input: AttemptStart) => Option.Option<ProviderSignInCommand>;
+  popupBlocked: () => void;
   cancel: () => boolean;
   reset: () => boolean;
   acknowledge: () => Option.Option<ProviderSignInCommand>;
-  observeSettlement: (
-    input: Readonly<{ settled: (result: ProviderResult) => void; authenticated: () => void }>
-  ) => void;
   mount: (interrupt: () => void) => () => void;
 }>;
 
-const beginAttempt = (
-  owner: Owner,
-  input: Readonly<{
-    provider: AuthenticationProvider;
-    purpose: ProviderPurpose;
-    revision: Option.Option<string>;
-    popup: ProviderPopup;
-  }>
-): Option.Option<ProviderSignInCommand> => {
+const beginAttempt = (owner: Owner, input: AttemptStart): Option.Option<ProviderSignInCommand> => {
   const attempt = owner.attempt;
 
   if (!attempt.active || !ProviderSignInState.$is("Ready")(attempt.current)) {
@@ -692,19 +424,10 @@ const beginAttempt = (
   attempt.provider = input.provider;
   attempt.purpose = Option.some(input.purpose);
   attempt.popup = Option.some(input.popup);
-  attempt.finishing = false;
 
   publishOwned(owner, ProviderSignInState.Pending({ provider: input.provider }));
 
-  return Option.some(
-    ProviderSignInCommand.Start({
-      generation: attempt.generation,
-      provider: input.provider,
-      purpose: input.purpose,
-      revision: input.revision,
-      popup: input.popup,
-    })
-  );
+  return Option.some(ProviderSignInCommand.Start({ ...input, generation: attempt.generation }));
 };
 
 const cancelAttempt = (owner: Owner): boolean => {
@@ -712,14 +435,10 @@ const cancelAttempt = (owner: Owner): boolean => {
 
   if (!attempt.active || !ProviderSignInState.$is("Pending")(attempt.current)) return false;
 
-  const provider = attempt.provider;
-  const issue = attempt.finishing ? lostIssue(attempt.purpose) : ("cancelled" as const);
+  const issue = attempt.finishing ? lostIssue(attempt.purpose) : "cancelled";
 
   retireAttempt(owner);
-  publishOwned(
-    owner,
-    ProviderSignInState.Ready({ issue: Option.some(issue), last: Option.some(provider) })
-  );
+  publishOwned(owner, issueState(issue));
 
   return true;
 };
@@ -730,19 +449,9 @@ const resetAttempt = (owner: Owner): boolean => {
 
   retireAttempt(owner);
 
-  if (attempt.active) {
-    publishOwned(owner, ProviderSignInState.Ready({ issue: Option.none(), last: Option.none() }));
-  }
+  if (attempt.active) publishOwned(owner, initialState);
 
   return busy;
-};
-
-const acknowledgeLink = (owner: Owner): void => {
-  const provider = owner.attempt.provider;
-  const result = ProviderResult.Linked();
-  retireAttempt(owner);
-  publishOwned(owner, ProviderSignInState.Settled({ provider, result }));
-  fireSettled(owner, result);
 };
 
 const acknowledgeAttempt = (owner: Owner): Option.Option<ProviderSignInCommand> => {
@@ -753,7 +462,8 @@ const acknowledgeAttempt = (owner: Owner): Option.Option<ProviderSignInCommand> 
   }
 
   if (Option.exists(attempt.purpose, ProviderPurpose.$is("Link"))) {
-    acknowledgeLink(owner);
+    retireAttempt(owner);
+    publishCurrent(owner, attempt.generation, settledState(ProviderResult.Linked()));
 
     return Option.none();
   }
@@ -763,71 +473,62 @@ const acknowledgeAttempt = (owner: Owner): Option.Option<ProviderSignInCommand> 
   return Option.some(ProviderSignInCommand.Acknowledge({ generation: attempt.generation }));
 };
 
-const publishPopupBlocked = (owner: Owner, provider: AuthenticationProvider): void => {
+const publishPopupBlocked = (owner: Owner): void => {
   if (!owner.attempt.active || !ProviderSignInState.$is("Ready")(owner.attempt.current)) return;
 
-  publishOwned(
-    owner,
-    ProviderSignInState.Ready({
-      issue: Option.some("popupBlocked"),
-      last: Option.some(provider),
-    })
-  );
+  publishOwned(owner, issueState("popupBlocked"));
 };
 
-const mountOwner = (owner: Owner, retire: () => void, interrupt: () => void): (() => void) => {
-  const retireMounted = (): void => {
+const mountOwner = (owner: Owner, interrupt: () => void): (() => void) => {
+  const retire = (): void => {
     if (!owner.attempt.active) return;
 
-    retire();
+    owner.attempt.active = false;
+    retireAttempt(owner);
     interrupt();
   };
 
   owner.attempt.active = true;
-  window.addEventListener("pagehide", retireMounted);
-  window.addEventListener(authenticationEndedEvent, retireMounted);
+  window.addEventListener("pagehide", retire);
+  window.addEventListener(authenticationEndedEvent, retire);
 
   return (): void => {
-    window.removeEventListener("pagehide", retireMounted);
-    window.removeEventListener(authenticationEndedEvent, retireMounted);
-    retireMounted();
+    window.removeEventListener("pagehide", retire);
+    window.removeEventListener(authenticationEndedEvent, retire);
+    retire();
   };
 };
 
 export const openProviderSignIn = ({
   client,
   onSettled,
-  onAuthenticated,
   sessionIssued,
-}: ProviderSignInOwnerInput): ProviderSignInOwner => {
-  const owner: Owner = {
-    attempt: {
-      generation: 0,
-      active: false,
-      finishing: false,
-      purpose: Option.none(),
-      provider: "google",
-      popup: Option.none(),
-      pairing: Option.none(),
-      current: initialProviderSignInState,
-    },
-    listeners: new Set(),
-    settled: onSettled,
-    authenticated: onAuthenticated,
-    sessionIssued,
+}: Readonly<{
+  client: WebAuthClient;
+  onSettled: (result: ProviderResult) => void;
+  sessionIssued: Effect.Effect<boolean>;
+}>): ProviderSignInOwner => {
+  const attempt: Attempt = {
+    generation: 0,
+    active: false,
+    finishing: false,
+    purpose: Option.none(),
+    provider: "google",
+    popup: Option.none(),
+    pairing: Option.none(),
+    current: initialState,
   };
 
-  const attempt = owner.attempt;
+  const owner: Owner = { attempt, listeners: new Set(), settled: onSettled, sessionIssued };
 
   const atom = client.runtime.fn<ProviderSignInCommand>()(
-    (command) => makeCommandHandler(client, owner)(command),
+    (issued) =>
+      ProviderSignInCommand.$match(issued, {
+        Start: (command) => executeStart({ owner, command, client }),
+        Acknowledge: ({ generation }) => executeAcknowledge({ owner, generation, client }),
+      }),
     { concurrent: false }
   );
-
-  const retire = (): void => {
-    attempt.active = false;
-    retireAttempt(owner);
-  };
 
   return {
     atom,
@@ -841,14 +542,10 @@ export const openProviderSignIn = ({
     },
     active: () => attempt.active,
     begin: (input) => beginAttempt(owner, input),
-    popupBlocked: (provider) => publishPopupBlocked(owner, provider),
+    popupBlocked: () => publishPopupBlocked(owner),
     cancel: () => cancelAttempt(owner),
     reset: () => resetAttempt(owner),
     acknowledge: () => acknowledgeAttempt(owner),
-    observeSettlement: (input) => {
-      owner.settled = input.settled;
-      owner.authenticated = input.authenticated;
-    },
-    mount: (interrupt) => mountOwner(owner, retire, interrupt),
+    mount: (interrupt) => mountOwner(owner, interrupt),
   };
 };

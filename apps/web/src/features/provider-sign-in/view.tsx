@@ -3,7 +3,8 @@ import AlertCircleIcon from "@hugeicons/core-free-icons/AlertCircleIcon";
 import CheckmarkCircle02Icon from "@hugeicons/core-free-icons/CheckmarkCircle02Icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Option, Redacted } from "effect";
-import { type JSX, type ReactNode, useId, useState } from "react";
+import { Link } from "@tanstack/react-router";
+import { type JSX, useState } from "react";
 import { sensitiveClipboardLifetime } from "@/browser/sensitive-clipboard";
 import { SensitiveClipboardBoundary } from "@/browser/use-sensitive-clipboard";
 import { AuthenticationProvider } from "@/transport/client";
@@ -12,14 +13,13 @@ import { Checkbox } from "@/ui/components/checkbox";
 import { focusAlert } from "@/ui/components/focus-alert";
 import { Button } from "@/ui/components/button";
 import { ProviderIcon } from "@/ui/components/provider-icon";
+import { providerLabels } from "@/ui/components/provider-labels";
 import type { ProviderSignIn } from "./use-provider-sign-in";
 import {
   type ProviderIssue,
   type ProviderPurpose,
   ProviderSignInState,
-  actionableIssue,
   issueSeverity,
-  providerCatalog,
 } from "./sign-in";
 import "./provider-sign-in.css";
 
@@ -37,6 +37,10 @@ const sharedCopy: Readonly<Record<ProviderIssue, IssueCopy>> = {
   refused: {
     title: "No se completó el acceso",
     body: "Puedes iniciar un nuevo intento.",
+  },
+  startRefused: {
+    title: "No se completó el acceso",
+    body: "Revisa la política de privacidad, que puede haber cambiado, y vuelve a intentar.",
   },
   consentWithdrawn: {
     title: "Tratamiento de datos inactivo",
@@ -101,19 +105,8 @@ const severityPresentation = {
 
 export const ProviderFeedback = ({
   signIn,
-  announcePending,
   purpose,
-  action,
-}: Readonly<{
-  signIn: ProviderSignIn;
-  announcePending: boolean;
-  purpose: ProviderPurpose["_tag"];
-  action: Option.Option<ReactNode>;
-}>): JSX.Element => {
-  if (ProviderSignInState.$is("Pending")(signIn.state) && announcePending) {
-    return <output data-provider-feedback="">Esperando confirmación…</output>;
-  }
-
+}: Readonly<{ signIn: ProviderSignIn; purpose: ProviderPurpose["_tag"] }>): JSX.Element => {
   if (!ProviderSignInState.$is("Ready")(signIn.state) || Option.isNone(signIn.state.issue)) {
     return <></>;
   }
@@ -131,8 +124,17 @@ export const ProviderFeedback = ({
       />
       <AlertTitle>{copy.title}</AlertTitle>
       <AlertDescription>{copy.body}</AlertDescription>
-      {actionableIssue(issue) && Option.isSome(action) ? (
-        <AlertActions>{action.value}</AlertActions>
+      {issue === "stale" ? (
+        <AlertActions>
+          <Button
+            contentLayout="wrap"
+            nativeButton={false}
+            render={<Link to="/login" reloadDocument />}
+            variant="outline"
+          >
+            Iniciar sesión de nuevo
+          </Button>
+        </AlertActions>
       ) : null}
     </Alert>
   );
@@ -188,7 +190,7 @@ const ProviderChoice = ({
   presentation: ProviderPresentation;
 }>): JSX.Element => {
   const state = choiceState({ signIn, provider });
-  const label = `Continuar con ${providerCatalog[provider].label}`;
+  const label = `Continuar con ${providerLabels[provider]}`;
   const compact = presentation === "compact";
 
   return (
@@ -199,7 +201,7 @@ const ProviderChoice = ({
       data-gated={state.gated ? "" : undefined}
       aria-label={compact ? label : undefined}
       aria-busy={state.waiting || undefined}
-      title={compact ? providerCatalog[provider].label : undefined}
+      title={compact ? providerLabels[provider] : undefined}
       disabled={state.disabled}
       onClick={() => signIn.choose(provider)}
     >
@@ -230,35 +232,6 @@ export const ProviderChoices = ({
     </div>
   </div>
 );
-
-export const ProviderSignInRegion = ({
-  signIn,
-  title,
-  description,
-  purpose,
-  action,
-  children,
-}: Readonly<{
-  signIn: ProviderSignIn;
-  title: string;
-  description: ReactNode;
-  purpose: ProviderPurpose["_tag"];
-  action: Option.Option<ReactNode>;
-  children: ReactNode;
-}>): JSX.Element => {
-  const id = useId();
-
-  return (
-    <section data-provider-sign-in-region="" aria-labelledby={id}>
-      <h2 id={id}>{title}</h2>
-      {description === null ? null : <p>{description}</p>}
-      <ProviderConsentCheck signIn={signIn} />
-      <ProviderFeedback signIn={signIn} announcePending={false} purpose={purpose} action={action} />
-      <ProviderChoices signIn={signIn} presentation="full" />
-      {children}
-    </section>
-  );
-};
 
 export const ProviderRecoveryCode = ({
   signIn,

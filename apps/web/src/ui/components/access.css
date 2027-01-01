@@ -117,12 +117,6 @@
   outline: 2px solid var(--fidy-focus-ring-color);
   outline-offset: var(--fidy-focus-offset-px);
 }
-[data-access-action]:disabled {
-  cursor: not-allowed;
-  background: var(--fidy-button-disabled-background);
-  color: var(--fidy-button-disabled-foreground);
-  border-color: var(--fidy-button-disabled-border);
-}
 [data-access-root] [data-access-action="primary"] {
   width: 100%;
   padding: 16px 14px;
@@ -479,6 +473,7 @@
   background: transparent;
 }
 [data-access-action]:disabled {
+  cursor: not-allowed;
   background: var(--fidy-button-disabled-background);
   color: var(--fidy-button-disabled-foreground);
   border-color: var(--fidy-button-disabled-border);

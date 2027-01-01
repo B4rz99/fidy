@@ -1,12 +1,4 @@
-import {
-  Clock,
-  DateTime,
-  Effect,
-  Option,
-  Queue,
-  Schema,
-  type Scope,
-} from "effect";
+import { Clock, DateTime, Effect, Option, Queue, Schema, type Scope } from "effect";
 import { HttpClientError } from "effect/http";
 import { providerReturnChannelName, providerReturnMessage } from "@/session/authentication-channel";
 import {
@@ -24,10 +16,6 @@ export type ProviderEndpoints = Pick<
   "start" | "status" | "complete"
 >;
 
-export type LinkProvider = Exclude<AuthenticationProvider, "apple">;
-
-export type LinkEndpoints = ProviderEndpoints & Pick<Client["providerAuthentication"], "link">;
-
 export const providerEndpoints = ({
   client,
   provider,
@@ -39,18 +27,6 @@ export const providerEndpoints = ({
   return provider === "microsoft"
     ? { start: api.startMicrosoft, status: api.statusMicrosoft, complete: api.completeMicrosoft }
     : { start: api.startApple, status: api.statusApple, complete: api.completeApple };
-};
-
-export const linkEndpoints = ({
-  client,
-  provider,
-}: Readonly<{ client: Client; provider: LinkProvider }>): LinkEndpoints => {
-  const api = client.providerAuthentication;
-
-  return {
-    ...providerEndpoints({ client, provider }),
-    link: provider === "google" ? api.link : api.linkMicrosoft,
-  };
 };
 
 export type ProviderPopup = {
@@ -65,7 +41,7 @@ export const closeProviderPopup = (popup: ProviderPopup): void => {
 
 type StatusError = Effect.Error<ReturnType<ProviderEndpoints["status"]>>;
 
-export type ProviderPoll = (
+type ProviderPoll = (
   status: ProviderEndpoints["status"],
   input: Readonly<{ pairing: ProviderPairing }>
 ) => Effect.Effect<WebAuthSuccess<"providerAuthentication", "status">, StatusError>;
@@ -87,10 +63,9 @@ export const makeProviderPoller = (): ProviderPoll => {
     });
 };
 
-export type ProviderVerification = Readonly<{
+type ProviderVerification = Readonly<{
   status: ProviderEndpoints["status"];
   pairing: ProviderPairing;
-  poll: ProviderPoll;
 }>;
 
 const ProviderReturn = Schema.Literal(providerReturnMessage);
@@ -122,7 +97,7 @@ const observeReturnSignals: Effect.Effect<Queue.Dequeue<void>, never, Scope.Scop
 const backupInterval = "5 seconds";
 
 const pollVerification = (
-  input: ProviderVerification,
+  input: ProviderVerification & Readonly<{ poll: ProviderPoll }>,
   returnSignals: Queue.Dequeue<void>
 ): Effect.Effect<void, StatusError | "rejected"> =>
   Effect.gen(function* () {
@@ -154,8 +129,10 @@ export const awaitProviderVerification = (
 
     if (remaining <= 0) return yield* Effect.fail("rejected" as const);
 
+    const poll = makeProviderPoller();
+
     return yield* observeReturnSignals.pipe(
-      Effect.flatMap((returnSignals) => pollVerification(input, returnSignals)),
+      Effect.flatMap((returnSignals) => pollVerification({ ...input, poll }, returnSignals)),
       Effect.scoped,
       Effect.timeoutOrElse({ duration: remaining, orElse: () => Effect.fail("rejected" as const) }),
       Effect.mapError(() => "rejected" as const)

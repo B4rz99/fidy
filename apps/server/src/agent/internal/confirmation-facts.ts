@@ -1,5 +1,4 @@
 import type { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
-import type { StoreAlarm } from "~/runtime/sqlite/sqlite-contract";
 import { BigDecimal, DateTime, Effect, Option, Schema } from "effect";
 import type { ReviewCard, ReviewFact } from "~/agent/cards.pure";
 import { Budget, BudgetWorkspace, UpdateBudgetInput } from "~/budgets/model.pure";
@@ -12,7 +11,7 @@ import { type Context, addressed, load } from "./confirmation-description";
 
 type Facts = ReadonlyArray<ReviewFact>;
 
-type Found = Effect.Effect<Option.Option<ReviewCard>, never, SqliteClient | StoreAlarm>;
+type Found = Effect.Effect<Option.Option<ReviewCard>, never, SqliteClient>;
 
 type Sides<Value> = Readonly<{ before: Option.Option<Value>; after: Option.Option<Value> }>;
 
@@ -128,7 +127,7 @@ const target = (input: unknown): Option.Option<string> =>
 const findTransaction = (
   context: Context,
   input: unknown
-): Effect.Effect<Option.Option<Transaction>, never, SqliteClient | StoreAlarm> =>
+): Effect.Effect<Option.Option<Transaction>, never, SqliteClient> =>
   Option.match(target(input), {
     onNone: () => Effect.succeedNone,
     onSome: (id) =>
@@ -255,7 +254,7 @@ const planFacts = (before: Option.Option<RecurringPlanInput>, after: RecurringPl
 const loadPlanAt = (
   context: Context,
   { planId, date }: Readonly<{ planId: string; date: string }>
-): Effect.Effect<Option.Option<RecurringPlanInput>, never, SqliteClient | StoreAlarm> =>
+): Effect.Effect<Option.Option<RecurringPlanInput>, never, SqliteClient> =>
   load(context)(
     "recurringPlans.getRecurringWorkspace",
     { query: { month: date.slice(0, "2026-01".length) } },
@@ -425,7 +424,7 @@ export const reviewCard = ({
 }: Readonly<{ context: Context; operation: string; input: unknown }>): Effect.Effect<
   ReviewCard,
   never,
-  SqliteClient | StoreAlarm
+  SqliteClient
 > =>
   (reviews.get(operation)?.(context, input) ?? Effect.succeedNone).pipe(
     Effect.map(

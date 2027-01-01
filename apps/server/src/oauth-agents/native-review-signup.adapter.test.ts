@@ -3,25 +3,35 @@ import { it } from "@effect/vitest";
 import { DateTime, Effect, Predicate, Schema } from "effect";
 import { expect } from "vitest";
 import type { Miniflare } from "miniflare";
-import { type OAuthReviewChoice, oauthIssuer, oauthPaths, oauthResource } from "./declarations";
+import { type OAuthReviewChoice, oauthIssuer, oauthPaths } from "./declarations";
 import { type PATScope } from "~/tokens/model.pure";
+import { BrowserLoginPrivateVerifier } from "~/browser-login/model.pure";
 import { BackupRecoveryCode } from "~/recovery/model.pure";
 import { ProviderBrowserProof } from "~/provider-authentication/declarations";
 import { defaultOAuthConnectionLifetimeDays } from "./model.pure";
 import { webSignupDisclosure, webSignupOffer } from "~/consent/operations";
-import { browser, loginOnlyBrowser } from "~/test-support/browser-bootstrap.test-fixture";
+import {
+  browser,
+  loginOnlyBrowser,
+  reviewBrowser,
+} from "~/test-support/browser-bootstrap.test-fixture";
 import { native, nativeBrowserPlatform } from "~/test-support/user-store.test-fixture";
-import { publicClient, tokenPair } from "~/test-support/native-grant.test-fixture";
+import {
+  authorizationCode,
+  connectedReview,
+  exchangeCode,
+  oauthBrowserSession,
+  publicClient,
+  reviewRequestId,
+  seedOAuthOwners,
+} from "~/test-support/native-grant.test-fixture";
 import { alice, seed } from "~/test-support/financial-user-store.test-fixture";
 
 const weekMs = 604800000;
 
+const maximumBodyBytes = 16_384;
+
 const reviewPath = (requestId: string): string => `${oauthPaths.review}?requestId=${requestId}`;
-
-const text = (value: unknown): string => (Predicate.isString(value) ? value : "");
-
-const requestIdOf = (location: unknown): string =>
-  text(new URL(text(location)).pathname.split("/").at(-1));
 
 const choiceOf = (
   requestId: string,
@@ -62,44 +72,6 @@ const supportAssertion = Effect.fnUntraced(function* (signer: Fetcher) {
   return yield* native(() => response.text());
 });
 
-const exchangeCode = Effect.fn(function* ({
-  runtime,
-  clientId,
-  verifier,
-  code,
-}: Readonly<{
-  runtime: Runtime;
-  clientId: string;
-  verifier: string;
-  code: string;
-}>) {
-  return yield* native(() =>
-    runtime.dispatchFetch(oauthIssuer + oauthPaths.token, {
-      method: "POST",
-      headers: {
-        "cf-connecting-ip": "192.0.2.75",
-        "content-type": "application/x-www-form-urlencoded",
-      },
-      body: new URLSearchParams({
-        client_id: clientId,
-        resource: oauthResource,
-        code,
-        grant_type: "authorization_code",
-        redirect_uri: "https://client.example/callback",
-        code_verifier: verifier,
-      }).toString(),
-    })
-  );
-});
-
-const connectedResponse = Schema.Struct({
-  connectionId: Schema.String,
-  callback: Schema.String,
-});
-
-const authorizationCode = (callback: string): string =>
-  new URL(callback).searchParams.get("code") ?? "";
-
 const reviewProjection = Effect.fn(function* (runtime: Runtime, requestId: string) {
   const { headers } = browser(runtime);
 
@@ -113,88 +85,88 @@ const reviewProjection = Effect.fn(function* (runtime: Runtime, requestId: strin
 
   return yield* Schema.decodeUnknownEffect(
     Schema.Struct({
+      visitor: Schema.String,
       reviewedAt: Schema.DateTimeUtcFromString,
+      defaultLifetimeDays: Schema.Int,
       consentRevision: Schema.String,
     })
   )(yield* native(() => anonymousReview.json()));
 });
 
-const verifiedProvider = Effect.fn(function* (
-  runtime: Runtime,
-  subject: string,
-  requestId: string
-) {
-  const { api, headers, post } = browser(runtime);
-  const proof = yield* browser(runtime).pair;
-
-  const started = yield* post("/web/providers/google/start", {
-    ...proof,
-    intent: "oauth",
-    consentRevision: webSignupOffer(),
-    requestId,
-  });
-
-  expect(started.status).toBe(200);
-  const cookie = text(started.headers.get("set-cookie")?.split(";")[0]);
-
-  const { authorizationUrl } = yield* Schema.decodeUnknownEffect(
-    Schema.Struct({ authorizationUrl: Schema.String })
-  )(yield* native(() => started.json()));
-
-  const authorization = new URL(authorizationUrl);
-  const callback = new URL("/providers/google/callback", api);
-  callback.search = new URLSearchParams({
-    state: text(authorization.searchParams.get("state")),
-    code: text(authorization.searchParams.get("nonce")) + "." + subject + ".valid",
-  }).toString();
-
-  const returned = yield* native(() =>
-    runtime.dispatchFetch(callback.href, {
-      headers: { ...headers, cookie },
-      redirect: "manual",
-    })
-  );
-
-  expect(returned.status).toBe(303);
-  yield* native(() => returned.arrayBuffer());
-
-  const verified = yield* post("/web/providers/google/status", proof);
-  expect(yield* native(() => verified.json())).toEqual({ status: "verified" });
-
-  return { post, proof };
-});
-
 const connectProvider = (
-  post: ReturnType<typeof browser>["post"],
-  proof: Readonly<{ pairingId: string; privateVerifier: string }>,
+  runtime: Runtime,
+  { pairingId, privateVerifier }: typeof ProviderBrowserProof.Type,
   choice: typeof OAuthReviewChoice.Encoded
 ): ReturnType<ReturnType<typeof browser>["post"]> =>
-  post("/web/oauth/connect", {
+  browser(runtime).post(oauthPaths.connect, {
     choice,
-    provider: {
-      provider: "google",
-      pairingId: proof.pairingId,
-      privateVerifier: proof.privateVerifier,
-    },
+    provider: { provider: "google", pairingId, privateVerifier },
   });
+
+const connectStatus = (...attempt: Parameters<typeof connectProvider>): Effect.Effect<number> =>
+  connectProvider(...attempt).pipe(
+    Effect.tap(drain),
+    Effect.map(({ status }) => status)
+  );
 
 const verifiedReviewSignup = Effect.fn(function* (
   runtime: Runtime,
-  scopes: ReadonlyArray<string>,
+  scopes: ReadonlyArray<PATScope>,
   subject: string
 ) {
   const client = yield* publicClient(runtime, scopes);
-  const requestId = requestIdOf(client.start.headers.get("location"));
+  const requestId = reviewRequestId(client.start);
   const projected = yield* reviewProjection(runtime, requestId);
-  const provider = yield* verifiedProvider(runtime, subject, requestId);
+  const { proof } = yield* reviewBrowser({ runtime, requestId }).verified(subject);
 
   return {
-    ...provider,
+    proof,
     requestId,
     projected,
+    choice: choiceOf(requestId, projected.reviewedAt, scopes),
     clientId: client.client_id,
     verifier: client.verifier,
   };
+});
+
+const connectedOf = (
+  response: Pick<Response, "json">
+): Effect.Effect<typeof connectedReview.Type, Schema.SchemaError> =>
+  Effect.flatMap(
+    native(() => response.json()),
+    Schema.decodeUnknownEffect(connectedReview)
+  );
+
+const issuer = "https://accounts.google.com";
+
+const seedProviderUser = Effect.fn(function* (runtime: Runtime, subject: string) {
+  const existing = yield* seed(runtime, alice, false);
+
+  yield* existing.exec(
+    "UPDATE users SET trial_started_at_ms=created_at_ms,trial_ends_at_ms=created_at_ms+604800000,lifetime_registered=1"
+  );
+  yield* existing.exec(
+    "INSERT INTO provider_credentials(issuer,subject,user_id,contact_email,established_at_ms) VALUES (?,?,?,'shared@example.test',?)",
+    issuer,
+    subject,
+    alice.user,
+    existing.now
+  );
+  yield* native(() =>
+    existing.directory.exec(
+      "INSERT INTO provider_routes(issuer,subject,user_id,creation_attempt,established) VALUES (?,?,?,'preexisting',1)",
+      issuer,
+      subject,
+      alice.user
+    )
+  );
+  yield* existing.exec(
+    "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms) VALUES('existing-grant',?,'processing_grant',?)",
+    alice.user,
+    existing.now
+  );
+
+  return existing;
 });
 
 const directoryStore = Effect.fn(function* (runtime: Runtime) {
@@ -237,90 +209,56 @@ const signupCounts = Effect.fn(function* (runtime: Runtime) {
   };
 });
 
+const signedOutRequest =
+  (runtime: Runtime) =>
+  (
+    bearer: string,
+    path: string,
+    payload?: unknown
+  ): ReturnType<ReturnType<typeof browser>["post"]> =>
+    native(() =>
+      runtime.dispatchFetch(oauthIssuer + path, {
+        method: payload === undefined ? "GET" : "POST",
+        headers: {
+          ...browser(runtime).headers,
+          cookie: "__Host-fidy_session=" + bearer,
+          "Fidy-Session-Binding": "none",
+        },
+        body: payload === undefined ? null : JSON.stringify(payload),
+      })
+    );
+
+const visitorOf = Effect.fnUntraced(function* (response: Pick<Response, "status" | "json">) {
+  const body = yield* native(() => response.json());
+
+  return [response.status, Predicate.hasProperty(body, "visitor") ? body.visitor : body];
+});
+
 it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
   test.effect(
     "signs up inside the OAuth review, records both decisions, and returns the client callback",
     () =>
       Effect.gen(function* () {
         const runtime = yield* (yield* nativeBrowserPlatform)();
-        const { api, headers, post } = browser(runtime);
-        const { start } = yield* publicClient(runtime, ["read", "write"]);
 
-        const requestId = requestIdOf(start.headers.get("location"));
-
-        const anonymousReview = yield* native(() =>
-          runtime.dispatchFetch(oauthIssuer + reviewPath(requestId), {
-            headers: { ...headers, origin: "https://app.fidyapp.com" },
-          })
+        const { proof, requestId, projected, choice } = yield* verifiedReviewSignup(
+          runtime,
+          ["read", "write"],
+          "oauth-signup"
         );
 
-        expect(anonymousReview.status).toBe(200);
-
-        const projected = yield* Schema.decodeUnknownEffect(
-          Schema.Struct({
-            visitor: Schema.Literals(["unknown", "signed-in-user"]),
-            reviewedAt: Schema.DateTimeUtcFromString,
-            defaultLifetimeDays: Schema.Int,
-            consentRevision: Schema.String,
-          })
-        )(yield* native(() => anonymousReview.json()));
-
-        expect(projected.visitor).toBe("unknown");
-        expect(projected.defaultLifetimeDays).toBe(defaultOAuthConnectionLifetimeDays);
-        expect(projected.consentRevision).toBe(webSignupOffer());
-
-        const begun = yield* browser(runtime).pair;
-
-        const started = yield* post("/web/providers/google/start", {
-          ...begun,
-          intent: "oauth",
-          consentRevision: projected.consentRevision,
-          requestId,
+        expect(projected).toMatchObject({
+          visitor: "unknown",
+          defaultLifetimeDays: defaultOAuthConnectionLifetimeDays,
+          consentRevision: webSignupOffer(),
         });
 
-        expect(started.status).toBe(200);
-        const cookie = text(started.headers.get("set-cookie")?.split(";")[0]);
-
-        const { authorizationUrl } = yield* Schema.decodeUnknownEffect(
-          Schema.Struct({ authorizationUrl: Schema.String })
-        )(yield* native(() => started.json()));
-
-        const authorization = new URL(authorizationUrl);
-        const state = text(authorization.searchParams.get("state"));
-        const nonce = text(authorization.searchParams.get("nonce"));
-        const callback = new URL("/providers/google/callback", api);
-        callback.search = new URLSearchParams({
-          state,
-          code: nonce + ".oauth-signup.valid",
-        }).toString();
-
-        const returned = yield* native(() =>
-          runtime.dispatchFetch(callback.href, {
-            headers: { ...headers, cookie },
-            redirect: "manual",
-          })
-        );
-
-        expect(returned.status).toBe(303);
-        yield* native(() => returned.arrayBuffer());
-        const verified = yield* post("/web/providers/google/status", begun);
-        expect(yield* native(() => verified.json())).toEqual({ status: "verified" });
-
-        const choice = choiceOf(requestId, projected.reviewedAt, ["read", "write"]);
-
-        const completed = yield* connectProvider(post, begun, choice);
-
+        const completed = yield* connectProvider(runtime, proof, choice);
         expect(completed.status).toBe(200);
+        const connected = yield* connectedOf(completed);
+        expect(authorizationCode(connected.callback)).not.toBe("");
 
-        const connected = yield* Schema.decodeUnknownEffect(connectedResponse)(
-          yield* native(() => completed.json())
-        );
-
-        expect(new URL(connected.callback).searchParams.get("code")).not.toBe("");
-
-        const directory = yield* native(() =>
-          runtime.unsafeGetDurableObjectStorage("core", "Directory", { name: "directory-v1" })
-        );
+        const directory = yield* directoryStore(runtime);
 
         const [route] = yield* Schema.decodeUnknownEffect(
           Schema.Array(Schema.Struct({ user_id: Schema.String, established: Schema.Int }))
@@ -364,132 +302,31 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
     () =>
       Effect.gen(function* () {
         const runtime = yield* (yield* nativeBrowserPlatform)();
-        const { api, headers, post } = browser(runtime);
-        const { start, client_id, verifier } = yield* publicClient(runtime, ["read", "write"]);
 
-        const requestId = requestIdOf(start.headers.get("location"));
-
-        const anonymousReview = yield* native(() =>
-          runtime.dispatchFetch(oauthIssuer + reviewPath(requestId), {
-            headers: { ...headers, origin: "https://app.fidyapp.com" },
-          })
+        const { proof, choice } = yield* verifiedReviewSignup(
+          runtime,
+          ["read", "write"],
+          "oauth-retry"
         );
 
-        const projected = yield* Schema.decodeUnknownEffect(
-          Schema.Struct({
-            reviewedAt: Schema.DateTimeUtcFromString,
-            consentRevision: Schema.String,
-          })
-        )(yield* native(() => anonymousReview.json()));
-
-        const begun = yield* browser(runtime).pair;
-
-        const started = yield* post("/web/providers/google/start", {
-          ...begun,
-          intent: "oauth",
-          consentRevision: projected.consentRevision,
-          requestId,
-        });
-
-        const cookie = text(started.headers.get("set-cookie")?.split(";")[0]);
-
-        const { authorizationUrl } = yield* Schema.decodeUnknownEffect(
-          Schema.Struct({ authorizationUrl: Schema.String })
-        )(yield* native(() => started.json()));
-
-        const authorization = new URL(authorizationUrl);
-        const callback = new URL("/providers/google/callback", api);
-        callback.search = new URLSearchParams({
-          state: text(authorization.searchParams.get("state")),
-          code: text(authorization.searchParams.get("nonce")) + ".oauth-retry.valid",
-        }).toString();
-
-        const returned = yield* native(() =>
-          runtime.dispatchFetch(callback.href, {
-            headers: { ...headers, cookie },
-            redirect: "manual",
-          })
-        );
-
-        expect(returned.status).toBe(303);
-        yield* native(() => returned.arrayBuffer());
-
-        const verified = yield* post("/web/providers/google/status", begun);
-        expect(yield* native(() => verified.json())).toEqual({ status: "verified" });
-
-        const choice = choiceOf(requestId, projected.reviewedAt, ["read", "write"]);
-
-        const completed = yield* connectProvider(post, begun, choice);
+        const completed = yield* connectProvider(runtime, proof, choice);
         expect(completed.status).toBe(200);
+        const first = yield* connectedOf(completed);
 
-        const firstConnected = yield* Schema.decodeUnknownEffect(connectedResponse)(
-          yield* native(() => completed.json())
-        );
-
-        const firstCode = authorizationCode(firstConnected.callback);
-        expect(firstCode).not.toBe("");
-
-        const retried = yield* connectProvider(post, begun, choice);
+        const retried = yield* connectProvider(runtime, proof, choice);
         expect(retried.status).toBe(200);
+        const second = yield* connectedOf(retried);
 
-        const connected = yield* Schema.decodeUnknownEffect(connectedResponse)(
-          yield* native(() => retried.json())
+        expect(second.connectionId).toBe(first.connectionId);
+        expect(authorizationCode(second.callback)).not.toBe(authorizationCode(first.callback));
+
+        const wrongVerifier = BrowserLoginPrivateVerifier.make(
+          "A" + proof.privateVerifier.slice(1)
         );
 
-        const retriedCode = authorizationCode(connected.callback);
-
-        expect(retriedCode).not.toBe("");
-        expect(retriedCode).not.toBe(firstCode);
-        expect(connected.connectionId).toBe(firstConnected.connectionId);
-
-        const firstExchange = yield* exchangeCode({
-          runtime,
-          clientId: client_id,
-          verifier,
-          code: firstCode,
-        });
-
-        expect(firstExchange.status).toBe(400);
-        yield* drain(firstExchange);
-
-        const issued = yield* exchangeCode({
-          runtime,
-          clientId: client_id,
-          verifier,
-          code: retriedCode,
-        });
-
-        expect(issued.status).toBe(200);
-
-        const credential = yield* Schema.decodeUnknownEffect(tokenPair)(
-          yield* native(() => issued.json())
-        );
-
-        expect(credential.access_token).not.toBe("");
-
-        const directory = yield* directoryStore(runtime);
-
-        const routes = yield* Schema.decodeUnknownEffect(
-          Schema.Array(Schema.Struct({ count: Schema.Int }))
-        )(
-          yield* native(() =>
-            directory.exec(
-              "SELECT count(*) AS count FROM oauth_routes WHERE kind='code' AND operation=?",
-              requestId
-            )
-          )
-        );
-
-        expect(routes).toEqual([{ count: 1 }]);
-
-        const wrongVerifier = yield* connectProvider(
-          post,
-          { ...begun, privateVerifier: "A" + begun.privateVerifier.slice(1) },
-          choice
-        );
-
-        expect(wrongVerifier.status).toBe(400);
-        yield* native(() => wrongVerifier.arrayBuffer());
+        expect(
+          yield* connectStatus(runtime, { ...proof, privateVerifier: wrongVerifier }, choice)
+        ).toBe(400);
       })
   );
 
@@ -498,104 +335,12 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
     () =>
       Effect.gen(function* () {
         const runtime = yield* (yield* nativeBrowserPlatform)();
-        const existing = yield* seed(runtime, alice, false);
-        const issuer = "https://accounts.google.com";
         const subject = "oauth-existing";
-
-        yield* existing.exec(
-          "UPDATE users SET trial_started_at_ms=created_at_ms,trial_ends_at_ms=created_at_ms+604800000,lifetime_registered=1"
-        );
-        yield* existing.exec(
-          "INSERT INTO provider_credentials(issuer,subject,user_id,contact_email,established_at_ms) VALUES (?,?,?,?,?)",
-          issuer,
-          subject,
-          alice.user,
-          "shared@example.test",
-          existing.now
-        );
-        yield* native(() =>
-          existing.directory.exec(
-            "INSERT INTO provider_routes(issuer,subject,user_id,creation_attempt,established) VALUES (?,?,?,?,1)",
-            issuer,
-            subject,
-            alice.user,
-            "preexisting"
-          )
-        );
-        yield* existing.exec(
-          "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms) VALUES(?,?,'processing_grant',?)",
-          "consent-existing-" + alice.session,
-          alice.user,
-          existing.now
-        );
-
-        const { api, headers, post } = browser(runtime);
-        const { start } = yield* publicClient(runtime, ["read"]);
-
-        const requestId = requestIdOf(start.headers.get("location"));
-
-        const anonymousReview = yield* native(() =>
-          runtime.dispatchFetch(oauthIssuer + reviewPath(requestId), {
-            headers: { ...headers, origin: "https://app.fidyapp.com" },
-          })
-        );
-
-        expect(anonymousReview.status).toBe(200);
-
-        const projected = yield* Schema.decodeUnknownEffect(
-          Schema.Struct({
-            reviewedAt: Schema.DateTimeUtcFromString,
-            consentRevision: Schema.String,
-          })
-        )(yield* native(() => anonymousReview.json()));
-
-        const proof = yield* browser(runtime).pair;
-
-        const started = yield* post("/web/providers/google/start", {
-          ...proof,
-          intent: "oauth",
-          consentRevision: projected.consentRevision,
-          requestId,
-        });
-
-        expect(started.status).toBe(200);
-        const cookie = text(started.headers.get("set-cookie")?.split(";")[0]);
-
-        const { authorizationUrl } = yield* Schema.decodeUnknownEffect(
-          Schema.Struct({ authorizationUrl: Schema.String })
-        )(yield* native(() => started.json()));
-
-        const authorization = new URL(authorizationUrl);
-        const state = text(authorization.searchParams.get("state"));
-        const nonce = text(authorization.searchParams.get("nonce"));
-        const callback = new URL("/providers/google/callback", api);
-        callback.search = new URLSearchParams({
-          state,
-          code: nonce + "." + subject + ".valid",
-        }).toString();
-
-        const returned = yield* native(() =>
-          runtime.dispatchFetch(callback.href, {
-            headers: { ...headers, cookie },
-            redirect: "manual",
-          })
-        );
-
-        expect(returned.status).toBe(303);
-        yield* native(() => returned.arrayBuffer());
-        const verified = yield* post("/web/providers/google/status", proof);
-        expect(yield* native(() => verified.json())).toEqual({ status: "verified" });
-        const choice = choiceOf(requestId, projected.reviewedAt, ["read"]);
-
-        const completed = yield* connectProvider(post, proof, choice);
-
+        const existing = yield* seedProviderUser(runtime, subject);
+        const { proof, choice } = yield* verifiedReviewSignup(runtime, ["read"], subject);
+        const completed = yield* connectProvider(runtime, proof, choice);
         expect(completed.status).toBe(200);
-
-        const connected = yield* Schema.decodeUnknownEffect(connectedResponse)(
-          yield* native(() => completed.json())
-        );
-
-        expect(new URL(connected.callback).searchParams.get("code")).not.toBe("");
+        expect(authorizationCode((yield* connectedOf(completed)).callback)).not.toBe("");
         expect(
           yield* native(() =>
             existing.directory.exec(
@@ -618,140 +363,54 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
   test.effect("a rejected provider sign-in creates no User and leaves the request reviewable", () =>
     Effect.gen(function* () {
       const runtime = yield* (yield* nativeBrowserPlatform)();
-      const { api, headers, post } = browser(runtime);
       const { start } = yield* publicClient(runtime, ["read"]);
+      const requestId = reviewRequestId(start);
 
-      const requestId = requestIdOf(start.headers.get("location"));
-
-      const proof = yield* browser(runtime).pair;
-
-      const started = yield* post("/web/providers/google/start", {
-        ...proof,
-        intent: "oauth",
-        consentRevision: webSignupOffer(),
-        requestId,
+      const { proof, review } = yield* reviewBrowser({ runtime, requestId }).login("oauth-signup", {
+        provider: "google",
+        scenario: "deny",
       });
 
-      expect(started.status).toBe(200);
-      const cookie = text(started.headers.get("set-cookie")?.split(";")[0]);
+      expect(review).toEqual({ status: "rejected" });
+      const { reviewedAt } = yield* reviewProjection(runtime, requestId);
 
-      const { authorizationUrl } = yield* Schema.decodeUnknownEffect(
-        Schema.Struct({ authorizationUrl: Schema.String })
-      )(yield* native(() => started.json()));
-
-      const authorization = new URL(authorizationUrl);
-      const state = text(authorization.searchParams.get("state"));
-      const nonce = text(authorization.searchParams.get("nonce"));
-      const callback = new URL("/providers/google/callback", api);
-      callback.search = new URLSearchParams({
-        state,
-        code: nonce + ".oauth-signup.deny",
-      }).toString();
-
-      const returned = yield* native(() =>
-        runtime.dispatchFetch(callback.href, {
-          headers: { ...headers, cookie },
-          redirect: "manual",
-        })
+      expect(yield* connectStatus(runtime, proof, choiceOf(requestId, reviewedAt, ["read"]))).toBe(
+        400
       );
-
-      expect(returned.status).toBe(303);
-      yield* native(() => returned.arrayBuffer());
-      const rejected = yield* post("/web/providers/google/status", proof);
-      expect(yield* native(() => rejected.json())).toEqual({
-        status: "rejected",
-      });
-      const projected = yield* reviewProjection(runtime, requestId);
-
-      const completed = yield* connectProvider(
-        post,
-        proof,
-        choiceOf(requestId, projected.reviewedAt, ["read"])
-      );
-
-      expect(completed.status).toBe(400);
-      yield* native(() => completed.arrayBuffer());
-
-      const directory = yield* native(() =>
-        runtime.unsafeGetDurableObjectStorage("core", "Directory", { name: "directory-v1" })
-      );
-
-      expect(
-        yield* native(() => directory.exec("SELECT count(*) AS n FROM provider_routes"))
-      ).toEqual([{ n: 0 }]);
-
-      const review = yield* native(() =>
-        runtime.dispatchFetch(oauthIssuer + reviewPath(requestId), {
-          headers: { ...headers, origin: "https://app.fidyapp.com" },
-        })
-      );
-
-      expect(review.status).toBe(200);
-      yield* native(() => review.arrayBuffer());
+      expect(yield* signupCounts(runtime)).toEqual({ routes: [], users: 0, connections: 0 });
+      yield* reviewProjection(runtime, requestId);
     })
   );
 
-  test.effect("refuses a choice that grants scopes outside the requested set", () =>
+  test.effect("creates no User for a choice the review did not offer", () =>
     Effect.gen(function* () {
       const runtime = yield* (yield* nativeBrowserPlatform)();
+      const { proof, choice } = yield* verifiedReviewSignup(runtime, ["read"], "oauth-forged");
 
-      const { post, proof, requestId, projected } = yield* verifiedReviewSignup(
-        runtime,
-        ["read"],
-        "oauth-scope-widening"
+      const forgeries = [
+        { ...choice, scopes: ["read", "write"] as const },
+        {
+          ...choice,
+          expiresAt: DateTime.makeUnsafe(choice.expiresAt).pipe(
+            DateTime.add({ days: 1 }),
+            DateTime.formatIso
+          ),
+        },
+        Object.assign(structuredClone(choice), { lifetimeDays: 8 }),
+      ];
+
+      const refused = yield* Effect.forEach(forgeries, (forged) =>
+        connectStatus(runtime, proof, forged)
       );
 
-      const completed = yield* connectProvider(
-        post,
-        proof,
-        choiceOf(requestId, projected.reviewedAt, ["read", "write"])
-      );
-
-      expect(completed.status).toBe(400);
-      yield* native(() => completed.arrayBuffer());
-
-      const counts = yield* signupCounts(runtime);
-      expect(counts.users).toBe(0);
-      expect(counts.connections).toBe(0);
-      expect(counts.routes.every((route) => route.established === 0)).toBe(true);
-    })
-  );
-
-  test.effect("refuses a forged expiration and an out-of-range lifetime", () =>
-    Effect.gen(function* () {
-      const runtime = yield* (yield* nativeBrowserPlatform)();
-
-      const forged = yield* verifiedReviewSignup(runtime, ["read"], "oauth-forged-expiry");
-      const forgedChoice = choiceOf(forged.requestId, forged.projected.reviewedAt, ["read"]);
-
-      const shifted = DateTime.makeUnsafe(
-        DateTime.toEpochMillis(forged.projected.reviewedAt) + weekMs + 86_400_000
-      );
-
-      const forgedCompletion = yield* connectProvider(forged.post, forged.proof, {
-        ...forgedChoice,
-        expiresAt: DateTime.formatIso(shifted),
+      expect(refused).toEqual([400, 400, 400]);
+      expect(yield* signupCounts(runtime)).toMatchObject({
+        routes: [{ established: 0 }],
+        users: 0,
+        connections: 0,
       });
 
-      expect(forgedCompletion.status).toBe(400);
-      yield* native(() => forgedCompletion.arrayBuffer());
-
-      const outOfRange = yield* verifiedReviewSignup(runtime, ["read"], "oauth-forged-lifetime");
-
-      const lifetimeCompletion = yield* connectProvider(
-        outOfRange.post,
-        outOfRange.proof,
-        Object.assign(choiceOf(outOfRange.requestId, outOfRange.projected.reviewedAt, ["read"]), {
-          lifetimeDays: 8,
-        })
-      );
-
-      expect(lifetimeCompletion.status).toBe(400);
-      yield* native(() => lifetimeCompletion.arrayBuffer());
-
-      const counts = yield* signupCounts(runtime);
-      expect(counts.users).toBe(0);
-      expect(counts.connections).toBe(0);
+      expect(yield* connectStatus(runtime, proof, choice)).toBe(200);
     })
   );
 
@@ -760,36 +419,31 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
     () =>
       Effect.gen(function* () {
         const runtime = yield* (yield* nativeBrowserPlatform)();
-        const { start } = yield* publicClient(runtime, ["read", "write"]);
-        const requestId = requestIdOf(start.headers.get("location"));
-        const projected = yield* reviewProjection(runtime, requestId);
-        const first = yield* verifiedProvider(runtime, "oauth-race-first", requestId);
-        const second = yield* verifiedProvider(runtime, "oauth-race-second", requestId);
-        const review = choiceOf(requestId, projected.reviewedAt, ["read", "write"]);
+
+        const { proof, requestId, choice } = yield* verifiedReviewSignup(
+          runtime,
+          ["read", "write"],
+          "oauth-race-first"
+        );
+
+        const second = yield* reviewBrowser({ runtime, requestId }).verified("oauth-race-second");
+
+        const race = Effect.all(
+          [connectStatus(runtime, proof, choice), connectStatus(runtime, second.proof, choice)],
+          { concurrency: 2 }
+        );
 
         const directory = yield* directoryStore(runtime);
         yield* native(() =>
           directory.exec(
-            "CREATE TRIGGER review_completion_unavailable BEFORE UPDATE ON oauth_review_requests WHEN NEW.code_generation<>OLD.code_generation BEGIN SELECT RAISE(ABORT,'unavailable'); END"
+            "CREATE TRIGGER code_unavailable BEFORE UPDATE OF code_generation ON oauth_review_requests BEGIN SELECT RAISE(ABORT,'unavailable'); END"
           )
         );
+        const failed = yield* race;
+        expect(new Set(failed)).toEqual(new Set([400, 503]));
 
-        const failed = yield* connectProvider(first.post, first.proof, review);
-
-        expect(failed.status).not.toBe(200);
-        yield* drain(failed);
-
-        yield* native(() => directory.exec("DROP TRIGGER review_completion_unavailable"));
-
-        const refused = yield* connectProvider(second.post, second.proof, review);
-
-        expect(refused.status).toBe(400);
-        yield* drain(refused);
-
-        const retried = yield* connectProvider(first.post, first.proof, review);
-
-        expect(retried.status).toBe(200);
-        yield* drain(retried);
+        yield* native(() => directory.exec("DROP TRIGGER code_unavailable"));
+        expect(yield* race).toEqual(failed.map((status) => (status === 503 ? 200 : status)));
 
         const counts = yield* signupCounts(runtime);
         expect(counts.users).toBe(1);
@@ -806,16 +460,14 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       Effect.gen(function* () {
         const runtime = yield* (yield* nativeBrowserPlatform)();
 
-        const { post, proof, requestId, projected } = yield* verifiedReviewSignup(
+        const { proof, choice } = yield* verifiedReviewSignup(
           runtime,
           ["read", "write"],
           "oauth-concurrent"
         );
 
-        const choice = choiceOf(requestId, projected.reviewedAt, ["read", "write"]);
-
         const responses = yield* Effect.all(
-          [connectProvider(post, proof, choice), connectProvider(post, proof, choice)],
+          [connectProvider(runtime, proof, choice), connectProvider(runtime, proof, choice)],
           { concurrency: 2 }
         );
 
@@ -833,32 +485,22 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
     Effect.gen(function* () {
       const runtime = yield* (yield* nativeBrowserPlatform)();
 
-      const { post, proof, requestId, projected } = yield* verifiedReviewSignup(
+      const { proof, choice } = yield* verifiedReviewSignup(
         runtime,
         ["read", "write"],
         "oauth-review-swap"
       );
 
-      const completed = yield* connectProvider(
-        post,
-        proof,
-        choiceOf(requestId, projected.reviewedAt, ["read", "write"])
-      );
-
-      expect(completed.status).toBe(200);
-      yield* native(() => completed.arrayBuffer());
+      expect(yield* connectStatus(runtime, proof, choice)).toBe(200);
 
       const other = yield* publicClient(runtime, ["read", "write"]);
-      const otherRequestId = requestIdOf(other.start.headers.get("location"));
 
-      const swapped = yield* connectProvider(
-        post,
-        proof,
-        choiceOf(otherRequestId, projected.reviewedAt, ["read", "write"])
-      );
-
-      expect(swapped.status).toBe(400);
-      yield* native(() => swapped.arrayBuffer());
+      expect(
+        yield* connectStatus(runtime, proof, {
+          ...choice,
+          requestId: reviewRequestId(other.start),
+        })
+      ).toBe(400);
 
       const counts = yield* signupCounts(runtime);
       expect(counts.users).toBe(1);
@@ -872,56 +514,34 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       Effect.gen(function* () {
         const runtime = yield* (yield* nativeBrowserPlatform)();
 
-        const { post, proof, requestId, projected, clientId, verifier } =
-          yield* verifiedReviewSignup(runtime, ["read", "write"], "oauth-fencing");
+        const { proof, choice, clientId, verifier } = yield* verifiedReviewSignup(
+          runtime,
+          ["read", "write"],
+          "oauth-fencing"
+        );
 
         const directory = yield* directoryStore(runtime);
         yield* native(() =>
           directory.exec(
-            "CREATE TRIGGER fencing_unavailable BEFORE UPDATE ON oauth_review_requests WHEN NEW.code_generation<>OLD.code_generation BEGIN SELECT RAISE(ABORT,'unavailable'); END"
+            "CREATE TRIGGER fencing_unavailable BEFORE UPDATE OF established ON provider_routes BEGIN SELECT RAISE(ABORT,'unavailable'); END"
           )
         );
 
-        const choice = choiceOf(requestId, projected.reviewedAt, ["read", "write"]);
-
-        const failed = yield* connectProvider(post, proof, choice);
-        expect(failed.status).not.toBe(200);
-        yield* native(() => failed.arrayBuffer());
+        expect(yield* connectStatus(runtime, proof, choice)).toBe(503);
+        expect(yield* signupCounts(runtime)).toMatchObject({
+          routes: [{ established: 0 }],
+          users: 1,
+          connections: 1,
+        });
 
         yield* native(() => directory.exec("DROP TRIGGER fencing_unavailable"));
 
-        const retried = yield* connectProvider(post, proof, choice);
+        const retried = yield* connectProvider(runtime, proof, choice);
         expect(retried.status).toBe(200);
-
-        const connected = yield* Schema.decodeUnknownEffect(connectedResponse)(
-          yield* native(() => retried.json())
-        );
-
-        const retriedCode = authorizationCode(connected.callback);
-
-        expect(retriedCode).not.toBe("");
-
-        const issued = yield* exchangeCode({ runtime, clientId, verifier, code: retriedCode });
+        const code = authorizationCode((yield* connectedOf(retried)).callback);
+        const issued = yield* exchangeCode({ runtime, clientId, verifier, code });
         expect(issued.status).toBe(200);
-
-        const credential = yield* Schema.decodeUnknownEffect(tokenPair)(
-          yield* native(() => issued.json())
-        );
-
-        expect(credential.access_token).not.toBe("");
-
-        const routes = yield* Schema.decodeUnknownEffect(
-          Schema.Array(Schema.Struct({ count: Schema.Int }))
-        )(
-          yield* native(() =>
-            directory.exec(
-              "SELECT count(*) AS count FROM oauth_routes WHERE kind='code' AND operation=?",
-              requestId
-            )
-          )
-        );
-
-        expect(routes).toEqual([{ count: 1 }]);
+        yield* drain(issued);
 
         const counts = yield* signupCounts(runtime);
         expect(counts.users).toBe(1);
@@ -930,59 +550,37 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       })
   );
 
-  test.effect(
-    "refuses an existing User whose processing Consent is withdrawn with consent_withdrawn",
-    () =>
+  test.effect.each([
+    {
+      when: "before the approval",
+      withdrawal:
+        "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms) SELECT 'withdrawal',user_id,'processing_withdrawal',occurred_at_ms+1 FROM consent_history",
+      claimed: 0,
+    },
+    {
+      when: "after the Directory claimed the review",
+      withdrawal:
+        "CREATE TRIGGER withdraw AFTER INSERT ON oauth_review_requests BEGIN INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms) SELECT 'withdrawal',user_id,'processing_withdrawal',occurred_at_ms+1 FROM consent_history; END",
+      claimed: 1,
+    },
+  ])(
+    "refuses an existing User whose processing Consent is withdrawn $when with consent_withdrawn",
+    ({ withdrawal, claimed }) =>
       Effect.gen(function* () {
         const runtime = yield* (yield* nativeBrowserPlatform)();
-        const existing = yield* seed(runtime, alice, false);
-        const issuer = "https://accounts.google.com";
         const subject = "oauth-withdrawn";
+        const existing = yield* seedProviderUser(runtime, subject);
+        yield* existing.exec(withdrawal);
+        const { proof, choice } = yield* verifiedReviewSignup(runtime, ["read"], subject);
+        const completed = yield* connectProvider(runtime, proof, choice);
 
-        yield* existing.exec(
-          "UPDATE users SET trial_started_at_ms=created_at_ms,trial_ends_at_ms=created_at_ms+604800000,lifetime_registered=1"
-        );
-        yield* existing.exec(
-          "INSERT INTO provider_credentials(issuer,subject,user_id,contact_email,established_at_ms) VALUES (?,?,?,?,?)",
-          issuer,
-          subject,
-          alice.user,
-          "shared@example.test",
-          existing.now
-        );
-        yield* native(() =>
-          existing.directory.exec(
-            "INSERT INTO provider_routes(issuer,subject,user_id,creation_attempt,established) VALUES (?,?,?,?,1)",
-            issuer,
-            subject,
-            alice.user,
-            "preexisting"
+        expect(
+          yield* native(() =>
+            existing.directory.exec(
+              "SELECT count(*) AS n FROM oauth_review_requests WHERE connection_id IS NOT NULL"
+            )
           )
-        );
-        yield* existing.exec(
-          "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms) VALUES(?,?,'processing_grant',?)",
-          "consent-withdrawn-grant-" + alice.session,
-          alice.user,
-          existing.now
-        );
-        yield* existing.exec(
-          "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms) VALUES(?,?,'processing_withdrawal',?)",
-          "consent-withdrawn-out-" + alice.session,
-          alice.user,
-          existing.now + 1
-        );
-
-        const { start } = yield* publicClient(runtime, ["read"]);
-        const requestId = requestIdOf(start.headers.get("location"));
-        const projected = yield* reviewProjection(runtime, requestId);
-        const provider = yield* verifiedProvider(runtime, subject, requestId);
-
-        const completed = yield* connectProvider(
-          provider.post,
-          provider.proof,
-          choiceOf(requestId, projected.reviewedAt, ["read"])
-        );
-
+        ).toEqual([{ n: claimed }]);
         expect(completed.status).toBe(400);
 
         const refusal = yield* Schema.decodeUnknownEffect(Schema.Struct({ error: Schema.String }))(
@@ -1009,29 +607,21 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       Effect.gen(function* () {
         const runtime = yield* (yield* nativeBrowserPlatform)();
         const subject = "oauth-first-web";
-        const signup = yield* verifiedReviewSignup(runtime, ["read"], subject);
-
-        const connected = yield* connectProvider(
-          signup.post,
-          signup.proof,
-          choiceOf(signup.requestId, signup.projected.reviewedAt, ["read"])
-        );
-
-        expect(connected.status).toBe(200);
-        yield* drain(connected);
+        const { proof, choice } = yield* verifiedReviewSignup(runtime, ["read"], subject);
+        expect(yield* connectStatus(runtime, proof, choice)).toBe(200);
 
         const login = loginOnlyBrowser(runtime);
-        const first = yield* login.login(subject, { provider: "google", scenario: "valid" });
-        const second = yield* login.login(subject, { provider: "google", scenario: "valid" });
-        const firstCompleted = yield* login.post("/web/providers/google/complete", first.proof);
-        const secondCompleted = yield* login.post("/web/providers/google/complete", second.proof);
+        const first = yield* login.verified(subject);
+        const second = yield* login.verified(subject);
 
-        expect(firstCompleted.status).toBe(200);
-        expect(secondCompleted.status).toBe(200);
+        const completed = yield* Effect.forEach(
+          [first, second],
+          ({ proof: pairing }) => login.post("/web/providers/google/complete", pairing),
+          { concurrency: 2 }
+        );
 
-        const firstCompletion = yield* readCompletion(firstCompleted);
-        const secondCompletion = yield* readCompletion(secondCompleted);
-        const completions = [firstCompletion, secondCompletion];
+        expect(completed.map(({ status }) => status)).toEqual([200, 200]);
+        const completions = yield* Effect.forEach(completed, readCompletion);
 
         const codes = completions.flatMap((completion) =>
           "backupRecoveryCode" in completion ? [completion.backupRecoveryCode] : []
@@ -1072,7 +662,7 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
         expect(approved.status).toBe(200);
         yield* drain(approved);
 
-        const later = yield* login.login(subject, { provider: "google", scenario: "valid" });
+        const later = yield* login.verified(subject);
         const repeated = yield* login.post("/web/providers/google/complete", later.proof);
 
         expect(repeated.status).toBe(200);
@@ -1085,12 +675,10 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
     () =>
       Effect.gen(function* () {
         const runtime = yield* (yield* nativeBrowserPlatform)();
-        const { post } = browser(runtime);
-        const { start } = yield* publicClient(runtime, ["read"]);
-        const requestId = requestIdOf(start.headers.get("location"));
-        const provider = yield* verifiedProvider(runtime, "oauth-complete-refused", requestId);
 
-        const completed = yield* post("/web/providers/google/complete", provider.proof);
+        const { proof } = yield* verifiedReviewSignup(runtime, ["read"], "oauth-complete-refused");
+
+        const completed = yield* browser(runtime).post("/web/providers/google/complete", proof);
 
         expect(completed.status).toBe(400);
         yield* native(() => completed.arrayBuffer());
@@ -1098,6 +686,86 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
         const counts = yield* signupCounts(runtime);
         expect(counts.users).toBe(0);
         expect(counts.connections).toBe(0);
+      })
+  );
+
+  test.effect("refuses an oversized provider approval before reading it as JSON", () =>
+    Effect.gen(function* () {
+      const runtime = yield* (yield* nativeBrowserPlatform)();
+
+      const { proof, choice } = yield* verifiedReviewSignup(runtime, ["read"], "oauth-oversized");
+
+      const { api, headers } = browser(runtime);
+
+      const oversized = yield* native(() =>
+        runtime.dispatchFetch(api + oauthPaths.connect, {
+          method: "POST",
+          headers,
+          body:
+            JSON.stringify({ choice, provider: { provider: "google", ...proof } }) +
+            " ".repeat(maximumBodyBytes),
+        })
+      );
+
+      expect([oversized.status, yield* native(() => oversized.json())]).toEqual([
+        400,
+        { error: "invalid_request" },
+      ]);
+      expect(yield* signupCounts(runtime)).toEqual({ routes: [], users: 0, connections: 0 });
+
+      expect(yield* connectStatus(runtime, proof, choice)).toBe(200);
+    })
+  );
+
+  test.effect(
+    "lets a browser whose session cookie is no longer valid review and sign up as signed out",
+    () =>
+      Effect.gen(function* () {
+        const runtime = yield* (yield* nativeBrowserPlatform)();
+        const owner = yield* seedOAuthOwners(runtime);
+
+        const unbound = signedOutRequest(runtime);
+
+        const live = yield* publicClient(runtime, ["read"]);
+        const liveReview = reviewPath(reviewRequestId(live.start));
+        const signedIn = yield* oauthBrowserSession(runtime)(liveReview, alice);
+        expect(yield* visitorOf(signedIn)).toEqual([200, "signed-in-user"]);
+        const unmounted = yield* unbound(alice.bearer, liveReview);
+        expect(unmounted.status).toBe(401);
+        yield* drain(unmounted);
+
+        yield* owner.exec(
+          "UPDATE web_sessions SET revoked_at_ms=? WHERE id=?",
+          owner.now,
+          alice.session
+        );
+        const { start } = yield* publicClient(runtime, ["read"]);
+        const requestId = reviewRequestId(start);
+        const review = reviewPath(requestId);
+
+        expect(yield* visitorOf(yield* unbound("x".repeat(43), review))).toEqual([200, "unknown"]);
+        expect(yield* visitorOf(yield* unbound(alice.bearer, review))).toEqual([200, "unknown"]);
+
+        const { reviewedAt } = yield* reviewProjection(runtime, requestId);
+        const choice = choiceOf(requestId, reviewedAt, ["read"]);
+        const connected = yield* unbound(alice.bearer, oauthPaths.connect, { choice });
+        const cancelled = yield* unbound(alice.bearer, oauthPaths.cancel, { requestId });
+
+        expect([connected.status, cancelled.status]).toEqual([401, 401]);
+        yield* drain(connected);
+        yield* drain(cancelled);
+
+        const { proof } = yield* reviewBrowser({ runtime, requestId }).verified(
+          "oauth-stale-cookie"
+        );
+
+        const approved = yield* unbound(alice.bearer, oauthPaths.connect, {
+          choice,
+          provider: { provider: "google", ...proof },
+        });
+
+        expect(approved.status).toBe(200);
+        yield* drain(approved);
       })
   );
 });

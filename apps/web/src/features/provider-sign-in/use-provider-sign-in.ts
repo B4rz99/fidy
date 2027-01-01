@@ -2,10 +2,9 @@ import { useAtomSet } from "@effect/atom-react";
 import { useRouter } from "@tanstack/react-router";
 import { Option } from "effect";
 import { Atom } from "effect/reactivity";
-import { type RefCallback, useCallback, useContext, useState, useSyncExternalStore } from "react";
+import { type RefCallback, useCallback, useState, useSyncExternalStore } from "react";
 import { openProviderPopup } from "./popup";
 import { useSessionIssuance } from "@/session/current-binding";
-import { SessionContext, type SessionContextValue } from "@/session/session-context";
 import type { AuthenticationProvider } from "@/transport/client";
 import {
   ProviderGate,
@@ -15,10 +14,9 @@ import {
   type ProviderSignInOwner,
   ProviderSignInState,
   openProviderSignIn,
-  retryableIssue,
 } from "./sign-in";
 
-export type ProviderSignInConsent = Readonly<{
+type ProviderSignInConsent = Readonly<{
   accepted: boolean;
   accept: (accepted: boolean) => void;
   policyUrl: string;
@@ -30,14 +28,12 @@ export type ProviderSignIn = Readonly<{
   available: boolean;
   consent: Option.Option<ProviderSignInConsent>;
   choose: (provider: AuthenticationProvider) => void;
-  retry: () => void;
   cancel: () => void;
   acknowledge: () => void;
   reset: () => void;
 }>;
 
-export type MountedProviderSignIn = ProviderSignIn &
-  Readonly<{ mounted: RefCallback<HTMLElement> }>;
+type MountedProviderSignIn = ProviderSignIn & Readonly<{ mounted: RefCallback<HTMLElement> }>;
 
 type SignInDispatch = (command: ProviderSignInCommand | Atom.Reset | Atom.Interrupt) => void;
 
@@ -94,7 +90,7 @@ const chooseProvider = (
   const popup = openProviderPopup();
 
   if (Option.isNone(popup)) {
-    input.owner.popupBlocked(input.provider);
+    input.owner.popupBlocked();
 
     return;
   }
@@ -107,43 +103,6 @@ const chooseProvider = (
   });
 
   if (Option.isSome(command)) input.dispatch(command.value);
-};
-
-type OwnerBinding = Readonly<{
-  owner: ProviderSignInOwner;
-  subscribe: (listener: () => void) => () => void;
-}>;
-
-const authenticatedWith =
-  (session: Option.Option<SessionContextValue>): (() => void) =>
-  (): void => {
-    Option.map(session, (established) => established.completeLogin());
-  };
-
-const useSignInOwner = (onSettled: (result: ProviderResult) => void): OwnerBinding => {
-  const router = useRouter();
-  const session = useContext(SessionContext);
-  const { sessionIssued } = useSessionIssuance();
-
-  const [owner] = useState(() =>
-    openProviderSignIn({
-      client: router.options.context.webAuthClient,
-      onSettled,
-      onAuthenticated: authenticatedWith(session),
-      sessionIssued,
-    })
-  );
-
-  const subscribe = useCallback(
-    (listener: () => void): (() => void) => {
-      owner.observeSettlement({ settled: onSettled, authenticated: authenticatedWith(session) });
-
-      return owner.subscribe(listener);
-    },
-    [owner, onSettled, session]
-  );
-
-  return { owner, subscribe };
 };
 
 type OwnerLifetime = Readonly<{ attached: boolean; mounted: RefCallback<HTMLElement> }>;
@@ -178,22 +137,21 @@ export const useProviderSignIn = ({
   gate: ProviderGate;
   onSettled: (result: ProviderResult) => void;
 }>): MountedProviderSignIn => {
-  const { owner, subscribe } = useSignInOwner(onSettled);
+  const client = useRouter().options.context.webAuthClient;
+  const { sessionIssued } = useSessionIssuance();
+  const [owner] = useState(() => openProviderSignIn({ client, onSettled, sessionIssued }));
   const dispatch = useAtomSet(owner.atom);
   const { attached, mounted } = useOwnerLifetime(owner, dispatch);
-  const state = useSyncExternalStore(subscribe, owner.state);
+  const state = useSyncExternalStore(owner.subscribe, owner.state);
   const [consentAccepted, setConsentAccepted] = useState(Option.none<string>());
-
-  const choose = (provider: AuthenticationProvider): void => {
-    chooseProvider({ owner, purpose, gate, consentAccepted, dispatch, provider });
-  };
+  const ready = ProviderSignInState.$is("Ready")(state);
 
   return {
     state,
     available:
       attached &&
       owner.active() &&
-      ProviderSignInState.$is("Ready")(state) &&
+      ready &&
       Option.isSome(purpose) &&
       gateOpen(gate, consentAccepted),
     mounted,
@@ -201,38 +159,10 @@ export const useProviderSignIn = ({
       gate,
       accepted: consentAccepted,
       accept: setConsentAccepted,
-      disabled: !ProviderSignInState.$is("Ready")(state),
+      disabled: !ready,
     }),
-    ...signInActions({
-      owner,
-      state,
-      dispatch,
-      choose,
-      resetConsent: () => setConsentAccepted(Option.none()),
-    }),
-  };
-};
-
-const signInActions = (
-  input: Readonly<{
-    owner: ProviderSignInOwner;
-    state: ProviderSignInState;
-    dispatch: SignInDispatch;
-    choose: (provider: AuthenticationProvider) => void;
-    resetConsent: () => void;
-  }>
-): Pick<ProviderSignIn, "choose" | "retry" | "cancel" | "acknowledge" | "reset"> => {
-  const { owner, dispatch } = input;
-
-  return {
-    choose: input.choose,
-    retry: (): void => {
-      if (!ProviderSignInState.$is("Ready")(input.state)) return;
-
-      if (Option.isSome(input.state.issue) && retryableIssue(input.state.issue.value)) {
-        Option.map(input.state.last, input.choose);
-      }
-    },
+    choose: (provider): void =>
+      chooseProvider({ owner, purpose, gate, consentAccepted, dispatch, provider }),
     cancel: (): void => {
       if (owner.cancel()) dispatch(Atom.Interrupt);
     },
@@ -243,7 +173,7 @@ const signInActions = (
     },
     reset: (): void => {
       if (owner.reset()) dispatch(Atom.Interrupt);
-      input.resetConsent();
+      setConsentAccepted(Option.none());
     },
   };
 };

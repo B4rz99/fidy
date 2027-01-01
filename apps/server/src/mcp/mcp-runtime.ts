@@ -838,7 +838,7 @@ const createOwner = (
   const server = McpServer.layerHttp({
     name: "fidy",
     version: "0.0.0",
-    instructions: mcpInstructions(operationCatalog),
+    instructions: mcpInstructions,
     path: "/mcp",
     protocols: [McpProtocol.v2026_07_28, McpProtocol.v2025_11_25],
     allowedOrigins: [],

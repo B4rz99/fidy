@@ -1618,61 +1618,42 @@ export const userStoreHistory: BaselinedStoreHistory = {
 
 type RecoveryFamily<E, R> = Effect.Effect<Readonly<{ attempted: number; failed: number }>, E, R>;
 
-type RecoveryTally = Readonly<{ failedFamilies: number; attempted: number; failedOffers: number }>;
+export const recoverUserWork = Effect.fnUntraced(function* <E, R>({
+  families,
+  notices,
+  hosted,
+  timeoutMs,
+}: Readonly<{
+  families: ReadonlyArray<RecoveryFamily<E, R>>;
+  notices: RecoveryFamily<E, R>;
+  hosted: RecoveryFamily<E, R>;
+  timeoutMs: number;
+}>) {
+  const settled = yield* Effect.forEach(
+    [
+      ...families.map((family) => family.pipe(Effect.timeout("45 seconds"))),
+      hosted.pipe(Effect.timeout(timeoutMs)),
+    ],
+    (family) => Effect.exit(family),
+    { concurrency: 4 }
+  );
 
-export const recoverUserWork = <E, R>(
-  jobs:
-    | ReadonlyArray<RecoveryFamily<E, R>>
-    | {
-        families: ReadonlyArray<RecoveryFamily<E, R>>;
-        notices: RecoveryFamily<E, R>;
-        hosted: RecoveryFamily<E, R>;
-        timeoutMs: number;
-      }
-): Effect.Effect<RecoveryTally, never, R> => {
-  const tally = <ErrorType>(
-    results: ReadonlyArray<Exit.Exit<{ attempted: number; failed: number }, ErrorType>>
-  ): RecoveryTally => {
-    let failedFamilies = 0,
-      attempted = 0,
-      failedOffers = 0;
+  const delivered = yield* Effect.exit(notices.pipe(Effect.timeout("45 seconds")));
 
-    for (const result of results) {
-      if (Exit.isFailure(result)) failedFamilies++;
-      else {
-        attempted += result.value.attempted;
-        failedOffers += result.value.failed;
-      }
+  let failedFamilies = 0,
+    attempted = 0,
+    failedOffers = 0;
+
+  for (const result of [...settled, delivered]) {
+    if (Exit.isFailure(result)) failedFamilies++;
+    else {
+      attempted += result.value.attempted;
+      failedOffers += result.value.failed;
     }
-
-    return { failedFamilies, attempted, failedOffers };
-  };
-
-  if (!("hosted" in jobs)) {
-    return Effect.forEach(
-      jobs.map((family) => family.pipe(Effect.timeout("45 seconds"))),
-      (family) => Effect.exit(family),
-      {
-        concurrency: 4,
-      }
-    ).pipe(Effect.map(tally));
   }
 
-  return Effect.zipWith(
-    Effect.forEach(
-      [
-        ...jobs.families.map((family) => family.pipe(Effect.timeout("45 seconds"))),
-        jobs.hosted.pipe(Effect.timeout(jobs.timeoutMs)),
-      ],
-      (family) => Effect.exit(family),
-      {
-        concurrency: 4,
-      }
-    ),
-    Effect.exit(jobs.notices.pipe(Effect.timeout("45 seconds"))),
-    (staged, delivered) => tally([...staged, delivered])
-  );
-};
+  return { failedFamilies, attempted, failedOffers };
+});
 
 export const observeUserRegistration = Effect.fn(function* (
   maintenance: Pick<DurableObjectNamespace, "getByName">,

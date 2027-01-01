@@ -55,7 +55,6 @@ export { HostedAgentSessionId, TranscriptText, TranscriptTurnId } from "~/agent/
 
 export {
   OAuthConnectionLifetimeDays,
-  defaultOAuthConnectionLifetimeDays,
   oauthConnectionLifetimeDayOptions,
 } from "~/oauth-agents/model.pure";
 

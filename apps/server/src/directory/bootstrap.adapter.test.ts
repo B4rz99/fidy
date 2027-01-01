@@ -463,6 +463,31 @@ it.effect.each([
   })
 );
 
+it.effect("lets a User whose signup lost its recovery route rotate the BackupRecoveryCode", () =>
+  Effect.gen(function* () {
+    const fleet = yield* openFleet;
+    const signup = yield* fleet.verified("ana");
+    const interruption = interrupt(fleet.directory, "INSERT ON recovery_routes");
+    expect((yield* fleet.complete(signup)).status).toBe(503);
+    interruption.repair();
+    expect((yield* fleet.complete(signup)).body).toEqual({ status: "approved" });
+
+    const { cookie } = yield* fleet.redeem(signup.proof);
+    const owner = yield* fleet.ownerOf(signup);
+    const [{ id: session }] = yield* sessionOf(rowsOf(owner, "SELECT id FROM web_sessions"));
+
+    expect(
+      yield* fleet.send("/recovery/backup-code/rotate", {
+        method: "POST",
+        headers: { cookie, origin, "fidy-session-binding": session },
+      })
+    ).toMatchObject({
+      status: 200,
+      body: { data: { status: "rotated", backupRecoveryCode: anyCode } },
+    });
+  })
+);
+
 it.effect.each([
   {
     outcome: "cancelled",

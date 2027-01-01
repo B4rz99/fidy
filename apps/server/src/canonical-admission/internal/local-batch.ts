@@ -36,7 +36,6 @@ import {
   CanonicalAdmissionUnavailable,
   type CanonicalOutcome,
   type CanonicalRejectionOutcome,
-  CurrentUpgradeDestination,
   CurrentCaller,
   canonicalRejectionStatus,
   upgradeDestinationNext,
@@ -321,10 +320,7 @@ const childAccess = Effect.fn(function* (
     code: "paywall_required",
     message: "Your Subscription tier does not grant this operation.",
     outcome: "validation_failed",
-    next: upgradeDestinationNext({
-      destination: yield* CurrentUpgradeDestination,
-      kind: "paywall_required",
-    }),
+    next: yield* upgradeDestinationNext("paywall_required"),
   });
 
   yield* audit({ ...call, operation: child.operation }, "validation_failed");

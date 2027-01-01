@@ -78,20 +78,21 @@ const DurationChoices = (
 );
 
 const SignedInActions = ({
+  scopes,
   connect,
   connecting,
   cancelling,
   cancel,
-  disabled,
-}: Readonly<{
-  connect: () => void;
-  connecting: boolean;
-  cancelling: boolean;
-  cancel: () => void;
-  disabled: boolean;
-}>): JSX.Element => (
+}: Pick<
+  ReviewProps,
+  "scopes" | "connect" | "connecting" | "cancelling" | "cancel"
+>): JSX.Element => (
   <div className="oauth-actions">
-    <Button disabled={disabled} type="button" onClick={connect}>
+    <Button
+      disabled={scopes.length === 0 || cancelling || connecting}
+      type="button"
+      onClick={connect}
+    >
       {connecting ? "Conectando…" : "Conectar"}
     </Button>
     <Button disabled={cancelling || connecting} onClick={cancel} type="button" variant="outline">
@@ -101,7 +102,7 @@ const SignedInActions = ({
 );
 
 export const OAuthReviewView = (input: ReviewProps): JSX.Element => {
-  const { review, connecting, cancelling, locked, scopes, toggle } = input;
+  const { review, connect, connecting, cancel, cancelling, locked, scopes, toggle } = input;
   const expiration = DateTime.addDuration(review.reviewedAt, Duration.days(input.days));
   const frozen = connecting || cancelling || locked;
 
@@ -135,13 +136,7 @@ export const OAuthReviewView = (input: ReviewProps): JSX.Element => {
           </time>
         </p>
         {review.visitor !== "unknown" && (
-          <SignedInActions
-            connect={input.connect}
-            connecting={connecting}
-            cancelling={cancelling}
-            cancel={input.cancel}
-            disabled={scopes.length === 0 || cancelling || connecting}
-          />
+          <SignedInActions {...{ scopes, connect, connecting, cancelling, cancel }} />
         )}
       </aside>
     </div>

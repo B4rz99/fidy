@@ -1,5 +1,5 @@
 import type { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
-import { Context, Data, type Effect, Option, Schema } from "effect";
+import { Context, Data, Effect, Option, Schema } from "effect";
 import { OperationAccessCaller } from "~/canonical-policy/declarations";
 import type { AccessTier } from "~/access-tier/model.pure";
 import {
@@ -8,7 +8,6 @@ import {
   NextStep,
   type SuggestedDestination,
 } from "~/public-http/declarations";
-import type { StoreAlarm } from "~/runtime/sqlite/sqlite-contract";
 import { installedOrigins } from "~/browser-transport/declarations";
 
 export const CurrentCaller = Context.Reference<
@@ -25,21 +24,19 @@ export const CurrentUpgradeDestination = Context.Reference<URL>(
   { defaultValue: () => new URL("/upgrade", installedOrigins.production.browser) }
 );
 
-export type UpgradeRefusalKind = "paywall_required" | "quota_exhausted";
-
-const upgradeRefusalReasons: Readonly<Record<UpgradeRefusalKind, string>> = {
+const upgradeRefusalReasons = {
   paywall_required:
     "This operation requires Pro access; send the User to this destination to subscribe.",
   quota_exhausted:
     "Pro access removes this Free allowance; send the User to this destination to subscribe.",
-};
+} as const;
 
-export const upgradeDestinationNext = (input: {
-  readonly destination: URL;
-  readonly kind: UpgradeRefusalKind;
-}): ReadonlyArray<SuggestedDestination> => [
-  { destination: input.destination, reason: upgradeRefusalReasons[input.kind] },
-];
+export const upgradeDestinationNext = (
+  kind: keyof typeof upgradeRefusalReasons
+): Effect.Effect<ReadonlyArray<SuggestedDestination>> =>
+  Effect.map(CurrentUpgradeDestination, (destination) => [
+    { destination, reason: upgradeRefusalReasons[kind] },
+  ]);
 
 export class CanonicalAdmissionUnavailable extends Data.TaggedError(
   "CanonicalAdmissionUnavailable"
@@ -383,12 +380,10 @@ export type LocalReviewFacts = { effect: string; revision: string };
 export type LocalMutationTransaction = "none" | "caller" | "self";
 
 export type LocalMutationPlan = Readonly<{
-  review: Option.Option<
-    Effect.Effect<LocalReviewFacts, CanonicalAdmissionFailure, SqliteClient | StoreAlarm>
-  >;
+  review: Option.Option<Effect.Effect<LocalReviewFacts, CanonicalAdmissionFailure, SqliteClient>>;
   premises: ReadonlyArray<string>;
   targets: ReadonlyArray<string>;
   removedTarget: Option.Option<string>;
   transaction: LocalMutationTransaction;
-  commit: Effect.Effect<LocalMutationResult, CanonicalAdmissionFailure, SqliteClient | StoreAlarm>;
+  commit: Effect.Effect<LocalMutationResult, CanonicalAdmissionFailure, SqliteClient>;
 }>;

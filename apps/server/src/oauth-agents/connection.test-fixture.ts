@@ -155,7 +155,8 @@ export const tool = (
   meta: retryKey === "" ? {} : { "co.fidy/retryKey": retryKey },
 });
 
-const requesting =
+const requestingWith =
+  (capabilities: JsonFields) =>
   (runtime: Miniflare) =>
   (bearer: string, { method, headers, params, meta }: Message): Effect.Effect<Reply> =>
     native(() =>
@@ -179,12 +180,16 @@ const requesting =
             _meta: {
               ...meta,
               "io.modelcontextprotocol/protocolVersion": modern,
-              "io.modelcontextprotocol/clientCapabilities": { elicitation: { form: {} } },
+              "io.modelcontextprotocol/clientCapabilities": capabilities,
             },
           },
         }),
       })
     );
+
+export const requesting = requestingWith({ elicitation: { form: {} } });
+
+const requestingUnconfirmed = requestingWith({});
 
 type Request = ReturnType<typeof requesting>;
 
@@ -252,6 +257,8 @@ export const connected = Effect.fn(function* (
     request,
     call: (message: Message, bearer = access): ReturnType<typeof resultOf> =>
       resultOf(request(bearer, message)),
+    callWithoutConfirmation: (message: Message): ReturnType<typeof resultOf> =>
+      resultOf(requestingUnconfirmed(db.runtime)(access, message)),
     ask: (message: Message): ReturnType<typeof reviewOf> => reviewOf(request(access, message)),
     answer: (
       { params, ...message }: Message,

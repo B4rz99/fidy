@@ -1,11 +1,15 @@
 import { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
 import { type SqlClient, type SqlError } from "effect/sql";
 import { type Cause, Clock, DateTime, Effect, Option, type PlatformError, Schema } from "effect";
-import { type IanaTimeZone } from "~/kernel/context.pure";
-import { type DeliveryWindow, decideDaytimeDeliveryWindow } from "~/kernel/time.pure";
+import { decideDaytimeDeliveryWindow } from "~/kernel/time.pure";
 import { UserId } from "~/identity/model.pure";
-import { Notice, NoticeDecision, type NoticeOutcome } from "~/notices/model.pure";
-import { decideNotice, noticePolicy, retryNoticeAt } from "~/notices/decisions.pure";
+import {
+  Notice,
+  NoticeDecision,
+  type NoticeMessage,
+  type NoticeOutcome,
+} from "~/notices/model.pure";
+import { decideNotice, retryNoticeAt } from "~/notices/decisions.pure";
 import type { InsightUnavailable } from "~/insights/insights-contract";
 import {
   StoreAlarm,
@@ -14,8 +18,13 @@ import {
 } from "~/runtime/sqlite/sqlite-contract";
 import { withStoreCapacity } from "~/runtime/sqlite/sqlite";
 import { HostedDeliveryCorrelationToken } from "~/whatsapp/declarations";
-import { type HostedSender, type TemplateSenders } from "~/whatsapp/operations";
-import type { NoticeChannel, NoticeChannelReach } from "~/notices/notices-contract";
+import { type HostedSender, type TemplateSenders } from "~/whatsapp/runtime";
+import type {
+  NoticeChannelContact,
+  NoticeChannelReach,
+  NoticeSendOnceInput,
+  NoticeSendOnceResult,
+} from "~/notices/notices-contract";
 import { noticeStillWanted } from "./freshness";
 
 const pageSize = 32;
@@ -31,51 +40,35 @@ const NoticeRow = Schema.Struct({
   expires_ms: Schema.Int,
   attempts: Schema.Int,
   started_ms: Schema.NullOr(Schema.Int),
-  seen_ms: Schema.NullOr(Schema.Int),
 });
 
 type NoticeRow = typeof NoticeRow.Type;
 
 type Staged = Readonly<{ row: NoticeRow; notice: Notice }>;
 
-const deliveryWindowAt = (
-  facts: Readonly<{ now: number; expiresAt: number; timeZone: IanaTimeZone }>
-): DeliveryWindow =>
-  decideDaytimeDeliveryWindow({
-    now: DateTime.makeUnsafe(facts.now),
-    earliestAt: DateTime.makeUnsafe(facts.now),
-    expiresAt: DateTime.makeUnsafe(facts.expiresAt),
-    timeZone: facts.timeZone,
-  });
+type Ready = Staged & Readonly<{ contact: NoticeChannelContact; message: NoticeMessage }>;
 
-const decide = (
-  { row, notice }: Staged,
-  facts: Readonly<{ reach: NoticeChannelReach; now: number }>
-): NoticeDecision =>
-  decideNotice({
-    notice,
-    now: facts.now,
-    notBefore: row.not_before_ms,
-    expiresAt: row.expires_ms,
-    attempts: row.attempts,
-    reachable: Option.isSome(facts.reach.contact),
-    lastInboundAt: facts.reach.lastInboundAt,
-    timeZone: facts.reach.timeZone,
-    window: deliveryWindowAt({
-      now: facts.now,
-      expiresAt: row.expires_ms,
-      timeZone: facts.reach.timeZone,
-    }),
-  });
-
-const logRetry = (notice: Notice, reason: string, cause?: unknown): Effect.Effect<void> =>
-  Effect.logWarning({
-    component: "notice-delivery",
-    kind: notice._tag,
-    outcome: "retry",
-    reason,
-    cause,
-  });
+type NoticeChannel = Readonly<{
+  reach: (
+    user: UserId
+  ) => Effect.Effect<
+    Option.Option<NoticeChannelReach>,
+    SqlError.SqlError | Schema.SchemaError,
+    SqliteClient
+  >;
+  sendOnce: (
+    input: NoticeSendOnceInput
+  ) => Effect.Effect<
+    NoticeSendOnceResult,
+    | SqlError.SqlError
+    | Schema.SchemaError
+    | PlatformError.PlatformError
+    | StoreCapacityUnavailable
+    | InsightUnavailable
+    | Cause.UnknownError,
+    SqliteClient | HostedSender | TemplateSenders | SqlClient.SqlClient | StoreCapacity
+  >;
+}>;
 
 const settle = Effect.fn(function* ({ row, notice }: Staged, outcome: NoticeOutcome) {
   const sql = yield* SqliteClient;
@@ -98,38 +91,20 @@ const deferUntil = Effect.fn(function* (row: NoticeRow, until: number) {
   yield* preserveAlarm(until);
 });
 
-const lease = Effect.fn(function* (staged: Staged, now: number) {
+const lease = Effect.fn(function* (row: NoticeRow, now: number) {
   const sql = yield* SqliteClient;
-  const retry = retryNoticeAt({ now, attempts: staged.row.attempts });
-  yield* sql`UPDATE notices SET due_ms=${retry},attempts=attempts+1 WHERE id=${staged.row.id} AND outcome IS NULL AND started_ms IS NULL`;
+  const retry = retryNoticeAt({ now, attempts: row.attempts });
+  yield* sql`UPDATE notices SET due_ms=${retry},attempts=attempts+1 WHERE id=${row.id} AND outcome IS NULL AND started_ms IS NULL`;
   yield* preserveAlarm(retry);
-});
-
-const seenBeforeStart = Effect.fn(function* (staged: Staged) {
-  const sql = yield* SqliteClient;
-
-  const [fresh] = yield* Schema.decodeUnknownEffect(
-    Schema.Array(
-      Schema.Struct({ seen_ms: Schema.NullOr(Schema.Int), started_ms: Schema.NullOr(Schema.Int) })
-    )
-  )(yield* sql`SELECT seen_ms,started_ms FROM notices WHERE id=${staged.row.id}`);
-
-  return fresh === undefined || (fresh.seen_ms !== null && fresh.started_ms === null);
 });
 
 const beforeStart = (
   staged: Staged
 ): Effect.Effect<boolean, SqlError.SqlError | Schema.SchemaError, SqliteClient> =>
   Effect.gen(function* () {
-    if (yield* seenBeforeStart(staged)) {
-      yield* settle(staged, "withdrawn");
-
-      return false;
-    }
-
     const now = yield* Clock.currentTimeMillis;
 
-    if (!(yield* noticeStillWanted(staged.row.user_id, staged.row.id, now))) {
+    if (!(yield* noticeStillWanted(staged.row.id, now))) {
       yield* settle(staged, "withdrawn");
 
       return false;
@@ -143,67 +118,86 @@ const beforeStart = (
     return started.length === 1;
   });
 
-type WiredChannel = NoticeChannel<
-  PlatformError.PlatformError | StoreCapacityUnavailable | InsightUnavailable | Cause.UnknownError,
-  HostedSender | TemplateSenders | SqlClient.SqlClient | StoreCapacity
->;
-
-const prepare = Effect.fn(function* (row: NoticeRow, channel: WiredChannel) {
+const prepare = Effect.fn(function* (row: NoticeRow, channel: NoticeChannel) {
+  const sql = yield* SqliteClient;
   const notice = yield* Schema.decodeEffect(Schema.fromJsonString(Notice))(row.notice_json);
   const staged: Staged = { row, notice };
 
   if (row.started_ms !== null) {
     yield* settle(staged, "ambiguous");
 
-    return Option.none<Readonly<{ staged: Staged; reach: NoticeChannelReach }>>();
+    return Option.none<Ready>();
   }
 
-  if (yield* seenBeforeStart(staged)) {
-    yield* settle(staged, "withdrawn");
+  const unseen =
+    yield* sql`SELECT 1 FROM notices WHERE id=${row.id} AND (seen_ms IS NULL OR started_ms IS NOT NULL)`;
 
-    return Option.none();
-  }
-
-  const found = yield* channel.reach(row.user_id);
+  const found = unseen.length === 0 ? Option.none() : yield* channel.reach(row.user_id);
 
   if (Option.isNone(found) || found.value.erasing) {
     yield* settle(staged, "withdrawn");
 
-    return Option.none();
+    return Option.none<Ready>();
   }
 
-  const reach = found.value;
+  const { contact, lastInboundAt, timeZone } = found.value;
   const now = yield* Clock.currentTimeMillis;
 
-  return yield* NoticeDecision.$match(decide(staged, { reach, now }), {
-    Drop: ({ outcome }) => Effect.as(settle(staged, outcome), Option.none()),
-    Defer: ({ until }) => Effect.as(deferUntil(row, until), Option.none()),
-    Send: () => Effect.succeedSome({ staged, reach }),
+  const decision = decideNotice({
+    notice,
+    now,
+    notBefore: row.not_before_ms,
+    expiresAt: row.expires_ms,
+    attempts: row.attempts,
+    reachable: Option.isSome(contact),
+    lastInboundAt,
+    timeZone,
+    window: decideDaytimeDeliveryWindow({
+      now: DateTime.makeUnsafe(now),
+      earliestAt: DateTime.makeUnsafe(now),
+      expiresAt: DateTime.makeUnsafe(row.expires_ms),
+      timeZone,
+    }),
+  });
+
+  return yield* NoticeDecision.$match(decision, {
+    Drop: ({ outcome }) => Effect.as(settle(staged, outcome), Option.none<Ready>()),
+    Defer: ({ until }) => Effect.as(deferUntil(row, until), Option.none<Ready>()),
+    Send: ({ message }) =>
+      Option.match(contact, {
+        onNone: () => Effect.succeed(Option.none<Ready>()),
+        onSome: (reached) =>
+          Effect.as(lease(row, now), Option.some<Ready>({ ...staged, contact: reached, message })),
+      }),
   });
 });
 
-const deliverOne = Effect.fn(function* (row: NoticeRow, channel: WiredChannel) {
+const deliverOne = Effect.fn(function* (row: NoticeRow, channel: NoticeChannel) {
   const ready = yield* withStoreCapacity("required")(prepare(row, channel));
 
   if (Option.isNone(ready)) return;
-  const { staged, reach } = ready.value;
-
-  if (Option.isNone(reach.contact)) return;
-  yield* withStoreCapacity("required")(lease(staged, yield* Clock.currentTimeMillis));
+  const { contact, message, ...staged } = ready.value;
 
   const sent = yield* channel.sendOnce({
     user: row.user_id,
     operationId: row.id,
     correlation: row.correlation,
     deadline: row.expires_ms,
-    contact: reach.contact.value,
-    message: noticePolicy(staged.notice).message,
+    contact,
+    message,
     beforeStart: beforeStart(staged),
   });
 
   if (sent === "withheld") return;
 
-  if (sent === "unavailable") return yield* logRetry(staged.notice, "channel_unavailable");
+  if (sent === "unavailable") {
+    return yield* Effect.logWarning({
+      component: "notice-delivery",
+      kind: staged.notice._tag,
+      outcome: "retry",
+      reason: "channel_unavailable",
+    });
+  }
 
   if (sent === "refused") {
     yield* withStoreCapacity("required")(settle(staged, "withdrawn"));
@@ -218,7 +212,7 @@ const deliverOne = Effect.fn(function* (row: NoticeRow, channel: WiredChannel) {
       if (sent === "accepted") {
         const sql = yield* SqliteClient;
         const sentAt = yield* Clock.currentTimeMillis;
-        yield* sql`UPDATE notices SET seen_ms=${sentAt} WHERE id=${staged.row.id} AND seen_ms IS NULL`;
+        yield* sql`UPDATE notices SET seen_ms=${sentAt} WHERE id=${row.id} AND seen_ms IS NULL`;
       }
     })
   );
@@ -226,12 +220,12 @@ const deliverOne = Effect.fn(function* (row: NoticeRow, channel: WiredChannel) {
 
 const DueRows = Schema.Array(NoticeRow);
 
-export const deliverNotices = Effect.fn(function* (channel: WiredChannel) {
+export const deliverNotices = Effect.fn(function* (channel: NoticeChannel) {
   const sql = yield* SqliteClient;
   const now = yield* Clock.currentTimeMillis;
 
   const rows = yield* Schema.decodeUnknownEffect(DueRows)(
-    yield* sql`SELECT id,user_id,notice_json,correlation,not_before_ms,expires_ms,attempts,started_ms,seen_ms FROM notices WHERE outcome IS NULL AND due_ms<=${now} ORDER BY staged_ms,id LIMIT ${pageSize}`
+    yield* sql`SELECT id,user_id,notice_json,correlation,not_before_ms,expires_ms,attempts,started_ms FROM notices WHERE outcome IS NULL AND due_ms<=${now} ORDER BY staged_ms,id LIMIT ${pageSize}`
   );
 
   const failures = yield* Effect.forEach(rows, (row) =>

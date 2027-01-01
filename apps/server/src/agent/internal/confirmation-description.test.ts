@@ -1,8 +1,7 @@
 import { type SqliteClient, layer } from "@effect/sql-sqlite-do/SqliteClient";
 import { it } from "@effect/vitest";
-import { Effect, Layer, Option, type Schema } from "effect";
+import { Effect, Option, type Schema } from "effect";
 import { expect } from "vitest";
-import { StoreAlarm } from "~/runtime/sqlite/sqlite-contract";
 import {
   InProcessStorage,
   asDurableObjectStorage,
@@ -116,7 +115,7 @@ const read: ConfirmationRead = (operation, input) => {
 const described = (
   operation: string,
   input: Schema.Json
-): Effect.Effect<string, never, SqliteClient | StoreAlarm> =>
+): Effect.Effect<string, never, SqliteClient> =>
   describeConfirmation({ context: { timeZone: "America/Bogota", read }, operation, input }).pipe(
     Effect.map(Option.getOrElse(() => "undescribed"))
   );
@@ -265,12 +264,7 @@ const cases: ReadonlyArray<readonly [readonly [string, Schema.Json], string]> = 
   ],
 ];
 
-const store = Layer.merge(
-  layer({ db: asDurableObjectStorage(new InProcessStorage()).sql }),
-  Layer.succeed(StoreAlarm, { preserve: () => Effect.succeed(true) })
-);
-
-it.layer(store)((test) => {
+it.layer(layer({ db: asDurableObjectStorage(new InProcessStorage()).sql }))((test) => {
   test.effect.each(cases)(
     "names every fact the User confirms in %j",
     ([[operation, input], text]) =>

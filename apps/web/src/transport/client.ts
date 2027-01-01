@@ -45,10 +45,6 @@ export {
   ReviewDraft,
   TransactionQueryValues,
   defaultBudgetGroup,
-} from "@fidy/server/client";
-
-export {
-  defaultOAuthConnectionLifetimeDays,
   oauthConnectionLifetimeDayOptions,
   StartProviderAuthentication,
 } from "@fidy/server/client";

@@ -210,6 +210,23 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
     })
   );
 
+  test.effect("rotates a code whose route was lost at signup, but not during Erasure", () =>
+    Effect.gen(function* () {
+      const { directory, rotate, rotated, routes, subject } = yield* setup;
+      yield* directory("DELETE FROM recovery_routes WHERE user_id=?", subject.user);
+      yield* directory(
+        "INSERT INTO erasure_barriers(user_id,reference,requested_at_ms) VALUES(?,'case',1)",
+        subject.user
+      );
+      expect((yield* rotate()).status).toBe(503);
+      expect(yield* routes).toEqual([]);
+
+      yield* directory("DELETE FROM erasure_barriers WHERE user_id=?", subject.user);
+      const { digest } = yield* rotated;
+      expect(yield* routes).toEqual([{ digest, revision: 2 }]);
+    })
+  );
+
   test.effect("retires a route the Directory first kept at the next check", () =>
     Effect.gen(function* () {
       const { work, digest, directory, rotated, rotations, routes } = yield* setup;

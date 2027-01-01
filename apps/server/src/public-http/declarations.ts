@@ -11,17 +11,19 @@ const englishSentenceSegmenter = new Intl.Segmenter("en", {
 
 const maximumSuggestedOperationHintLength = 140;
 
-const SuggestedOperationHint = Schema.NonEmptyString.check(
+const EnglishSentence = Schema.NonEmptyString.check(
   Schema.isTrimmed(),
   Schema.isMaxLength(maximumSuggestedOperationHintLength),
-  Schema.makeFilter((hint) =>
-    /[.!?]$/u.test(hint) &&
-    !/[\r\n]/u.test(hint) &&
-    Array.from(englishSentenceSegmenter.segment(hint)).length === 1
+  Schema.makeFilter((sentence) =>
+    /[.!?]$/u.test(sentence) &&
+    !/[\r\n]/u.test(sentence) &&
+    Array.from(englishSentenceSegmenter.segment(sentence)).length === 1
       ? undefined
       : "Expected one English sentence ending in punctuation"
   )
-).annotate({
+);
+
+const SuggestedOperationHint = EnglishSentence.annotate({
   description:
     "One English sentence on why that call is worth making, no more than 140 characters. " +
     "Addressed to you, the calling agent, and not to the user — act on it rather than reading it out.",
@@ -61,17 +63,7 @@ const suggestedOperationMember = (
   });
 };
 
-const SuggestedDestinationReason = Schema.NonEmptyString.check(
-  Schema.isTrimmed(),
-  Schema.isMaxLength(maximumSuggestedOperationHintLength),
-  Schema.makeFilter((reason) =>
-    /[.!?]$/u.test(reason) &&
-    !/[\r\n]/u.test(reason) &&
-    Array.from(englishSentenceSegmenter.segment(reason)).length === 1
-      ? undefined
-      : "Expected one English sentence ending in punctuation"
-  )
-).annotate({
+const SuggestedDestinationReason = EnglishSentence.annotate({
   description:
     "One English sentence on why that destination is worth sending the user to, no more than " +
     "140 characters. Addressed to you, the calling agent, and not to the user — act on it " +

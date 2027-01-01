@@ -7,7 +7,6 @@ additive: it records another copy of the sample week.
 import json
 import subprocess
 import sys
-import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -41,33 +40,26 @@ def payload(entry):
     }
     if "counterparty" in entry:
         transaction["counterparty"] = entry["counterparty"]
-    if "notes" in entry:
-        transaction["notes"] = entry["notes"]
+    transaction["notes"] = entry["notes"]
     return {"payload": transaction}
 
 
 def main():
-    failures = []
-    with tempfile.TemporaryDirectory(prefix="fidy-reviewer-sample-") as temporary:
-        for index, entry in enumerate(SAMPLE, start=1):
-            input_path = Path(temporary) / f"transaction-{index}.json"
-            input_path.write_text(json.dumps(payload(entry)))
-            result = subprocess.run(
-                CLI + ["transactions", "createTransaction", "--input", str(input_path), "--json"],
-                cwd=ROOT,
-                capture_output=True,
-                text=True,
-                timeout=120,
-            )
-            label = f"{entry['direction']} {entry['amount']} COP ({entry.get('notes', 'sin nota')})"
-            if result.returncode != 0:
-                failures.append(label)
-                print(f"falló: {label}\n{result.stderr.strip()}", file=sys.stderr)
-                break
-            print(f"registrada {index}/{len(SAMPLE)}: {label}")
-    if failures:
-        print("La siembra quedó incompleta; consulta el estado antes de repetir.", file=sys.stderr)
-        raise SystemExit(1)
+    for index, entry in enumerate(SAMPLE, start=1):
+        label = f"{entry['direction']} {entry['amount']} COP ({entry['notes']})"
+        result = subprocess.run(
+            CLI + ["transactions", "createTransaction", "--input", "-", "--json"],
+            input=json.dumps(payload(entry)),
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        if result.returncode != 0:
+            print(f"falló: {label}\n{result.stderr.strip()}", file=sys.stderr)
+            print("La siembra quedó incompleta; consulta el estado antes de repetir.", file=sys.stderr)
+            raise SystemExit(1)
+        print(f"registrada {index}/{len(SAMPLE)}: {label}")
     print(f"Muestra completa: {len(SAMPLE)} transacciones sintéticas registradas.")
 
 

@@ -63,7 +63,7 @@ import {
   workTraceParent,
   workerRelease,
 } from "~/runtime/telemetry/telemetry";
-import { TemplateSenders } from "~/whatsapp/operations";
+import { TemplateSenders } from "~/whatsapp/runtime";
 
 const ActivityResult = Data.taggedEnum<ProactivityActivityResult>();
 

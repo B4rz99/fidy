@@ -451,16 +451,21 @@ it.effect("recovers the other families and the alarm while one family keeps fail
     yield* Effect.tryPromise(() => store.storage.deleteAlarm());
 
     const receipts = recoverLocalReceipts(start, store.storage);
+    const nothing = Effect.succeed({ attempted: 0, failed: 0 });
+    const idle = { notices: nothing, hosted: nothing, timeoutMs: 5000 };
 
     const recovered = yield* store.run(
-      recoverUserWork([
-        receipts,
-        dispatchCancellations({
-          current: start,
-          storage: store.storage,
-          queue: { send: (offer) => queue.send(offer) },
-        }).pipe(Effect.orDie),
-      ])
+      recoverUserWork({
+        ...idle,
+        families: [
+          receipts,
+          dispatchCancellations({
+            current: start,
+            storage: store.storage,
+            queue: { send: (offer) => queue.send(offer) },
+          }).pipe(Effect.orDie),
+        ],
+      })
     );
 
     expect(recovered).toStrictEqual({ failedFamilies: 1, attempted: 1, failedOffers: 0 });
@@ -468,7 +473,7 @@ it.effect("recovers the other families and the alarm while one family keeps fail
     expect(alarmOf(store)).toStrictEqual(Option.some(start + minute));
 
     const rounds = yield* Effect.forEach(Array.from({ length: 7 }), () =>
-      store.run(recoverUserWork([receipts]))
+      store.run(recoverUserWork({ ...idle, families: [receipts] }))
     );
 
     expect(rounds).toStrictEqual(

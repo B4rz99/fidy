@@ -69,11 +69,6 @@ export const FrozenReview = Schema.Struct({
   expires_at_ms: Schema.Int,
 });
 
-export const ClaimedReview = Schema.Struct({
-  ...FrozenReview.fields,
-  connection_id: OAuthConnectionId,
-});
-
 export const RoutedCode = Schema.Struct({
   connection_id: OAuthConnectionId,
   generation: Schema.Int,
@@ -102,17 +97,9 @@ const claimReview = Effect.fn(function* (input: typeof Claim.Type, now: number) 
 
       if (row === undefined) return absent();
 
-      const claimedReview = yield* Schema.decodeUnknownEffect(
-        Schema.Struct({
-          request_json: Schema.String,
-          metadata_json: Schema.String,
-          expires_at_ms: Schema.Int,
-        })
+      const { request_json: pending } = yield* Schema.decodeUnknownEffect(
+        Schema.Struct({ request_json: FrozenReview.fields.request_json })
       )(row);
-
-      const pending = yield* Schema.decodeEffect(Schema.fromJsonString(OAuthAuthorization))(
-        claimedReview.request_json
-      );
 
       const requested = requestedScopes(Option.fromUndefinedOr(pending.scope));
 
@@ -123,11 +110,9 @@ const claimReview = Effect.fn(function* (input: typeof Claim.Type, now: number) 
       const connectionId = OAuthConnectionId.make(newId());
 
       const [claimed] =
-        yield* sql`UPDATE oauth_review_requests SET user_id=${input.user},connection_id=coalesce(connection_id,${connectionId}) WHERE id=${input.requestId} AND (user_id IS NULL OR user_id=${input.user}) AND expires_at_ms>${now} AND (user_id=${input.user} OR completed=0) AND NOT EXISTS(SELECT 1 FROM erasure_barriers WHERE user_id=${input.user}) AND (user_id=${input.user} OR (SELECT count(*) FROM oauth_review_requests open WHERE open.user_id=${input.user} AND open.id<>oauth_review_requests.id AND open.expires_at_ms>${now} AND open.completed=0)<5) RETURNING connection_id`;
+        yield* sql`UPDATE oauth_review_requests SET user_id=${input.user},connection_id=coalesce(connection_id,${connectionId}) WHERE id=${input.requestId} AND (user_id IS NULL OR user_id=${input.user}) AND expires_at_ms>${now} AND (user_id=${input.user} OR completed=0) AND NOT EXISTS(SELECT 1 FROM erasure_barriers WHERE user_id=${input.user}) AND (user_id=${input.user} OR (SELECT count(*) FROM oauth_review_requests open WHERE open.user_id=${input.user} AND open.id<>oauth_review_requests.id AND open.expires_at_ms>${now} AND open.completed=0)<5) RETURNING 1`;
 
-      if (claimed === undefined) return absent();
-
-      return Response.json({ ...claimedReview, connection_id: claimed.connection_id });
+      return claimed === undefined ? absent() : Response.json(row);
     })
   );
 });
@@ -257,7 +242,7 @@ export const oauthCredentialCommand = Effect.fn(function* (request: Request) {
 
   const now = yield* Clock.currentTimeMillis;
 
-  const handled = yield* Effect.gen(function* () {
+  return yield* Effect.gen(function* () {
     if (input.action === "inspect") return yield* inspectReview(input, now);
 
     if (input.action === "finish") return yield* finishReview(input);
@@ -270,6 +255,4 @@ export const oauthCredentialCommand = Effect.fn(function* (request: Request) {
 
     return yield* reserveRoutes(input, now, request);
   }).pipe(withStoreCapacity("growth"));
-
-  return handled;
 });

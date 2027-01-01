@@ -1,5 +1,5 @@
 import { SecureRandom } from "effect/crypto";
-import { DateTime, Effect, Option, Schema } from "effect";
+import { DateTime, Effect, Schema } from "effect";
 import { Base64Url } from "effect/encoding";
 import { expect } from "vitest";
 import { oauthIssuer, oauthPaths, oauthResource } from "~/oauth-agents/declarations";
@@ -125,28 +125,83 @@ export const oauthBrowserSession =
 export const reviewRequestId = (start: Awaited<ReturnType<Miniflare["dispatchFetch"]>>): string =>
   new URL(start.headers.get("location") ?? "").pathname.split("/").at(-1) ?? "";
 
-const connectAgent = Effect.fn(function* (
+export const reviewChoice = Effect.fn(function* (
   runtime: Miniflare,
   start: Awaited<ReturnType<Miniflare["dispatchFetch"]>>,
-  scopes: ReadonlyArray<string>
+  { scopes, subject }: Readonly<{ scopes: ReadonlyArray<string>; subject: typeof alice }>
 ) {
-  const session = oauthBrowserSession(runtime);
-
   const requestId = reviewRequestId(start);
-  const review = yield* session(oauthPaths.review + "?requestId=" + requestId, alice);
+
+  const review = yield* oauthBrowserSession(runtime)(
+    oauthPaths.review + "?requestId=" + requestId,
+    subject
+  );
+
   expect(review.status).toBe(status.ok);
 
   const { reviewedAt } = yield* Schema.decodeUnknownEffect(
     Schema.Struct({ reviewedAt: Schema.DateTimeUtcFromString })
   )(yield* native(() => review.json()));
 
-  const choice = {
+  return {
     requestId,
     scopes,
     lifetimeDays: 7,
     reviewedAt: DateTime.formatIso(reviewedAt),
     expiresAt: DateTime.formatIso(DateTime.makeUnsafe(DateTime.toEpochMillis(reviewedAt) + weekMs)),
   };
+});
+
+export const connectedReview = Schema.Struct({
+  callback: Schema.String,
+  connectionId: Schema.String,
+});
+
+export const authorizationCode = (callback: string): string =>
+  new URL(callback).searchParams.get("code") ?? "";
+
+type TokenFields = Readonly<Record<string, string>>;
+
+const tokenRequest = (runtime: Miniflare, fields: TokenFields): NativeResponse =>
+  native(() =>
+    runtime.dispatchFetch(oauthIssuer + oauthPaths.token, {
+      method: "POST",
+      headers: { ...headers, "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams(fields).toString(),
+    })
+  );
+
+type CodeExchange = Readonly<{ clientId: string; verifier: string; code: string }>;
+
+type CodeFields = Readonly<
+  Record<
+    "client_id" | "resource" | "code" | "grant_type" | "redirect_uri" | "code_verifier",
+    string
+  >
+>;
+
+const codeFields = ({ clientId, verifier, code }: CodeExchange): CodeFields => ({
+  client_id: clientId,
+  resource: oauthResource,
+  code,
+  grant_type: "authorization_code",
+  redirect_uri: "https://client.example/callback",
+  code_verifier: verifier,
+});
+
+export const exchangeCode = ({
+  runtime,
+  ...exchange
+}: CodeExchange & Readonly<{ runtime: Miniflare }>): NativeResponse =>
+  tokenRequest(runtime, codeFields(exchange));
+
+const connectAgent = Effect.fn(function* (
+  runtime: Miniflare,
+  start: Awaited<ReturnType<Miniflare["dispatchFetch"]>>,
+  scopes: ReadonlyArray<string>
+) {
+  const session = oauthBrowserSession(runtime);
+  const choice = yield* reviewChoice(runtime, start, { scopes, subject: alice });
 
   const foreign = yield* session(oauthPaths.connect, bob, { choice });
   expect(foreign.status).toBe(status.invalid);
@@ -161,13 +216,11 @@ const connectAgent = Effect.fn(function* (
   const connect = yield* session(oauthPaths.connect, alice, { choice });
   expect(connect.status).toBe(status.ok);
 
-  const { callback, connectionId } = yield* Schema.decodeUnknownEffect(
-    Schema.Struct({ callback: Schema.String, connectionId: Schema.String })
-  )(yield* native(() => connect.json()));
+  const { callback, connectionId } = yield* Schema.decodeUnknownEffect(connectedReview)(
+    yield* native(() => connect.json())
+  );
 
-  const code = new URL(callback).searchParams.get("code") ?? "";
-
-  return { session, connectionId, code };
+  return { session, connectionId, code: authorizationCode(callback) };
 });
 
 const approved = Effect.fn(function* (
@@ -192,24 +245,9 @@ export const nativeGrantWithScopes = Effect.fn(function* (
   const { start, client_id, verifier } = yield* publicClient(runtime, scopes);
   const { owner, session, code, connectionId } = yield* approved(runtime, start, scopes);
 
-  const exchange = (fields: Record<string, string>): NativeResponse =>
-    native(() =>
-      runtime.dispatchFetch(oauthIssuer + oauthPaths.token, {
-        method: "POST",
-        headers: { ...headers, "content-type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams(fields).toString(),
-      })
-    );
+  const exchange = (fields: TokenFields): NativeResponse => tokenRequest(runtime, fields);
 
-  const fields = {
-    client_id,
-    resource: oauthResource,
-    code,
-    grant_type: "authorization_code",
-    redirect_uri: "https://client.example/callback",
-    code_verifier: verifier,
-  };
-
+  const fields = codeFields({ clientId: client_id, verifier, code });
   const bad = yield* exchange({ ...fields, code_verifier: "z".repeat(proofLength) });
   expect(bad.status).toBe(status.invalid);
   yield* native(() => bad.text());
@@ -225,96 +263,4 @@ export const nativeGrantWithScopes = Effect.fn(function* (
   expect(yield* native(() => lost.text())).not.toContain(credential.access_token);
 
   return { runtime, owner, session, exchange, client_id, credential, connectionId };
-});
-
-export const nativeGrant = nativeGrantWithScopes(["read", "write"]);
-
-type ToolCall = Readonly<{ name: string; args: unknown }>;
-
-type ContinuedToolCall = ToolCall & Readonly<{ continuation: string }>;
-
-type RetriedToolCall = ToolCall & Readonly<{ retryKey: string }>;
-
-export const protocolFor =
-  (
-    runtime: Miniflare
-  ): ((
-    bearer: string,
-    method: string,
-    input?: ToolCall | ContinuedToolCall | RetriedToolCall
-  ) => NativeResponse) =>
-  (bearer, method, input) => {
-    const name = input?.name,
-      args = input?.args,
-      continuation =
-        input !== undefined && "continuation" in input ? input.continuation : undefined,
-      retryKey = input !== undefined && "retryKey" in input ? input.retryKey : undefined;
-
-    return native(() =>
-      runtime.dispatchFetch(oauthResource, {
-        method: "POST",
-        headers: [
-          ["cf-connecting-ip", "192.0.2.75"],
-          ["authorization", "Bearer " + bearer],
-          ["content-type", "application/json"],
-          ["accept", "application/json, text/event-stream"],
-          ["mcp-protocol-version", "2026-07-28"],
-          ["mcp-method", method],
-          ...Option.fromUndefinedOr(name).pipe(
-            Option.map((value): [string, string] => ["mcp-name", value]),
-            Option.toArray
-          ),
-        ],
-        body: JSON.stringify({
-          jsonrpc: "2.0",
-          id: 1,
-          method,
-          params: {
-            name,
-            arguments: name === undefined ? undefined : args,
-            requestState: continuation,
-            inputResponses:
-              continuation === undefined
-                ? undefined
-                : { review: { action: "accept", content: { confirm: true } } },
-            _meta: {
-              "co.fidy/retryKey": retryKey,
-              "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-              "io.modelcontextprotocol/clientCapabilities": { elicitation: { form: {} } },
-            },
-          },
-        }),
-      })
-    );
-  };
-
-export const additionalGrant = Effect.fn(function* (
-  runtime: Miniflare,
-  scopes: ReadonlyArray<string> = ["read", "write"]
-) {
-  const { start, client_id, verifier } = yield* publicClient(runtime, scopes);
-  const { code, connectionId } = yield* connectAgent(runtime, start, scopes);
-
-  const exchange = yield* native(() =>
-    runtime.dispatchFetch(oauthIssuer + oauthPaths.token, {
-      method: "POST",
-      headers: { ...headers, "content-type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        client_id,
-        resource: oauthResource,
-        code,
-        grant_type: "authorization_code",
-        redirect_uri: "https://client.example/callback",
-        code_verifier: verifier,
-      }).toString(),
-    })
-  );
-
-  expect(exchange.status).toBe(status.ok);
-
-  const credential = yield* Schema.decodeUnknownEffect(tokenPair)(
-    yield* native(() => exchange.json())
-  );
-
-  return { credential, connectionId };
 });

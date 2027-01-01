@@ -26,6 +26,7 @@ import {
   sessionCookie,
   sessionCookieHeader,
   sessionDigest,
+  signedOutBinding,
 } from "~/web-session/web-session";
 import type { WebSessionBearer } from "~/web-session/model.pure";
 import type { WebSessionCarrier } from "~/canonical-policy/declarations";
@@ -33,7 +34,6 @@ import { appCarrierHeader } from "~/web-session/web-session-contract";
 import { patRouteProof } from "~/tokens/tokens";
 
 import { Clock, Effect, Option, Schema } from "effect";
-import { connectOAuthProviderApproval as connectProviderApproval } from "~/directory/internal/provider";
 import {
   canonicalAdmissionUnavailable,
   noAuthority,
@@ -353,8 +353,13 @@ export const currentMountedBinding = Effect.fn(
 
     if (expected === null || expected === "") return Option.some(noAuthority());
 
+    const signedOut = expected === signedOutBinding;
+    const headers = new Headers(request.headers);
+
+    if (signedOut) headers.delete(browserSessionBindingHeader);
+
     const reply = yield* routeBrowserSession(
-      new Request(new URL("/web/session/binding", request.url), { headers: request.headers }),
+      new Request(new URL("/web/session/binding", request.url), { headers }),
       environment
     );
 
@@ -366,7 +371,9 @@ export const currentMountedBinding = Effect.fn(
       )
     );
 
-    return proof.binding === expected ? Option.none<Response>() : Option.some(noAuthority());
+    return proof.binding === (signedOut ? null : expected)
+      ? Option.none<Response>()
+      : Option.some(noAuthority());
   },
   Effect.tapCause(() =>
     Effect.logWarning({
@@ -435,6 +442,3 @@ export const sendIngestionCapacity = Effect.fn(function* (
       })
   );
 });
-
-export const connectOAuthProviderApproval: typeof connectProviderApproval = (...args) =>
-  connectProviderApproval(...args);

@@ -3,16 +3,19 @@ import { PendingRead } from "@/ui/components/pending-read";
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
 import { useParams, useRouter, useSearch } from "@tanstack/react-router";
 import { type Data, Option, Predicate, Schema } from "effect";
+import { Atom } from "effect/reactivity";
 import {
+  ProviderChoices,
+  ProviderConsentCheck,
+  ProviderFeedback,
   ProviderGate,
   ProviderPurpose,
   ProviderResult,
   type ProviderSignIn,
-  ProviderSignInRegion,
   ProviderSignInState,
   useProviderSignIn,
 } from "@/features/provider-sign-in/code";
-import { type JSX, type RefCallback, useCallback, useState } from "react";
+import { type JSX, type RefCallback, useCallback, useId, useState } from "react";
 import { OAuthRequestId, type OAuthReview, type WebAuthClient } from "@/transport/client";
 import { type CanonicalQueryState, presentCanonicalQuery } from "@/transport/canonical-query";
 import { Button } from "@/ui/components/button";
@@ -129,19 +132,8 @@ const useApprovalSignIn = ({
   review: OAuthReview;
   choice: ReturnType<typeof choiceFromSelection>;
   task: ReturnType<typeof openReviewTask>;
-}>): ReturnType<typeof useProviderSignIn> => {
-  const settled = useCallback(
-    (result: ProviderResult): void => {
-      if (ProviderResult.$is("Connected")(result)) {
-        task.redirected(result.callback);
-      } else {
-        task.unavailable();
-      }
-    },
-    [task]
-  );
-
-  return useProviderSignIn({
+}>): ReturnType<typeof useProviderSignIn> =>
+  useProviderSignIn({
     purpose:
       review.visitor === "unknown"
         ? Option.map(choice, (frozen) => ProviderPurpose.Approval({ choice: frozen }))
@@ -152,9 +144,14 @@ const useApprovalSignIn = ({
         policyUrl: review.consentPolicyUrl,
       }),
     }),
-    onSettled: settled,
+    onSettled: (result) => {
+      if (ProviderResult.$is("Connected")(result)) {
+        task.redirected(result.callback);
+      } else {
+        task.lapsed();
+      }
+    },
   });
-};
 
 const SelectionWorkspace = ({
   selection,
@@ -185,11 +182,10 @@ const SelectionWorkspace = ({
             review.visitor === "unknown" ? (
               <ApprovalRegion
                 signIn={signIn}
-                actions={actions}
+                cancel={actions.cancel}
                 busy={busy}
-                cancelling={cancelling}
-                connecting={connecting}
                 review={review}
+                task={task}
               />
             ) : null
           }
@@ -202,44 +198,52 @@ const SelectionWorkspace = ({
   );
 };
 
-const cancelLabel = (busy: boolean, cancelling: boolean): string => {
-  if (busy) return "Cancelar inicio de sesión";
-
-  return cancelling ? "Cancelando…" : "Cancelar";
-};
+const startRefused = ({ state }: ProviderSignIn): boolean =>
+  ProviderSignInState.$is("Ready")(state) && Option.contains(state.issue, "startRefused");
 
 const ApprovalRegion = ({
   signIn,
-  actions,
+  cancel,
   busy,
-  cancelling,
-  connecting,
   review,
+  task,
 }: Readonly<{
   signIn: ProviderSignIn;
-  actions: ReturnType<ReturnType<typeof openReviewTask>["actions"]>;
+  cancel: () => void;
   busy: boolean;
-  cancelling: boolean;
-  connecting: boolean;
   review: OAuthReview;
-}>): JSX.Element => (
-  <ProviderSignInRegion
-    signIn={signIn}
-    title="Crea tu cuenta al conectar"
-    description={review.consentText}
-    purpose="Approval"
-    action={Option.none()}
-  >
-    <Button
-      disabled={cancelling || connecting}
-      onClick={busy ? signIn.cancel : actions.cancel}
-      type="button"
-      variant="outline"
+  task: ReturnType<typeof openReviewTask>;
+}>): JSX.Element => {
+  const title = useId();
+  const dispatch = useAtomSet(task.atom);
+
+  const reread = useCallback<RefCallback<HTMLElement>>(
+    (node) => {
+      if (node === null) return;
+      task.reread(dispatch);
+
+      return (): void => dispatch(Atom.Interrupt);
+    },
+    [task, dispatch]
+  );
+
+  return (
+    <section
+      ref={startRefused(signIn) ? reread : undefined}
+      data-provider-sign-in-region=""
+      aria-labelledby={title}
     >
-      {cancelLabel(busy, cancelling)}
-    </Button>
-  </ProviderSignInRegion>
-);
+      <h2 id={title}>Crea tu cuenta al conectar</h2>
+      <p>{review.consentText}</p>
+      <ProviderConsentCheck signIn={signIn} />
+      <ProviderFeedback signIn={signIn} purpose="Approval" />
+      <ProviderChoices signIn={signIn} presentation="full" />
+      <Button onClick={busy ? signIn.cancel : cancel} type="button" variant="outline">
+        {busy ? "Cancelar inicio de sesión" : "Cancelar"}
+      </Button>
+    </section>
+  );
+};
 
 const CancellationRecovery = ({
   state,
@@ -295,6 +299,7 @@ const ReviewTaskContent = ({
 
   return ReviewTaskState.$match(state, {
     Cancelled: () => <CancelledRequest />,
+    Lapsed: () => <ReviewUnavailable />,
     Disposed: () => (
       <OAuthState title="Solicitud no disponible" kind="warning">
         <p>Saliste de esta revisión. Si enviaste una decisión, todavía puede completarse.</p>

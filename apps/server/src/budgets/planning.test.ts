@@ -1,6 +1,5 @@
 import { expect, it } from "@effect/vitest";
 import type { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
-import type { StoreAlarm } from "~/runtime/sqlite/sqlite-contract";
 import { BigDecimal, DateTime, Effect, Exit, Layer, Option, Schema, type Scope } from "effect";
 import {
   notFoundRejection,
@@ -240,7 +239,7 @@ const enrollNeighbor = (store: Store): void => {
 
 const onStore =
   <A, E>(
-    scenario: (store: Store) => Effect.Effect<A, E, SqliteClient | StoreAlarm>
+    scenario: (store: Store) => Effect.Effect<A, E, SqliteClient>
   ): (() => Effect.Effect<A, E, Scope.Scope>) =>
   () =>
     Effect.gen(function* () {

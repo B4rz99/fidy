@@ -64,16 +64,16 @@ ordinary Corrections.
   trust ADR 0033 accepted in #1564.
 
 - **Agents learn Fidy from the server, not from a skill.** The MCP server publishes `instructions`
-  at initialize, generated from the canonical declarations. A canonical onboarding query returns the
-  User's current step with SuggestedOperations, and the hosted agent uses the same query. Tools stay
-  one per canonical operation. Code mode is rejected for now: Fidy is one bounded domain whose
-  heavy reads already run on the server, and running model-written programs would add a sandbox
-  trust boundary and break ADR 0033's binding of one confirmation to one exact operation or batch.
-  The Skills extension is deferred because almost no host supports it. Skills bundled in Claude or
-  ChatGPT plugins are also left out at launch, even though those plugins install in one click: a
-  skill is static and re-reviewed with every change, while the server's guidance is live, specific
-  to each User and reaches Users who connect by URL. Add a generated skill only if the host checks
-  show agents failing a step despite the `instructions`.
+  at initialize, one fixed text that names the canonical operations to use. A canonical onboarding
+  query returns the User's current step with SuggestedOperations, and the hosted agent uses the same
+  query. Tools stay one per canonical operation. Code mode is rejected for now: Fidy is one bounded
+  domain whose heavy reads already run on the server, and running model-written programs would add a
+  sandbox trust boundary and break ADR 0033's binding of one confirmation to one exact operation or
+  batch. The Skills extension is deferred because almost no host supports it. Skills bundled in
+  Claude or ChatGPT plugins are also left out at launch, even though those plugins install in one
+  click: a skill is static and re-reviewed with every change, while the server's guidance is live,
+  specific to each User and reaches Users who connect by URL. Add a generated skill only if the host
+  checks show agents failing a step despite the `instructions`.
 - **Tool annotations satisfy both directories from the canonical policy.** Every MCP tool carries
   a `title` derived from its operation, `readOnlyHint` on queries, and `openWorldHint: false`
   because canonical tools close over the User's own Fidy data rather than an open world of

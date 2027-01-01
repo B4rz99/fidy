@@ -1,6 +1,6 @@
 import { Cron, Data, DateTime, Effect } from "effect";
 import type { IanaTimeZone } from "~/kernel/context.pure";
-import { type DeliveryWindow, decideDaytimeDeliveryWindow } from "~/kernel/time.pure";
+import { decideDaytimeDeliveryWindow } from "~/kernel/time.pure";
 import {
   type ConfirmationDay,
   type InsightDeliveryDecision,
@@ -228,16 +228,6 @@ export const decideInsightDelivery = (
     ? Delivery.Deferred({ nextEligibleAt: DateTime.makeUnsafe(window.until) })
     : Delivery.Ready();
 };
-
-export const deliveryWindowOf = (decision: InsightDeliveryDecision): DeliveryWindow =>
-  Delivery.$match(decision, {
-    Ready: (): DeliveryWindow => ({ status: "ready" }),
-    Deferred: ({ nextEligibleAt }): DeliveryWindow => ({
-      status: "deferred",
-      until: nextEligibleAt.epochMilliseconds,
-    }),
-    Expired: (): DeliveryWindow => ({ status: "expired" }),
-  });
 
 const allowedTargets: Readonly<
   Record<InsightLifecycleState, ReadonlyArray<InsightLifecycleState>>

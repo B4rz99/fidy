@@ -1,193 +1,54 @@
-import { RegistryContext } from "@effect/atom-react";
-import { RouterContextProvider } from "@tanstack/react-router";
-import { Effect, Layer, Option } from "effect";
-import { HttpClient } from "effect/http";
-import { AtomRegistry } from "effect/reactivity";
-import { it } from "@effect/vitest";
-import { type JSX, StrictMode, act, createElement } from "react";
-import { jsx } from "react/jsx-runtime";
-import { createRoot } from "react-dom/client";
-import { afterEach, expect, vi } from "vitest";
-import { createWebRouter } from "@/app/routes";
+import { Option } from "effect";
+import { type JSX, StrictMode, createElement } from "react";
+import { afterEach, expect, it, vi } from "vitest";
+import { ProviderGate, ProviderPurpose, useProviderSignIn } from "@/features/provider-sign-in/code";
 import {
-  ProviderGate,
-  ProviderPurpose,
-  ProviderSignInState,
-  useProviderSignIn,
-} from "@/features/provider-sign-in/code";
-import { CurrentBindingContext } from "@/session/current-binding";
-import { SessionContext } from "@/session/session-context";
-import { makeFidyClient, makeWebAuthClient } from "@/transport/client";
-import { makeHostedTurnClient } from "@/transport/hosted-turn-client";
+  closePages,
+  find,
+  makeServer,
+  openPage,
+  press,
+} from "../provider-link/mounted-feature.fixture";
 
-const reactWork = (work: () => void): Promise<void> => Promise.resolve(act(work));
-
-const click = (element: Option.Option<HTMLElement>): Promise<void> =>
-  reactWork(() => {
-    if (Option.isSome(element)) element.value.click();
-  });
-
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+afterEach(closePages);
 
 const SignInProbe = (): JSX.Element => {
-  const { mounted, ...signIn } = useProviderSignIn({
+  const { mounted, available, choose, state } = useProviderSignIn({
     purpose: Option.some(ProviderPurpose.Account({ intent: "login" })),
     gate: ProviderGate.Open(),
     onSettled: () => undefined,
   });
-
-  const issue = ProviderSignInState.$is("Ready")(signIn.state)
-    ? Option.getOrElse(signIn.state.issue, () => "none")
-    : "none";
 
   return createElement(
     "div",
     { ref: mounted },
     createElement(
       "button",
-      {
-        type: "button",
-        disabled: !signIn.available,
-        onClick: () => signIn.choose("google"),
-      },
+      { type: "button", disabled: !available, onClick: () => choose("google") },
       "Continuar con Google"
     ),
-    createElement("output", null, `${signIn.state._tag}:${issue}`)
+    createElement("output", null, state._tag)
   );
 };
 
-type HookPage = Readonly<{
-  container: HTMLDivElement;
-  render: () => Promise<void>;
-  dispose: () => Promise<void>;
-}>;
+it("starts a sign-in under StrictMode and closes its popup when the owner unmounts", () => {
+  const close = vi.fn<() => void>();
 
-const hookPage = (): HookPage => {
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  const http = HttpClient.make(() => Effect.never);
-
-  const options = {
-    apiOrigin: "https://api.test.fidyapp.com",
-    httpClient: Layer.succeed(HttpClient.HttpClient, http),
-  };
-
-  const registry = AtomRegistry.make();
-
-  const router = createWebRouter({
-    apiClient: makeFidyClient(options),
-    webAuthClient: makeWebAuthClient(options),
-    hostedTurnClient: makeHostedTurnClient(options),
-    sessionBinding: "provider-sign-in-hook-test",
-    registry,
-    history: Option.none(),
+  const popup = new Proxy(window, {
+    get: (_target, property): boolean | (() => void) => property !== "closed" && close,
   });
 
-  const container = document.createElement("div");
-  document.body.append(container);
-  const root = createRoot(container);
-
-  return {
-    container,
-    render: (): Promise<void> =>
-      reactWork(() =>
-        root.render(
-          createElement(
-            StrictMode,
-            null,
-            createElement(
-              SessionContext.Provider,
-              {
-                value: Option.some({
-                  authentication: "signed-out" as const,
-                  completeLogin: (): void => undefined,
-                  completeLogout: (): void => undefined,
-                  expireAuthentication: (): void => undefined,
-                  replaceAuthenticationLifetime: (): void => undefined,
-                }),
-              },
-              createElement(
-                RegistryContext.Provider,
-                { value: registry },
-                createElement(
-                  CurrentBindingContext.Provider,
-                  { value: Option.some({ read: Effect.succeed("none") }) },
-                  jsx(RouterContextProvider, { router, children: createElement(SignInProbe) })
-                )
-              )
-            )
-          )
-        )
-      ),
-    dispose: (): Promise<void> =>
-      reactWork(() => root.unmount()).then(() => {
-        registry.dispose();
-        container.remove();
-      }),
-  };
-};
-
-const openPopup = (close: () => void): void => {
-  vi.spyOn(window, "open").mockImplementation(() => {
-    const frame = document.createElement("iframe");
-    document.body.append(frame);
-
-    if (frame.contentWindow === null) throw new Error("Missing popup window");
-
-    return new Proxy(frame.contentWindow, {
-      get: (target, property): (() => void) | boolean | Location => {
-        if (property === "close") return close;
-
-        if (property === "closed") return target.closed;
-
-        if (property === "location") return target.location;
-
-        throw new Error("Unexpected window property " + String(property));
-      },
-    });
+  vi.spyOn(window, "open").mockReturnValue(popup);
+  openPage({
+    feature: createElement(StrictMode, null, createElement(SignInProbe)),
+    server: makeServer(),
+    values: [],
+    content: "",
   });
-};
+  press("Continuar con Google");
 
-it.effect(
-  "activates the mounted owner and observes a blocked popup through the external store",
-  () =>
-    Effect.gen(function* () {
-      vi.spyOn(window, "open").mockReturnValue(null);
-      const page = hookPage();
-
-      try {
-        yield* Effect.tryPromise(page.render);
-        const button = Option.fromNullishOr(page.container.querySelector<HTMLElement>("button"));
-
-        expect(page.container.querySelector("button")?.disabled).toBe(false);
-
-        yield* Effect.tryPromise(() => click(button));
-
-        expect(page.container.querySelector("output")?.textContent).toBe("Ready:popupBlocked");
-      } finally {
-        yield* Effect.tryPromise(page.dispose);
-      }
-    })
-);
-
-it.effect("closes the popup when the mounted owner unmounts", () =>
-  Effect.gen(function* () {
-    const close = vi.fn();
-    openPopup(close);
-    const page = hookPage();
-
-    try {
-      yield* Effect.tryPromise(page.render);
-      const button = Option.fromNullishOr(page.container.querySelector<HTMLElement>("button"));
-      yield* Effect.tryPromise(() => click(button));
-
-      expect(page.container.querySelector("output")?.textContent).toBe("Pending:none");
-    } finally {
-      yield* Effect.tryPromise(page.dispose);
-    }
-
-    expect(close).toHaveBeenCalled();
-  })
-);
+  expect(find("output").textContent).toBe("Pending");
+  expect(close).not.toHaveBeenCalled();
+  closePages();
+  expect(close).toHaveBeenCalled();
+});

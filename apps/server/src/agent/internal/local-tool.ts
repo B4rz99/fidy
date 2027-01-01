@@ -10,12 +10,14 @@ import {
   CanonicalAdmissionUnavailable,
   type CanonicalRejection,
   type CanonicalWireOutcome,
+  CurrentCaller,
   type LocalMutationPlan,
   type LocalReviewFacts,
   canonicalRejectionStatus,
   isCanonicalRejection,
 } from "~/canonical-admission/canonical-admission-contract";
 import type { CatalogOperation } from "~/canonical-catalog/declarations";
+import type { SuggestedOperationCaller } from "~/canonical-operations/operations";
 import { atomicBatchOperation } from "~/operations/declarations";
 import { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
 import { Clock, Data, Effect, Option, Schema } from "effect";
@@ -45,7 +47,6 @@ import type { LocalTurn, ToolRound } from "./local-turn";
 import { appendEntry, entryIdentity, liveTurn } from "./local-turn-store";
 import { AgentUnavailable } from "~/agent/agent-contract";
 import { needsHostedConfirmation } from "~/canonical-policy/operations";
-import type { StoreAlarm } from "~/runtime/sqlite/sqlite-contract";
 import { unreadNoticesNext } from "~/notices/notices";
 import { OperationAccessCaller } from "~/canonical-policy/declarations";
 
@@ -176,7 +177,7 @@ const describeChange = Effect.fnUntraced(function* (action: Action, current: num
   return (
     operation: string,
     input: Schema.Json
-  ): Effect.Effect<Option.Option<string>, never, SqliteClient | StoreAlarm> =>
+  ): Effect.Effect<Option.Option<string>, never, SqliteClient> =>
     describeConfirmation({ context, operation, input });
 });
 
@@ -315,6 +316,11 @@ const admitTool = Effect.fn(function* (
   return { kind: "operation" as const, operation, now };
 });
 
+const hostedCaller: SuggestedOperationCaller = {
+  accessCaller: OperationAccessCaller.HostedAgentSession({ authorityRoot: "verified-whatsapp" }),
+  tier: "free",
+};
+
 const executeOwner = Effect.fn(function* (
   tool: HostedTextToolCall,
   input: CanonicalToolEvidence,
@@ -347,29 +353,21 @@ const executeOwner = Effect.fn(function* (
 
   if (Option.isSome(withheld)) return failure(withheld.value);
 
-  const result = yield* settleLocalPlan(prepared.plan.value);
+  const result = yield* settleLocalPlan(prepared.plan.value).pipe(
+    Effect.provideService(CurrentCaller, hostedCaller)
+  );
 
-  if (result.outcome === "success") {
-    return yield* decodedOutcome(
-      {
-        ...result,
-        body: yield* unreadNoticesNext({
+  const body =
+    result.outcome === "success"
+      ? yield* unreadNoticesNext({
           operation: operation.id,
           user: action.turn.user_id,
           body: result.body,
-          caller: {
-            accessCaller: OperationAccessCaller.HostedAgentSession({
-              authorityRoot: "verified-whatsapp",
-            }),
-            tier: "free",
-          },
-        }),
-      },
-      operation
-    );
-  }
+          caller: hostedCaller,
+        })
+      : result.body;
 
-  return yield* decodedOutcome(result, operation);
+  return yield* decodedOutcome({ ...result, body }, operation);
 });
 
 export const applyTool = Effect.fn(function* (tool: HostedTextToolCall, action: Action) {

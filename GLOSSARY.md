@@ -303,7 +303,7 @@ MCP resource with a non-empty approved subset of `read`, `write`, and `dashboard
 7/30/90/365-day expiration is fixed at browser approval (365 days by default); short-lived access
 and rotating refresh credentials cannot extend it. Client names are unverified display claims.
 Revocation stops subsequent work and refresh, independently of browser logout and PAT revocation.
-This authority is launch-enabled under ADR 0033 as amended by ADR 0065: it is the only agent path,
+This authority is approved in ADR 0033 as amended by ADR 0065; launch is pending #2539. It is the only agent path,
 open to strangers who sign up inside the connection review.
 _Avoid_: Institution Connection, PAT, WebSession, Hosted Agent Session, OAuth session.
 

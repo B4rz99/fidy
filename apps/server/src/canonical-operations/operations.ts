@@ -3,7 +3,7 @@ import {
   type OperationCatalog,
   getBoundOperationCatalog,
 } from "~/canonical-catalog/declarations";
-import { Function, Option, Schema } from "effect";
+import { Function, type Option, Schema } from "effect";
 import type { CanonicalCapability, CanonicalOperationId } from "./model.pure";
 import type { AccessTier } from "~/access-tier/model.pure";
 import type { OperationId } from "~/api";
@@ -136,7 +136,8 @@ export const hostedConfirmationGuidance = (
 export const hostedToolDescription = (operation: CatalogOperation): string =>
   operation.description + hostedConfirmationGuidance(operation.policy.agentConfirmation);
 
-const endpointTitle = (endpoint: string): string => {
+const operationTitle = (operation: CanonicalOperationId): string => {
+  const endpoint = operation.slice(operation.indexOf(".") + 1);
   const words = endpoint.match(/[A-Z]+(?![a-z])|[A-Z][a-z0-9]*|[a-z0-9]+/g) ?? [endpoint];
 
   return words
@@ -148,10 +149,7 @@ const endpointTitle = (endpoint: string): string => {
     .join(" ");
 };
 
-export const canonicalOperationTitle = (operation: CanonicalOperationId): string =>
-  endpointTitle(operation.slice(operation.indexOf(".") + 1));
-
-export type CanonicalToolAnnotations = Readonly<{
+type CanonicalToolAnnotations = Readonly<{
   title: string;
   readOnlyHint: boolean;
   destructiveHint: boolean;
@@ -161,7 +159,7 @@ export type CanonicalToolAnnotations = Readonly<{
 export const canonicalToolAnnotations = (
   operation: CatalogOperation
 ): CanonicalToolAnnotations => ({
-  title: canonicalOperationTitle(operation.id),
+  title: operationTitle(operation.id),
   readOnlyHint: operation.policy.kind === "query",
   destructiveHint: operation.policy.kind === "mutation",
   openWorldHint: false,

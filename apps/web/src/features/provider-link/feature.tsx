@@ -1,37 +1,23 @@
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
-import { Link } from "@tanstack/react-router";
 import { Option, Redacted } from "effect";
-import type { Atom } from "effect/reactivity";
-import { type JSX, type ReactNode, useCallback, useState } from "react";
+import { type JSX, type ReactNode, useState } from "react";
 import {
   ProviderFeedback,
   ProviderGate,
   ProviderPurpose,
   ProviderRecoveryCode,
   ProviderResult,
+  type ProviderSignIn,
   ProviderSignInState,
   useProviderSignIn,
 } from "@/features/provider-sign-in/code";
-import type { ProviderSignIn } from "@/features/provider-sign-in/code";
 import type { BackupRecoveryCode } from "@/transport/client";
 import { ApplicationNotice } from "@/ui/components/application";
-import { Button } from "@/ui/components/button";
 import { focusWorkspaceHeading } from "@/ui/components/workspace-focus";
 import { useDesktopViewport } from "@/browser/desktop-viewport";
 import { readLinkOfferDismissed, rememberLinkOfferDismissed } from "@/browser/link-offer-dismissal";
 import { providerCredentialStanding } from "./state";
 import { AlreadyLinked, LinkOffer, LinkOfferControl, LinkWaitingFeedback } from "./view";
-
-const signInAgain = (
-  <Button
-    contentLayout="wrap"
-    nativeButton={false}
-    render={<Link to="/login" reloadDocument />}
-    variant="outline"
-  >
-    Iniciar sesión de nuevo
-  </Button>
-);
 
 const linkFeedback = (signIn: ProviderSignIn): ReactNode => {
   if (ProviderSignInState.$is("Pending")(signIn.state)) {
@@ -39,15 +25,7 @@ const linkFeedback = (signIn: ProviderSignIn): ReactNode => {
   }
 
   if (ProviderSignInState.$is("Ready")(signIn.state) && Option.isSome(signIn.state.issue)) {
-    return (
-      <ProviderFeedback
-        key={signIn.state.issue.value}
-        signIn={signIn}
-        announcePending={false}
-        purpose="Link"
-        action={Option.some(signInAgain)}
-      />
-    );
+    return <ProviderFeedback key={signIn.state.issue.value} signIn={signIn} purpose="Link" />;
   }
 
   return null;
@@ -89,41 +67,32 @@ const offerContent = (
   desktop: boolean,
   dismiss: (origin: Element) => void
 ): ReactNode => {
-  const waiting = ProviderSignInState.$is("Pending")(signIn.state);
-  const feedback = linkFeedback(signIn);
+  const offer = {
+    waiting: ProviderSignInState.$is("Pending")(signIn.state),
+    feedback: linkFeedback(signIn),
+    onStart: signIn.choose,
+    onCancel: signIn.cancel,
+    onDismiss: dismiss,
+  };
 
-  if (desktop) {
-    return (
-      <LinkOfferControl
-        waiting={waiting}
-        feedback={feedback}
-        onStart={signIn.choose}
-        onCancel={signIn.cancel}
-        onDismiss={dismiss}
-      />
-    );
-  }
-
-  return (
+  return desktop ? (
+    <LinkOfferControl {...offer} />
+  ) : (
     <ApplicationNotice>
-      <LinkOffer
-        waiting={waiting}
-        feedback={feedback}
-        onStart={signIn.choose}
-        onCancel={signIn.cancel}
-        onDismiss={dismiss}
-      />
+      <LinkOffer {...offer} />
     </ApplicationNotice>
   );
 };
 
 const linkContent = ({
   signIn,
+  offered,
   desktop,
   dismiss,
   established,
 }: Readonly<{
   signIn: ProviderSignIn;
+  offered: boolean;
   desktop: boolean;
   dismiss: (origin: Element) => void;
   established: () => void;
@@ -141,22 +110,7 @@ const linkContent = ({
     return alreadyLinkedContent(signIn);
   }
 
-  return offerContent(signIn, desktop, dismiss);
-};
-
-const linkVisible = (signIn: ProviderSignIn, standing: string, dismissed: boolean): boolean => {
-  const state = signIn.state;
-
-  if (ProviderSignInState.$is("Disclosed")(state)) return true;
-
-  if (
-    ProviderSignInState.$is("Settled")(state) &&
-    ProviderResult.$is("AlreadyLinked")(state.result)
-  ) {
-    return true;
-  }
-
-  return standing === "missing" && !dismissed;
+  return offered ? offerContent(signIn, desktop, dismiss) : null;
 };
 
 export const ProviderLinkPrompt = (): JSX.Element => {
@@ -164,23 +118,13 @@ export const ProviderLinkPrompt = (): JSX.Element => {
   const setStanding = useAtomSet(providerCredentialStanding);
   const [dismissed, setDismissed] = useState(readLinkOfferDismissed);
   const desktop = useDesktopViewport();
-
-  const onSettled = useCallback(
-    (result: ProviderResult): void => {
-      if (ProviderResult.$is("Linked")(result) || ProviderResult.$is("AlreadyLinked")(result)) {
-        setStanding("established");
-      }
-    },
-    [setStanding]
-  );
+  const established = (): void => setStanding("established");
 
   const { mounted, ...signIn } = useProviderSignIn({
     purpose: Option.some(ProviderPurpose.Link()),
     gate: ProviderGate.Open(),
-    onSettled,
+    onSettled: established,
   });
-
-  const established = useCallback(() => setStanding("established"), [setStanding]);
 
   const dismiss = (origin: Element): void => {
     focusWorkspaceHeading(origin);
@@ -188,11 +132,14 @@ export const ProviderLinkPrompt = (): JSX.Element => {
     setDismissed(true);
   };
 
-  if (!linkVisible(signIn, standing, dismissed)) return <></>;
+  const offered = standing === "missing" && !dismissed;
+  const content = linkContent({ signIn, offered, desktop, dismiss, established });
+
+  if (content === null) return <></>;
 
   return (
     <div className="contents" ref={mounted}>
-      {linkContent({ signIn, desktop, dismiss, established })}
+      {content}
     </div>
   );
 };

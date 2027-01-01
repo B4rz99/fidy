@@ -6,11 +6,9 @@ import { NeedsReviewItemId } from "~/ingestion/model.pure";
 import { IanaTimeZone } from "~/kernel/context.pure";
 import { OAuthConnectionId } from "~/oauth-agents/model.pure";
 import {
-  NoticeFreshnessDependency,
   composeNoticeMessage,
   decideNotice,
   decideNoticeAdmission,
-  noticePolicy,
   scheduleNotice,
 } from "./decisions.pure";
 import {
@@ -323,39 +321,4 @@ it("tells the User to update the Gmail filter when the supported senders change"
       ),
     })
   );
-});
-
-it("hides only the WhatsApp connection from the User's agents", () => {
-  const every = [
-    welcome,
-    connected,
-    forwarding,
-    forwardOutcome,
-    photo(now),
-    hourlyPhotos(now),
-    turnsSpent(now),
-    unsupported,
-    gmail,
-    reminder,
-    sendersChanged,
-    expiring,
-    trialEnding,
-    review,
-  ];
-
-  expect(new Set(every.map(({ _tag }) => _tag)).size).toBe(Object.keys(notices).length);
-  expect(every.filter((notice) => !noticePolicy(notice).agentVisible)).toEqual([connected]);
-});
-
-it("keeps each expiry Notice wanted only while its own expiry still stands", () => {
-  const { Independent, OAuthConnection, ProviderLink, TrialPeriod } = NoticeFreshnessDependency;
-
-  expect(
-    [reminder, expiring, trialEnding, review].map((notice) => noticePolicy(notice).wantedWhile)
-  ).toStrictEqual([
-    ProviderLink({ trialEndsAt: now }),
-    OAuthConnection({ connectionId, expiresAt: now }),
-    TrialPeriod({ trialEndsAt: now }),
-    Independent(),
-  ]);
 });

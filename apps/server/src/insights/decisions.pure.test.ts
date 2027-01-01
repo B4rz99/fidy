@@ -1,11 +1,10 @@
-import { DateTime, Effect, Exit } from "effect";
+import { Data, DateTime, Effect, Exit } from "effect";
 import { expect, it } from "vitest";
 import { IanaTimeZone } from "~/kernel/context.pure";
 import {
   budgetAlertDeadline,
   captureConfirmationDay,
   decideInsightDelivery,
-  deliveryWindowOf,
   insightDeliveryDeadline,
   latestReminderOccurrence,
   latestWeeklyOccurrence,
@@ -16,6 +15,7 @@ import {
   weeklyPeriods,
 } from "./decisions.pure";
 import {
+  type InsightDeliveryDecision,
   type InsightLifecycleState,
   InvalidInsightTransition,
   type ReminderCadence,
@@ -182,14 +182,14 @@ it.each([
   );
 });
 
-const ready = { status: "ready" };
+const Delivery = Data.taggedEnum<InsightDeliveryDecision>();
 
-const expired = { status: "expired" };
+const ready = Delivery.Ready();
 
-const deferred = (until: string): ReturnType<typeof deliveryWindowOf> => ({
-  status: "deferred",
-  until: Date.parse(until),
-});
+const expired = Delivery.Expired();
+
+const deferred = (until: string): InsightDeliveryDecision =>
+  Delivery.Deferred({ nextEligibleAt: utc(until) });
 
 it.each([
   {
@@ -247,7 +247,7 @@ it.each([
     timeZone: bogota,
   });
 
-  expect(deliveryWindowOf(decision)).toEqual(window);
+  expect(decision).toEqual(window);
 });
 
 it.each<{ current: InsightLifecycleState; allowed: ReadonlyArray<InsightLifecycleState> }>([

@@ -5,9 +5,15 @@ import { afterAll, expect } from "vitest";
 import { closeSharedNativeRuntimes } from "~/test-support/financial-user-store.test-fixture";
 import { inProcessPlatform } from "~/test-support/in-process-platform.test-fixture";
 import { native } from "~/test-support/user-store.test-fixture";
-import { connect, connectedJourney, issuedPair, listTools } from "./connection.test-fixture";
+import {
+  connect,
+  connectedJourney,
+  issuedPair,
+  listTools,
+  requesting,
+} from "./connection.test-fixture";
 import { discoveryCases } from "./discovery.test-fixture";
-import { nativeGrantWithScopes, protocolFor } from "~/test-support/native-grant.test-fixture";
+import { nativeGrantWithScopes } from "~/test-support/native-grant.test-fixture";
 
 afterAll(closeSharedNativeRuntimes);
 
@@ -56,7 +62,7 @@ const handshake = Effect.gen(function* () {
     Effect.succeed(() => Effect.succeed(runtime))
   );
 
-  const tools = yield* protocolFor(runtime)(credential.access_token, "tools/list");
+  const tools = yield* requesting(runtime)(credential.access_token, listTools);
   expect(tools.status).toBe(200);
 });
 

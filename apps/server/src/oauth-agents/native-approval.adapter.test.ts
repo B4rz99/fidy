@@ -3,89 +3,32 @@ import { it } from "@effect/vitest";
 import { DateTime, Effect, Schema } from "effect";
 import { expect } from "vitest";
 import type { Miniflare } from "miniflare";
-import { oauthIssuer, oauthPaths, oauthResource } from "./declarations";
-import type { PATScope } from "~/tokens/model.pure";
+import { oauthPaths } from "./declarations";
 import { alice } from "~/test-support/financial-user-store.test-fixture";
-import type { bob } from "~/test-support/financial-user-store.test-fixture";
 import {
+  authorizationCode,
+  connectedReview,
+  exchangeCode,
   oauthBrowserSession,
   publicClient,
+  reviewChoice,
   reviewRequestId,
   seedOAuthOwners,
 } from "~/test-support/native-grant.test-fixture";
 import { native, nativeOAuthPlatform } from "~/test-support/user-store.test-fixture";
 
-const weekMs = 604800000;
-
-const exchangeCode = ({
-  runtime,
-  clientId,
-  verifier,
-  code,
-}: Readonly<{
-  runtime: Miniflare;
-  clientId: string;
-  verifier: string;
-  code: string;
-}>): Effect.Effect<Awaited<ReturnType<Miniflare["dispatchFetch"]>>> =>
-  native(() =>
-    runtime.dispatchFetch(oauthIssuer + oauthPaths.token, {
-      method: "POST",
-      headers: {
-        "cf-connecting-ip": "192.0.2.75",
-        "content-type": "application/x-www-form-urlencoded",
-      },
-      body: new URLSearchParams({
-        client_id: clientId,
-        resource: oauthResource,
-        code,
-        grant_type: "authorization_code",
-        redirect_uri: "https://client.example/callback",
-        code_verifier: verifier,
-      }).toString(),
-    })
-  );
-
-const reviewChoice = Effect.fnUntraced(function* (
-  runtime: Miniflare,
-  requestId: string,
-  scopes: ReadonlyArray<PATScope> = ["read", "write"]
-) {
-  const session = oauthBrowserSession(runtime);
-  const review = yield* session(`${oauthPaths.review}?requestId=${requestId}`, alice);
-  expect(review.status).toBe(200);
-
-  const { reviewedAt } = yield* Schema.decodeUnknownEffect(
-    Schema.Struct({ reviewedAt: Schema.DateTimeUtcFromString })
-  )(yield* native(() => review.json()));
-
-  return {
-    requestId,
-    scopes,
-    lifetimeDays: 7,
-    reviewedAt: DateTime.formatIso(reviewedAt),
-    expiresAt: DateTime.formatIso(DateTime.makeUnsafe(DateTime.toEpochMillis(reviewedAt) + weekMs)),
-  };
-});
-
 const connect = Effect.fnUntraced(function* (
   runtime: Miniflare,
-  subject: typeof alice | typeof bob,
   choice: Effect.Success<ReturnType<typeof reviewChoice>>
 ) {
-  return yield* oauthBrowserSession(runtime)(oauthPaths.connect, subject, { choice });
+  return yield* oauthBrowserSession(runtime)(oauthPaths.connect, alice, { choice });
 });
-
-const connected = Schema.Struct({ connectionId: Schema.String, callback: Schema.String });
-
-const authorizationCode = (callback: string): string =>
-  new URL(callback).searchParams.get("code") ?? "";
 
 type BrowserResponse = Awaited<ReturnType<Miniflare["dispatchFetch"]>>;
 
 const collectApproval = Effect.fnUntraced(function* (
   attempt: BrowserResponse,
-  approvals: Array<typeof connected.Type>
+  approvals: Array<typeof connectedReview.Type>
 ) {
   if (attempt.status !== 200) {
     yield* native(() => attempt.arrayBuffer());
@@ -93,16 +36,19 @@ const collectApproval = Effect.fnUntraced(function* (
     return;
   }
 
-  approvals.push(yield* Schema.decodeUnknownEffect(connected)(yield* native(() => attempt.json())));
+  approvals.push(
+    yield* Schema.decodeUnknownEffect(connectedReview)(yield* native(() => attempt.json()))
+  );
 });
 
 const exchangeApproval = Effect.fnUntraced(function* (
-  approval: typeof connected.Type,
-  input: Readonly<{ runtime: Miniflare; clientId: string; verifier: string }>,
+  approval: typeof connectedReview.Type,
+  { runtime, ...client }: Readonly<{ runtime: Miniflare; clientId: string; verifier: string }>,
   exchanged: { count: number }
 ) {
   const exchange = yield* exchangeCode({
-    ...input,
+    runtime,
+    ...client,
     code: authorizationCode(approval.callback),
   });
 
@@ -119,19 +65,23 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
         const client = yield* publicClient(runtime, ["read", "write"]);
         const owner = yield* seedOAuthOwners(runtime);
         const requestId = reviewRequestId(client.start);
-        const choice = yield* reviewChoice(runtime, requestId);
 
-        const first = yield* connect(runtime, alice, choice);
+        const choice = yield* reviewChoice(runtime, client.start, {
+          scopes: ["read", "write"],
+          subject: alice,
+        });
+
+        const first = yield* connect(runtime, choice);
         expect(first.status).toBe(200);
 
-        const firstConnected = yield* Schema.decodeUnknownEffect(connected)(
+        const firstConnected = yield* Schema.decodeUnknownEffect(connectedReview)(
           yield* native(() => first.json())
         );
 
-        const repeated = yield* connect(runtime, alice, choice);
+        const repeated = yield* connect(runtime, choice);
         expect(repeated.status).toBe(200);
 
-        const repeatedConnected = yield* Schema.decodeUnknownEffect(connected)(
+        const repeatedConnected = yield* Schema.decodeUnknownEffect(connectedReview)(
           yield* native(() => repeated.json())
         );
 
@@ -176,7 +126,7 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
 
         yield* native(() => replayed.arrayBuffer());
 
-        const afterExchange = yield* connect(runtime, alice, choice);
+        const afterExchange = yield* connect(runtime, choice);
         expect(afterExchange.status).toBe(400);
         expect(yield* native(() => afterExchange.json())).toEqual({ error: "invalid_request" });
 
@@ -203,15 +153,17 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       const runtime = yield* (yield* nativeOAuthPlatform)();
       const client = yield* publicClient(runtime, ["read", "write"]);
       yield* seedOAuthOwners(runtime);
-      const requestId = reviewRequestId(client.start);
-      const choice = yield* reviewChoice(runtime, requestId);
 
-      const attempts = yield* Effect.all(
-        [connect(runtime, alice, choice), connect(runtime, alice, choice)],
-        { concurrency: "unbounded" }
-      );
+      const choice = yield* reviewChoice(runtime, client.start, {
+        scopes: ["read", "write"],
+        subject: alice,
+      });
 
-      const approvals: Array<typeof connected.Type> = [];
+      const attempts = yield* Effect.all([connect(runtime, choice), connect(runtime, choice)], {
+        concurrency: "unbounded",
+      });
+
+      const approvals: Array<typeof connectedReview.Type> = [];
 
       yield* Effect.forEach(attempts, (attempt) => collectApproval(attempt, approvals), {
         discard: true,
@@ -248,7 +200,11 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
         const client = yield* publicClient(runtime, ["read", "write"]);
         const owner = yield* seedOAuthOwners(runtime);
         const requestId = reviewRequestId(client.start);
-        const choice = yield* reviewChoice(runtime, requestId);
+
+        const choice = yield* reviewChoice(runtime, client.start, {
+          scopes: ["read", "write"],
+          subject: alice,
+        });
 
         yield* owner.exec(
           "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms) VALUES('90000000-0000-4000-8000-000000000254',?,'processing_withdrawal',?)",
@@ -256,7 +212,7 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
           owner.now + 1
         );
 
-        const refusal = yield* connect(runtime, alice, choice);
+        const refusal = yield* connect(runtime, choice);
         expect(refusal.status).toBe(400);
         expect(yield* native(() => refusal.json())).toEqual({ error: "consent_withdrawn" });
 
@@ -292,10 +248,13 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       const runtime = yield* (yield* nativeOAuthPlatform)();
       const client = yield* publicClient(runtime, ["read", "write"]);
       const owner = yield* seedOAuthOwners(runtime);
-      const requestId = reviewRequestId(client.start);
-      const choice = yield* reviewChoice(runtime, requestId);
 
-      const forged = yield* connect(runtime, alice, {
+      const choice = yield* reviewChoice(runtime, client.start, {
+        scopes: ["read", "write"],
+        subject: alice,
+      });
+
+      const forged = yield* connect(runtime, {
         ...choice,
         expiresAt: DateTime.formatIso(DateTime.makeUnsafe(Date.parse(choice.expiresAt) + 1)),
       });
@@ -309,7 +268,7 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
         alice.user
       );
 
-      const stale = yield* connect(runtime, alice, choice);
+      const stale = yield* connect(runtime, choice);
       expect(stale.status).toBe(401);
 
       expect(yield* native(() => stale.json())).toEqual({ error: "unauthenticated" });

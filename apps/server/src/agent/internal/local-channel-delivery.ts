@@ -15,7 +15,7 @@ import { OutboundHttpLive } from "~/outbound-http/outbound-http-runtime";
 import type { ExternalEventBindings } from "~/directory/directory-contract";
 import { claimRegisteredSend, recordRegisteredSend } from "~/whatsapp/whatsapp";
 import { preserveStoreAlarm, withStoreCapacity } from "~/runtime/sqlite/sqlite";
-import { HostedSender } from "~/whatsapp/operations";
+import { HostedSender } from "~/whatsapp/runtime";
 
 const retryMs = 5000;
 

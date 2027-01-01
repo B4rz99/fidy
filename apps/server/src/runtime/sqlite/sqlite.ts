@@ -29,8 +29,8 @@ import {
 } from "~/maintenance/maintenance-contract";
 import { digestBytes } from "~/secret-material/secret-material";
 import {
-  StoreAlarm,
   type BaselinedStoreHistory,
+  StoreAlarm,
   type StoreBaseline,
   StoreCapacity,
   type StoreCapacityEvidence,
@@ -474,6 +474,10 @@ export const withStoreCapacity =
       admission === "growth" ? Effect.andThen(admitGrowth, work) : work
     );
 
+export const storeAlarm = (storage: DurableObjectStorage): StoreAlarm["Service"] => ({
+  preserve: (instant) => preserveStoreAlarm(storage, instant),
+});
+
 export const sqliteStoreLayer = ({
   storage,
   owner,
@@ -486,7 +490,7 @@ export const sqliteStoreLayer = ({
   Layer.mergeAll(
     layer({ storage }),
     Layer.succeed(StoreCapacity, makeCapacity(storage, owner, ceilingBytes)),
-    Layer.succeed(StoreAlarm, { preserve: (instant) => preserveStoreAlarm(storage, instant) })
+    Layer.succeed(StoreAlarm, storeAlarm(storage))
   );
 
 export const createStoreRuntime = (

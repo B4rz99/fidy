@@ -59,7 +59,6 @@ import {
   repairLocalHostedAlarm,
 } from "~/agent/agent-runtime";
 import { replaceLocalProposedAnswer } from "~/agent/agent";
-import { sendWhatsAppOnce, whatsappNoticeReach } from "~/whatsapp/whatsapp";
 import {
   drainLocalUser,
   keepErasedStoreEmpty,
@@ -220,7 +219,12 @@ import {
   statusDeliveryUrl,
   unreadableRefusalUrl,
 } from "~/whatsapp/whatsapp-contract";
-import { nativeDeliveryRequest, nativeUnreadableRefusal } from "~/whatsapp/whatsapp-runtime";
+import {
+  nativeDeliveryRequest,
+  nativeUnreadableRefusal,
+  sendWhatsAppOnce,
+  whatsappNoticeReach,
+} from "~/whatsapp/whatsapp-runtime";
 import {
   type LocalBillingCollection,
   type LocalRefundWork,
@@ -301,7 +305,7 @@ import {
   ownerCheckRequest,
   ownerCheckResponse,
 } from "~/maintenance/maintenance-contract";
-import { HostedSender, TemplateSenders } from "~/whatsapp/operations";
+import { HostedSender, TemplateSenders } from "~/whatsapp/runtime";
 import { deliverNotices, forwardingAddressStanding, repairNoticeAlarm } from "~/notices/notices";
 import { CurrentUpgradeDestination } from "~/canonical-admission/canonical-admission-contract";
 
@@ -679,14 +683,13 @@ export class UserStore extends DurableObject<UserStoreEnvironment> {
 
         type Work = (typeof families)[number] | ReturnType<typeof deliverThenOffer>;
 
+        const sandbox = bancolombiaSandboxAdmission(this.env);
+
         return recoverUserWork<Effect.Error<Work>, Effect.Services<Work>>({
           families,
           notices: deliverThenOffer(this.env, this.ctx.storage, this.owns),
           hosted: this.hostedWork().pipe(
-            Effect.provideService(
-              ConnectionSandboxAdmission,
-              bancolombiaSandboxAdmission(this.env)
-            ),
+            Effect.provideService(ConnectionSandboxAdmission, sandbox),
             Effect.mapError((cause) => new Cause.UnknownError(cause))
           ),
           timeoutMs: pendingExecutionRecoveryMs,

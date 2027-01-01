@@ -9,7 +9,6 @@ import json
 import re
 import stat
 import struct
-import sys
 import zipfile
 from pathlib import Path
 
@@ -63,7 +62,7 @@ def check_line(value, field, limit):
 
 
 def main():
-    output = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "dist" / "plugin"
+    output = ROOT / "dist" / "plugin"
     manifest_path = SOURCE / "plugin.json"
     mcp_path = SOURCE / "mcp.json"
 

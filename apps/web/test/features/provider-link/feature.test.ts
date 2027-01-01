@@ -243,6 +243,20 @@ it.each([
   )
 );
 
+it("is uncertain when the answer to a link cannot be read, because the account may be linked", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      installPopup();
+      const { server } = openPrompt();
+      answerLink(server, { status: 200, body: { status: "linked" } });
+      press("Vincular con Google");
+
+      const feedback = yield* shown(() => find("[data-provider-feedback]"));
+      expect(feedback.textContent).toContain("No pudimos confirmar la vinculación");
+      expect(feedback.getAttribute("role")).toBe("note");
+    })
+  ));
+
 it("tells a User whose account already has a ProviderCredential and retires the prompt", () =>
   Effect.runPromise(
     Effect.gen(function* () {

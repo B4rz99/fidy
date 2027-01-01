@@ -39,7 +39,6 @@ import {
 import { correctionInput } from "~/transactions/internal/transaction-corrections";
 import { transactionPairInput } from "~/transactions/internal/transaction-reconciliation";
 import { transactionInput } from "~/transactions/internal/transaction-input";
-import type { StoreAlarm } from "~/runtime/sqlite/sqlite-contract";
 
 export { readPrivacyPage as readScopedPrivacyPage } from "~/transactions/internal/sqlite-privacy";
 
@@ -128,12 +127,12 @@ const wakeForFacts = <A, E>(
     input: A,
     user: UserId,
     current: number
-  ) => Effect.Effect<LocalMutationResult, E, SqliteClient | StoreAlarm>
+  ) => Effect.Effect<LocalMutationResult, E, SqliteClient>
 ): ((
   input: A,
   user: UserId,
   current: number
-) => Effect.Effect<LocalMutationResult, E | Cause.UnknownError, SqliteClient | StoreAlarm>) =>
+) => Effect.Effect<LocalMutationResult, E | Cause.UnknownError, SqliteClient>) =>
   Effect.fn(function* (input: A, user: UserId, current: number) {
     const outcome = yield* work(input, user, current);
 

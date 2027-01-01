@@ -142,39 +142,31 @@ const {
   CaptureNeedsReview,
 } = NoticeTemplateConfiguration.fields;
 
+type ApprovedTemplate<Body extends string> = Readonly<{
+  name: string;
+  language: "es";
+  approval: "approved";
+  body: Body;
+}>;
+
+const approved = <Body extends string>(
+  name: string,
+  template: Readonly<{ fields: Readonly<{ body: Readonly<{ literal: Body }> }> }>
+): ApprovedTemplate<Body> => ({
+  name,
+  language: "es",
+  approval: "approved",
+  body: template.fields.body.literal,
+});
+
 const developmentNoticeTemplates = Schema.encodeSync(
   Schema.fromJsonString(NoticeTemplateConfiguration)
 )({
-  ProviderLinkReminder: {
-    name: "fidy_provider_link_reminder",
-    language: "es",
-    approval: "approved",
-    body: ProviderLinkReminder.fields.body.literal,
-  },
-  GmailForwardingVerified: {
-    name: "fidy_gmail_forwarding_verified",
-    language: "es",
-    approval: "approved",
-    body: GmailForwardingVerified.fields.body.literal,
-  },
-  OAuthConnectionExpiring: {
-    name: "fidy_oauth_connection_expiring",
-    language: "es",
-    approval: "approved",
-    body: OAuthConnectionExpiring.fields.body.literal,
-  },
-  TrialPeriodEnding: {
-    name: "fidy_trial_period_ending",
-    language: "es",
-    approval: "approved",
-    body: TrialPeriodEnding.fields.body.literal,
-  },
-  CaptureNeedsReview: {
-    name: "fidy_capture_needs_review",
-    language: "es",
-    approval: "approved",
-    body: CaptureNeedsReview.fields.body.literal,
-  },
+  ProviderLinkReminder: approved("fidy_provider_link_reminder", ProviderLinkReminder),
+  GmailForwardingVerified: approved("fidy_gmail_forwarding_verified", GmailForwardingVerified),
+  OAuthConnectionExpiring: approved("fidy_oauth_connection_expiring", OAuthConnectionExpiring),
+  TrialPeriodEnding: approved("fidy_trial_period_ending", TrialPeriodEnding),
+  CaptureNeedsReview: approved("fidy_capture_needs_review", CaptureNeedsReview),
 });
 
 export const operatingBindings = Effect.fn(function* (release: NativeRelease) {

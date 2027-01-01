@@ -14,12 +14,12 @@ import {
   ProviderGate,
   ProviderPurpose,
   ProviderRecoveryCode,
-  ProviderResult,
   type ProviderSignIn,
   ProviderSignInState,
   useProviderSignIn,
 } from "@/features/provider-sign-in/code";
 import { destinationAfterLogin } from "@/session/login-destination";
+import { useSession } from "@/session/session-context";
 import {
   AccessAction,
   AccessHeading,
@@ -169,16 +169,14 @@ const AccountFeedback = ({
 
   return (
     <div className="contents" ref={signupRefused(intent, signIn) ? rereadDisclosure : undefined}>
-      <ProviderFeedback
-        signIn={signIn}
-        announcePending={true}
-        purpose="Account"
-        action={Option.none()}
-      />
+      <ProviderFeedback signIn={signIn} purpose="Account" />
       {ProviderSignInState.$is("Pending")(signIn.state) && (
-        <Button variant="outline" onClick={signIn.cancel}>
-          Cancelar
-        </Button>
+        <>
+          <output data-provider-feedback="">Esperando confirmación…</output>
+          <Button variant="outline" onClick={signIn.cancel}>
+            Cancelar
+          </Button>
+        </>
       )}
     </div>
   );
@@ -186,40 +184,24 @@ const AccountFeedback = ({
 
 const PrincipalAccess = ({
   intent,
-  setIntent,
+  switchIntent,
+  signIn,
+  disclosure,
+  refresh,
   children,
-}: Readonly<{
-  intent: Intent;
-  setIntent: (intent: Intent) => void;
-  children: ReactNode;
-}>): JSX.Element => {
+}: SignupDisclosureRead &
+  Readonly<{
+    intent: Intent;
+    switchIntent: () => void;
+    signIn: ProviderSignIn;
+    children: ReactNode;
+  }>): JSX.Element => {
   const router = useRouter();
-  const { disclosure, refresh } = useSignupDisclosure();
-
-  const settled = useCallback(
-    (result: ProviderResult): void => {
-      if (ProviderResult.$is("Authenticated")(result)) {
-        window.location.assign(destinationAfterLogin(router.state.location.search));
-      }
-    },
-    [router]
-  );
-
-  const { mounted, ...signIn } = useProviderSignIn({
-    purpose: Option.some(ProviderPurpose.Account({ intent })),
-    gate: gateFor(intent, disclosure),
-    onSettled: settled,
-  });
-
   const confirmingIdentity = router.state.location.search.resume !== undefined;
   const confirmingToken = router.state.location.search.resume === "pat";
 
   return (
-    <div
-      ref={mounted}
-      data-access-principal=""
-      data-access-signup={intent === "signup" ? "" : undefined}
-    >
+    <div data-access-principal="" data-access-signup={intent === "signup" ? "" : undefined}>
       <AccessHeading>
         {confirmingIdentity ? "Confirma tu identidad" : headingForIntent(intent)}
       </AccessHeading>
@@ -231,13 +213,7 @@ const PrincipalAccess = ({
       <ProviderChoices signIn={signIn} presentation="compact" />
       {intent === "login" ? children : null}
       {router.state.location.search.resume === undefined && (
-        <JoinToggle
-          intent={intent}
-          switchIntent={() => {
-            signIn.reset();
-            setIntent(intent === "signup" ? "login" : "signup");
-          }}
-        />
+        <JoinToggle intent={intent} switchIntent={switchIntent} />
       )}
       <ProviderRecoveryCode signIn={signIn} onSaved={() => undefined} />
     </div>
@@ -251,20 +227,52 @@ const AccessMethods = ({
 }>): JSX.Element => {
   const [method, setMethod] = useState<"principal" | "email" | "whatsapp">("principal");
   const [intent, setIntent] = useState<Intent>("login");
+  const router = useRouter();
+  const session = useSession();
+  const { disclosure, refresh } = useSignupDisclosure();
+
+  const { mounted, ...signIn } = useProviderSignIn({
+    purpose: Option.some(ProviderPurpose.Account({ intent })),
+    gate: gateFor(intent, disclosure),
+    onSettled: () => {
+      session.completeLogin();
+      window.location.assign(destinationAfterLogin(router.state.location.search));
+    },
+  });
+
+  const switchIntent = (): void => {
+    signIn.reset();
+    setIntent(intent === "signup" ? "login" : "signup");
+  };
 
   const choose = (next: AccessMethod | "principal"): void => {
     pairing.cancel();
-    setMethod(next === "email" || next === "whatsapp" ? next : "principal");
 
-    if (next === "whatsapp") pairing.start();
+    if (next === "email" || next === "whatsapp") {
+      signIn.reset();
+      setMethod(next);
+
+      if (next === "whatsapp") pairing.start();
+
+      return;
+    }
+
+    refresh();
+    setMethod("principal");
+
+    if (next !== "principal") signIn.choose(next);
   };
 
-  return method === "principal" ? (
-    <PrincipalAccess intent={intent} setIntent={setIntent}>
-      <LoginMethods choose={choose} />
-    </PrincipalAccess>
-  ) : (
-    pairing.render(method, choose)
+  return (
+    <div ref={mounted}>
+      {method === "principal" ? (
+        <PrincipalAccess {...{ intent, switchIntent, signIn, disclosure, refresh }}>
+          <LoginMethods choose={choose} />
+        </PrincipalAccess>
+      ) : (
+        pairing.render(method, choose)
+      )}
+    </div>
   );
 };
 

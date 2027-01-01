@@ -466,29 +466,29 @@
       "owner": "user",
       "version": 67,
       "id": "notices",
-      "checksum": "c8878aac195771a6ee025789c286820f30b74b94efd95d15d82ced46d1ddc9af",
-      "layout": "b472a5095fb41095ed9ff60f0231c4b5559990d8531bb33276856e9f960ab1af"
+      "checksum": "961f6530f13045ded0136ecb70d42c12fb189542462d9f4d38dd88107b178836",
+      "layout": "4471c58cc09bf24b885907ab22c4979e925782276032fd148e0126762b0ee04a"
     },
     {
       "owner": "user",
       "version": 68,
       "id": "forwarding-verification-standing",
       "checksum": "6d43991c90ee253051fd6f82380d1d5a26bb442de289b24a2a2fc27972463dee",
-      "layout": "f8289c277d68b20bf6e409316d691efbd7bb25bfba8f6b316e6147b7d4199677"
+      "layout": "5f70decb251b87b06d8553ce02f4ce0924ae9c05e5db493161e221a59717dd1d"
     },
     {
       "owner": "user",
       "version": 69,
       "id": "forwarding-announced-filter-revision",
       "checksum": "1f277071ecfd241af6f8a8c6bd9f50d075f29a0247d90b869d33cf8ff0e3497f",
-      "layout": "28bae5effc93f4022b930134eebfb299ab1ccebfeaff1a3eceeb33c1a15e6921"
+      "layout": "f037671de88fc95d8f3891663479b09a0511c3a44a90b40db2bb44d0f36ccb26"
     },
     {
       "owner": "user",
       "version": 70,
       "id": "oauth-approval-generation",
       "checksum": "1e318f1478795892f3ba186a3fc50afd02c99f999c1c71f90e3354e551b1328c",
-      "layout": "d9dc1796cd54016edee5fbaaeb17bc1406b58727444d2011610b38c848147283"
+      "layout": "eb8e838479c803b8c91036433f5592df8192c80496636043e81871ff142ea208"
     }
   ],
   "statements": [
@@ -618,7 +618,7 @@
     "CREATE TABLE hosted_whatsapp_waiting(user_id TEXT NOT NULL REFERENCES users(id),portfolio TEXT NOT NULL,message TEXT NOT NULL,bsuid TEXT NOT NULL,endpoint TEXT NOT NULL,occurred_ms INTEGER NOT NULL,kept_ms INTEGER NOT NULL,reply_to TEXT,sandbox_phone TEXT,text TEXT NOT NULL,turn_id TEXT REFERENCES hosted_turns(id) ON DELETE CASCADE, media_id TEXT,PRIMARY KEY(user_id,portfolio,message)) STRICT",
     "CREATE TABLE budgets (\n          id TEXT PRIMARY KEY NOT NULL,\n          user_id TEXT NOT NULL REFERENCES users(id),\n          category_id TEXT NOT NULL REFERENCES categories(id),\n          category_revision TEXT NOT NULL,\n          currency TEXT NOT NULL,cap TEXT NOT NULL,created_at_ms INTEGER NOT NULL,updated_at_ms INTEGER NOT NULL,\n          group_name TEXT NOT NULL,starts_month TEXT,\n          UNIQUE(user_id,id)\n        ) STRICT",
     "CREATE TABLE budget_month_plan_records (\n          kind TEXT NOT NULL CHECK(kind IN ('cap','plan','currency')),\n          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,\n          month TEXT NOT NULL,budget_id TEXT,cap TEXT,currency TEXT,\n          FOREIGN KEY(user_id,budget_id) REFERENCES budgets(user_id,id) ON DELETE CASCADE,\n          CHECK((kind='plan')=(budget_id IS NULL) AND (kind='cap')=(cap IS NOT NULL) AND (kind='currency')=(currency IS NOT NULL))\n        ) STRICT",
-    "CREATE TABLE notices(id TEXT PRIMARY KEY NOT NULL,user_id TEXT NOT NULL REFERENCES users(id),\n  kind TEXT NOT NULL,\n  natural_key TEXT NOT NULL,notice_json TEXT,correlation TEXT NOT NULL UNIQUE,staged_ms INTEGER NOT NULL,not_before_ms INTEGER NOT NULL,\n  expires_ms INTEGER NOT NULL,retain_until_ms INTEGER NOT NULL,due_ms INTEGER,attempts INTEGER NOT NULL DEFAULT 0,started_ms INTEGER,\n  outcome TEXT CHECK(outcome IN('accepted','rejected','ambiguous','window_closed','withdrawn','unreachable','expired')),seen_ms INTEGER,\n  dependency_kind TEXT NOT NULL DEFAULT 'Independent' CHECK(dependency_kind IN('Independent','ProviderLink','TrialPeriod','OAuthConnection')),\n  dependency_connection_id TEXT,dependency_trial_ends_ms INTEGER,dependency_expires_ms INTEGER,\n  agent_visible INTEGER NOT NULL DEFAULT 1 CHECK(agent_visible IN(0,1)),\n  UNIQUE(user_id,kind,natural_key),CHECK((outcome IS NULL)=(due_ms IS NOT NULL))) STRICT",
+    "CREATE TABLE notices(id TEXT PRIMARY KEY NOT NULL,user_id TEXT NOT NULL REFERENCES users(id),\n  kind TEXT NOT NULL,\n  natural_key TEXT NOT NULL,notice_json TEXT,correlation TEXT NOT NULL UNIQUE,staged_ms INTEGER NOT NULL,not_before_ms INTEGER NOT NULL,\n  expires_ms INTEGER NOT NULL,retain_until_ms INTEGER NOT NULL,due_ms INTEGER,attempts INTEGER NOT NULL DEFAULT 0,started_ms INTEGER,\n  outcome TEXT CHECK(outcome IN('accepted','rejected','ambiguous','window_closed','withdrawn','unreachable','expired')),seen_ms INTEGER,\n  UNIQUE(user_id,kind,natural_key),CHECK((outcome IS NULL)=(due_ms IS NOT NULL))) STRICT",
     "CREATE UNIQUE INDEX single_user ON users((1))",
     "CREATE VIEW reconciled_transactions AS SELECT COALESCE(reconciliation_row_ref,'member:'||id) AS rowid,user_id,id AS transaction_id,reconciliation_first_id AS first_transaction_id,reconciliation_second_id AS second_transaction_id FROM transactions WHERE reconciliation_first_id IS NOT NULL",
     "CREATE INDEX transaction_projection_leaf_recent ON transaction_projection_leaf\n  (user_id, occurred_at_ms DESC, created_at_ms DESC, id DESC)",
@@ -807,6 +807,6 @@
     "CREATE INDEX notice_due ON notices(due_ms) WHERE outcome IS NULL",
     "CREATE INDEX notice_retention ON notices(retain_until_ms) WHERE outcome IS NOT NULL",
     "CREATE INDEX notice_caps ON notices(user_id,kind,staged_ms)",
-    "CREATE INDEX notice_unread_agent ON notices(user_id,agent_visible,not_before_ms,retain_until_ms,staged_ms,id) WHERE seen_ms IS NULL"
+    "CREATE INDEX notice_unread_agent ON notices(user_id,not_before_ms,retain_until_ms) WHERE seen_ms IS NULL"
   ]
 }

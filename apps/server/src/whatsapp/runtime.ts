@@ -1,7 +1,7 @@
 import { buildProactivityTemplateSender } from "~/whatsapp/internal/proactivity-template";
 import type { ProactivityTemplateSender } from "./declarations";
 import { buildWeeklyQuestionSender } from "~/whatsapp/internal/weekly-question";
-import { Effect, Option, type Redacted } from "effect";
+import { Context, Effect, Layer, Option, type Redacted } from "effect";
 import type { HttpClient } from "effect/http";
 import {
   LookupCorrelation,
@@ -10,13 +10,21 @@ import {
   projectHostedStatus,
 } from "~/whatsapp/internal/kapso-webhook";
 import { buildInsightTemplateSender } from "~/whatsapp/internal/insight-template";
+import { buildNoticeTemplateSender } from "~/whatsapp/internal/notice-template";
+import { type E164PhoneNumber, type WhatsAppBusinessScopedUserId } from "~/identity/model.pure";
 import { TranscriptText } from "~/agent/model.pure";
-import { makeWhatsAppDelivery as buildDelivery } from "~/whatsapp/internal/kapso-client";
-import { type OutboundHttpService, makeKapsoOutboundHttp } from "~/outbound-http/operations";
 import {
+  makeWhatsAppDelivery,
+  maximumReplyButtonBodyLength,
+} from "~/whatsapp/internal/kapso-client";
+import { OutboundHttp, makeKapsoOutboundHttp } from "~/outbound-http/operations";
+import {
+  type HostedDeliveryCorrelationToken,
   type InsightTemplateSender,
   type InvalidWhatsAppPayload,
   type InvalidWhatsAppSignature,
+  type NoticeTemplateConfiguration,
+  type NoticeTemplateSender,
   type UnreadableKind,
   type WeeklyQuestionSender,
   type WhatsAppBusinessPhoneNumberId,
@@ -31,6 +39,14 @@ import {
   type WhatsAppStatusLookupAdmission,
   type WhatsAppStatusUnavailable,
 } from "./declarations";
+
+export { buildInsightTemplateSender as makeInsightTemplateSender } from "~/whatsapp/internal/insight-template";
+
+export { buildProactivityTemplateSender as makeProactivityTemplateSender } from "~/whatsapp/internal/proactivity-template";
+
+export { buildWeeklyQuestionSender as makeWeeklyQuestionSender } from "~/whatsapp/internal/weekly-question";
+
+export { makeWhatsAppDelivery };
 
 export const lifecycleVerifier = (
   input: Readonly<{
@@ -81,24 +97,78 @@ export const makeDeliveryVerifier = (
   });
 };
 
-export const makeInsightTemplateSender = (
-  input: Readonly<{
-    configuration: unknown;
-    outboundHttp: OutboundHttpService;
-  }>
-): InsightTemplateSender => buildInsightTemplateSender(input);
+const maximumTextLength = 4096;
 
-export const makeProactivityTemplateSender = (
-  input: Readonly<{ configuration: unknown; outboundHttp: OutboundHttpService }>
-): ProactivityTemplateSender => buildProactivityTemplateSender(input);
+const longText = /\S[^]{2047,4095}(?=\n|$)|\S[^]{0,4095}(?=\s|$)|\S[^]{0,4094}[^\uD800-\uDBFF]/g;
 
-export const makeWeeklyQuestionSender = (
-  input: Readonly<{ configuration: unknown; outboundHttp: OutboundHttpService }>
-): WeeklyQuestionSender => buildWeeklyQuestionSender(input);
+const excerpt = /^[^]{1,200}/u;
 
-export const makeWhatsAppDelivery: (
-  input: Parameters<typeof buildDelivery>[0]
-) => WhatsAppDelivery = (input) => buildDelivery(input);
+const longReviewPrompt = (review: TranscriptText): TranscriptText =>
+  TranscriptText.make(
+    `Revisa arriba el detalle completo. ¿Confirmas estos cambios?\n\n${review.match(excerpt)?.[0].trimEnd() ?? ""}…`
+  );
+
+const messageParts = (text: TranscriptText, hasButton: boolean): ReadonlyArray<string> => {
+  if (text.length <= (hasButton ? maximumReplyButtonBodyLength : maximumTextLength)) return [text];
+  const parts = text.match(longText) ?? [];
+
+  return hasButton ? [...parts, longReviewPrompt(text)] : parts;
+};
+
+export const makeHostedSender = ({
+  apiKey,
+  httpClient,
+  sandboxPhoneNumberId,
+}: Readonly<{
+  apiKey: Redacted.Redacted<string>;
+  httpClient: HttpClient.HttpClient;
+  sandboxPhoneNumberId: Option.Option<string>;
+}>) => {
+  const client = makeWhatsAppDelivery({
+    deliveryMode: "bsuid",
+    sandboxPhoneNumberId,
+    outboundHttp: makeKapsoOutboundHttp({ apiKey, httpClient }),
+  });
+
+  return ({
+    recipient,
+    sandboxPhone,
+    businessPhoneNumberId,
+    text,
+    correlationToken,
+    confirmation,
+  }: Readonly<{
+    recipient: WhatsAppBusinessScopedUserId;
+    sandboxPhone: Option.Option<E164PhoneNumber>;
+    businessPhoneNumberId: WhatsAppBusinessPhoneNumberId;
+    text: TranscriptText;
+    confirmation: Parameters<WhatsAppDelivery["sendText"]>[0]["confirmation"];
+    correlationToken: HostedDeliveryCorrelationToken;
+  }>): ReturnType<WhatsAppDelivery["sendText"]> =>
+    Effect.gen(function* () {
+      const contact = { businessPhoneNumberId, destination: { recipient, sandboxPhone } };
+      const parts = messageParts(text, Option.isSome(confirmation));
+
+      yield* Effect.forEach(
+        parts.slice(0, -1),
+        (part) =>
+          client.sendText({
+            ...contact,
+            text: TranscriptText.make(part),
+            opaqueCallbackData: Option.none(),
+            confirmation: Option.none(),
+          }),
+        { discard: true }
+      );
+
+      return yield* client.sendText({
+        ...contact,
+        text: TranscriptText.make(parts.at(-1) ?? text),
+        opaqueCallbackData: Option.some(correlationToken),
+        confirmation,
+      });
+    });
+};
 
 export const whatsAppDirectSender = (
   input: Readonly<{
@@ -107,7 +177,7 @@ export const whatsAppDirectSender = (
     sandboxPhoneNumberId: Option.Option<string>;
   }>
 ): WhatsAppDirectSender => {
-  const client = buildDelivery({
+  const client = makeWhatsAppDelivery({
     deliveryMode: "bsuid",
     sandboxPhoneNumberId: Option.filter(input.sandboxPhoneNumberId, (id) => id.length > 0),
     outboundHttp: makeKapsoOutboundHttp(input),
@@ -146,7 +216,7 @@ export const unreadableSender = (
     phoneNumberId: WhatsAppBusinessPhoneNumberId;
   }>
 ) => ReturnType<WhatsAppDelivery["sendText"]>) => {
-  const client = buildDelivery({
+  const client = makeWhatsAppDelivery({
     deliveryMode: "bsuid",
     sandboxPhoneNumberId: input.sandboxPhoneNumberId,
     outboundHttp: makeKapsoOutboundHttp(input),
@@ -170,3 +240,48 @@ export const unreadableSender = (
       opaqueCallbackData: Option.none(),
     });
 };
+
+export class HostedSender extends Context.Service<
+  HostedSender,
+  ReturnType<typeof makeHostedSender>
+>()("@fidy/server/whatsapp/runtime/HostedSender") {
+  static readonly make = (
+    input: Parameters<typeof makeHostedSender>[0]
+  ): Effect.Effect<ReturnType<typeof makeHostedSender>> =>
+    Effect.sync(() => makeHostedSender(input));
+
+  static readonly layer = (
+    input: Parameters<typeof makeHostedSender>[0]
+  ): Layer.Layer<HostedSender> => Layer.effect(HostedSender, HostedSender.make(input));
+}
+
+type TemplateSendersService = Readonly<{
+  insight: (configuration: unknown) => InsightTemplateSender;
+  proactivity: (configuration: unknown) => ProactivityTemplateSender;
+  weeklyQuestion: (configuration: unknown) => WeeklyQuestionSender;
+  notice: (configuration: NoticeTemplateConfiguration) => NoticeTemplateSender;
+}>;
+
+export class TemplateSenders extends Context.Service<TemplateSenders, TemplateSendersService>()(
+  "@fidy/server/whatsapp/runtime/TemplateSenders"
+) {
+  static readonly make: Effect.Effect<TemplateSendersService, never, OutboundHttp> =
+    OutboundHttp.pipe(
+      Effect.service,
+      Effect.map((outboundHttp) => ({
+        insight: (configuration: unknown) =>
+          buildInsightTemplateSender({ configuration, outboundHttp }),
+        proactivity: (configuration: unknown) =>
+          buildProactivityTemplateSender({ configuration, outboundHttp }),
+        weeklyQuestion: (configuration: unknown) =>
+          buildWeeklyQuestionSender({ configuration, outboundHttp }),
+        notice: (configuration: NoticeTemplateConfiguration) =>
+          buildNoticeTemplateSender({ configuration, outboundHttp }),
+      }))
+    );
+
+  static readonly layer: Layer.Layer<TemplateSenders, never, OutboundHttp> = Layer.effect(
+    this,
+    this.make
+  );
+}

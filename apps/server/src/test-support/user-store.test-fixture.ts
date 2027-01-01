@@ -529,8 +529,7 @@ type NativeFixture =
   | "billing"
   | "browser"
   | "login"
-  | "oauth"
-  | "oauth-email";
+  | "oauth";
 
 const minuteMs = 60000;
 
@@ -625,7 +624,6 @@ const fixtureModules: Partial<Record<NativeFixture, string>> = {
   erasure: "./test-support/erasure-worker.test-fixture.ts",
   login: "./test-support/login-email-worker.test-fixture.ts",
   connection: "./test-support/connection-worker.test-fixture.ts",
-  "oauth-email": "./agent/hosted-alarm.test-fixture.ts",
 };
 
 const billingFeature = {
@@ -665,7 +663,7 @@ type FixtureWorkers = Readonly<{
 }>;
 
 const fixtureWorkers = (mode: NativeFixture): FixtureWorkers => {
-  const withBilling = ["billing", "erasure", "oauth-email"].includes(mode);
+  const withBilling = ["billing", "erasure"].includes(mode);
   const withOidc = ["app", "browser", "login"].includes(mode);
   const enabledOidc = mode === "app" ? uploadFeature : oidcFeature;
 
@@ -675,7 +673,7 @@ const fixtureWorkers = (mode: NativeFixture): FixtureWorkers => {
     billing: withBilling ? billingFeature : disabledFeature,
     oidc: withOidc ? enabledOidc : disabledFeature,
     coreModule: fixtureModules[mode] ?? "./test-support/settled-worker.test-fixture.ts",
-    ingressOptions: ["oauth", "connection", "hosted", "oauth-email"].includes(mode)
+    ingressOptions: ["oauth", "connection", "hosted"].includes(mode)
       ? { upstream: "https://api.fidyapp.com" }
       : {},
   };
@@ -947,8 +945,6 @@ export const nativeUserPlatform = createUserPlatform("user");
 export const nativeBillingPlatform = createUserPlatform("billing");
 
 export const nativeOAuthPlatform = createUserPlatform("oauth");
-
-export const nativeOAuthEmailPlatform = createUserPlatform("oauth-email");
 
 export const nativeFleetPlatform = createUserPlatform("fleet");
 

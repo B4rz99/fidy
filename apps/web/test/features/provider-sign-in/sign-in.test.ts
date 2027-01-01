@@ -5,10 +5,10 @@ import { it } from "@effect/vitest";
 import { afterEach, expect, vi } from "vitest";
 import { openProviderPopup } from "@/features/provider-sign-in/popup";
 import {
+  type ProviderIssue,
   ProviderPurpose,
-  type ProviderResult,
+  ProviderResult,
   ProviderSignInState,
-  issueSeverity,
   openProviderSignIn,
 } from "@/features/provider-sign-in/sign-in";
 import type { ProviderSignInOwner } from "@/features/provider-sign-in/sign-in";
@@ -102,10 +102,7 @@ type OwnerFixture = Readonly<{
   unmount: () => void;
 }>;
 
-const fixture = (
-  replies: ReadonlyArray<Reply>,
-  options?: Readonly<{ onAuthenticated: () => void }>
-): OwnerFixture => {
+const fixture = (replies: ReadonlyArray<Reply>): OwnerFixture => {
   vi.useFakeTimers();
   vi.setSystemTime(1794315600000);
   const sent: Array<string> = [];
@@ -156,17 +153,13 @@ const fixture = (
     httpClient: Layer.succeed(HttpClient.HttpClient, http),
   });
 
-  let state: ProviderSignInState = ProviderSignInState.Ready({
-    issue: Option.none(),
-    last: Option.none(),
-  });
+  let state: ProviderSignInState = ProviderSignInState.Ready({ issue: Option.none() });
 
   const owner = openProviderSignIn({
     client,
     onSettled: (result) => {
       settled.push(result);
     },
-    onAuthenticated: options?.onAuthenticated ?? ((): void => undefined),
     sessionIssued: Effect.succeed(false),
   });
 
@@ -195,7 +188,7 @@ const fixture = (
       const popup = openProviderPopup();
 
       if (Option.isNone(popup)) {
-        owner.popupBlocked(provider);
+        owner.popupBlocked();
 
         return;
       }
@@ -285,7 +278,6 @@ it("reports a blocked popup as a warning without sending any request", () => {
   expect(ProviderSignInState.$is("Ready")(state) && state.issue).toEqual(
     Option.some("popupBlocked" as const)
   );
-  expect(issueSeverity.popupBlocked).toBe("warning");
 });
 
 it.effect("keeps a rejected verification reviewable and closes the popup", () =>
@@ -307,154 +299,86 @@ it.effect("keeps a rejected verification reviewable and closes the popup", () =>
     expect(ProviderSignInState.$is("Ready")(state) && state.issue).toEqual(
       Option.some("refused" as const)
     );
-    expect(issueSeverity.refused).toBe("error");
   })
 );
 
-it.effect("a transport failure losing the approval response is uncertain", () =>
-  Effect.gen(function* () {
-    openPopup();
-
-    const current = fixture([
-      pairingReply,
-      startedReply("google"),
-      statusReply("verified"),
-      transportLoss(),
-    ]);
-
-    current.choose("google", approvalPurpose);
-    yield* Effect.tryPromise(() => vi.advanceTimersByTimeAsync(2000));
-
-    const state = current.state();
-    expect(state._tag).toBe("Ready");
-    expect(ProviderSignInState.$is("Ready")(state) && state.issue).toEqual(
-      Option.some("uncertain" as const)
-    );
-    expect(current.settled).toEqual([]);
-  })
-);
-
-it.effect("an undeclared connect failure is uncertain rather than refused", () =>
-  Effect.gen(function* () {
-    openPopup();
-
-    const current = fixture([
-      pairingReply,
-      startedReply("google"),
-      statusReply("verified"),
-      immediate({ error: "unexpected_future_refusal" }, 400),
-    ]);
-
-    current.choose("google", approvalPurpose);
-    yield* Effect.tryPromise(() => vi.advanceTimersByTimeAsync(2000));
-
-    const state = current.state();
-    expect(state._tag).toBe("Ready");
-    expect(ProviderSignInState.$is("Ready")(state) && state.issue).toEqual(
-      Option.some("uncertain" as const)
-    );
-    expect(current.settled).toEqual([]);
-  })
-);
+const ready = (issue: ProviderIssue): ProviderSignInState =>
+  ProviderSignInState.Ready({ issue: Option.some(issue) });
 
 it.effect.each([
-  [{ error: "consent_withdrawn" }, 400, "consentWithdrawn"],
-  [{ error: "unauthenticated" }, 401, "refused"],
-  [{ error: "slow_down" }, 429, "refused"],
-  [{ error: "temporarily_unavailable" }, 503, "refused"],
-] as const)("maps the connect refusal %o to the %s issue", ([body, status, issue]) =>
+  { answer: "a lost response", reply: transportLoss(), state: ready("uncertain") },
+  {
+    answer: "an undeclared refusal",
+    reply: immediate({ error: "unexpected_future_refusal" }, 400),
+    state: ready("uncertain"),
+  },
+  {
+    answer: "withdrawn Consent",
+    reply: immediate({ error: "consent_withdrawn" }, 400),
+    state: ready("consentWithdrawn"),
+  },
+  {
+    answer: "an unauthenticated session",
+    reply: immediate({ error: "unauthenticated" }, 401),
+    state: ready("refused"),
+  },
+  {
+    answer: "a rate limit",
+    reply: immediate({ error: "slow_down" }, 429),
+    state: ready("refused"),
+  },
+  {
+    answer: "a temporary outage",
+    reply: immediate({ error: "temporarily_unavailable" }, 503),
+    state: ready("refused"),
+  },
+  {
+    answer: "a review that lapsed",
+    reply: immediate({ error: "invalid_request" }, 400),
+    state: ProviderSignInState.Settled({ result: ProviderResult.ReviewUnavailable() }),
+  },
+])("settles an approval answered by $answer", ({ reply, state }) =>
   Effect.gen(function* () {
     openPopup();
+
+    const current = fixture([pairingReply, startedReply("google"), statusReply("verified"), reply]);
+
+    current.choose("google", approvalPurpose);
+    yield* Effect.tryPromise(() => vi.advanceTimersByTimeAsync(2000));
+
+    expect(current.state()).toEqual(state);
+    expect(current.settled).toEqual(
+      ProviderSignInState.$is("Settled")(state) ? [state.result] : []
+    );
+  })
+);
+
+it.effect("cancelling an approval after its final request leaves the request open to a retry", () =>
+  Effect.gen(function* () {
+    openPopup();
+    const { promise: wait, resolve: release } = Promise.withResolvers<void>();
 
     const current = fixture([
       pairingReply,
       startedReply("google"),
       statusReply("verified"),
-      immediate(body, status),
+      { body: { connectionId: requestId, callback }, status: 200, wait },
     ]);
 
     current.choose("google", approvalPurpose);
-    yield* Effect.tryPromise(() => vi.advanceTimersByTimeAsync(2000));
-
-    const state = current.state();
-    expect(state._tag).toBe("Ready");
-    expect(ProviderSignInState.$is("Ready")(state) && state.issue).toEqual(Option.some(issue));
-  })
-);
-
-it.effect("an invalid review settles as unavailable", () =>
-  Effect.gen(function* () {
-    openPopup();
-
-    const current = fixture([
-      pairingReply,
-      startedReply("google"),
-      statusReply("verified"),
-      immediate({ error: "invalid_request" }, 400),
-    ]);
-
-    current.choose("google", approvalPurpose);
-    yield* Effect.tryPromise(() => vi.advanceTimersByTimeAsync(2000));
-
-    expect(current.state()._tag).toBe("Settled");
-    expect(current.settled.map((result) => result._tag)).toEqual(["ReviewUnavailable"]);
-  })
-);
-
-it.effect("cancelling before the final request is a warning cancellation", () =>
-  Effect.gen(function* () {
-    openPopup();
-    const { promise: wait } = Promise.withResolvers<void>();
-
-    const current = fixture([
-      pairingReply,
-      startedReply("google"),
-      { body: { status: "pending" }, status: 200, wait },
-    ]);
-
-    current.choose("google", approvalPurpose);
-    yield* Effect.tryPromise(() => vi.advanceTimersByTimeAsync(2000));
+    yield* Effect.tryPromise(() => vi.advanceTimersByTimeAsync(2500));
+    expect(current.sent).toContain("/web/oauth/connect");
     current.cancel();
+    release();
     yield* Effect.tryPromise(() => vi.advanceTimersByTimeAsync(2000));
 
     const state = current.state();
     expect(state._tag).toBe("Ready");
     expect(ProviderSignInState.$is("Ready")(state) && state.issue).toEqual(
-      Option.some("cancelled" as const)
+      Option.some("refused" as const)
     );
-    expect(issueSeverity.cancelled).toBe("warning");
-    expect(current.sent).not.toContain("/web/oauth/connect");
+    expect(current.settled).toEqual([]);
   })
-);
-
-it.effect(
-  "cancelling after the final request is uncertain about the outcome but retryable for approvals",
-  () =>
-    Effect.gen(function* () {
-      openPopup();
-      const { promise: wait, resolve: release } = Promise.withResolvers<void>();
-
-      const current = fixture([
-        pairingReply,
-        startedReply("google"),
-        statusReply("verified"),
-        { body: { connectionId: requestId, callback }, status: 200, wait },
-      ]);
-
-      current.choose("google", approvalPurpose);
-      yield* Effect.tryPromise(() => vi.advanceTimersByTimeAsync(2500));
-      expect(current.sent).toContain("/web/oauth/connect");
-      current.cancel();
-      release();
-      yield* Effect.tryPromise(() => vi.advanceTimersByTimeAsync(2000));
-
-      const state = current.state();
-      expect(state._tag).toBe("Ready");
-      expect(ProviderSignInState.$is("Ready")(state) && state.issue).toEqual(
-        Option.some("refused" as const)
-      );
-      expect(current.settled).toEqual([]);
-    })
 );
 
 it.effect.each(["pagehide", "fidy:authentication-ended"])(
@@ -540,31 +464,34 @@ it.effect("a late result from a superseded attempt is ignored after reset", () =
 );
 
 it.effect.each([
-  ["login", ProviderPurpose.Account({ intent: "login" }), "/web/providers/google/start"],
-  ["link", ProviderPurpose.Link(), "/web/providers/google/link-start-unused"],
-] as const)("shares cancellation before the final request across purposes", ([intent, purpose]) =>
-  Effect.gen(function* () {
-    openPopup();
-    const { promise: wait } = Promise.withResolvers<void>();
+  {
+    intent: "login",
+    purpose: ProviderPurpose.Account({ intent: "login" }),
+    accepted: Option.none(),
+  },
+  { intent: "link", purpose: ProviderPurpose.Link(), accepted: Option.some(revision) },
+  { intent: "oauth", purpose: approvalPurpose, accepted: Option.some(revision) },
+])(
+  "cancels a $intent sign-in before its final request without sending one",
+  ({ intent, purpose, accepted }) =>
+    Effect.gen(function* () {
+      openPopup();
+      const { promise: wait } = Promise.withResolvers<void>();
 
-    const current = fixture([
-      pairingReply,
-      startedReply("google"),
-      { body: { status: "pending" }, status: 200, wait },
-    ]);
+      const current = fixture([
+        pairingReply,
+        startedReply("google"),
+        { body: { status: "pending" }, status: 200, wait },
+      ]);
 
-    current.choose("google", purpose, intent === "login" ? Option.none() : Option.some(revision));
-    yield* Effect.tryPromise(() => vi.advanceTimersByTimeAsync(2000));
+      current.choose("google", purpose, accepted);
+      yield* Effect.tryPromise(() => vi.advanceTimersByTimeAsync(2000));
+      expect(current.payloads[0]).toMatchObject({ intent });
+      const sent = [...current.sent];
+      current.cancel();
+      yield* Effect.tryPromise(() => vi.advanceTimersByTimeAsync(2000));
 
-    expect(current.payloads[0]).toMatchObject({ intent });
-
-    current.cancel();
-    yield* Effect.tryPromise(() => vi.advanceTimersByTimeAsync(1000));
-
-    const state = current.state();
-    expect(state._tag).toBe("Ready");
-    expect(ProviderSignInState.$is("Ready")(state) && state.issue).toEqual(
-      Option.some("cancelled" as const)
-    );
-  })
+      expect(current.state()).toEqual(ready("cancelled"));
+      expect(current.sent).toEqual(sent);
+    })
 );

@@ -6,7 +6,7 @@ import { readBoundedRequestBody } from "~/http/http";
 import { newId } from "~/secret-material/secret-material";
 import { oauthResponse as jsonResponse } from "./response";
 
-const policy = Schema.decodeSync(RequestBodyPolicy)({
+export const oauthBodyPolicy = Schema.decodeSync(RequestBodyPolicy)({
   maximumBytes: 16384,
   deadlineMilliseconds: 3000,
 });
@@ -39,7 +39,7 @@ export const decodePayload = <Payload extends Schema.ConstraintDecoder<unknown>>
       return yield* Effect.fail(undefined);
     }
 
-    const bytes = yield* readBoundedRequestBody(input.request, policy);
+    const bytes = yield* readBoundedRequestBody(input.request, oauthBodyPolicy);
 
     const text = yield* Effect.try({
       try: () => new TextDecoder("utf-8", { fatal: true }).decode(bytes),

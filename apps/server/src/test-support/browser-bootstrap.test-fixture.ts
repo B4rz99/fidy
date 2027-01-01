@@ -61,7 +61,12 @@ const transport = (runtime: Miniflare): Pick<Browser, "api" | "headers" | "post"
   return { api, headers, post };
 };
 
-const browserWithIntent = (runtime: Miniflare, intent: "signup" | "login" | "link"): Browser => {
+type Intent =
+  | Readonly<{ intent: "signup"; consentRevision: string }>
+  | Readonly<{ intent: "oauth"; consentRevision: string; requestId: string }>
+  | Readonly<{ intent: "login" | "link" }>;
+
+const browserWithIntent = (runtime: Miniflare, intent: Intent): Browser => {
   const { api, headers, post } = transport(runtime);
 
   const pair = Effect.gen(function* () {
@@ -76,12 +81,7 @@ const browserWithIntent = (runtime: Miniflare, intent: "signup" | "login" | "lin
   const begin = Effect.fn(function* (provider: AuthenticationProvider) {
     const proof = yield* pair;
 
-    const started = yield* post(
-      `/web/providers/${provider}/start`,
-      intent === "signup"
-        ? { ...proof, intent, consentRevision: webSignupOffer() }
-        : { ...proof, intent }
-    );
+    const started = yield* post(`/web/providers/${provider}/start`, { ...proof, ...intent });
 
     expect(started.status).toBe(okStatus);
     const cookie = started.headers.get("set-cookie")?.split(";")[0] ?? "";
@@ -129,11 +129,19 @@ const browserWithIntent = (runtime: Miniflare, intent: "signup" | "login" | "lin
   return { api, headers, post, pair, verified, login, begin };
 };
 
-export const browser = (runtime: Miniflare): Browser => browserWithIntent(runtime, "signup");
+export const browser = (runtime: Miniflare): Browser =>
+  browserWithIntent(runtime, { intent: "signup", consentRevision: webSignupOffer() });
+
+export const reviewBrowser = ({
+  runtime,
+  requestId,
+}: Readonly<{ runtime: Miniflare; requestId: string }>): Browser =>
+  browserWithIntent(runtime, { intent: "oauth", consentRevision: webSignupOffer(), requestId });
 
 export const loginOnlyBrowser = (runtime: Miniflare): Browser =>
-  browserWithIntent(runtime, "login");
+  browserWithIntent(runtime, { intent: "login" });
 
-export const linkingBrowser = (runtime: Miniflare): Browser => browserWithIntent(runtime, "link");
+export const linkingBrowser = (runtime: Miniflare): Browser =>
+  browserWithIntent(runtime, { intent: "link" });
 
 export { chatWith, signedWebhook } from "./signed-whatsapp.test-fixture";

@@ -7,8 +7,6 @@ import { Context, Data, type Effect, Option } from "effect";
 import type { StoreAlarm } from "~/runtime/sqlite/sqlite-contract";
 import type { UserId } from "~/identity/model.pure";
 import type { OwnedStatement } from "~/owner-write/declarations";
-import type { OAuthConnectionId } from "./model.pure";
-import type { FreshSessionSubject } from "~/web-session/declarations";
 
 export class BootstrapUnavailable extends Data.TaggedError("BootstrapUnavailable")<{
   readonly cause: Option.Option<unknown>;
@@ -32,18 +30,14 @@ export type OAuthApprovalRefusal =
   | ApproverRefused
   | ApprovalUnavailable;
 
-export type VerifiedProviderApprover = Readonly<{
+export type OAuthApprover = Readonly<{
   user: UserId;
+  evidenceSession: string;
   creates: boolean;
-  admit: Effect.Effect<void, ApproverRefused | ApprovalUnavailable, SqliteClient | StoreAlarm>;
+  admit: (
+    current: number
+  ) => Effect.Effect<void, ApproverRefused | ApprovalUnavailable, SqliteClient | StoreAlarm>;
 }>;
-
-export type OAuthApprover = Data.TaggedEnum<{
-  SignedIn: { readonly session: FreshSessionSubject };
-  ProviderVerified: { readonly verified: VerifiedProviderApprover };
-}>;
-
-export const OAuthApprover = Data.taggedEnum<OAuthApprover>();
 
 export type ProveProviderApproval = (input: {
   readonly handoff: string;
@@ -52,7 +46,7 @@ export type ProveProviderApproval = (input: {
     readonly privateVerifier: string;
   };
   readonly requestId: string;
-}) => Effect.Effect<VerifiedProviderApprover, ApproverRefused | ApprovalUnavailable, SqliteClient>;
+}) => Effect.Effect<OAuthApprover, ApproverRefused | ApprovalUnavailable, SqliteClient>;
 
 export type LocalOAuthInvocation = {
   subject: OAuthCaller;
@@ -93,27 +87,3 @@ export const liveOAuthConnectionExistsCondition = ({
   sql: `EXISTS(SELECT 1 FROM oauth_connections WHERE user_id=${user.sql} AND id=${id.sql} AND expires_at_ms=${expiresAt.sql} AND expires_at_ms>? AND revoked_at_ms IS NULL)`,
   params: [...user.params, ...id.params, ...expiresAt.params, now],
 });
-
-export const liveOAuthConnectionCondition = ({
-  user,
-  id,
-  expiresAt,
-  now,
-}: Readonly<{
-  user: UserId;
-  id: OAuthConnectionId;
-  expiresAt: number;
-  now: number;
-}>): OwnedStatement => {
-  const exists = liveOAuthConnectionExistsCondition({
-    user: { sql: "?", params: [user] },
-    id: { sql: "?", params: [id] },
-    expiresAt: { sql: "?", params: [expiresAt] },
-    now,
-  });
-
-  return {
-    sql: `SELECT 1 WHERE ${exists.sql}`,
-    params: exists.params,
-  };
-};

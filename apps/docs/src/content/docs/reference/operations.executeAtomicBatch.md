@@ -13,7 +13,7 @@ Se evalúan los permisos de cada operación del lote.
 
 Plan requerido: **free**. Tipo: **mutation**.
 
-Confirmación sensible: **required**.
+Confirmación sensible: **hosted-only**.
 
 ## Interfaces
 

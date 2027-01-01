@@ -1,11 +1,10 @@
 import { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
 import { Clock, Data, DateTime, Effect, Option, Schema } from "effect";
 import { IanaTimeZone } from "~/kernel/context.pure";
-import { type DeliveryWindow, dayMs } from "~/kernel/time.pure";
+import { type DeliveryWindow, dayMs, decideDaytimeDeliveryWindow } from "~/kernel/time.pure";
 import { UserId } from "~/identity/model.pure";
-import { NextDayStep } from "~/onboarding/model.pure";
+import { type NextDayOffer, NextDayStep } from "~/onboarding/model.pure";
 import { decideNextDay, nextDayEarliest } from "~/onboarding/decisions.pure";
-import { decideInsightDelivery, deliveryWindowOf } from "~/insights/decisions.pure";
 import { ConsentSubject } from "~/consent/declarations";
 import { protectConsentStatement } from "~/consent/operations";
 import { findWhatsAppContact } from "~/agent/agent";
@@ -14,17 +13,20 @@ import { findUnansweredDisclosure } from "~/insights/insights";
 import { preserveStoreAlarm } from "~/runtime/sqlite/sqlite";
 import { getForwardingStanding } from "./progress";
 
-const Due = Schema.Struct({ user_id: UserId, next_offer_ms: Schema.Int, time_zone: IanaTimeZone });
+const Due = Schema.Struct({
+  user_id: UserId,
+  next_offer_ms: Schema.Int,
+  time_zone: IanaTimeZone,
+  whatsapp: Schema.BooleanFromBit,
+});
 
 const deliveryWindowAt = (at: number, timeZone: IanaTimeZone): DeliveryWindow =>
-  deliveryWindowOf(
-    decideInsightDelivery({
-      now: DateTime.makeUnsafe(at),
-      scheduledAt: DateTime.makeUnsafe(at),
-      expiresAt: DateTime.makeUnsafe(at + dayMs),
-      timeZone,
-    })
-  );
+  decideDaytimeDeliveryWindow({
+    now: DateTime.makeUnsafe(at),
+    earliestAt: DateTime.makeUnsafe(at),
+    expiresAt: DateTime.makeUnsafe(at + dayMs),
+    timeZone,
+  });
 
 const scheduleRetry = ({
   now,
@@ -49,7 +51,7 @@ const findDueOffer = Effect.fn(function* (now: number) {
     subject: ConsentSubject.Owner({ column: "u.id" }),
     requirement: "active",
     statement: {
-      sql: "SELECT o.user_id,o.next_offer_ms,u.time_zone FROM onboarding_progress o JOIN users u ON u.id=o.user_id WHERE o.next_offer IS NULL AND o.next_offer_ms<=? AND NOT EXISTS(SELECT 1 FROM erasure_requests) ",
+      sql: "SELECT o.user_id,o.next_offer_ms,u.time_zone,u.whatsapp_verified_at_ms IS NOT NULL AS whatsapp FROM onboarding_progress o JOIN users u ON u.id=o.user_id WHERE o.next_offer IS NULL AND o.next_offer_ms<=? AND NOT EXISTS(SELECT 1 FROM erasure_requests) ",
       params: [now],
     },
   });
@@ -70,12 +72,8 @@ const postpone = Effect.fn(function* (
   yield* preserveStoreAlarm(storage, at);
 });
 
-const settleOffer = Effect.fn(function* (
-  due: Due,
-  settled: Readonly<{ kind: ProactivityOffer["kind"]; outcome: ProactivityOfferOutcome }>
-) {
+const settleOffer = Effect.fn(function* (due: Due, offered: NextDayOffer | "none") {
   const sql = yield* SqliteClient;
-  const offered = settled.outcome === "enqueued" ? settled.kind : "none";
   yield* sql`UPDATE onboarding_progress SET next_offer=${offered} WHERE user_id=${due.user_id} AND next_offer IS NULL`;
 });
 
@@ -94,18 +92,13 @@ const offerDue = Effect.fn(function* <E, R>(
   const user = due.user_id;
   const timeZone = due.time_zone;
 
-  const sql = yield* SqliteClient;
-
-  const [identity] =
-    yield* sql`SELECT 1 FROM users WHERE id=${user} AND whatsapp_verified_at_ms IS NOT NULL`;
-
   const unansweredSince = yield* findUnansweredDisclosure(user, now);
 
   const step = decideNextDay({
     now,
     due: due.next_offer_ms,
     automaticForwarding: (yield* getForwardingStanding(user)).automatic,
-    whatsAppIdentity: identity !== undefined,
+    whatsAppIdentity: due.whatsapp,
     unansweredSince,
     timeZone,
     window: deliveryWindowAt(
@@ -116,9 +109,7 @@ const offerDue = Effect.fn(function* <E, R>(
 
   if (NextDayStep.$is("Sleep")(step)) return yield* postpone(due, { storage, at: step.until });
 
-  if (NextDayStep.$is("Drop")(step)) {
-    return yield* settleOffer(due, { kind: "manual-entry-reminder", outcome: "settled" });
-  }
+  if (NextDayStep.$is("Drop")(step)) return yield* settleOffer(due, "none");
 
   const contact = yield* findWhatsAppContact(user);
   const retry = scheduleRetry({ now, timeZone });
@@ -127,7 +118,7 @@ const offerDue = Effect.fn(function* <E, R>(
   const outcome = yield* offer({ user, kind: step.kind, contact: contact.value, now });
 
   if (outcome === "deferred") return yield* postpone(due, { storage, at: retry });
-  yield* settleOffer(due, { kind: step.kind, outcome });
+  yield* settleOffer(due, outcome === "enqueued" ? step.kind : "none");
 
   if (outcome === "enqueued") yield* preserveStoreAlarm(storage, now);
 });

@@ -6,7 +6,6 @@ import { AtomicBatchAdmission } from "~/operations/declarations";
 import {
   CanonicalAdmissionUnavailable,
   type CanonicalOutcome,
-  CurrentUpgradeDestination,
   type LocalMutationPlan,
   type LocalReviewFacts,
   upgradeDestinationNext,
@@ -25,7 +24,6 @@ import {
 } from "./local-batch-plans";
 import { selectChildren } from "./local-batch";
 import { localStanding } from "./local-mutation";
-import type { StoreAlarm } from "~/runtime/sqlite/sqlite-contract";
 
 type HostedContext = Context & {
   turnId: string;
@@ -33,11 +31,11 @@ type HostedContext = Context & {
   describe: (
     operation: string,
     input: Schema.Json
-  ) => Effect.Effect<Option.Option<string>, never, SqliteClient | StoreAlarm>;
+  ) => Effect.Effect<Option.Option<string>, never, SqliteClient>;
   present: (
     facts: LocalReviewFacts,
     child: Readonly<{ operation: string; params: Schema.Json }>
-  ) => Effect.Effect<LocalReviewFacts, CanonicalAdmissionUnavailable, SqliteClient | StoreAlarm>;
+  ) => Effect.Effect<LocalReviewFacts, CanonicalAdmissionUnavailable, SqliteClient>;
   allowed: (operation: CatalogOperation) => boolean;
 };
 
@@ -144,15 +142,13 @@ export const prepareHostedBatch = Effect.fn(function* (
   );
 
   if (Option.isSome(unentitled)) {
-    const destination = yield* CurrentUpgradeDestination;
-
     return yield* refuseChild(
       {
         ...unentitled.value,
         code: "paywall_required",
         message: "Your Subscription tier does not grant this operation.",
         outcome: "validation_failed",
-        next: upgradeDestinationNext({ destination, kind: "paywall_required" }),
+        next: yield* upgradeDestinationNext("paywall_required"),
       },
       audit
     );

@@ -1,5 +1,5 @@
 import { it } from "@effect/vitest";
-import { Clock, DateTime, Effect, Schema } from "effect";
+import { Clock, DateTime, Effect, Exit, Schema } from "effect";
 import { afterEach, expect, vi } from "vitest";
 import { newId } from "~/secret-material/secret-material";
 import { manualForward } from "~/test-support/forwarding-journey.test-fixture";
@@ -31,7 +31,10 @@ const purchase = ({
     .join("")}</table>`;
 
 const Disclosed = Schema.Struct({
-  data: Schema.Struct({ address: Schema.Struct({ address: Schema.String }) }),
+  data: Schema.Struct({
+    address: Schema.Struct({ address: Schema.String }),
+    filter: Schema.Struct({ criteria: Schema.String, revision: Schema.String }),
+  }),
 });
 
 const openWindow = (user: InProcessUser, instant: number): void => {
@@ -72,11 +75,16 @@ const start = Effect.fn(function* (sinceLastMessage = 0) {
   journey.replies("category", [{ confidence: "confident", category: "Restaurantes" }]);
   const response = yield* user.app("/ingestion/email-forwarding");
   const body = yield* Effect.tryPromise(() => response.json());
-  const { address } = (yield* Schema.decodeUnknownEffect(Disclosed)(body)).data.address;
+
+  const {
+    address: { address },
+    filter,
+  } = (yield* Schema.decodeUnknownEffect(Disclosed)(body)).data;
 
   return {
     journey,
     user,
+    filter,
     forward: (html: string, quotedSender: string = supported): Effect.Effect<number> =>
       Effect.tap(
         user.sendEmail(address, manualForward({ to: address, quotedSender, html })),
@@ -214,5 +222,31 @@ it.live("answers a forward after a WhatsApp photo, not after a photo from the ap
     journey.replies("category", [{ confidence: "confident", category: "Restaurantes" }]);
     yield* forward(purchase({ counterparty: "TIENDA DOS" }));
     expect(journey.messages()).toContainEqual(captured("TIENDA DOS"));
+  })
+);
+
+const senderChanges = (user: InProcessUser): ReturnType<InProcessUser["rows"]> =>
+  user.rows(
+    "SELECT json_extract(notice_json,'$.criteria') AS criteria,json_extract(notice_json,'$.revision') AS revision FROM notices WHERE kind='SupportedSendersChanged'"
+  );
+
+it.live("announces changed supported senders once, after a failed staging is retried", () =>
+  Effect.gen(function* () {
+    const { journey, user, filter, forward } = yield* start();
+    const alarm = Effect.tryPromise(() => journey.user(user.user).runAlarm());
+    user.rows("UPDATE forwarding_addresses SET announced_filter_revision='senders-00000000'");
+    user.rows(
+      "CREATE TRIGGER fail_staging BEFORE INSERT ON notices BEGIN SELECT RAISE(ABORT,'unavailable'); END"
+    );
+    expect(Exit.isFailure(yield* Effect.exit(alarm))).toBe(true);
+    expect(senderChanges(user)).toEqual([]);
+
+    user.rows("DROP TRIGGER fail_staging");
+    yield* alarm;
+    expect(senderChanges(user)).toEqual([filter]);
+
+    yield* alarm;
+    expect(yield* forward(purchase())).toBe(204);
+    expect(senderChanges(user)).toEqual([filter]);
   })
 );

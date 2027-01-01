@@ -23,6 +23,8 @@ import {
 
 afterAll(closeSharedNativeRuntimes);
 
+const anyInstant: unknown = expect.any(String);
+
 const budget = {
   categoryId: category,
   cap: { amount: "91.75", currency: "COP" },
@@ -170,7 +172,7 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
         error: {
           code: "quota_exhausted",
           allowance: "canonical_call",
-          resetsAt: expect.any(String),
+          resetsAt: anyInstant,
         },
         next: [
           {

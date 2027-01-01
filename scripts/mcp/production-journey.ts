@@ -79,7 +79,7 @@ const readArguments = Effect.try({
         ? [...Hosts.literals]
         : decodeHosts(parsed.values.hosts.split(","));
 
-    if (hosts.length === 0 || new Set(hosts).size !== hosts.length) {
+    if (new Set(hosts).size !== hosts.length) {
       throw new Error("duplicate hosts");
     }
 
@@ -108,8 +108,11 @@ const writeEvidence = (
   );
 
 const runHost = Effect.fn(function* (args: Arguments, host: NativeHost) {
+  const fs = yield* FileSystem.FileSystem;
   const root = join(args.output, host);
   const binary = args[host];
+
+  yield* fs.makeDirectory(root, { recursive: true, mode: privateDirectoryMode });
 
   yield* writeEvidence(join(root, "login-safe.json"), yield* nativeLogin({ host, binary, root }));
 
@@ -167,17 +170,7 @@ const execute = Effect.gen(function* () {
     fs.makeDirectory(args.output, { recursive: true, mode: privateDirectoryMode })
   );
 
-  const results = yield* Effect.forEach(args.hosts, (host) =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const root = join(args.output, host);
-        yield* fs.makeDirectory(root, { recursive: true, mode: privateDirectoryMode });
-
-        return yield* runHost(args, host);
-      })
-    )
-  );
+  const results = yield* Effect.forEach(args.hosts, (host) => runHost(args, host));
 
   yield* writeEvidence(join(args.output, "evidence-safe.json"), {
     namespace: args.namespace,
@@ -188,9 +181,7 @@ const execute = Effect.gen(function* () {
 if (import.meta.main) {
   BunRuntime.runMain(
     Effect.scoped(execute).pipe(
-      Effect.provide(
-        Layer.mergeAll(BunFileSystem.layer, BunCrypto.layerSecureRandom, BunCrypto.layerDigest)
-      ),
+      Effect.provide(Layer.mergeAll(BunFileSystem.layer, BunCrypto.layerSecureRandom)),
       Effect.catchCause((cause) =>
         Effect.sync(() => {
           const error = Cause.squash(cause);

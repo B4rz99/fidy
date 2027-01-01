@@ -8,6 +8,7 @@ import {
   CompleteAppProviderAuthentication,
   CompleteAppleAuthentication,
   ProviderBrowserProof,
+  ProviderCompletion,
   SheetProvider,
   StartAppProviderAuthentication,
   StartProviderAuthentication,
@@ -55,7 +56,6 @@ import {
 } from "~/directory/directory-contract";
 import { digestVerifier, invalidProvider, unavailable } from "~/browser-login/browser-login";
 import type { OAuthApproval } from "~/oauth-agents/declarations";
-import { BackupRecoveryCode } from "~/recovery/model.pure";
 import { recoveryCodeDigest } from "~/recovery/recovery";
 
 type Environment = ProviderConfiguration &
@@ -125,12 +125,9 @@ const startAttempt = Effect.fn(function* (
   const { pairingId, privateVerifier, intent } = input.value;
   const disclosure = webSignupDisclosure();
 
-  const establishes = input.value.intent === "signup" || input.value.intent === "oauth";
+  const establishes = "consentRevision" in input.value;
 
-  if (
-    (input.value.intent === "signup" || input.value.intent === "oauth") &&
-    input.value.consentRevision !== webSignupOffer()
-  ) {
+  if ("consentRevision" in input.value && input.value.consentRevision !== webSignupOffer()) {
     return invalidProvider();
   }
 
@@ -372,21 +369,6 @@ const completableSubject = (attempt: typeof Attempt.Type): boolean =>
   attempt.issuer !== null &&
   attempt.subject !== null;
 
-const offersCurrentDisclosure = (attempt: typeof Attempt.Type): boolean =>
-  (attempt.intent !== "signup" && attempt.intent !== "oauth") ||
-  Option.exists(
-    Schema.decodeUnknownOption(Schema.fromJsonString(DisclosureSnapshot))(attempt.disclosure),
-    (record) => matchesDisclosure(record, webSignupDisclosure())
-  );
-
-const reserveCreationRoute = Effect.fn(function* (attempt: typeof Attempt.Type) {
-  if (attempt.intent !== "signup" && attempt.intent !== "oauth") return;
-
-  const sql = yield* SqliteClient;
-
-  yield* sql`INSERT INTO provider_routes(issuer,subject,user_id,creation_attempt) VALUES(${attempt.issuer},${attempt.subject},${newId()},${attempt.id}) ON CONFLICT DO NOTHING`;
-});
-
 const reserveProvider = Effect.fn(function* (
   attempt: typeof Attempt.Type,
   proof: typeof ProviderBrowserProof.Type
@@ -396,9 +378,17 @@ const reserveProvider = Effect.fn(function* (
 
   if (!completableSubject(attempt)) return invalidProvider();
 
-  if (!offersCurrentDisclosure(attempt)) return invalidProvider();
+  if (attempt.intent === "signup" || attempt.intent === "oauth") {
+    const snapshot = Schema.decodeUnknownOption(Schema.fromJsonString(DisclosureSnapshot))(
+      attempt.disclosure
+    );
 
-  yield* reserveCreationRoute(attempt);
+    if (!Option.exists(snapshot, (record) => matchesDisclosure(record, webSignupDisclosure()))) {
+      return invalidProvider();
+    }
+
+    yield* sql`INSERT INTO provider_routes(issuer,subject,user_id,creation_attempt) VALUES(${attempt.issuer},${attempt.subject},${newId()},${attempt.id}) ON CONFLICT DO NOTHING`;
+  }
 
   const [route] =
     yield* sql`SELECT r.user_id,r.creation_attempt,r.established FROM provider_routes r
@@ -469,14 +459,6 @@ const refuseProviderPoll = Effect.fn(function* (complete: boolean, privateVerifi
 
 type RoutedAttempt = Exclude<Effect.Success<ReturnType<typeof prepareHandoff>>, Response>;
 
-const CompletionBody = Schema.Union([
-  Schema.Struct({
-    status: Schema.Literals(["created", "disclosed"]),
-    backupRecoveryCode: BackupRecoveryCode,
-  }),
-  Schema.Struct({ status: Schema.Literal("approved") }),
-]);
-
 const disclosedRecoveryDigest = Effect.fn(function* (
   intent: string,
   response: Result.Result<Response, unknown>
@@ -485,15 +467,15 @@ const disclosedRecoveryDigest = Effect.fn(function* (
     return Option.none<Uint8Array>();
   }
 
-  const completion = yield* Schema.decodeUnknownEffect(CompletionBody)(
+  const completion = yield* Schema.decodeUnknownEffect(ProviderCompletion)(
     yield* Effect.tryPromise(() => response.success.clone().json())
   );
 
   if (!("backupRecoveryCode" in completion)) return Option.none<Uint8Array>();
 
-  return Option.some(
-    yield* Effect.tryPromise(() => recoveryCodeDigest(completion.backupRecoveryCode))
-  );
+  const code = Redacted.value(completion.backupRecoveryCode);
+
+  return Option.some(yield* Effect.tryPromise(() => recoveryCodeDigest(code)));
 });
 
 const acknowledgeCompletion = Effect.fn(function* ({

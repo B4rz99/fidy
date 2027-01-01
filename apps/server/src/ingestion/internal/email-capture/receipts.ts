@@ -205,7 +205,7 @@ const writeEmailOutcome = Effect.fn(function* (
 });
 
 const announceEmailOutcome = Effect.fn(function* (
-  owner: Readonly<{ user: UserId; receipt: Receipt; storage: DurableObjectStorage }>,
+  owner: Readonly<{ user: UserId; receipt: Receipt }>,
   outcome: EmailOutcome,
   reviewItem: Option.Option<NeedsReviewItemId>
 ) {
@@ -226,7 +226,7 @@ const announceEmailOutcome = Effect.fn(function* (
 });
 
 export const settleEmail = Effect.fn(function* (
-  owner: Readonly<{ user: UserId; receipt: Receipt; storage: DurableObjectStorage }>,
+  owner: Readonly<{ user: UserId; receipt: Receipt }>,
   settlement: EmailSettlement
 ) {
   const sql = yield* SqliteClient;

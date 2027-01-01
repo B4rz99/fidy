@@ -48,6 +48,7 @@ const sharedTestSupportFiles = new Set([
   "local-runtime.ts",
   "login-email-worker.test-fixture.ts",
   "native-grant.test-fixture.ts",
+  "notice-templates.test-fixture.ts",
   "notices.test-fixture.ts",
   "outbound-http.ts",
   "recording.test-fixture.ts",

@@ -51,7 +51,6 @@ import { operationCatalog } from "~/api";
 import { isHostedVisible } from "~/canonical-policy/operations";
 import { getCanonicalOperationInput } from "./operations";
 import { readLocalNotices } from "~/notices/notices";
-import { readLocalOnboarding } from "~/onboarding/onboarding";
 
 export { localReviewBinding as localOAuthReviewBinding } from "~/canonical-operations/internal/local-owners";
 
@@ -189,20 +188,6 @@ const localBatchQuery = Effect.fn(function* (unit: LocalBatchRoute) {
 
   if (unit.operation.id === "insights.listPendingInsights") {
     return Option.some(yield* pendingPageResponse(unit));
-  }
-
-  if (unit.operation.id === "onboarding.getOnboarding") {
-    return Option.some(
-      yield* runLocalMutation({
-        ...unit,
-        input: Effect.succeedSome(true),
-        work: (_input, user) =>
-          readLocalOnboarding(user, {
-            emailCaptureDeclined:
-              new URL(unit.request.url).searchParams.get("emailCapture") === "declined",
-          }),
-      })
-    );
   }
 
   const read = localReads.get(unit.operation.id);

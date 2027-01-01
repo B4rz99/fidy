@@ -1,5 +1,4 @@
 import type { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
-import type { StoreAlarm } from "~/runtime/sqlite/sqlite-contract";
 import { Array as Arr, DateTime, Effect, Option, Order, Predicate, Schema } from "effect";
 import {
   type HostedCard,
@@ -136,7 +135,7 @@ export const currentCards = ({
 }: Readonly<{ context: Context; calls: ReadonlyArray<HostedTextToolCall> }>): Effect.Effect<
   Cards,
   never,
-  SqliteClient | StoreAlarm
+  SqliteClient
 > =>
   Effect.reduce(
     calls.filter(({ operation }) => sources.has(operation)),
@@ -170,7 +169,7 @@ export const createdBudgetCards = ({
 }: Readonly<{ context: Context; created: ReadonlyArray<CreatedBudget> }>): Effect.Effect<
   Cards,
   never,
-  SqliteClient | StoreAlarm
+  SqliteClient
 > => {
   const ids = new Set(created.map(({ id }) => id));
 

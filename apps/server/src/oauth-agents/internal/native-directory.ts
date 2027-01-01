@@ -7,7 +7,7 @@ import {
   oauthClientUnusedMs,
 } from "~/oauth-agents/oauth-agents-contract";
 import { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
-import { Clock, DateTime, Effect, Option, Predicate, Schema } from "effect";
+import { Clock, Effect, Option, Predicate, Schema } from "effect";
 import {
   OAuthApproval,
   OAuthAuthorization,
@@ -20,6 +20,7 @@ import { newId } from "~/secret-material/secret-material";
 import {
   attemptLifetimeMs,
   invalidRequest,
+  oauthBodyPolicy,
   registerWithStore,
   registeredRedirect,
 } from "./bootstrap";
@@ -28,7 +29,9 @@ import { discoveryResponse } from "./discovery";
 import { requestedScopes } from "~/oauth-agents/decisions.pure";
 import type { StoreCapacity } from "~/runtime/sqlite/sqlite-contract";
 import type * as Sql from "effect/sql/SqlClient";
-import { sessionCookie } from "~/web-session/web-session";
+import { browserSessionBindingHeader } from "~/browser-transport/declarations";
+import { readBoundedRequestBody } from "~/http/http";
+import { sessionCookie, signedOutBinding } from "~/web-session/web-session";
 import { projectReview } from "./review";
 import { FrozenReview } from "./native-registration";
 
@@ -207,7 +210,10 @@ const flowForPath = (path: string): Flow =>
     : "bootstrap";
 
 const anonymousReviewRequest = (path: string, request: Request): boolean =>
-  path === oauthPaths.review && request.method === "GET" && Option.isNone(sessionCookie(request));
+  path === oauthPaths.review &&
+  request.method === "GET" &&
+  (Option.isNone(sessionCookie(request)) ||
+    request.headers.get(browserSessionBindingHeader) === signedOutBinding);
 
 type ConnectProviderRoute = (
   approval: OAuthApproval
@@ -217,7 +223,16 @@ const connectProviderApprovalRequest = Effect.fn(function* (
   request: Request,
   routeConnectProvider: ConnectProviderRoute
 ) {
-  const body = yield* Effect.option(Effect.tryPromise(() => request.clone().json()));
+  const bytes = yield* readBoundedRequestBody(request.clone(), oauthBodyPolicy).pipe(
+    Effect.tapError(Effect.logDebug),
+    Effect.option
+  );
+
+  if (Option.isNone(bytes)) return invalidRequest();
+
+  const body = Schema.decodeOption(Schema.fromJsonString(Schema.Unknown))(
+    new TextDecoder().decode(bytes.value)
+  );
 
   if (Option.isNone(body)) return undefined;
 
@@ -259,21 +274,13 @@ const anonymousReview = Effect.fn(function* (request: Request, browserOrigin: st
     yield* sql`SELECT r.request_json,c.metadata_json,r.expires_at_ms FROM oauth_review_requests r JOIN oauth_public_clients c ON c.id=r.client_id WHERE r.id=${reference.value.requestId} AND r.expires_at_ms>${current} AND r.completed=0 AND r.user_id IS NULL`;
 
   if (row === undefined) return invalidRequest();
-  const frozen = yield* Schema.decodeUnknownEffect(FrozenReview)(row);
-  const scopes = requestedScopes(Option.fromUndefinedOr(frozen.request_json.scope));
+  const review = yield* Schema.decodeUnknownEffect(FrozenReview)(row);
+  const scopes = requestedScopes(Option.fromUndefinedOr(review.request_json.scope));
 
   if (Option.isNone(scopes)) return invalidRequest();
 
   return yield* projectReview({
-    row: {
-      request_json: yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(
-        frozen.request_json
-      ),
-      metadata_json: yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(
-        frozen.metadata_json
-      ),
-      expires_at_ms: DateTime.makeUnsafe(frozen.expires_at_ms),
-    },
+    review,
     requestId: reference.value.requestId,
     scopes: scopes.value,
     current,

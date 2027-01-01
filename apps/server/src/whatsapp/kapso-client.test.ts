@@ -36,8 +36,7 @@ import {
   WhatsAppSendFailed,
   type WhatsAppSentMessage,
 } from "./declarations";
-import { makeHostedSender } from "./operations";
-import { makeWhatsAppDelivery, unreadableSender } from "./runtime";
+import { makeHostedSender, makeWhatsAppDelivery, unreadableSender } from "./runtime";
 
 type Answer = (
   request: HttpClientRequest.HttpClientRequest

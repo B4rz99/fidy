@@ -18,11 +18,36 @@ Claude Code and Codex; the Claude app and ChatGPT are checked by hand with this 
 Follow the evidence rules of [Production launch](production-launch.md): record UTC time, exact Git
 revision, host application versions, procedure, expected and observed outcome on the issue, with
 metadata-only references. Never paste credentials, authorization or callback URLs, provider
-sign-in content, financial data or Notice content into the issue or the evidence files. Use the
-reviewer identity and its synthetic sample data from
-[Reviewer account provisioning](reviewer-account.md); never a real person's account. A `PENDING`
+sign-in content, financial data or Notice content into the issue or the evidence files. A `PENDING`
 row means unproved, not healthy. Do not weaken issuer, resource or confirmation policy because a
 host fails a row.
+
+Never use a real person's account. Signup can be proved only once per identity, so give each host
+its own synthetic Google or Microsoft identity that has no Fidy User yet, and run that host's other
+rows with the User its signup creates. The reviewer identity cannot prove signup:
+[its provisioning](reviewer-account.md) already creates its User.
+
+## Recheck client support facts first
+
+[ADR 0065](../adr/0065-mcp-first-onboarding.md) rests on facts about the hosts that change as they
+ship. Check each one against the current official sources and record on the issue whether it
+matches, with the documents read and their retrieval date. Where the documentation is ambiguous,
+attempt a confirmed operation in the host and inspect the capabilities it negotiates.
+
+1. **Native confirmation (MCP elicitation).** Claude Code and Codex negotiate it; the Claude app
+   (web, desktop, mobile) does not. ChatGPT's support decides its confirmed-operation row. Sources:
+   the [MCP elicitation specification](https://modelcontextprotocol.io/specification/draft/client/elicitation),
+   [Claude connectors](https://claude.com/docs/connectors) and
+   [OpenAI developers](https://developers.openai.com/).
+2. **MCP Events.** They are Beta and no Claude surface supports them, so agents pull Notices.
+3. **MCP Apps confirmation.** It is only a possible later upgrade; check whether the Claude app
+   supports MCP Apps.
+4. **Directory install.** Claude connectors and MCP-only ChatGPT and Codex plugins install from
+   their directories, and the requirements still match [Directory listings](directory-listings.md).
+
+A mismatch amends ADR 0065 before any launch claim relies on it; never work around it in product
+code. New host support reopens a decision but changes nothing by itself: the confirmed set still
+requires its exact native review.
 
 ## Runner rows: Claude Code and Codex
 
@@ -43,12 +68,12 @@ The runner sequences, per host:
 
 1. **Connect + sign up in review.** `mcp login` with no scope flags, proving the default install
    command needs none. The runner writes the authorization URL to `<host>-authorize-url.txt` in a
-   private directory and waits. Open that URL in the browser, sign up inside the review with the
-   reviewer identity (accept the processing Consent, choose the provider) and approve the
-   preselected `read write` permissions. The host's loopback callback completes the login; where
-   the host cannot receive it, paste the callback URL into `<host>-callback-url.txt`. Signup in
-   the review is the operator-observed part of this row: record that the review created the
-   account and connected the agent in one screen, with no separate login detour and no
+   private directory and waits. Open that URL in a browser signed out of Fidy, sign up inside the
+   review with the host's synthetic identity (accept the processing Consent, choose the provider)
+   and approve the preselected `read write` permissions. The host's loopback callback completes the
+   login; where the host cannot receive it, paste the callback URL into `<host>-callback-url.txt`.
+   Signup in the review is the operator-observed part of this row: record that the review created
+   the account and connected the agent in one screen, with no separate login detour and no
    BackupRecoveryCode step.
 2. **Record + correct, then Notices.** The journey mode reads Categories, creates a Budget,
    records two Transactions in one atomic batch, corrects one Transaction and reads Notices. It
@@ -74,15 +99,15 @@ Code and Codex.
 
 ## Manual rows: Claude app and ChatGPT
 
-Run every row in the Claude app (web or desktop) and in ChatGPT with the reviewer identity. Record
-the exact application version or web build date.
+Run every row in the Claude app (web or desktop) and in ChatGPT, each with its own synthetic
+identity and a browser signed out of Fidy. Record the exact application version or web build date.
 
 1. **Connect + sign up in review.** Add Fidy as a custom connector with
    `https://api.fidyapp.com/mcp` (the directory listing is not yet live). Expected: the browser
    opens the Fidy review on one screen — the client's claimed name, the preselected Consultar and
    Crear y modificar permissions, the duration, the Consent disclosure and the provider buttons,
-   disabled until Consent is ticked. Sign up with the reviewer identity. Expected: the account is
-   created and the agent connected in one pass, with no login-page detour and no
+   disabled until Consent is ticked. Sign up with the host's synthetic identity. Expected: the
+   account is created and the agent connected in one pass, with no login-page detour and no
    BackupRecoveryCode step. Back in the host, the agent can read Fidy immediately.
 2. **Record + correct.** Ask the agent to record an expense in natural language, then to correct
    its amount or notes. Expected: both succeed inside the conversation, the correction updates the
@@ -91,13 +116,13 @@ the exact application version or web build date.
 3. **Confirmed operation.** Ask the agent to delete the Transaction.
    - Claude app: expected refusal — the host negotiates no native confirmation, so the agent
      reports it cannot do that here and points the User to the web app to finish it.
-   - ChatGPT: behaviour follows the current client support facts (see
-     [Client support facts recheck](client-support-facts-recheck.md)). If the host negotiates
-     native confirmation, the native review appears and both its refusal and its acceptance are
-     exercised; otherwise the same refusal with the web destination is expected.
-4. **Notices.** Arrange for a Notice to exist (for example the welcome Notice staged at signup),
-   then ask the agent what is new. Expected: the agent reads the Notice through the canonical
-   query and relays it as data; a second agent or a second read does not present it as new again.
+   - ChatGPT: behaviour follows the [rechecked client facts](#recheck-client-support-facts-first).
+     If the host negotiates native confirmation, the native review appears and both its refusal and
+     its acceptance are exercised; otherwise the same refusal with the web destination is expected.
+4. **Notices.** Signup in the review stages no Notice that is due yet, so ask the agent to enable
+   email forwarding, which stages the Forwarding address Notice. Then ask what is new. Expected: the
+   agent reads the Notice through the canonical query and relays it as data; a second agent or a
+   second read does not present it as new again.
 5. **Agent-led email setup.** After the first Transaction, ask the agent to set up automatic
    email capture. Expected: the agent asks permission before touching any mail setting, reads the
    setup query for the Forwarding address, the exact Gmail filter, the steps and the live status,

@@ -35,10 +35,16 @@ const Disclosed = Schema.Struct({
   data: Schema.Struct({ address: Schema.Struct({ address: Schema.String }) }),
 });
 
+const anyText: unknown = expect.any(String);
+
+const anyRevision: unknown = expect.stringMatching(/^senders-[0-9a-f]{8}$/u);
+
+const forwardingAction: unknown = expect.stringContaining("Reenviarlo a");
+
 const Setup = Schema.Struct({
   data: Schema.Struct({
-    filter: Schema.Struct({ criteria: Schema.String }),
-    steps: Schema.Array(Schema.Struct({ id: Schema.String })),
+    filter: Schema.Struct({ criteria: Schema.String, revision: Schema.String }),
+    steps: Schema.Array(Schema.Struct({ id: Schema.String, instruction: Schema.String })),
     setupStatus: Schema.String,
   }),
 });
@@ -309,9 +315,16 @@ it.live("reads the HTML part of a multipart email and reviews one without a read
     expect(yield* send(yield* sign(compose({ type: "application/pdf", body: "%PDF-1.7" })))).toBe(
       204
     );
-    expect(user.rows("SELECT source_kind,reason FROM ingestion_review_items")).toEqual([
-      { source_kind: "email", reason: "unsupported-content" },
-    ]);
+
+    const [review, ...others] = user.rows(
+      "SELECT id,source_kind,reason FROM ingestion_review_items"
+    );
+
+    expect(review).toMatchObject({ source_kind: "email", reason: "unsupported-content" });
+    expect(others).toEqual([]);
+    expect(
+      user.rows("SELECT kind,json_extract(notice_json,'$.item') AS item FROM notices")
+    ).toEqual([{ kind: "CaptureNeedsReview", item: review?.["id"] }]);
     expect(user.rows("SELECT amount,counterparty FROM transactions")).toEqual(recorded);
     expect(journey.messages()).toEqual(["template:fidy_capture_needs_review"]);
   })
@@ -350,11 +363,12 @@ it.live("moves the setup from not started to verified to its first automatic cap
       filter: {
         criteria:
           "from:(BBVA@bbvanet.com.co OR DAVIbankInforma@davibank.com OR noreply@rappicard.co)",
+        revision: anyRevision,
       },
       steps: [
-        { id: "add-forwarding-address" },
-        { id: "await-verification" },
-        { id: "create-filter" },
+        { id: "add-forwarding-address", instruction: anyText },
+        { id: "await-verification", instruction: anyText },
+        { id: "create-filter", instruction: forwardingAction },
       ],
       setupStatus: "not-started",
     });

@@ -19,7 +19,7 @@ import {
 } from "~/erasure-store/erasure-store-contract";
 import { nativePATDirectoryUrl } from "~/tokens/tokens-contract";
 import { oauthRouteCommandUrl } from "~/oauth-agents/oauth-agents-contract";
-import { connectOAuthProviderApproval, routeSessionRequest } from "./directory";
+import { routeSessionRequest } from "./directory";
 import { oauthPaths } from "~/oauth-agents/declarations";
 import { handleOAuthRouteCommand, publicOAuthRequest } from "~/oauth-agents/oauth-agents";
 import {
@@ -83,7 +83,11 @@ import {
   registerBrowserSession,
   releaseBrowserSession,
 } from "~/directory/internal/reservations";
-import { inspectHandoff, providerRequest } from "~/directory/internal/provider";
+import {
+  connectOAuthProviderApproval,
+  inspectHandoff,
+  providerRequest,
+} from "~/directory/internal/provider";
 import { reserveProviderLink, settleProviderLink } from "~/directory/internal/provider-link";
 import { ownsProviderAuthenticationPath } from "~/provider-authentication/provider-authentication";
 import type { ProviderConfiguration } from "~/provider-authentication/provider-authentication-contract";

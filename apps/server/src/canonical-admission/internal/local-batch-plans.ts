@@ -15,7 +15,6 @@ import { preserveStoreAlarm } from "~/runtime/sqlite/sqlite";
 import type { CatalogOperation } from "~/canonical-catalog/declarations";
 import type { UserId } from "~/identity/model.pure";
 import type { ErrorCode, NextStep } from "~/public-http/declarations";
-import type { StoreAlarm } from "~/runtime/sqlite/sqlite-contract";
 
 export type Context = { user: UserId; current: number; storage: DurableObjectStorage } & Partial<{
   hostedTurn: string;
@@ -25,7 +24,7 @@ export type Context = { user: UserId; current: number; storage: DurableObjectSto
 export type Prepare = (
   input: unknown,
   context: Context
-) => Effect.Effect<LocalMutationPlan, CanonicalAdmissionFailure, SqliteClient | StoreAlarm>;
+) => Effect.Effect<LocalMutationPlan, CanonicalAdmissionFailure, SqliteClient>;
 
 export type SelectedChild<Owner> = {
   callId: string;
@@ -76,7 +75,7 @@ type Planned = { child: Child; plan: LocalMutationPlan };
 export type Audit = (
   child: Pick<Child, "operation" | "index">,
   outcome: CanonicalOutcome
-) => Effect.Effect<void, CanonicalAdmissionFailure, SqliteClient | StoreAlarm>;
+) => Effect.Effect<void, CanonicalAdmissionFailure, SqliteClient>;
 
 const reserveTargets = (
   plan: LocalMutationPlan,

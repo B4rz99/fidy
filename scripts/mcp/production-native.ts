@@ -868,19 +868,11 @@ const substituteTransaction = (
   args: Schema.Json,
   outputs: ReadonlyArray<Schema.Json>
 ): Schema.Json => {
-  const serialized = stringify(args);
+  const id = outputs.map(findTransactionId).find((found) => found.length > 0);
 
-  if (!serialized.includes(transactionPlaceholder)) return args;
-
-  for (const output of outputs) {
-    const id = findTransactionId(output);
-
-    if (id.length > 0) {
-      return parseJson(serialized.replaceAll(transactionPlaceholder, id));
-    }
-  }
-
-  return args;
+  return parseJson(
+    stringify(args).replaceAll(transactionPlaceholder, id ?? transactionPlaceholder)
+  );
 };
 
 const failedOutput = (value: Schema.Json): boolean => {

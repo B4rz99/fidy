@@ -2,16 +2,13 @@ import { readFileSync, writeFileSync } from "node:fs";
 
 import { gmailForwardingFilterCriteria } from "@fidy/server/ingestion-decisions";
 
-const guide = new URL("../src/content/docs/correo/gmail.md", import.meta.url).pathname;
+const guide = new URL("../src/content/docs/correo/gmail.md", import.meta.url);
 
 const source = readFileSync(guide, "utf8");
 
-const filterBlock = /(^[ \t]*```text\n)([ \t]*)from:\([^)]+\)(\n[ \t]*```)/mu;
+const filterBlock = /(^[ \t]*```text\n)([ \t]*)from:\([^)]+\)(\n[ \t]*```)/gmu;
 
-if (
-  !filterBlock.test(source) ||
-  source.match(new RegExp(filterBlock.source, "gmu"))?.length !== 1
-) {
+if (source.match(filterBlock)?.length !== 1) {
   throw new Error("The Gmail guide must contain exactly one filter block");
 }
 

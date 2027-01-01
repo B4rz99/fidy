@@ -3,9 +3,10 @@ import { Effect, Match, Option, Schema } from "effect";
 import type { UserId } from "~/identity/model.pure";
 import type { OnboardingStep } from "~/onboarding/model.pure";
 import { decideOnboardingStep } from "~/onboarding/decisions.pure";
+import { CurrentCaller } from "~/canonical-admission/canonical-admission-contract";
 import {
+  type SuggestedOperationCaller,
   checkpointSuggestedOperations,
-  freePatCaller,
   suggestOperation,
 } from "~/canonical-operations/operations";
 import { NextOperations } from "~/public-http/declarations";
@@ -23,7 +24,7 @@ const emailCaptureHint =
 const emailSetupHint =
   "Ask before changing mail settings and prove forwarding with a Manual forward until the first automatic capture.";
 
-const stepSuggestions = (step: OnboardingStep): Schema.Json => {
+const stepSuggestions = (step: OnboardingStep, caller: SuggestedOperationCaller): Schema.Json => {
   const candidates = Match.value(step).pipe(
     Match.when("first-expense", () => [
       suggestOperation({
@@ -41,12 +42,7 @@ const stepSuggestions = (step: OnboardingStep): Schema.Json => {
     Match.orElse(() => [])
   );
 
-  return encodeNext(
-    checkpointSuggestedOperations({
-      candidates,
-      caller: freePatCaller(["read", "write"]),
-    })
-  );
+  return encodeNext(checkpointSuggestedOperations({ candidates, caller }));
 };
 
 export const readLocalOnboarding = Effect.fnUntraced(function* (
@@ -70,6 +66,6 @@ export const readLocalOnboarding = Effect.fnUntraced(function* (
   return {
     status: 200,
     outcome: "success",
-    body: { data: { step }, next: stepSuggestions(step) },
+    body: { data: { step }, next: stepSuggestions(step, yield* CurrentCaller) },
   } as const;
 });

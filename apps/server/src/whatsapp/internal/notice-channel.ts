@@ -17,7 +17,7 @@ import {
   type WhatsAppSendFailed,
   type WhatsAppSentMessage,
 } from "~/whatsapp/declarations";
-import { HostedSender, TemplateSenders } from "~/whatsapp/operations";
+import { HostedSender, TemplateSenders } from "~/whatsapp/runtime";
 import type {
   NoticeChannelReach,
   NoticeSendOnceInput,
@@ -26,14 +26,14 @@ import type {
 } from "~/notices/notices-contract";
 import {
   chargeLocalProvider,
-  noticeSendSpend,
   reserveSharedProviderSpend,
 } from "~/resource-admission/resource-admission";
 import { withStoreCapacity } from "~/runtime/sqlite/sqlite";
 import { digestBytes } from "~/secret-material/secret-material";
-import type { NoticeEnvironment } from "~/whatsapp/whatsapp-contract";
-import { type DeliverySend } from "~/whatsapp/whatsapp-contract";
-import { recordDeliveryReply, reserveDelivery, startDelivery } from "./delivery-lifecycle";
+import type { DeliverySend, NoticeEnvironment } from "~/whatsapp/whatsapp-contract";
+import { recordDeliveryReply, reserveDelivery, startDelivery } from "./native-delivery";
+
+const spend = { phase: "noticeSend", units: 1 } as const;
 
 const Recipient = Schema.Struct({
   time_zone: IanaTimeZone,
@@ -146,16 +146,19 @@ const certainty = (
 ): NoticeSendOutcome => {
   if (Exit.isSuccess(sent)) return "accepted";
 
-  return sent.cause.pipe(Cause.findErrorOption, Option.match({
-    onNone: (): NoticeSendOutcome => "ambiguous",
-    onSome: (failure) =>
-      Match.value(failure).pipe(
-        Match.tagsExhaustive({
-          WhatsAppSendFailed: ({ deliveryCertainty }): NoticeSendOutcome => deliveryCertainty,
-          InsightTemplateUnavailable: (): NoticeSendOutcome => "rejected",
-        })
-      ),
-  }));
+  return sent.cause.pipe(
+    Cause.findErrorOption,
+    Option.match({
+      onNone: (): NoticeSendOutcome => "ambiguous",
+      onSome: (failure) =>
+        Match.value(failure).pipe(
+          Match.tagsExhaustive({
+            WhatsAppSendFailed: ({ deliveryCertainty }): NoticeSendOutcome => deliveryCertainty,
+            InsightTemplateUnavailable: (): NoticeSendOutcome => "rejected",
+          })
+        ),
+    })
+  );
 };
 
 class SendStartRefused extends Data.TaggedError("SendStartRefused") {}
@@ -189,12 +192,12 @@ export const sendWhatsAppOnce = Effect.fn(function* (
   }
 
   const charged = yield* withStoreCapacity("required")(
-    chargeLocalProvider(noticeSendSpend, "user", yield* Clock.currentTimeMillis)
+    chargeLocalProvider(spend, "user", yield* Clock.currentTimeMillis)
   );
 
   if (!charged) return "unavailable" satisfies NoticeSendOnceResult;
 
-  if (!(yield* reserveSharedProviderSpend(env.DIRECTORY, noticeSendSpend))) {
+  if (!(yield* reserveSharedProviderSpend(env.DIRECTORY, spend))) {
     return "unavailable" satisfies NoticeSendOnceResult;
   }
 

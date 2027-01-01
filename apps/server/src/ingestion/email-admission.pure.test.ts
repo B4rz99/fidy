@@ -1,13 +1,6 @@
 import { Option } from "effect";
 import { expect, it } from "vitest";
-import {
-  EmailAdmission,
-  claimEmailAuthentication,
-  decideEmailAdmission,
-  emailForwardingSetupSteps,
-  gmailForwardingFilterCriteria,
-  gmailForwardingFilterRevision,
-} from "./decisions.pure";
+import { EmailAdmission, claimEmailAuthentication, decideEmailAdmission } from "./decisions.pure";
 import { type AuthenticatableSender, googleForwardingSender, supportedSenders } from "./model.pure";
 
 const [bbva] = supportedSenders;
@@ -106,18 +99,4 @@ it.each([
   },
 ])("claims no sender when $why", ({ from, domain, now }) => {
   expect(claim(from, domain, now)).toStrictEqual([]);
-});
-
-it("derives the Gmail filter criteria and revision from the supported senders", () => {
-  expect(gmailForwardingFilterCriteria).toBe(
-    "from:(BBVA@bbvanet.com.co OR DAVIbankInforma@davibank.com OR noreply@rappicard.co)"
-  );
-  expect(gmailForwardingFilterCriteria).toBe(`from:(${supportedSenders.join(" OR ")})`);
-  expect(gmailForwardingFilterRevision).toMatch(/^senders-[0-9a-f]{8}$/u);
-  expect(emailForwardingSetupSteps.map((step) => step.id)).toEqual([
-    "add-forwarding-address",
-    "await-verification",
-    "create-filter",
-  ]);
-  expect(emailForwardingSetupSteps[2].instruction).toContain("Reenviarlo a");
 });

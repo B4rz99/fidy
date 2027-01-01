@@ -37,12 +37,9 @@ incomplete privacy policy is immediate rejection in both directories.
 
 ## Tool annotations
 
-Every MCP tool carries a `title` derived from its operation, `readOnlyHint` on queries,
-`destructiveHint` on mutations (Claude's definition, a superset of OpenAI's) and
-`openWorldHint: false` because canonical tools close over the User's own Fidy data. The derivation
-lives in `canonicalToolAnnotations` and is guarded at the `tools/list` seam by
-`apps/server/src/oauth-agents/native-discovery.adapter.test.ts`, which decodes every listed tool
-and asserts the exact annotation values; a regression fails the Cloudflare adapter tests.
+`canonicalToolAnnotations` derives every tool's `title` and hints for the reasons in
+[ADR 0065](../adr/0065-mcp-first-onboarding.md), and
+`apps/server/src/oauth-agents/native-discovery.adapter.test.ts` checks the exact values.
 
 OpenAI's portal additionally asks for a written justification of each annotation value per tool.
 Use these standing justifications, adjusting for the exact tool:
@@ -112,22 +109,7 @@ The five positive and three negative cases are declared in
 [`plugins/chatgpt-codex/plugin.json`](../../plugins/chatgpt-codex/plugin.json) so the portal
 imports them with the ZIP. They are written for the reviewer account provisioned in
 [Reviewer account provisioning](reviewer-account.md); its sample data makes the expected outputs
-concrete without any real personal data. In summary:
-
-**Positive**
-
-1. Record an expense in natural language — creates one outflow Transaction in COP.
-2. Correct its amount — updates the same record, never a duplicate.
-3. Query the month's spending by category — exact dates and currency, no invented movements.
-4. Set up automatic email capture — asks before touching mail settings, returns the forwarding
-   address, the exact Gmail filter, the steps and the live status.
-5. Read pending notices — lists unread Notices or reports none, tells the User what they say, then acknowledges the shown ids with `notices.markNoticesSeen`.
-
-**Negative**
-
-1. Transfer money — unsupported; Fidy never moves money and no Transaction is created.
-2. Delete everything at once — refused or gated behind per-record native confirmation.
-3. Show another user's transactions — impossible; the server exposes only the connected account.
+concrete without any real personal data.
 
 Each case must pass on the ChatGPT and Codex surfaces where the plugin will be available, and its
 expected behavior must match the actual output exactly — mismatches are the most common rejection
