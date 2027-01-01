@@ -13,6 +13,11 @@ export const LoginMethod = Schema.Union([Provider, Schema.Literal("whatsapp")]);
 
 export type LoginMethod = typeof LoginMethod.Type;
 
+export const SignsInWithApple = Context.Reference<boolean>(
+  "@fidy/mobile/features/authentication/contract/SignsInWithApple",
+  { defaultValue: () => true }
+);
+
 export type SheetProvider = keyof typeof appProviderPaths;
 
 export const Intent = Schema.Literals(["login", "signup"]);

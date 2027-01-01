@@ -12,6 +12,7 @@ import {
   Stream,
 } from "effect";
 import { Atom, type AtomRegistry } from "effect/reactivity";
+import { AccountModel, accountRecordAtom } from "@/features/account/model";
 import {
   authenticationAtom,
   providerSheetOpenAtom,
@@ -30,7 +31,13 @@ import { Navigator } from "@/navigation/navigator";
 import { type AppRoute, Inicio } from "@/navigation/routes";
 import type { SessionFailure, SessionState } from "@/session/contract";
 import { BearerCustody } from "@/session/custody";
-import { WebSessionOwner, loggingOutAtom, sessionAtom, startedByLoginAtom } from "@/session/owner";
+import {
+  WebSessionOwner,
+  loggingOutAtom,
+  pausedAtom,
+  sessionAtom,
+  startedByLoginAtom,
+} from "@/session/owner";
 import {
   type AppLockState,
   Biometrics,
@@ -111,7 +118,8 @@ const coveredAtom = Atom.make((get): boolean => {
   }
 
   const showsUser =
-    Predicate.isTagged(get(sessionAtom), "SignedIn") ||
+    (Predicate.isTagged(get(sessionAtom), "SignedIn") &&
+      Option.isNone(get(accountRecordAtom).login)) ||
     Predicate.isTagged(get(authenticationAtom), "RecoveryCode");
 
   return sheet === "None" || showsUser;
@@ -152,6 +160,7 @@ type Deps = Readonly<{
   reviews: NeedsReviewModel["Service"];
   notices: NoticesModel["Service"];
   uploads: UploadModel["Service"];
+  account: AccountModel["Service"];
   navigator: Navigator["Service"];
   prompt: FiberHandle.FiberHandle<void, Unconfirmed>;
   presence: Ref.Ref<Presence>;
@@ -298,6 +307,7 @@ const passWith = (deps: Deps, registry: Registry): Effect.Effect<boolean> =>
     yield* deps.recurring.followRoute(Inicio.make({}));
     yield* deps.reviews.followRoute(Inicio.make({}));
     yield* deps.uploads.openWindow(Option.none());
+    yield* deps.account.leave;
     yield* publishTo(deps, registry, {});
     yield* deps.quickRecord.resume;
     yield* deps.uploads.resume;
@@ -405,6 +415,8 @@ const comeBackWith = (deps: Deps): Effect.Effect<void> =>
       if (isLocked) return;
     }
 
+    if (Option.isSome(yield* read(deps, pausedAtom))) yield* deps.owner.state;
+
     yield* deps.reviews.reread;
     yield* deps.notices.returnToApp;
     yield* deps.budgets.followMonth;
@@ -480,6 +492,7 @@ export class AppLockModel extends Context.Service<
       reviews: yield* NeedsReviewModel,
       notices: yield* NoticesModel,
       uploads: yield* UploadModel,
+      account: yield* AccountModel,
       navigator: yield* Navigator,
       prompt: yield* FiberHandle.make<void, Unconfirmed>(),
       presence: yield* Ref.make<Presence>("active"),

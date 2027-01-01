@@ -1,0 +1,37 @@
+# Account
+
+What Ajustes shows about the User: Tu cuenta, Privacidad, Eliminar cuenta, and Fidy in pause.
+`AccountModel` owns `accountRecordAtom`; the screens and `fidy-app` read `accountAtom` and the texts of
+`accountViewAtom`. The [session](../../session/FEATURE.md) owns `pausedAtom`, `accountErasedAtom` and
+the fresh login.
+
+- The account loads with Ajustes, Tu cuenta, Eliminar cuenta and the pause; the Consent and the notice
+  the User accepted load with Privacidad and the pause. A load that fails says so, keeps what it had,
+  and `refresh` tries again.
+- `logins` lists every way this User can log in on this phone. Apple is left out on Android, through
+  `SignsInWithApple`. A provider without an email and a WhatsApp login without a number have no
+  `contact`. The screens offer one button for each login, and the model takes the chosen one.
+- Withdrawing needs its window. It keeps the WebSession and leaves Fidy in pause. When the answer is
+  lost, the session reads the Consent again before `withdrawal` says `Failed`; `Unknown` means that
+  nobody answered. Retrying reads the Consent first, because the decision may have changed.
+- Deleting the account and authorizing again need the checkbox and a login. Authorizing again also needs
+  its window and the notice the User read. The login is the one of the login screen, with intent
+  `login`, so it never creates a User.
+- `login` says which action is under way and its step. It can be cancelled until the step is `Sending`.
+  Closing a provider's sheet shows no failure.
+- `failure` keeps the action, the method and the reason of the last attempt. `OtherUser` means that the
+  login was of another User and nothing was sent. `Failed` means that the server did not do it.
+  `Unknown` means that the app could not find out, so nothing may say that the account is the same.
+- Opening a window or changing screen clears the checkbox, the window and the failure, and cancels a
+  login that has not sent its action. Logging out, losing the session and unlocking after an absence do
+  the same.
+- After an erasure `erased` stays true, without a session, until the User acknowledges it.
+- A recording that was not sent before the pause waits in the phone and is sent after authorizing again.
+- Dates are in the User's words and in Bogotá time. `trialEnds` is empty once the trial is over. A case
+  without an approved text has no text in the view; its data is in the state.
+
+Commands: `open <tu-cuenta|privacidad|eliminar-cuenta>`, `account-window
+<authorization|withdraw|renew|close>`, `account-tick <on|off>`, `withdraw-consent`, `retry-withdrawal`,
+`hide-withdrawal-failure`, `erase-account <method> --as <name>`, `renew-consent <method> --as <name>`,
+`acknowledge-erasure` and `write-to-fidy`. `cancel`, `reopen-whatsapp`, `privacy-policy` and `refresh`
+also serve this feature.

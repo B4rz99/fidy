@@ -1,16 +1,29 @@
 import { BunServices } from "@effect/platform-bun";
 import { expect, it } from "@effect/vitest";
-import { type Duration, Effect, Fiber, Layer, Option, Redacted, Result, Schema } from "effect";
+import {
+  type Duration,
+  Effect,
+  Fiber,
+  Layer,
+  Option,
+  Predicate,
+  Redacted,
+  Result,
+  Schema,
+} from "effect";
 import { Headers, HttpClient } from "effect/http";
 import {
   type AppState,
   Continue,
   ContinueWithWhatsApp,
+  EraseAccount,
   Login,
   Logout,
   RecoveryCodeSaved,
+  RenewConsent,
 } from "@/commands/catalog";
 import { postToFixture } from "@/commands/login-approval.fixture";
+import { OpenAccountWindow, TickAccount, WithdrawConsent } from "@/features/account/contract";
 import {
   AcceptConsent,
   type AuthenticationNotice,
@@ -32,6 +45,7 @@ import { nativeHttpClient } from "@/runtime";
 import { SessionFailure, SignedIn, SignedInUser, signedOut } from "@/session/contract";
 import { userStatus } from "./local-app";
 import { LocalServerProcess, localServer } from "./local-server";
+import { goTo } from "./moves";
 import type { Answer } from "./network";
 import { openServedApp } from "./open-app";
 
@@ -264,6 +278,44 @@ it.layer(
       expect(second).not.toBe("");
       expect(yield* statusOf(first)).toBe(401);
       expect(yield* statusOf(second)).toBe(401);
+    })
+  );
+
+  it.effect("pauses a withdrawn User, opens again when they authorize, and deletes them", () =>
+    Effect.gen(function* () {
+      const { run, signUp, bearer, statusOf, memory } = yield* openLogin();
+      const id = userOf(yield* signUp("apple", "carol"));
+
+      yield* run(RecoveryCodeSaved.make({}));
+      yield* run(goTo("privacidad"));
+      yield* run(OpenAccountWindow.make({ window: Option.some("withdraw") }));
+
+      const withdrawn = yield* run(WithdrawConsent.make({}));
+      const old = yield* bearer;
+
+      expect(Predicate.isTagged(withdrawn.session, "Paused")).toBe(true);
+      expect(yield* statusOf(old)).toBe(401);
+
+      yield* run(OpenAccountWindow.make({ window: Option.some("renew") }));
+      yield* run(TickAccount.make({ ticked: true }));
+
+      const renewed = yield* run(RenewConsent.make({ method: "apple", as: "carol" }));
+      const fresh = yield* bearer;
+
+      expect(userOf(renewed)).toStrictEqual(id);
+      expect(fresh).not.toBe(old);
+      expect(yield* statusOf(old)).toBe(401);
+      expect(yield* statusOf(fresh)).toBe(200);
+
+      yield* run(goTo("eliminar-cuenta"));
+      yield* run(TickAccount.make({ ticked: true }));
+
+      const erased = yield* run(EraseAccount.make({ method: "apple", as: "carol" }));
+
+      expect(erased.account.erased).toBe(true);
+      expect(erased.session).toStrictEqual(signedOut);
+      expect(yield* memory.read).toStrictEqual(Option.none());
+      expect(yield* statusOf(fresh)).toBe(401);
     })
   );
 });

@@ -23,7 +23,11 @@ import { ProviderSheets } from "@/commands/provider-sheet.fixture";
 import { Sensor, type SensorAnswer } from "@/commands/biometrics.fixture";
 import { appCore } from "@/composition";
 import { Biometrics, type ConfirmationPurpose } from "@/features/app-lock/contract";
-import { Clipboard, NativeActionFailed } from "@/features/authentication/contract";
+import {
+  Clipboard,
+  NativeActionFailed,
+  SignsInWithApple,
+} from "@/features/authentication/contract";
 import { Navigator } from "@/navigation/navigator";
 import { type HeadlessApp, type Phone, newPhone } from "@/runtime";
 import { SessionFailure } from "@/session/contract";
@@ -201,9 +205,16 @@ type Installed = Readonly<{
   servers: Readonly<{ api: string; fixtures: string }>;
   phone: Layer.Layer<Phone>;
   clipboard: Layer.Layer<Clipboard>;
+  signsInWithApple: boolean;
 }>;
 
-const appOn = ({ client, servers, phone, clipboard }: Installed): Layer.Layer<HeadlessApp> =>
+const appOn = ({
+  client,
+  servers,
+  phone,
+  clipboard,
+  signsInWithApple,
+}: Installed): Layer.Layer<HeadlessApp> =>
   appCore.pipe(
     Layer.provideMerge(Navigator.memory),
     Layer.provideMerge(LoginApproval.layer(servers.fixtures)),
@@ -213,7 +224,8 @@ const appOn = ({ client, servers, phone, clipboard }: Installed): Layer.Layer<He
     Layer.provideMerge(clipboard),
     Layer.provideMerge(phone),
     Layer.provideMerge(Layer.succeed(HttpClient.HttpClient, client)),
-    Layer.provide(Layer.succeed(ApiOrigin, servers.api))
+    Layer.provide(Layer.succeed(ApiOrigin, servers.api)),
+    Layer.provide(Layer.succeed(SignsInWithApple, signsInWithApple))
   );
 
 type Running = Readonly<{
@@ -258,6 +270,7 @@ export type Opening = Readonly<{
   waits: "Skipped" | "Held";
   longestWait: Duration.Input;
   pairingLifetime: Duration.Input;
+  signsInWithApple: boolean;
 }>;
 
 const usualOpening: Opening = {
@@ -272,10 +285,11 @@ const usualOpening: Opening = {
   waits: "Skipped",
   longestWait: usualLongestWait,
   pairingLifetime: "10 minutes",
+  signsInWithApple: true,
 };
 
 export const openApp = Effect.fn(function* (opening: Partial<Opening> = {}) {
-  const { session, sensor, waits, longestWait, pairingLifetime, ...contents } = {
+  const { session, sensor, waits, longestWait, pairingLifetime, signsInWithApple, ...contents } = {
     ...usualOpening,
     ...opening,
   };
@@ -321,6 +335,7 @@ export const openApp = Effect.fn(function* (opening: Partial<Opening> = {}) {
       servers: origins,
       phone: Layer.succeedContext(services),
       clipboard: clipboard.layer,
+      signsInWithApple,
     },
     clock.phone
   );
@@ -362,6 +377,7 @@ export const openServedApp = Effect.fn(function* (
       servers,
       phone: Layer.succeedContext(services),
       clipboard: Clipboard.memory,
+      signsInWithApple: true,
     },
     clock.phone
   );

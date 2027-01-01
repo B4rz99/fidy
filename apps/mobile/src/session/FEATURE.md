@@ -43,9 +43,29 @@ everything that uses the bearer, and supplies it to transport through `BearerSou
   lost answer.
 - Logout revokes the WebSession on the server; a server that already forgot it still retires
   locally. Any other failure leaves the session in place so the User can retry.
-- Reading state while signed in reloads the User, so a `401` from server-side expiry, revocation,
-  erasure or Consent withdrawal retires the session. If the User does not load for any other
-  reason, such as no connection, state keeps the last projection.
+- Reading state while signed in reloads the User. If the User does not load for a reason other than a
+  `401`, such as no connection, state keeps the last projection.
+- A `401` does not say why, so `endIfCurrent` reads `GET /web/consent` with the stored bearer before it
+  decides. A withdrawn Consent pauses Fidy; another `401` ends the session with its notice; no answer,
+  or a Consent that is still granted, changes nothing and fails as `Unavailable`. Requests refused
+  together share one decision. When the phone lost its stored session, it ends without asking.
+- `Paused` carries the withdrawal and when the account is erased. It replaces the Atom registry, so no
+  financial data or running work survives, and keeps the bearer, its protection and the outbox. Custody
+  then lends no bearer to transport, so no feature can send an ordinary request; only the Consent,
+  account and sensitive routes use the bearer, under the same unlock gate. Reading state while paused
+  reads the Consent again, and a renewal made on the web signs the User in. A login of a withdrawn User
+  ends in `Paused`.
+- Erasing the account and renewing the Consent need a fresh login (`fresh-login.ts`). It pairs as a login
+  does and keeps the new bearer only in memory. It reads `GET /web/user` with both bearers and acts only
+  when they are the same User. Until the action is sent, cancelling or failing revokes the new WebSession
+  and changes nothing else. Once sent, the action cannot be interrupted. Biometrics never count as
+  freshness.
+- An erasure deletes everything stored and sets `accountErasedAtom`, which outlives the registry until
+  the User acknowledges it. Without a clear answer, the new bearer reads the Consent: a `401` means the
+  erasure was admitted, an answer means it was not, and silence is `Unknown`. A `401` to the erasure
+  itself is also `Unknown`, because the WebSession may have ended for another reason.
+- A renewal replaces only the stored bearer, revokes the old WebSession and loads the User. Without a
+  clear answer, the new bearer reads the Consent to decide.
 - When Fidy opens with a stored session and the User does not load, state projects `UserUnavailable`:
   the app opens Inicio instead of the login, and Inicio can load the User later. A login whose
   User does not load stays at the login with its notice. A signup that

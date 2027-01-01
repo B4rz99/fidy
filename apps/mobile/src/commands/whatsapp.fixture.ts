@@ -1,6 +1,5 @@
 import { StartedBrowserLoginPairing, browserLoginApprovalUrl } from "@fidy/server/client";
 import { Deferred, Effect, Option, Schema } from "effect";
-import { AuthenticationModel } from "@/features/authentication/model";
 import { WhatsApp } from "@/features/authentication/whatsapp";
 import { failureDiagnostic } from "@/transport/diagnostics";
 import { type FixtureName, LoginApproval, dismissedIdentity } from "./login-approval.fixture";
@@ -17,11 +16,11 @@ const approvedCode = (url: string): ReturnType<typeof decodeCode> => {
   );
 };
 
-export const continueWithWhatsAppAs = Effect.fn("continueWithWhatsAppAs")(function* (
-  identity: FixtureName
+export const withWhatsAppOf = Effect.fn("withWhatsAppOf")(function* (
+  identity: FixtureName,
+  logIn: (whatsapp: WhatsApp["Service"]) => Effect.Effect<void>
 ) {
   const approval = yield* LoginApproval;
-  const model = yield* AuthenticationModel;
   const pages = yield* OpenedPage;
   const unanswered = yield* Deferred.make<void>();
 
@@ -48,5 +47,5 @@ export const continueWithWhatsAppAs = Effect.fn("continueWithWhatsAppAs")(functi
       ),
   });
 
-  yield* Effect.raceFirst(model.continueWithWhatsApp(whatsapp), Deferred.await(unanswered));
+  yield* Effect.raceFirst(logIn(whatsapp), Deferred.await(unanswered));
 });

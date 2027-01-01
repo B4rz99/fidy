@@ -1,7 +1,13 @@
 import { Context, DateTime, Effect, Layer, Option, Predicate } from "effect";
 import type { AtomRegistry } from "effect/reactivity";
 import { type LedgerClient, makeLedgerClient, newRetryKey } from "@/session/ledger-client";
-import { WebSessionOwner, isUnauthenticatedError, sessionAtom, signedIn } from "@/session/owner";
+import {
+  WebSessionOwner,
+  isUnauthenticatedError,
+  opensFidy,
+  sessionAtom,
+  signedIn,
+} from "@/session/owner";
 import { failureDiagnostic } from "@/transport/diagnostics";
 import { retryLimited } from "@/transport/limits";
 import { draftMoney, groupAmount } from "./amount";
@@ -34,8 +40,7 @@ type Deps = Readonly<{
 
 type Registry = AtomRegistry.AtomRegistry;
 
-const isSignedOut = (registry: Registry): boolean =>
-  Predicate.isTagged(registry.get(sessionAtom), "SignedOut");
+const isSignedOut = (registry: Registry): boolean => !opensFidy(registry.get(sessionAtom));
 
 const editDraft = Effect.fn("QuickRecordModel.edit")(function* (deps: Deps, changes: DraftChanges) {
   const registry = yield* deps.owner.registry;

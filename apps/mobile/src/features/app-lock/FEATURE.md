@@ -31,6 +31,8 @@ the lock. The only thing drawn over a screen is the cover.
   and logging out fails instead of claiming that the session ended. A check that passes while
   storage cannot be read leaves Fidy locked with "No pudimos confirmar que eres tú". If the phone
   lost the stored session, the next unlock ends it in the app and shows the login.
+- The gate also protects a paused Fidy, and nothing is read until the User passes it. Coming back to a
+  paused Fidy reads the Consent again. A pause offers no lock.
 - Logging out is the only use of the stored bearer while the app is locked. It revokes the
   WebSession, so a User who cannot pass the gate can still leave.
 
@@ -51,7 +53,8 @@ the lock. The only thing drawn over a screen is the cover.
 - **Cover.** Only the logo and the tití, whenever Fidy is not in front, with unlock on or off. iOS
   also reports the app as inactive behind a system sheet: the screen that opened the biometric
   prompt stays visible behind it, so does "Registrar" while the phone asks for the camera, and so does
-  the login behind a provider's sheet until there is a User or a recovery code to show. If the User leaves Fidy while the prompt closes, Inicio may mount
+  the login behind a provider's sheet until there is a User or a recovery code to show, and the screen
+  that asked for a login to delete the account or authorize again. If the User leaves Fidy while the prompt closes, Inicio may mount
   under the cover. The privacy policy and account recovery open in the phone's browser. A provider's
   login sheet opens over Fidy, so on iOS the app switcher can show that sheet.
 - **Ajustes.** The profile button in Inicio opens it. The toggle appears only with biometrics

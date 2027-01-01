@@ -21,7 +21,7 @@ import {
 import {
   Context,
   DateTime,
-  type Duration,
+  Duration,
   Effect,
   Layer,
   Option,
@@ -52,6 +52,21 @@ import {
   readChat,
   servedAgent,
 } from "./served-conversations";
+import {
+  type ServedConsent,
+  acceptedAuthorization,
+  authorization,
+  status as consentStatus,
+  erase,
+  isCurrentDecision,
+  isRenewalOf,
+  renew,
+  renewConsent,
+  user as sessionUser,
+  standingOf,
+  withdraw,
+  withdrawConsent,
+} from "./served-consent";
 import { type ServedBudget, createdBudget, readPlan, updatedBudget } from "./served-budgets";
 import { type ServedRecurring, editedRecurring, readRecurring } from "./served-recurring";
 import { type ServedReview, readWorkspace, resolveReview, reviewNumbered } from "./served-reviews";
@@ -116,6 +131,16 @@ const ServedApi = HttpApi.make("fidy")
     )
   )
   .add(HttpApiGroup.make("notices").add(listNotices, markNoticesSeen))
+  .add(
+    HttpApiGroup.make("consent").add(
+      consentStatus,
+      authorization,
+      sessionUser,
+      withdraw,
+      renew,
+      erase
+    )
+  )
   .add(HostedTurnApi.groups.hostedTurn)
   .add(AppLoginApi.groups.appLogin)
   .add(
@@ -138,6 +163,7 @@ export type Account = {
   recurring: ServedRecurring;
   readonly agent: ServedAgent;
   notices: ReadonlyArray<ListedNotice>;
+  readonly consent: ServedConsent;
 };
 
 type Receipt = Readonly<{ input: string; response: HttpServerResponse.HttpServerResponse }>;
@@ -145,6 +171,7 @@ type Receipt = Readonly<{ input: string; response: HttpServerResponse.HttpServer
 type Served = {
   readonly accounts: Readonly<Record<string, Account>>;
   readonly sessions: Map<string, Account>;
+  readonly startedAt: Map<string, number>;
   readonly receipts: Map<string, Receipt>;
   readonly pairingLifetime: Duration.Input;
   approvedAs: Option.Option<string>;
@@ -157,6 +184,7 @@ type Served = {
 const refusals = {
   validation_failed: { status: 400, details: { fields: [] } },
   unauthenticated: { status: 401, details: {} },
+  forbidden: { status: 403, details: {} },
   not_found: { status: 404, details: {} },
 } as const;
 
@@ -195,6 +223,11 @@ const bearerOf = ({ headers }: Request): string =>
     Option.getOrElse(() => "")
   );
 
+const isAdmitted = ({ sessions }: Served, bearer: string): boolean =>
+  Option.exists(Option.fromUndefinedOr(sessions.get(bearer)), ({ consent }) =>
+    Option.isNone(consent.withdrawnAt)
+  );
+
 const accountOf = ({ sessions }: Served, request: Request): Effect.Effect<Account> =>
   Option.fromUndefinedOr(sessions.get(bearerOf(request))).pipe(Effect.fromOption, Effect.orDie);
 
@@ -202,14 +235,14 @@ type Admission =
   | HttpApiEndpoint.Middleware<typeof listTransactions>
   | HttpApiEndpoint.MiddlewareServices<typeof listTransactions>;
 
-const admission = ({ sessions }: Served): Context.Context<Admission> => {
+const admission = (served: Served): Context.Context<Admission> => {
   const admitted = <A>(answered: A): A => answered;
 
   const agentBearer = <E, R>(
     answered: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>,
     { credential }: Readonly<{ credential: Redacted.Redacted<string> }>
   ): typeof answered =>
-    sessions.has(Redacted.value(credential))
+    isAdmitted(served, Redacted.value(credential))
       ? answered
       : Effect.succeed(refused("unauthenticated"));
 
@@ -615,14 +648,14 @@ const hostedHandlers = (served: Served): Handled<"hostedTurn"> =>
       )
       .handle("conversations", ({ request, payload: { before } }) =>
         Effect.sync(() =>
-          served.sessions.has(bearerOf(request))
+          isAdmitted(served, bearerOf(request))
             ? listChats({ agent: agentOf(served, request), before: Option.fromUndefinedOr(before) })
             : hostedRefusal("unauthenticated")
         )
       )
       .handle("conversation", ({ request, payload: { id, before } }) =>
         Effect.sync(() =>
-          served.sessions.has(bearerOf(request))
+          isAdmitted(served, bearerOf(request))
             ? readChat({
                 agent: agentOf(served, request),
                 id,
@@ -639,6 +672,111 @@ const hostedHandlers = (served: Served): Handled<"hostedTurn"> =>
         )
       )
   );
+
+const freshness = Duration.toMillis("10 minutes");
+
+const sessionFor = (served: Served, request: Request): Option.Option<Account> =>
+  Option.fromUndefinedOr(served.sessions.get(bearerOf(request)));
+
+const freshSessionFor = Effect.fnUntraced(function* (served: Served, request: Request) {
+  const { epochMilliseconds: now } = yield* DateTime.now;
+  const startedAt = Option.fromUndefinedOr(served.startedAt.get(bearerOf(request)));
+
+  return Option.filter(sessionFor(served, request), () =>
+    Option.exists(startedAt, (at) => now - at < freshness)
+  );
+});
+
+const renewed = Effect.fnUntraced(function* (
+  served: Served,
+  { request, payload }: HttpApiEndpoint.Request<typeof renew>
+) {
+  const account = yield* freshSessionFor(served, request);
+
+  if (Option.isNone(account)) return refused("unauthenticated");
+
+  const { consent } = account.value;
+
+  if (!isRenewalOf({ consent, payload })) return refused("forbidden");
+
+  renewConsent(consent);
+
+  const { epochMilliseconds: acceptedAtMs } = yield* DateTime.now;
+
+  return yield* successOf(renew, {
+    status: "Granted",
+    renewal: {
+      reference: "70000000-0000-4000-8002-000000000001",
+      withdrawalReference: payload.withdrawalReference,
+      acceptedAtMs,
+    },
+  });
+});
+
+const erased = Effect.fnUntraced(function* (served: Served, request: Request) {
+  const account = yield* freshSessionFor(served, request);
+
+  if (Option.isNone(account)) return refused("unauthenticated");
+
+  [...served.sessions]
+    .filter(([, owner]) => owner === account.value)
+    .forEach(([bearer]) => served.sessions.delete(bearer));
+
+  return yield* successOf(erase, {
+    reference: "70000000-0000-4000-8003-000000000001",
+    state: "Draining",
+    next: "admitted-work",
+  });
+});
+
+const consentHandlers = (served: Served): Handled<"consent"> => {
+  const whenHeld = <A>(
+    request: Request,
+    answer: (account: Account) => Effect.Effect<A>
+  ): Effect.Effect<A | Response> =>
+    Option.match(sessionFor(served, request), {
+      onNone: (): Effect.Effect<A | Response> => Effect.succeed(refused("unauthenticated")),
+      onSome: answer,
+    });
+
+  return HttpApiBuilder.group(ServedApi, "consent", (handlers) =>
+    handlers
+      .handle("status", ({ request }) =>
+        whenHeld(request, ({ consent }) => successOf(consentStatus, standingOf(consent)))
+      )
+      .handle("authorization", ({ request }) =>
+        whenHeld(request, () => successOf(authorization, { authorization: acceptedAuthorization }))
+      )
+      .handle("user", ({ request }) =>
+        whenHeld(request, ({ user, consent }) =>
+          successOf(sessionUser, {
+            id: user.id,
+            createdAt: user.createdAt,
+            trialEndsAt: user.trialPeriod.endsAt,
+            logins: consent.logins,
+          })
+        )
+      )
+      .handle("withdraw", ({ request, payload }) =>
+        whenHeld(
+          request,
+          Effect.fnUntraced(function* ({ consent }: Account) {
+            const { epochMilliseconds: at } = yield* DateTime.now;
+
+            if (!isCurrentDecision({ consent, reference: payload.decisionReference })) {
+              return refused("forbidden");
+            }
+
+            withdrawConsent({ consent, at });
+
+            return yield* successOf(withdraw, standingOf(consent));
+          })
+        )
+      )
+      .handle("renew", (asked) => renewed(served, asked))
+      .handle("erase", ({ request }) => erased(served, request))
+  );
+};
 
 const bearerLength = 43;
 
@@ -670,9 +808,13 @@ const redeemed = (served: Served): Effect.Effect<Redeemed, BrowserLoginPairingIn
 
     served.sessions.set(session, account.value);
 
-    return Effect.orDie(
-      Schema.decodeEffect(AuthenticatedAppPairing)({ status: "authenticated", session })
-    );
+    return Effect.flatMap(DateTime.now, ({ epochMilliseconds }) => {
+      served.startedAt.set(session, epochMilliseconds);
+
+      return Effect.orDie(
+        Schema.decodeEffect(AuthenticatedAppPairing)({ status: "authenticated", session })
+      );
+    });
   });
 
 const appLoginHandlers = (served: Served): Handled<"appLogin"> =>
@@ -820,6 +962,8 @@ const answeredByFixtures = (
 
 const firstUnansweredStatus = 500;
 
+const unauthorizedStatus = 401;
+
 const inputOf = ({ method, url, body }: HttpClientRequest.HttpClientRequest): string =>
   [
     method,
@@ -842,7 +986,9 @@ const oncePerRetryKey = Effect.fnUntraced(function* <E, R>(
 
   const response = yield* answered;
 
-  if (Option.isSome(key) && response.status < firstUnansweredStatus) {
+  const isKept = response.status < firstUnansweredStatus && response.status !== unauthorizedStatus;
+
+  if (Option.isSome(key) && isKept) {
     receipts.set(key.value, { input, response });
   }
 
@@ -856,6 +1002,7 @@ export const inProcessServer = Effect.fn(function* (
   const served: Served = {
     accounts,
     sessions: new Map(),
+    startedAt: new Map(),
     receipts: new Map(),
     pairingLifetime,
     approvedAs: Option.none(),
@@ -876,6 +1023,7 @@ export const inProcessServer = Effect.fn(function* (
         recurringHandlers(served),
         noticeHandlers(served),
         hostedHandlers(served),
+        consentHandlers(served),
         appLoginHandlers(served),
         providerHandlers(served),
       ]),

@@ -1,4 +1,15 @@
-import { Clock, Context, DateTime, Duration, Effect, Layer, Option, Ref, Semaphore } from "effect";
+import {
+  Clock,
+  Context,
+  DateTime,
+  Duration,
+  Effect,
+  Equal,
+  Layer,
+  Option,
+  Ref,
+  Semaphore,
+} from "effect";
 import { BearerSource } from "@/transport/http";
 import { SessionFailure } from "./contract";
 import { SecureStorage, type StoredBearer, type StoredSession } from "./secure-storage";
@@ -91,6 +102,17 @@ const readUsable = (
     return Option.filter(session, ({ isProtected }) => isPassed || !isProtected);
   }).pipe(Effect.orElseSucceed(() => Option.none<StoredSession>()));
 
+const rememberProtection = Effect.fnUntraced(function* (
+  storage: SecureStorage["Service"],
+  gate: Effect.Success<typeof makeGate>
+) {
+  const session = yield* storage.read;
+
+  if (Option.isSome(session)) yield* gate.protect(session.value.isProtected);
+
+  return Option.isSome(session);
+});
+
 const nothingStored = Effect.logWarning("There was no stored session to change").pipe(
   Effect.andThen(Effect.fail(SessionFailure.make({ reason: "SignedOut" })))
 );
@@ -106,6 +128,28 @@ const rewrite = Effect.fnUntraced(function* (
   yield* storage.write({ ...session.value, ...change });
 });
 
+type Replacement = Readonly<{ from: StoredBearer; to: StoredBearer }>;
+
+const replaceBearer = Effect.fnUntraced(function* (
+  storage: SecureStorage["Service"],
+  { from, to }: Replacement
+) {
+  const session = yield* storage.read;
+  const holdsFrom = Option.exists(session, ({ bearer }) => Equal.equals(bearer, from));
+
+  yield* holdsFrom ? rewrite(storage, { bearer: to }) : nothingStored;
+});
+
+const lentWhile = (
+  lending: Ref.Ref<boolean>,
+  usable: Effect.Effect<Option.Option<StoredBearer>>
+): Effect.Effect<Option.Option<StoredBearer>> =>
+  lending.pipe(
+    Ref.get,
+    Effect.flatMap((isLent) => (isLent ? usable : Effect.succeedNone)),
+    Effect.withSpan("BearerCustody.lent")
+  );
+
 export class BearerCustody extends Context.Service<
   BearerCustody,
   {
@@ -115,6 +159,9 @@ export class BearerCustody extends Context.Service<
     readonly writeOutbox: (outbox: StoredSession["outbox"]) => Effect.Effect<void, SessionFailure>;
     readonly gate: Effect.Effect<Gate>;
     readonly keep: (bearer: StoredBearer) => Effect.Effect<void, SessionFailure>;
+    readonly replace: (change: Replacement) => Effect.Effect<void, SessionFailure>;
+    readonly lend: (isLent: boolean) => Effect.Effect<void>;
+    readonly lent: Effect.Effect<Option.Option<StoredBearer>>;
     readonly discard: Effect.Effect<void>;
     readonly refreshProtection: Effect.Effect<void, SessionFailure>;
     readonly pass: Effect.Effect<boolean, SessionFailure>;
@@ -127,14 +174,10 @@ export class BearerCustody extends Context.Service<
     const storage = yield* SecureStorage;
     const gate = yield* makeGate;
     const serial = (yield* Semaphore.make(1)).withPermit;
+    const lending = yield* Ref.make(true);
+    const reset = Effect.andThen(gate.reset, Ref.set(lending, true));
 
-    const rememberProtection = Effect.gen(function* () {
-      const session = yield* storage.read;
-
-      if (Option.isSome(session)) yield* gate.protect(session.value.isProtected);
-
-      return Option.isSome(session);
-    }).pipe(serial);
+    const remembered = serial(rememberProtection(storage, gate));
 
     const writeProtection = Effect.fnUntraced(function* (isProtected: boolean) {
       yield* rewrite(storage, { isProtected });
@@ -143,15 +186,21 @@ export class BearerCustody extends Context.Service<
 
     const usableSession = readUsable(storage, gate);
 
+    const usable = Effect.map(
+      usableSession,
+      Option.map(({ bearer }) => bearer)
+    );
+
     return BearerCustody.of({
       storedIgnoringGate: storage.read.pipe(
         Effect.map(Option.map(({ bearer }) => bearer)),
         Effect.withSpan("BearerCustody.storedIgnoringGate")
       ),
-      usable: usableSession.pipe(
-        Effect.map(Option.map(({ bearer }) => bearer)),
-        Effect.withSpan("BearerCustody.usable")
-      ),
+      usable: usable.pipe(Effect.withSpan("BearerCustody.usable")),
+      lent: lentWhile(lending, usable),
+      lend: (isLent) => Ref.set(lending, isLent).pipe(Effect.withSpan("BearerCustody.lend")),
+      replace: (change) =>
+        replaceBearer(storage, change).pipe(serial, Effect.withSpan("BearerCustody.replace")),
       outbox: usableSession.pipe(
         Effect.map(Option.map(({ outbox }) => outbox)),
         Effect.withSpan("BearerCustody.outbox")
@@ -162,17 +211,17 @@ export class BearerCustody extends Context.Service<
       keep: (bearer) =>
         storage
           .write({ bearer, isProtected: false, outbox: [] })
-          .pipe(Effect.andThen(gate.reset), serial, Effect.withSpan("BearerCustody.keep")),
+          .pipe(Effect.andThen(reset), serial, Effect.withSpan("BearerCustody.keep")),
       discard: storage.remove.pipe(
-        Effect.andThen(gate.reset),
+        Effect.andThen(reset),
         serial,
         Effect.withSpan("BearerCustody.discard")
       ),
-      refreshProtection: Effect.asVoid(rememberProtection).pipe(
+      refreshProtection: Effect.asVoid(remembered).pipe(
         Effect.withSpan("BearerCustody.refreshProtection")
       ),
       pass: gate.pass.pipe(
-        Effect.andThen(rememberProtection),
+        Effect.andThen(remembered),
         Effect.tapError(() => gate.close),
         Effect.withSpan("BearerCustody.pass")
       ),
@@ -195,9 +244,9 @@ export class BearerCustody extends Context.Service<
   > = Layer.effect(
     BearerSource,
     Effect.gen(function* () {
-      const { usable } = yield* BearerCustody;
+      const { lent } = yield* BearerCustody;
 
-      return BearerSource.of({ read: usable });
+      return BearerSource.of({ read: lent });
     })
   ).pipe(Layer.provideMerge(this.layer));
 }

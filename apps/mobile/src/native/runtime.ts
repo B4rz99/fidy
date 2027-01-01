@@ -2,15 +2,17 @@ import { Effect, Layer, Predicate, Schema } from "effect";
 import Constants from "expo-constants";
 import { router } from "expo-router";
 import type { HttpClient } from "effect/http";
+import { Platform } from "react-native";
 import { type AppCore, appCore } from "@/composition";
 import { nativeBiometrics } from "@/features/app-lock/biometrics.adapter";
 import type { Biometrics, OfferAnswer } from "@/features/app-lock/contract";
 import { nativeOfferAnswer } from "@/features/app-lock/offer-answer.adapter";
-import type {
-  AppleSignIn,
-  Clipboard,
-  ExternalPage,
-  ProviderSheet,
+import {
+  type AppleSignIn,
+  type Clipboard,
+  type ExternalPage,
+  type ProviderSheet,
+  SignsInWithApple,
 } from "@/features/authentication/contract";
 import {
   nativeClipboard,
@@ -80,5 +82,6 @@ export const nativeApp: Layer.Layer<NativeApp> = developmentBridge.pipe(
   Layer.provideMerge(routerNavigator),
   Layer.provide(nativeSecureStorage),
   Layer.provideMerge(httpClient),
-  Layer.provide(Layer.succeed(ApiOrigin, apiOrigin))
+  Layer.provide(Layer.succeed(ApiOrigin, apiOrigin)),
+  Layer.provide(Layer.succeed(SignsInWithApple, Platform.OS === "ios"))
 );

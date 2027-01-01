@@ -25,6 +25,7 @@ import {
   WebSessionOwner,
   isUnauthenticatedError,
   isUserUnavailable,
+  opensFidy,
   sessionAtom,
   signedIn,
 } from "@/session/owner";
@@ -321,7 +322,7 @@ const changeFilters = Effect.fn("TransactionsModel.changeFilters")(function* (
 ) {
   const registry = yield* deps.owner.registry;
 
-  if (Predicate.isTagged(registry.get(sessionAtom), "SignedOut")) return;
+  if (!opensFidy(registry.get(sessionAtom))) return;
 
   yield* deps.owner.writeIfCurrent(registry, historyFiltersAtom, {
     ...registry.get(historyFiltersAtom),
@@ -335,7 +336,7 @@ const openPanel = Effect.fn("TransactionsModel.openPanel")(function* (
 ) {
   const registry = yield* deps.owner.registry;
 
-  if (Predicate.isTagged(registry.get(sessionAtom), "SignedOut")) return;
+  if (!opensFidy(registry.get(sessionAtom))) return;
 
   yield* deps.owner.writeIfCurrent(registry, historyPanelAtom, panel);
 

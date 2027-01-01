@@ -3,7 +3,8 @@
 Login and signup with Apple (iOS only), Google or Microsoft, and login by approving a code in
 WhatsApp. `AuthenticationModel` owns `authenticationAtom` (Choosing, Waiting, StartingWhatsApp,
 WaitingForWhatsApp or RecoveryCode) and `recoveryCodeAtom`; the screen only renders them and calls
-the model. `signedInAtom` decides whether the tabs or the login route show. `providerSheetOpenAtom`
+the model. `signedInAtom` decides whether the tabs or the login route show, and is false while Fidy is paused.
+The [account](../account/FEATURE.md) runs the same approvals for a fresh login. `providerSheetOpenAtom`
 is true while a provider's sheet is open; the [app lock](../app-lock/FEATURE.md) reads it to leave
 the login visible behind the sheet.
 

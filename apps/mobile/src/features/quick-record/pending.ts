@@ -24,6 +24,7 @@ import {
   WebSessionOwner,
   isUnauthenticatedError,
   isUserUnavailable,
+  pausedAtom,
   signedIn,
 } from "@/session/owner";
 import { failureDiagnostic } from "@/transport/diagnostics";
@@ -189,6 +190,8 @@ const send = (deps: Deps, sending: Sending): Effect.Effect<void> =>
 const resumeWith = (deps: Deps): Effect.Effect<void> =>
   Effect.gen(function* () {
     const registry = yield* deps.owner.registry;
+
+    if (Option.isSome(registry.get(pausedAtom))) return;
 
     yield* store(deps, registry);
 

@@ -1,24 +1,28 @@
 import {
   AppLoginApi,
   FidyApi,
-  type StartedBrowserLoginPairing,
+  type ProcessingConsentStatus,
   TokenAuthorizationClientAnonymousLive,
 } from "@fidy/server/client";
 import {
   Context,
   Effect,
+  Equal,
   Layer,
   Match,
   Option,
   Predicate,
   Schema,
+  type Scope,
   type Stream,
   SubscriptionRef,
 } from "effect";
-import { HttpClient, HttpClientError, HttpClientRequest } from "effect/http";
+import { HttpClient, HttpClientRequest } from "effect/http";
 import { HttpApiClient } from "effect/http-api";
 import { Atom, AtomRegistry } from "effect/reactivity";
 import {
+  ActionFailure,
+  type Paused,
   SessionFailure,
   type SessionState,
   SignedIn,
@@ -27,13 +31,27 @@ import {
   signedOut,
 } from "./contract";
 import { BearerCustody } from "./custody";
-import { type RefusalPolicy, redeemApprovedPairing } from "./pairing";
+import { type SensitiveActions, sensitiveActions } from "./fresh-login";
+import {
+  type AppLoginClient,
+  type PairingApprover,
+  type RefusalPolicy,
+  redeemApprovedPairing,
+} from "./pairing";
 import type { StoredBearer } from "./secure-storage";
+import { sharingRuns } from "./shared-run";
+import {
+  type ConsentClient,
+  type ConsentClients,
+  consentClients,
+  consentRead,
+  isUnauthorizedResponse,
+  pausedBy,
+  readStanding,
+} from "./standing";
 import { failureDiagnostic } from "@/transport/diagnostics";
 import { BearerTransport } from "@/transport/http";
 import { retryLimited } from "@/transport/limits";
-
-const unauthorizedStatus = 401;
 
 const abandonedRevocationDeadline = "3 seconds";
 
@@ -48,7 +66,18 @@ export const signedIn = (registry: AtomRegistry.AtomRegistry): Option.Option<Sig
 export const isUserUnavailable = (registry: AtomRegistry.AtomRegistry): boolean =>
   Predicate.isTagged(registry.get(sessionAtom), "UserUnavailable");
 
+export const pausedAtom = Atom.make((get): Option.Option<Paused> =>
+  Option.some(get(sessionAtom)).pipe(
+    Option.filter((session) => Predicate.isTagged(session, "Paused"))
+  )
+);
+
+export const opensFidy = (session: SessionState): boolean =>
+  Predicate.isTagged(session, "SignedIn") || Predicate.isTagged(session, "UserUnavailable");
+
 export const sessionEndedAtom = Atom.make(false).pipe(Atom.keepAlive);
+
+export const accountErasedAtom = Atom.make(false).pipe(Atom.keepAlive);
 
 export const startedByLoginAtom = Atom.make(false).pipe(Atom.keepAlive);
 
@@ -56,19 +85,8 @@ export const loggingOutAtom = Atom.make(false).pipe(Atom.keepAlive);
 
 const unavailable = (): SessionFailure => SessionFailure.make({ reason: "Unavailable" });
 
-const isUnauthorizedResponse = (failure: unknown): boolean =>
-  HttpClientError.isHttpClientError(failure) &&
-  Option.exists(
-    Option.fromNullishOr(failure.response),
-    (response) => response.status === unauthorizedStatus
-  );
-
 export const isUnauthenticatedError = (failure: unknown): boolean =>
   Predicate.isTagged(failure, "Unauthenticated");
-
-export type PairingApprover = (
-  pairing: StartedBrowserLoginPairing
-) => Effect.Effect<void, SessionFailure>;
 
 export class ApiOrigin extends Context.Service<ApiOrigin, string>()(
   "@fidy/mobile/session/owner/ApiOrigin"
@@ -103,6 +121,7 @@ const makeAppLoginClients = Effect.gen(function* () {
     );
 
   return {
+    clients: consentClients({ anonymous: transport.anonymous, baseUrl }),
     anonymous: yield* HttpApiClient.makeWith(AppLoginApi, {
       httpClient: transport.anonymous,
       baseUrl,
@@ -124,49 +143,151 @@ const disposeRegistry = (registry: AtomRegistry.AtomRegistry): void => registry.
 const asSessionFailure = (failure: unknown): SessionFailure =>
   Schema.is(SessionFailure)(failure) ? failure : unavailable();
 
+const startingWith = (session: SessionState): AtomRegistry.AtomRegistry => {
+  const registry = AtomRegistry.make();
+
+  registry.set(sessionAtom, session);
+
+  return registry;
+};
+
+type Registry = AtomRegistry.AtomRegistry;
+
+type Held = Readonly<{
+  custody: BearerCustody["Service"];
+  registry: SubscriptionRef.SubscriptionRef<Registry>;
+}>;
+
+type Succeed = (
+  successorOf: (current: Registry) => Effect.Effect<Option.Option<Registry>>
+) => Effect.Effect<boolean>;
+
+const succeedIn =
+  ({ registry }: Held): Succeed =>
+  (successorOf) =>
+    registry.pipe(
+      SubscriptionRef.modifySomeEffect((current) =>
+        Effect.map(successorOf(current), (next) => [Option.as(next, current), next] as const)
+      ),
+      Effect.tap((left) => Effect.sync(() => Option.map(left, disposeRegistry))),
+      Effect.map(Option.isSome),
+      Effect.uninterruptible
+    );
+
+const emptied = (
+  { custody }: Held,
+  current: Registry,
+  ended: boolean
+): Effect.Effect<Option.Option<Registry>> =>
+  Effect.sync(() => {
+    const next = AtomRegistry.make();
+
+    if (ended && !current.get(loggingOutAtom)) next.set(sessionEndedAtom, true);
+
+    if (current.get(accountErasedAtom)) next.set(accountErasedAtom, true);
+
+    return Option.some(next);
+  }).pipe(Effect.tap(custody.discard));
+
+const holds = (
+  { custody }: Held,
+  bearer: StoredBearer,
+  whenUnknown: boolean
+): Effect.Effect<boolean> =>
+  custody.storedIgnoringGate.pipe(
+    Effect.map(
+      Option.match({
+        onNone: () => whenUnknown,
+        onSome: (stored) => Equal.equals(stored, bearer),
+      })
+    ),
+    Effect.orElseSucceed(() => whenUnknown)
+  );
+
+const pauseIn =
+  (held: Held, succeed: Succeed) =>
+  (expected: Registry, asked: StoredBearer, paused: Paused): Effect.Effect<boolean> =>
+    succeed(
+      Effect.fnUntraced(function* (current) {
+        if (
+          current !== expected ||
+          current.get(loggingOutAtom) ||
+          !(yield* holds(held, asked, false))
+        ) {
+          return Option.none();
+        }
+
+        yield* held.custody.lend(false);
+
+        if (Option.isSome(current.get(pausedAtom))) {
+          current.set(sessionAtom, paused);
+
+          return Option.none();
+        }
+
+        return Option.some(startingWith(paused));
+      })
+    ).pipe(
+      Effect.andThen(SubscriptionRef.get(held.registry)),
+      Effect.map((current) => Option.isSome(current.get(pausedAtom)))
+    );
+
+type Endings = Readonly<{
+  retireIfCurrent: (expected: Registry) => Effect.Effect<SessionState>;
+  end: (expected: Registry, asked: Option.Option<StoredBearer>) => Effect.Effect<boolean>;
+  projectErased: (stored: StoredBearer) => Effect.Effect<void>;
+}>;
+
+const endingsIn = (held: Held, succeed: Succeed): Endings => ({
+  retireIfCurrent: (expected) =>
+    succeed((current) =>
+      current === expected ? emptied(held, current, false) : Effect.succeedNone
+    ).pipe(Effect.as(signedOut)),
+  end: (expected, asked) =>
+    succeed(
+      Effect.fnUntraced(function* (current) {
+        if (current !== expected) return Option.none();
+
+        const isReplaced = Option.isSome(asked) && !(yield* holds(held, asked.value, true));
+
+        return isReplaced ? Option.none() : yield* emptied(held, current, true);
+      })
+    ),
+  projectErased: (stored) =>
+    succeed(
+      Effect.fnUntraced(function* (current) {
+        if (!(yield* holds(held, stored, true))) return Option.none();
+
+        current.set(accountErasedAtom, true);
+
+        return yield* emptied(held, current, false);
+      })
+    ).pipe(Effect.asVoid),
+});
+
+const projectIn =
+  (succeed: Succeed) =>
+  (expected: Registry, session: SessionState): Effect.Effect<void> =>
+    succeed((current) =>
+      Effect.sync(() => {
+        if (current !== expected) return Option.none();
+
+        if (Option.isSome(current.get(pausedAtom))) return Option.some(startingWith(session));
+
+        current.set(sessionAtom, session);
+
+        return Option.none();
+      })
+    ).pipe(Effect.asVoid);
+
 const makeSessionRegistry = Effect.gen(function* () {
   const custody = yield* BearerCustody;
   const registry = yield* SubscriptionRef.make(AtomRegistry.make());
 
   yield* Effect.addFinalizer(() => registry.pipe(SubscriptionRef.get, Effect.map(disposeRegistry)));
 
-  const successor = (
-    current: AtomRegistry.AtomRegistry,
-    ended: boolean
-  ): AtomRegistry.AtomRegistry => {
-    const next = AtomRegistry.make();
-
-    if (ended && !current.get(loggingOutAtom)) next.set(sessionEndedAtom, true);
-
-    return next;
-  };
-
-  const replaceIfCurrent = (
-    expected: AtomRegistry.AtomRegistry,
-    ended: boolean
-  ): Effect.Effect<SessionState> =>
-    registry.pipe(
-      SubscriptionRef.modifySomeEffect((current) =>
-        current === expected
-          ? Effect.as(custody.discard, [
-              Option.some(current),
-              Option.some(successor(current, ended)),
-            ] as const)
-          : Effect.succeed([Option.none(), Option.none()] as const)
-      ),
-      Effect.map(Option.map(disposeRegistry)),
-      Effect.uninterruptible,
-      Effect.as(signedOut)
-    );
-
-  const endIfCurrent = (expected: AtomRegistry.AtomRegistry): Effect.Effect<SessionState> =>
-    replaceIfCurrent(expected, true);
-
-  const retireIfCurrent = (expected: AtomRegistry.AtomRegistry): Effect.Effect<SessionState> =>
-    replaceIfCurrent(expected, false);
-
   const writeIfCurrent = <Value, Update>(
-    expected: AtomRegistry.AtomRegistry,
+    expected: Registry,
     atom: Atom.Writable<Value, Update>,
     value: Update
   ): Effect.Effect<void> =>
@@ -175,7 +296,7 @@ const makeSessionRegistry = Effect.gen(function* () {
     });
 
   const whileCurrent = <E>(
-    expected: AtomRegistry.AtomRegistry,
+    expected: Registry,
     effect: Effect.Effect<void, E>
   ): Effect.Effect<void, E> =>
     registry.pipe(
@@ -184,11 +305,15 @@ const makeSessionRegistry = Effect.gen(function* () {
       )
     );
 
+  const held = { custody, registry };
+  const succeed = succeedIn(held);
+
   return {
     current: SubscriptionRef.get(registry),
     changes: SubscriptionRef.changes(registry),
-    retireIfCurrent,
-    endIfCurrent,
+    ...endingsIn(held, succeed),
+    pause: pauseIn(held, succeed),
+    project: projectIn(succeed),
     writeIfCurrent,
     whileCurrent,
   };
@@ -201,18 +326,82 @@ type Identity = Effect.Success<typeof makeIdentity>;
 const projectedSession = (registry: SessionRegistry): Effect.Effect<SessionState> =>
   Effect.map(registry.current, (current) => current.get(sessionAtom));
 
-const makeLoadUser = (
-  registry: SessionRegistry,
-  identity: Identity
-): Effect.Effect<SessionState, SessionFailure> =>
+type Standing = Readonly<{
+  custody: BearerCustody["Service"];
+  registry: SessionRegistry;
+  clients: ConsentClients;
+}>;
+
+const applyStanding = (
+  { registry }: Standing,
+  { session, asked }: Readonly<{ session: Registry; asked: StoredBearer }>,
+  standing: Effect.Effect<ProcessingConsentStatus, SessionFailure>
+): Effect.Effect<boolean, SessionFailure> =>
+  standing.pipe(
+    Effect.flatMap((read) =>
+      Option.match(pausedBy(read), {
+        onNone: () => Effect.succeed(false),
+        onSome: (paused) => registry.pause(session, asked, paused),
+      })
+    ),
+    Effect.catchIf(
+      ({ reason }) => reason === "SignedOut",
+      () => registry.end(session, Option.some(asked))
+    )
+  );
+
+const decideStanding = Effect.fn("WebSessionOwner.decideStanding")(function* (
+  standing: Standing,
+  session: Registry
+): Effect.fn.Return<boolean, SessionFailure> {
+  const { custody, registry, clients } = standing;
+
+  if (Option.isNone(yield* custody.storedIgnoringGate)) {
+    return yield* registry.end(session, Option.none());
+  }
+
+  const asked = yield* custody.usable;
+
+  if (Option.isNone(asked)) return yield* unavailable();
+
+  return yield* applyStanding(
+    standing,
+    { session, asked: asked.value },
+    readStanding({ clients, bearer: asked.value })
+  );
+});
+
+type Settle = (session: Registry) => Effect.Effect<boolean, SessionFailure>;
+
+const makeSettle = (standing: Standing): Effect.Effect<Settle, never, Scope.Scope> =>
+  Effect.map(sharingRuns<Registry, boolean, SessionFailure>(), (share) => (session) => {
+    const isCurrent = Effect.map(standing.registry.current, (current) => current === session);
+
+    return Effect.gen(function* () {
+      if (!(yield* isCurrent)) return true;
+
+      return (yield* share(session, decideStanding(standing, session))) || !(yield* isCurrent);
+    });
+  });
+
+const settledSession = (registry: SessionRegistry): Effect.Effect<SessionState, SessionFailure> =>
+  Effect.filterOrFail(
+    projectedSession(registry),
+    (session) => !Predicate.isTagged(session, "SignedOut"),
+    () => SessionFailure.make({ reason: "SignedOut" })
+  );
+
+type Loading = Readonly<{ registry: SessionRegistry; identity: Identity; settle: Settle }>;
+
+const makeReadUser = ({
+  registry,
+  identity,
+  settle,
+}: Loading): Effect.Effect<SessionState, SessionFailure> =>
   Effect.flatMap(registry.current, (session) =>
     retryLimited(identity.getCurrentUser()).pipe(
       Effect.flatMap(({ data: { id, serviceMarket, locale, timeZone } }) =>
-        registry.writeIfCurrent(
-          session,
-          sessionAtom,
-          SignedIn.make({ user: { id, serviceMarket, locale, timeZone } })
-        )
+        registry.project(session, SignedIn.make({ user: { id, serviceMarket, locale, timeZone } }))
       ),
       Effect.andThen(projectedSession(registry)),
       Effect.tapError((cause) =>
@@ -221,21 +410,83 @@ const makeLoadUser = (
           : Effect.logWarning("The current User was not read", failureDiagnostic(cause))
       ),
       Effect.catchIf(isUnauthenticatedError, () =>
-        Effect.andThen(
-          registry.endIfCurrent(session),
-          Effect.fail(SessionFailure.make({ reason: "SignedOut" }))
+        Effect.flatMap(settle(session), (isSettled) =>
+          isSettled ? settledSession(registry) : Effect.fail(unavailable())
         )
       ),
       Effect.mapError(asSessionFailure)
     )
   );
 
+const makeLeavePause = (
+  { custody, registry }: Standing,
+  readUser: Effect.Effect<SessionState, SessionFailure>
+): Effect.Effect<SessionState, SessionFailure> =>
+  Effect.gen(function* () {
+    const session = yield* registry.current;
+
+    yield* custody.lend(true);
+
+    return yield* Effect.tapError(readUser, () =>
+      registry.project(session, UserUnavailable.make({}))
+    );
+  });
+
+const makeLoadUser = (
+  registry: SessionRegistry,
+  settle: Settle,
+  {
+    readUser,
+    leavePause,
+  }: Readonly<Record<"readUser" | "leavePause", Effect.Effect<SessionState, SessionFailure>>>
+): Effect.Effect<SessionState, SessionFailure> =>
+  Effect.gen(function* () {
+    const session = yield* registry.current;
+
+    if (Option.isNone(session.get(pausedAtom))) return yield* readUser;
+
+    return (yield* settle(session)) ? yield* settledSession(registry) : yield* leavePause;
+  });
+
+const makeWithdraw =
+  (standing: Standing): ((decisionReference: string) => Effect.Effect<void, ActionFailure>) =>
+  (decisionReference) =>
+    Effect.gen(function* () {
+      const { custody, registry, clients } = standing;
+      const session = yield* registry.current;
+      const bearer = yield* custody.usable;
+
+      if (Option.isNone(bearer)) return yield* ActionFailure.make({ reason: "Failed" });
+
+      const asked = bearer.value;
+      const client = yield* clients(asked);
+
+      const withdrawn = client.withdraw({ payload: { confirm: true, decisionReference } }).pipe(
+        Effect.tapError((failure) =>
+          Effect.logWarning("The withdrawal was not confirmed", failureDiagnostic(failure))
+        ),
+        Effect.catch(() => readStanding({ clients, bearer: asked }))
+      );
+
+      const isSettled = yield* applyStanding(standing, { session, asked }, withdrawn).pipe(
+        Effect.tapError((failure) =>
+          Effect.logWarning(
+            "Whether the Consent was withdrawn is unknown",
+            failureDiagnostic(failure)
+          )
+        ),
+        Effect.mapError(() => ActionFailure.make({ reason: "Unknown" }))
+      );
+
+      if (!isSettled) return yield* ActionFailure.make({ reason: "Failed" });
+    }).pipe(Effect.uninterruptible, Effect.withSpan("WebSessionOwner.withdraw"));
+
 const makeState = (
   custody: BearerCustody["Service"],
   registry: SessionRegistry,
   loadUser: Effect.Effect<SessionState, SessionFailure>
 ): Effect.Effect<SessionState> => {
-  const openWithoutUser = Effect.fnUntraced(function* (opened: AtomRegistry.AtomRegistry) {
+  const openWithoutUser = Effect.fnUntraced(function* (opened: Registry) {
     const current = yield* registry.current;
 
     if (
@@ -339,6 +590,42 @@ const makeLogout = (
     );
   }).pipe(Effect.withSpan("WebSessionOwner.logout"));
 
+type Login = Readonly<{ approve: PairingApprover; onRefusal: RefusalPolicy }>;
+
+const obtainWith = (
+  client: AppLoginClient
+): ((login: Login) => Effect.Effect<StoredBearer, SessionFailure>) =>
+  Effect.fnUntraced(function* ({ approve, onRefusal }) {
+    const started = yield* client.appLogin.startPairing().pipe(
+      Effect.tapError((failure) =>
+        Effect.logWarning("The app pairing did not start", failureDiagnostic(failure))
+      ),
+      Effect.mapError(() => unavailable())
+    );
+
+    yield* approve(started);
+
+    return yield* redeemApprovedPairing({ client, started, onRefusal });
+  });
+
+const makeReadConsent = (
+  { custody, registry, clients }: Standing,
+  endIfCurrent: WebSessionOwner["Service"]["endIfCurrent"]
+): WebSessionOwner["Service"]["readConsent"] =>
+  Effect.fn("WebSessionOwner.readConsent")(function* (read) {
+    const session = yield* registry.current;
+    const bearer = yield* custody.usable;
+
+    if (Option.isNone(bearer)) return yield* unavailable();
+
+    return yield* clients(bearer.value).pipe(
+      Effect.flatMap((client) => consentRead(read(client))),
+      Effect.tapError(({ reason }) =>
+        reason === "SignedOut" ? endIfCurrent(session) : Effect.void
+      )
+    );
+  });
+
 export class WebSessionOwner extends Context.Service<
   WebSessionOwner,
   {
@@ -349,7 +636,15 @@ export class WebSessionOwner extends Context.Service<
     readonly logout: Effect.Effect<SessionState, SessionFailure>;
     readonly state: Effect.Effect<SessionState>;
     readonly resume: Effect.Effect<Option.Option<SessionState>, SessionFailure>;
-    readonly endIfCurrent: (registry: AtomRegistry.AtomRegistry) => Effect.Effect<SessionState>;
+    readonly endIfCurrent: (
+      registry: AtomRegistry.AtomRegistry
+    ) => Effect.Effect<SessionState, SessionFailure>;
+    readonly readConsent: <A, E>(
+      read: (client: ConsentClient) => Effect.Effect<A, E>
+    ) => Effect.Effect<A, SessionFailure>;
+    readonly withdraw: (decisionReference: string) => Effect.Effect<void, ActionFailure>;
+    readonly erase: SensitiveActions["erase"];
+    readonly renew: SensitiveActions["renew"];
     readonly writeIfCurrent: <Value, Update>(
       registry: AtomRegistry.AtomRegistry,
       atom: Atom.Writable<Value, Update>,
@@ -367,11 +662,15 @@ export class WebSessionOwner extends Context.Service<
     const custody = yield* BearerCustody;
     const registry = yield* makeSessionRegistry;
     const identity = yield* makeIdentity;
-    const { anonymous, revoke, revokeAbandoned } = yield* makeAppLoginClients;
-
-    const loadUser = makeLoadUser(registry, identity);
-
+    const { anonymous, clients, revoke, revokeAbandoned } = yield* makeAppLoginClients;
+    const standing = { custody, registry, clients };
+    const settle = yield* makeSettle(standing);
+    const readUser = makeReadUser({ registry, identity, settle });
+    const leavePause = makeLeavePause(standing, readUser);
+    const loadUser = makeLoadUser(registry, settle, { readUser, leavePause });
     const adopt = adoptWith({ custody, registry, loadUser, revokeAbandoned });
+
+    const obtain = obtainWith(anonymous);
 
     const login = Effect.fn("WebSessionOwner.login")(function* (
       approve: PairingApprover,
@@ -381,16 +680,26 @@ export class WebSessionOwner extends Context.Service<
         return yield* SessionFailure.make({ reason: "AlreadySignedIn" });
       }
 
-      const started = yield* anonymous.appLogin.startPairing().pipe(
-        Effect.tapError((failure) =>
-          Effect.logWarning("The app pairing did not start", failureDiagnostic(failure))
-        ),
-        Effect.mapError(() => unavailable())
-      );
+      return yield* adopt(obtain({ approve, onRefusal }));
+    });
 
-      yield* approve(started);
+    const endIfCurrent = (
+      session: AtomRegistry.AtomRegistry
+    ): Effect.Effect<SessionState, SessionFailure> =>
+      Effect.flatMap(settle(session), (isSettled) =>
+        isSettled ? projectedSession(registry) : Effect.fail(unavailable())
+      ).pipe(Effect.withSpan("WebSessionOwner.endIfCurrent"));
 
-      return yield* adopt(redeemApprovedPairing({ client: anonymous, started, onRefusal }));
+    const settleCurrent = Effect.flatMap(registry.current, endIfCurrent);
+
+    const { erase, renew } = sensitiveActions({
+      custody,
+      clients,
+      obtain,
+      revokeAbandoned,
+      settleStored: Effect.asVoid(settleCurrent),
+      projectErased: registry.projectErased,
+      readUser: leavePause,
     });
 
     return WebSessionOwner.of({
@@ -398,7 +707,11 @@ export class WebSessionOwner extends Context.Service<
       logout: makeLogout(custody, registry, revoke),
       state: makeState(custody, registry, loadUser),
       resume: makeResume(custody, loadUser),
-      endIfCurrent: registry.endIfCurrent,
+      endIfCurrent,
+      readConsent: makeReadConsent(standing, endIfCurrent),
+      withdraw: makeWithdraw(standing),
+      erase,
+      renew,
       writeIfCurrent: registry.writeIfCurrent,
       whileCurrent: registry.whileCurrent,
       registry: registry.current,

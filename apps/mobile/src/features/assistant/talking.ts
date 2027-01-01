@@ -12,6 +12,7 @@ import type { HttpApiClient } from "effect/http-api";
 import type { AtomRegistry } from "effect/reactivity";
 import { todayAtom } from "@/features/quick-record/model";
 import { ifStillCurrent, newUuid } from "@/session/ledger-client";
+import type { SessionFailure } from "@/session/contract";
 import type { WebSessionOwner } from "@/session/owner";
 import { failureDiagnostic } from "@/transport/diagnostics";
 import { type BearerMissing, RequestDeadline } from "@/transport/http";
@@ -70,7 +71,7 @@ export const endingSession =
   ({ owner, registry }: Session) =>
   <Value, Failure, Services>(
     request: Effect.Effect<Value, Failure, Services>
-  ): Effect.Effect<Value | void, Failure, Services> =>
+  ): Effect.Effect<Value | void, Failure | SessionFailure, Services> =>
     Effect.catchIf(request, isSignedOut, () => Effect.asVoid(owner.endIfCurrent(registry)));
 
 export const writeChat = ({

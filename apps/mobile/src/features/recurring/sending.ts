@@ -1,6 +1,7 @@
 import type { RecurringDocument } from "@fidy/server/client";
 import { Effect, FiberHandle, FiberSet, Option, Predicate, type Scope, Semaphore } from "effect";
 import type { AtomRegistry } from "effect/reactivity";
+import type { SessionFailure } from "@/session/contract";
 import {
   type LedgerClient,
   ifStillCurrent,
@@ -19,7 +20,8 @@ type Registry = AtomRegistry.AtomRegistry;
 
 type SendFailure =
   | Effect.Error<ReturnType<LedgerClient["recurringPlans"]["applyRecurringEdit"]>>
-  | BearerMissing;
+  | BearerMissing
+  | SessionFailure;
 
 type Deps = Readonly<{
   owner: WebSessionOwner["Service"];

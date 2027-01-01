@@ -78,6 +78,10 @@ const redeemOnce = (
 
 export type RefusalPolicy = "final" | "askAgain";
 
+export type PairingApprover = (
+  pairing: StartedBrowserLoginPairing
+) => Effect.Effect<void, SessionFailure>;
+
 type PollProgress = Readonly<{
   interval: Duration.Duration;
   responseLost: boolean;

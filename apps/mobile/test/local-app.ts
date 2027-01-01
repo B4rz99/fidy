@@ -2,6 +2,8 @@ import { Effect, Option, Stream } from "effect";
 import { HttpClient, HttpClientRequest } from "effect/http";
 import { Atom, AtomRegistry } from "effect/reactivity";
 import type { AppState } from "@/commands/catalog";
+import { accountAtom } from "@/features/account/model";
+import { accountViewAtom } from "@/features/account/presentation";
 import { appLockAtom } from "@/features/app-lock/model";
 import { assistantAtom } from "@/features/assistant/model";
 import { assistantViewAtom } from "@/features/assistant/presentation";
@@ -44,6 +46,8 @@ export type Observed = Pick<
   | "assistant"
   | "assistantView"
   | "noticesView"
+  | "account"
+  | "accountView"
 >;
 
 const observedAtom = Atom.make((get): Observed => ({
@@ -68,6 +72,8 @@ const observedAtom = Atom.make((get): Observed => ({
   assistant: get(assistantAtom),
   assistantView: get(assistantViewAtom),
   noticesView: get(noticesViewAtom),
+  account: get(accountAtom),
+  accountView: get(accountViewAtom),
 }));
 
 export const observedOnce = (

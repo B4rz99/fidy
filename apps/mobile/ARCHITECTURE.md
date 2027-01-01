@@ -165,6 +165,20 @@ bun run fidy-app seed --as alice --notices full
 bun run fidy-app notices open
 bun run fidy-app follow-notice Review
 bun run fidy-app notices close
+bun run fidy-app open tu-cuenta
+bun run fidy-app open privacidad
+bun run fidy-app account-window withdraw
+bun run fidy-app withdraw-consent
+bun run fidy-app retry-withdrawal
+bun run fidy-app hide-withdrawal-failure
+bun run fidy-app write-to-fidy
+bun run fidy-app account-window renew
+bun run fidy-app account-tick on
+bun run fidy-app renew-consent google --as alice
+bun run fidy-app open eliminar-cuenta
+bun run fidy-app account-tick on
+bun run fidy-app erase-account google --as alice
+bun run fidy-app acknowledge-erasure
 bun run fidy-app logout
 bun run fidy-app recover
 bun run fidy-app intent signup
@@ -196,6 +210,9 @@ plays Apple, Google or Microsoft and approves as the named User (`new` signs up,
 `dismiss` closes the sheet). `continue whatsapp --as` sends the WhatsApp message and taps the matching
 number as `alice` or `bob`; `dismiss` leaves the app waiting with its code, and `cancel` returns to
 login. See the [authentication feature](src/features/authentication/FEATURE.md).
+`erase-account <method> --as` and `renew-consent <method> --as` run the same logins for a sensitive
+action, so `--as bob` plays a login with another account; see the
+[account feature](src/features/account/FEATURE.md).
 `sensor` enrolls the headless phone's biometrics and sets what the sensor answers; the unlock offer
 follows only a login made after it. `presence` moves the app to the background and back; see the
 [app lock](src/features/app-lock/FEATURE.md).
@@ -248,9 +265,10 @@ The app carries its WebSession as `Authorization: Bearer`. The bearer is returne
 `/app/pairings/redeem` and lives only in secure storage: never in an Atom, plain storage, logs,
 command arguments, URLs or caches. When the User turns on unlock, the app uses it only after the phone
 confirms the User, except to log out. Logout revokes the WebSession on the server, deletes the bearer
-and replaces the Atom registry so no session-bound state survives. Reading state reloads the User,
-so a `401` after server-side expiry, revocation, erasure or Consent withdrawal retires the session
-the same way. Recordings not yet saved are stored beside the bearer and
+and replaces the Atom registry so no session-bound state survives. After a
+`401` the app reads the Consent: server-side expiry, revocation or erasure retires the session the
+same way, and a withdrawal pauses Fidy and keeps the bearer. The bearer of a fresh login for a
+sensitive action stays in memory; only a renewal stores it, in place of the old one. Recordings not yet saved are stored beside the bearer and
 deleted with it. The app never holds a PAT or an OAuthConnection. The Directory records which carrier
 each WebSession was issued to, so an app WebSession is refused as a browser cookie and a browser
 WebSession as a bearer. Operations that declare the browser as their only WebSession carrier, such as

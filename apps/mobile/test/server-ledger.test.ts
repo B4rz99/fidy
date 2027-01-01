@@ -168,6 +168,25 @@ const signedOutState: AppState = {
   assistantView: Option.none(),
   notices: { loading: "Idle", notices: [], refreshFailed: false, open: false, newIds: [] },
   noticesView: Option.none(),
+  account: {
+    account: { loading: "Idle", value: Option.none() },
+    consent: { loading: "Idle", value: Option.none() },
+    window: Option.none(),
+    ticked: false,
+    withdrawal: "Idle",
+    login: Option.none(),
+    failure: Option.none(),
+    erased: false,
+  },
+  accountView: {
+    logins: [],
+    trialEnds: Option.none(),
+    createdOn: Option.none(),
+    acceptedOn: Option.none(),
+    paused: Option.none(),
+    failure: Option.none(),
+    codeValidity: Option.none(),
+  },
   openedPage: Option.none(),
 };
 
