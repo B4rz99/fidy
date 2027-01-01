@@ -18,6 +18,7 @@ const evidence = Schema.Struct({
   status: Schema.String,
   meta: Schema.Struct({
     calls: Schema.Array(Schema.String),
+    historyTrace: Schema.Array(Schema.String).pipe(Schema.optionalKey),
     actors: Schema.Finite,
     checks: Schema.Finite,
     replaySeed: Schema.optionalKey(Schema.Int),
@@ -38,6 +39,7 @@ const controlCase = Schema.Struct({
   title: Schema.String,
   checks: Schema.Int,
   statuses: Schema.Array(Schema.Int),
+  trace: Schema.Array(Schema.String).pipe(Schema.optionalKey),
   actors: Schema.optionalKey(Schema.Int),
   runs: Schema.optionalKey(Schema.Int),
 });
@@ -94,7 +96,15 @@ export const requirements: ReadonlyArray<Requirement> = [
     method: "GET",
     path: "",
     fields: ["query"],
-    cases: [{ title: history, checks: 14, actors: 2, statuses: [ok] }],
+    cases: [
+      {
+        title: history,
+        checks: 14,
+        actors: 2,
+        trace: ["0 pat /transactions list primary"],
+        statuses: [ok],
+      },
+    ],
   },
   {
     name: "getTransaction",
@@ -188,7 +198,22 @@ export const requirements: ReadonlyArray<Requirement> = [
     method: "GET",
     path: "/search",
     fields: ["query"],
-    cases: [{ title: history, checks: 14, actors: 2, statuses: [ok, ok, ok, ok, ok, ok] }],
+    cases: [
+      {
+        title: history,
+        checks: 14,
+        actors: 2,
+        trace: [
+          "0 pat /transactions/search shared matches",
+          "0 pat /transactions/search first continued",
+          "0 browser /transactions/search page second",
+          "1 browser /transactions/search page peer",
+          "0 pat /transactions/search exclusive empty",
+          "1 browser /transactions/search exclusive marker",
+        ],
+        statuses: [ok, ok, ok, ok, ok, ok],
+      },
+    ],
   },
   {
     name: "listSourceAttestations",
@@ -231,6 +256,13 @@ const covers = (test: typeof evidence.Type, control: Case, route: string): boole
 
   if (test.status !== "passed" || checks < control.checks || actors < (control.actors ?? 1)) {
     return false;
+  }
+
+  if (control.trace !== undefined) {
+    const path = route.split(" ")[1];
+    const trace = test.meta.historyTrace?.filter((item) => item.split(" ")[2] === path);
+
+    if (!Equal.equals(trace, control.trace)) return false;
   }
 
   const actual = calls.filter((call) => call.startsWith(route + " ")).toSorted();

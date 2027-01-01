@@ -1,7 +1,7 @@
 import * as fc from "fast-check";
 import { NodeFileSystem } from "@effect/platform-node";
 import { it } from "@effect/vitest";
-import { Clock, DateTime, Effect, Option, Schema, Struct } from "effect";
+import { Clock, DateTime, Effect, Equal, Option, Schema, Struct } from "effect";
 import { operationCatalog } from "~/api";
 import { afterAll, afterEach, beforeEach, expect } from "vitest";
 import { HostedTurnProcessing, HostedTurnProposal } from "~/agent/declarations";
@@ -43,16 +43,20 @@ const replaySeed = 2834;
 
 const observed: Array<string> = [];
 
+const historyTrace: Array<string> = [];
+
 const actors = new Set<string>();
 
 beforeEach(() => {
   observed.length = 0;
   actors.clear();
+  historyTrace.length = 0;
 });
 
 afterEach(({ task }) => {
   Object.assign(task.meta, {
     calls: observed.slice(),
+    historyTrace: historyTrace.slice(),
     actors: actors.size,
     checks: expect.getState().assertionCalls,
   });
@@ -97,10 +101,14 @@ const sendAs =
       const route = call.path.split("?")[0]?.replace(/\/[a-f0-9-]{36}(?=\/|$)/u, "/:id");
       observed.push([call.method ?? "GET", route, response.status].join(" "));
 
+      const body = text === "" ? null : yield* Schema.decodeEffect(Body)(text);
+
+      if (call.method === undefined) observeHistory({ db, actor, headers, path: call.path, body });
+
       return {
         status: response.status,
         remaining: Option.fromNullOr(response.headers.get("fidy-canonical-remaining")),
-        body: text === "" ? null : yield* Schema.decodeEffect(Body)(text),
+        body,
       };
     }).pipe(Effect.orDie);
 
@@ -204,6 +212,86 @@ const record = ({
   createdAt: created,
   revision: 0,
 });
+
+const historyQueries = new Map([
+  ["counterparty=Caf%C3%A9+Central&direction=outflow", "list"],
+  ["q=cafe", "shared"],
+  ["q=cafe&currency=COP&amount=12500.50&limit=1", "first"],
+  ["q=Solobob", "exclusive"],
+]);
+
+const historyResult = (body: Schema.Json): string => {
+  const coffee = { index: 1, amount: "12500.5", counterparty: "Café Central" };
+  const canteen = record({ index: 2, amount: "12500.5", counterparty: "Cafetería Sur" });
+  const refund = record({ index: 3, counterparty: "Café Central", direction: "inflow" });
+
+  const records = [
+    ["empty", []],
+    ["primary", [record(coffee)]],
+    ["matches", [record(coffee), canteen, refund]],
+    ["second", [canteen]],
+    ["peer", [record({ ...coffee, index: 9 })]],
+    ["marker", [record({ index: 8, counterparty: "Solobob" })]],
+  ] as const;
+
+  const match = records.find(([, data]) => Equal.equals(body, { data, next: [] }));
+
+  if (match !== undefined) return match[0];
+
+  if (
+    Equal.equals(body, {
+      data: [record(coffee)],
+      next: [
+        {
+          tool: "transactions.searchTransactions",
+          args: {
+            query: {
+              q: "cafe",
+              limit: "1",
+              currency: "COP",
+              amount: "12500.5",
+              cursor: `${occurred(1)}|${created}|${transactionId(1)}|4`,
+            },
+          },
+          hint: "Continue browsing the next page of your FinancialRecord.",
+        },
+      ],
+    })
+  ) {
+    return "continued";
+  }
+
+  return "unexpected";
+};
+
+const observeHistory = (
+  request: Readonly<{
+    db: Database;
+    actor: string;
+    headers: Headers;
+    path: string;
+    body: Schema.Json;
+  }>
+): void => {
+  const { db, actor, headers, path, body } = request;
+  const url = new URL(path, "https://fixture.invalid");
+
+  if (url.pathname !== "/transactions" && url.pathname !== "/transactions/search") return;
+  const role = db.subjects.findIndex((subject) => subject.user === actor);
+  const channel = headers.has("authorization") ? "pat" : "browser";
+
+  const continuation = new URLSearchParams({
+    q: "cafe",
+    limit: "1",
+    currency: "COP",
+    amount: "12500.5",
+    cursor: `${occurred(1)}|${created}|${transactionId(1)}|4`,
+  });
+
+  const query = url.searchParams.toString();
+  const kind = query === continuation.toString() ? "page" : (historyQueries.get(query) ?? "other");
+  historyTrace.push([role, channel, url.pathname, kind, historyResult(body)].join(" "));
+};
 
 const retain = Effect.fnUntraced(function* (user: User, ...facts: ReadonlyArray<Retained>) {
   yield* user.rows(
