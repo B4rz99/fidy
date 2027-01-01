@@ -1,6 +1,8 @@
 import { it } from "@effect/vitest";
 import { Effect, Option, Schema } from "effect";
 import { expect, vi } from "vitest";
+import { ownerCheckUrl } from "~/maintenance/maintenance-contract";
+import { directoryOf, native } from "~/test-support/user-store.test-fixture";
 import { localIdentityCommitUrl } from "~/directory/directory-contract";
 import {
   capturedLogs,
@@ -34,10 +36,28 @@ const requested = Effect.gen(function* () {
   return { world, user, code };
 });
 
-it.live("replaces the mailbox once with the exact candidate and its code", () =>
+it.live("ID-03 ID-04 ID-05 replaces the mailbox once with the exact candidate and its code", () =>
   Effect.gen(function* () {
     const { world, user } = yield* loginWorld;
     const other = yield* secondLoginUser(world);
+
+    yield* user.checkOwner;
+    yield* other.checkOwner;
+
+    const profiles = Effect.all([
+      user.exec("SELECT * FROM users"),
+      other.exec("SELECT * FROM users"),
+    ]);
+
+    const before = yield* profiles;
+    expect(before).toMatchObject([[{ id: user.subject.user }], [{ id: other.subject.user }]]);
+    const peer = [{ address: other.address, revision: 1 }];
+
+    const unchanged = Effect.gen(function* () {
+      expect(yield* profiles).toStrictEqual(before);
+      expect(yield* other.mailbox).toStrictEqual(peer);
+      expect(yield* other.routes).toStrictEqual(peer);
+    });
 
     yield* Effect.forEach(
       [" New@Example.TEST ", candidate],
@@ -52,13 +72,22 @@ it.live("replaces the mailbox once with the exact candidate and its code", () =>
 
     const [code = "", ...others] = yield* user.codes(candidate);
     expect(others).toEqual([]);
-    expect((yield* other.verify(candidate, code)).status).toBe(invalid);
-    expect((yield* user.verify("another@example.test", code)).status).toBe(invalid);
+    yield* unchanged;
+    const refused = yield* other.verify(candidate, code);
+    expect(refused.status).toBe(invalid);
+    yield* unchanged;
+    const mismatch = yield* user.verify("another@example.test", code);
+    expect(mismatch.status).toBe(invalid);
+    expect(refused.body).toStrictEqual(mismatch.body);
+    yield* unchanged;
     expect(yield* user.mailbox).toEqual([{ address: user.address, revision: 1 }]);
     const { status, body } = yield* user.verify(candidate, code);
     expect(status).toBe(200);
     expect(body).toEqual({ data: { status: "replaced" }, next: [] });
-    expect((yield* user.verify(candidate, code)).status).toBe(invalid);
+    const reused = yield* user.verify(candidate, code);
+    expect(reused.status).toBe(invalid);
+    expect(reused.body).toStrictEqual(refused.body);
+    yield* unchanged;
 
     yield* Effect.forEach(
       [user.mailbox, user.routes],
@@ -200,13 +229,20 @@ it.live("lets the same code work again after the audit entry could not be writte
 
 it.live("reports a replacement as unconfirmed when the old route cannot be retired", () =>
   Effect.gen(function* () {
-    const { user, code } = yield* requested;
+    const { world, user, code } = yield* requested;
     yield* user.directory(
       "CREATE TRIGGER fault BEFORE DELETE ON verified_email_routes BEGIN SELECT RAISE(IGNORE); END"
     );
     expect((yield* user.verify(candidate, code)).status).toBe(503);
     expect(yield* user.mailbox).toEqual([{ address: candidate, revision: 2 }]);
     expect((yield* user.verify(candidate, code)).status).toBe(invalid);
+    yield* user.directory("DROP TRIGGER fault");
+    yield* user.directory("UPDATE identity_replacements SET retry_at_ms=1 WHERE state='reserved'");
+    const directory = yield* directoryOf(world.runtime);
+    yield* native(() => directory.fetch(ownerCheckUrl, { method: "POST" }));
+    yield* world.runDueAlarms;
+    expect(yield* user.routes).toStrictEqual([{ address: candidate, revision: 2 }]);
+    expect(yield* user.mailbox).toStrictEqual([{ address: candidate, revision: 2 }]);
   })
 );
 
