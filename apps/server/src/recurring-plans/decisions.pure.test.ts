@@ -4,6 +4,7 @@ import { IanaTimeZone } from "~/kernel/context.pure";
 import type { ReadonlyMoney } from "~/kernel/money.pure";
 import {
   applyRecurringEdit,
+  automaticFulfillments,
   emptyRecurringDocument,
   expectedPayments,
   filterRecurring,
@@ -12,10 +13,12 @@ import {
   projectRecurringMonth,
   proposeRecurringMatches,
   readRecurringOccurrence,
+  recurringEditOver,
   summarizeRecurring,
   uniqueRecurringMatches,
   validAssociation,
   validRecurringFulfillment,
+  withoutStaleMarks,
 } from "./decisions.pure";
 import {
   InvalidRecurringEdit,
@@ -861,6 +864,180 @@ it("keeps the latest decision about each suggested series", () => {
   expect(apply(relinked, settle("restore")).suggestions).toStrictEqual([dismissed]);
 });
 
+const dismiss = (series: number): RecurringEdit => ({
+  kind: "suggestion",
+  seriesId: uuid(series),
+  action: "dismiss",
+});
+
+const createFrom = (series: number, id = nobody): RecurringEdit => ({
+  kind: "create",
+  id,
+  plan: plan(),
+  seriesId: uuid(series),
+});
+
+it("applies an edit to the latest revision, whatever it is", () => {
+  const document = build(create(), skip("2026-03-04"));
+  const command = { expectedRevision: "latest", edit: turn("stop", "2026-03-11") } as const;
+
+  expect(Effect.runSync(applyRecurringEdit({ document, command }))).toStrictEqual(
+    apply(document, command.edit)
+  );
+});
+
+it("leaves nothing to save when the result of an edit already exists", () => {
+  const document = build(
+    create(),
+    create({}, gym),
+    link(90, rent),
+    dismiss(91),
+    turn("stop", "2026-04-01")
+  );
+
+  const done: ReadonlyArray<readonly [string, RecurringEdit]> = [
+    ["a created plan", create()],
+    ["a plan created from a linked series", createFrom(90)],
+    ["a dismissed series", dismiss(91)],
+    ["a stopped plan", turn("stop", "2026-05-01")],
+  ];
+
+  const pending: ReadonlyArray<readonly [string, RecurringEdit]> = [
+    ["another plan", create({}, nobody)],
+    ["a plan from a dismissed series", createFrom(91)],
+    ["a plan from a new series", createFrom(92)],
+    ["another dismissal", dismiss(92)],
+    ["a restored series", { kind: "suggestion", seriesId: uuid(91), action: "restore" }],
+    ["a stop of an active plan", turn("stop", "2026-05-01", gym)],
+    ["a resumed plan", turn("resume", "2026-05-01")],
+    ["a changed plan", forward("2026-03-11")],
+    ["a skip", skip("2026-03-04")],
+    ["a reversal", reverse(10)],
+  ];
+
+  for (const [label, edit] of done) {
+    expect(recurringEditOver({ document, edit }), label).toStrictEqual(Option.none());
+  }
+
+  for (const [label, edit] of pending) {
+    expect(recurringEditOver({ document, edit }), label).toStrictEqual(Option.some(edit));
+  }
+});
+
+it("fits a payment to what its occurrence already records", () => {
+  const document = build(
+    create(),
+    create({ amountMode: "unknown" }, gym),
+    create({ amountMode: "estimated", money: money("300") }, nobody),
+    pay(10, "2026-03-04"),
+    pay(11, "2026-03-04", { money: money("100") }),
+    pay(12, "2026-03-11", { money: money("1000") }),
+    pay(13, "2026-03-18"),
+    pay(14, "2026-03-04", { planId: gym, money: money("50") }),
+    pay(15, "2026-03-04", { planId: nobody })
+  );
+
+  const settling = { settled: true, money: money("1000") };
+  const inGym = { ...settling, planId: gym };
+  const inEstimate = { ...settling, planId: nobody };
+  const withTransaction = { ...settling, transactionId: uuid(50) };
+  const settlingRest = { ...settling, money: money("600") };
+  const first = pay(20, "2026-03-25", settling);
+
+  const cases: ReadonlyArray<readonly [string, RecurringEdit, Option.Option<RecurringEdit>]> = [
+    ["completed", pay(20, "2026-03-11", settling), Option.none()],
+    ["first payment", first, Option.some(first)],
+    [
+      "first payment of less than the plan",
+      pay(20, "2026-03-25", { settled: true }),
+      Option.some(pay(20, "2026-03-25", { settled: true })),
+    ],
+    ["partial payment", pay(20, "2026-03-18"), Option.some(pay(20, "2026-03-18"))],
+    [
+      "payment with a Transaction",
+      pay(20, "2026-03-18", withTransaction),
+      Option.some(pay(20, "2026-03-18", withTransaction)),
+    ],
+    [
+      "settling the rest after one payment",
+      pay(20, "2026-03-18", settling),
+      Option.some(pay(20, "2026-03-18", settlingRest)),
+    ],
+    [
+      "settling an unknown amount",
+      pay(20, "2026-03-04", inGym),
+      Option.some(replace(14, mark(20, "2026-03-04", { ...inGym, money: money("50") }))),
+    ],
+    [
+      "settling an estimate already exceeded",
+      pay(20, "2026-03-04", inEstimate),
+      Option.some(replace(15, mark(20, "2026-03-04", { ...inEstimate, money: money("400") }))),
+    ],
+    [
+      "replacing a recorded mark",
+      replace(11, mark(20, "2026-03-04")),
+      Option.some(replace(11, mark(20, "2026-03-04"))),
+    ],
+    [
+      "replacing a mark that is gone",
+      replace(13, mark(20, "2026-03-04")),
+      Option.some(pay(20, "2026-03-04")),
+    ],
+    [
+      "a date without an occurrence",
+      replace(13, mark(20, "2026-03-05")),
+      Option.some(replace(13, mark(20, "2026-03-05"))),
+    ],
+  ];
+
+  for (const [label, edit, expected] of cases) {
+    expect(recurringEditOver({ document, edit }), label).toStrictEqual(expected);
+  }
+});
+
+it("drops only the stale marks that an edit decides, and excludes the Transactions it frees", () => {
+  const document = build(
+    create(),
+    create({}, gym),
+    pay(10, "2026-03-04", { transactionId: uuid(50) }),
+    pay(11, "2026-03-11", { transactionId: uuid(51) }),
+    pay(12, "2026-03-11"),
+    pay(13, "2026-03-18", { transactionId: uuid(53) }),
+    pay(14, "2026-03-11", { planId: gym, transactionId: uuid(54) }),
+    reverse(60)
+  );
+
+  const every = [10, 11, 12, 13, 14];
+  const paid = pay(20, "2026-03-11");
+  const withTransaction = pay(20, "2026-03-11", { transactionId: uuid(55) });
+
+  const cases: ReadonlyArray<
+    readonly [
+      string,
+      RecurringEdit,
+      stale: ReadonlyArray<number>,
+      kept: ReadonlyArray<number>,
+      excluded: ReadonlyArray<number>,
+    ]
+  > = [
+    ["manual payment", paid, every, [10, 13, 14], [60, 51]],
+    ["manual payment over one valid mark", paid, [10, 12], [10, 11, 13, 14], [60]],
+    ["payment with a Transaction", withTransaction, every, [10, 13, 14], [60]],
+    ["edit of one date", once("2026-03-11", {}), every, [10, 13, 14], [60]],
+    ["edit from a date on", forward("2026-03-11"), every, [10, 14], [60]],
+    ["edit of the other plan", forward("2026-03-04", {}, gym), every, [10, 11, 12, 13], [60]],
+    ["stop", turn("stop", "2026-03-04"), every, every, [60]],
+  ];
+
+  for (const [label, edit, stale, kept, excluded] of cases) {
+    expect(withoutStaleMarks({ document, invalid: stale.map(uuid), edit }), label).toStrictEqual({
+      ...document,
+      fulfillments: document.fulfillments.filter((entry) => kept.map(uuid).includes(entry.id)),
+      excludedTransactionIds: excluded.map(uuid),
+    });
+  }
+});
+
 const payee = { counterparty: "Casa Luna" } as const;
 
 const fact = (
@@ -960,6 +1137,31 @@ it("proposes a match only for one free Transaction and one unpaid occurrence", (
   for (const [label, document, facts, expected] of cases) {
     expect(matches(document, facts), label).toStrictEqual(expected);
   }
+});
+
+it("records a matched Transaction as an automatic settled payment of its occurrence", () => {
+  const document = build(create(payee));
+
+  const paid = automaticFulfillments(
+    proposeRecurringMatches({
+      document,
+      items: project(document),
+      facts: [fact(50, "2026-03-05")],
+    })
+  );
+
+  expect(paid).toStrictEqual([
+    {
+      id: uuid(50),
+      planId: rent,
+      date: "2026-03-04",
+      actualDate: "2026-03-05",
+      money: money("1000"),
+      transactionId: uuid(50),
+      settled: true,
+      automatic: true,
+    },
+  ]);
 });
 
 it("expects payments only for unpaid occurrences that a Transaction could match", () => {

@@ -1,5 +1,6 @@
 import { expect, it } from "@effect/vitest";
 import { Result, Schema, SchemaIssue } from "effect";
+import { categoryIds } from "~/categories/model.pure";
 import type { Money } from "~/kernel/money.pure";
 import {
   AppliedBudgetMonth,
@@ -12,6 +13,7 @@ import {
   BudgetStatus,
   CreateBudgetInput,
   UpdateBudgetInput,
+  defaultBudgetGroup,
 } from "./model.pure";
 
 const budgetId = "0b8f2a34-5c1d-4e6f-8a9b-1c2d3e4f5a6b";
@@ -258,4 +260,27 @@ it("names a Budget month as YYYY-MM from 2000 and a Budget Group with 1 to 64 vi
   expect(
     [...names, ...invalidNames].filter((name) => accepts(BudgetGroupName, name))
   ).toStrictEqual(names);
+});
+
+it("proposes a Budget Group for each Category", () => {
+  const groups = Object.entries(categoryIds).map(([name, id]) => [name, defaultBudgetGroup(id)]);
+
+  expect(Object.fromEntries(groups)).toStrictEqual({
+    restaurantes: "Alimentación",
+    domicilios: "Alimentación",
+    mercado: "Alimentación",
+    transporte: "Movilidad",
+    vivienda: "Hogar",
+    servicios: "Hogar",
+    salud: "Bienestar",
+    educacion: "Bienestar",
+    compras: "Otros gastos",
+    entretenimiento: "Otros gastos",
+    viajes: "Movilidad",
+    impuestos: "Otros gastos",
+    transferencias: "Otros gastos",
+    retirosDeEfectivo: "Otros gastos",
+    ingresos: "Otros gastos",
+    otros: "Otros gastos",
+  });
 });

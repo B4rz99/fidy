@@ -1,5 +1,5 @@
 import { expect, it } from "@effect/vitest";
-import { Option, Schema } from "effect";
+import { Option, Schema, Struct } from "effect";
 import { TranscriptText } from "~/agent/model.pure";
 import { Sha256Digest } from "~/consent/model.pure";
 import { IanaTimeZone } from "~/kernel/context.pure";
@@ -18,6 +18,7 @@ import {
   type NoticeFacts,
   NoticeMessage,
   NoticeOutcome,
+  ReadableNotice,
 } from "./model.pure";
 
 const hour = 3_600_000;
@@ -285,4 +286,13 @@ it("withdraws a seen Notice only while nothing was sent or settled", () => {
   expect(outcomeOnceSeen({ outcome: Option.none(), started: true })).toEqual(Option.none());
   expect(outcomeOnceSeen({ outcome: settled, started: false })).toEqual(settled);
   expect(outcomeOnceSeen({ outcome: settled, started: true })).toEqual(settled);
+});
+
+it("keeps in a readable Notice only the content that it shows", () => {
+  const readable = Schema.decodeUnknownSync(ReadableNotice);
+
+  expect([readable(forwarding), readable(forwardOutcome)]).toStrictEqual([
+    Struct.omit(forwarding, ["enablement"]),
+    Struct.omit(forwardOutcome, ["receipt", "text"]),
+  ]);
 });
