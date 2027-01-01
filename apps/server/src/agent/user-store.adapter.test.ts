@@ -509,6 +509,33 @@ const spend = (
   );
 };
 
+it.effect("applies reversible hosted links directly but waits for deletion confirmation", () =>
+  Effect.gen(function* () {
+    const turns = yield* hostedTurns();
+    spend(turns, { id: taxi, amount: "18500", counterparty: "Taxi Libre" });
+    spend(turns, { id: coffee, amount: "18500", counterparty: "Café Uno" });
+    const args = { payload: { firstTransactionId: taxi, secondTransactionId: coffee } };
+    const effective = (): number => turns.exec("SELECT id FROM transaction_projection_leaf").length;
+    expect(effective()).toBe(2);
+    yield* turns.modelCalls([{ name: "transactions__linkTransactions", arguments: args }]);
+    expect((yield* turns.converse("Vincula los gastos.")).confirmation).toBeUndefined();
+    expect(effective()).toBe(1);
+    yield* turns.modelCalls([{ name: "transactions__unlinkTransactions", arguments: args }]);
+    expect((yield* turns.converse("Separa los gastos.")).confirmation).toBeUndefined();
+    expect(effective()).toBe(2);
+
+    const deletion = yield* requested(turns, {
+      name: "transactions__deleteTransaction",
+      arguments: { params: { id: coffee } },
+    });
+
+    expect(deletion.text).toContain("Eliminar");
+    expect(effective()).toBe(2);
+    expect((yield* turns.converse(deletion.command)).text).toBe(confirmed);
+    expect(effective()).toBe(1);
+  })
+);
+
 const seedPro = ({ exec }: Turns): void => {
   exec("INSERT INTO subscriptions(id,user_id) VALUES('subscription',?)", alice.user);
   exec(
