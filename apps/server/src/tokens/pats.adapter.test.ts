@@ -184,7 +184,7 @@ const receiptsWithBearers = `SELECT text FROM (SELECT body AS text FROM canonica
   UNION ALL SELECT body FROM agent_operation_receipt_bodies) WHERE instr(text,'fin_')>0`;
 
 it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
-  test.effect("hands the PAT only to the client whose pairing the User reviewed and approved", () =>
+  test.effect("GR-02 delivers the approved PAT once to its recipient", () =>
     Effect.gen(function* () {
       const { batch, claim, directory, owner, start } = yield* world();
       yield* directory("DELETE FROM bootstrap_admissions");
@@ -207,6 +207,8 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
 
       const reviewed = yield* batch([["inspectPATPairing", { publicCode: pairing.publicCode }]]);
       expect(reviewed.status).toBe(200);
+      expect(reviewed.text).not.toContain(pairing.privateDeviceCode);
+      expect(reviewed.text).not.toContain("fin_");
       expect(reviewed.body).toMatchObject({
         data: { results: [{ output: { data: { pairingId, ...grant } } }] },
       });
@@ -353,43 +355,63 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       })
   );
 
-  test.effect(
-    "lets only the owner manage PATs, and still revoke them after withdrawing Consent",
-    () =>
-      Effect.gen(function* () {
-        const { browser, client, issue, other, owner, sql } = yield* world();
-        const first = yield* issue;
-        const second = yield* issue;
-        const one = { path: "/pats/" + first.pat.shortId, method: "DELETE" };
-        const list = { path: "/pats", method: "GET" };
-        expect((yield* browser(one, other)).status).toBe(404);
-        expect((yield* browser({ path: one.path + "/activity", method: "GET" })).status).toBe(200);
-        expect((yield* browser(list)).status).toBe(200);
+  test.effect("GR-04 GR-05 preserves other Users’ PATs across individual and bulk revocation", () =>
+    Effect.gen(function* () {
+      const { browser, client, issue, other, owner, sql } = yield* world();
+      const first = yield* issue;
+      const second = yield* issue;
+      const one = { path: "/pats/" + first.pat.shortId, method: "DELETE" };
+      const list = { path: "/pats", method: "GET" };
+      const peer = yield* browser({ path: "/pats", method: "POST", body: yield* issuance }, other);
+      expect(peer.status).toBe(200);
 
+      const { data } = yield* Schema.decodeUnknownEffect(Schema.Struct({ data: Issued }))(
+        peer.body
+      );
+
+      const peerList = yield* browser(list, other);
+      expect(peerList.status).toBe(200);
+      expect(peerList.body).toMatchObject({ data: { pats: [{ shortId: data.pat.shortId }] } });
+      expect(peerList.text).not.toContain("fin_");
+      const live = sql("SELECT short_id FROM pats WHERE revoked_at_ms IS NULL");
+
+      expect((yield* browser(one, other)).status).toBe(404);
+      const activity = yield* browser({ path: one.path + "/activity", method: "GET" });
+      expect(activity.status).toBe(200);
+      expect(activity.text).not.toContain("fin_");
+      const mine = yield* browser(list);
+      expect(mine.status).toBe(200);
+      expect(mine.text).not.toContain(data.pat.shortId);
+      expect(mine.text).not.toContain("fin_");
+
+      yield* sql(
+        "INSERT INTO consent_history(user_id,record_type,grant_record_id,session_id,occurred_at_ms) VALUES(?,'processing_withdrawal',?,?,1)",
+        owner.user,
+        newId(),
+        owner.session
+      );
+      expect((yield* browser(list)).status).toBe(401);
+      expect((yield* browser(one)).status).toBe(200);
+      expect(yield* live).toEqual([{ short_id: second.pat.shortId }]);
+      expect((yield* browser(list, other)).body).toStrictEqual(peerList.body);
+      const all = yield* browser({ path: "/pats", method: "DELETE" });
+      expect(all.status).toBe(200);
+      expect(all.body).toMatchObject({ data: { revokedCount: 1 } });
+      expect(yield* live).toEqual([]);
+      expect((yield* browser(list, other)).body).toStrictEqual(peerList.body);
+      expect((yield* client("/categories", { bearer: first.bearer })).status).toBe(401);
+      expect((yield* client("/categories", { bearer: second.bearer })).status).toBe(401);
+      expect(
         yield* sql(
-          "INSERT INTO consent_history(user_id,record_type,grant_record_id,session_id,occurred_at_ms) VALUES(?,'processing_withdrawal',?,?,1)",
-          owner.user,
-          newId(),
-          owner.session
-        );
-        expect((yield* browser(list)).status).toBe(401);
-        expect((yield* browser(one)).status).toBe(200);
-        const all = yield* browser({ path: "/pats", method: "DELETE" });
-        expect(all.status).toBe(200);
-        expect(all.body).toMatchObject({ data: { revokedCount: 1 } });
-        expect((yield* client("/categories", { bearer: first.bearer })).status).toBe(401);
-        expect((yield* client("/categories", { bearer: second.bearer })).status).toBe(401);
-        expect(
-          yield* sql(
-            "SELECT operation,count(*) AS n FROM audit_entries WHERE record_type='credential_call' AND operation<>'pats.createManualPAT' GROUP BY operation ORDER BY operation"
-          )
-        ).toEqual([
-          { operation: "pats.getPATActivity", n: 1 },
-          { operation: "pats.listPATs", n: 1 },
-          { operation: "pats.revokeAllPATs", n: 1 },
-          { operation: "pats.revokePAT", n: 1 },
-        ]);
-      })
+          "SELECT operation,count(*) AS n FROM audit_entries WHERE record_type='credential_call' AND operation<>'pats.createManualPAT' GROUP BY operation ORDER BY operation"
+        )
+      ).toEqual([
+        { operation: "pats.getPATActivity", n: 1 },
+        { operation: "pats.listPATs", n: 1 },
+        { operation: "pats.revokeAllPATs", n: 1 },
+        { operation: "pats.revokePAT", n: 1 },
+      ]);
+    })
   );
 
   test.effect("neither revokes nor uses a PAT when the audit entry cannot be written", () =>

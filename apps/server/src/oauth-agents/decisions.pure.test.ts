@@ -1,4 +1,5 @@
-import { expect, it } from "vitest";
+import { expect, it } from "@effect/vitest";
+import { Schema } from "effect";
 import {
   decideOAuthCredentialExpirations,
   isReviewedOAuthExpiration,
@@ -39,3 +40,30 @@ it("lets a code live a minute, access ten minutes and refresh 30 days, within th
     refreshExpiresAt: 6,
   });
 });
+
+it.prop(
+  "GR-03 caps both OAuth deadlines at the original grant across successive renewals",
+  {
+    lifetimeDays: Schema.Literals([7, 30, 90, 365]),
+    progress: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 10_000 })),
+  },
+  ({ lifetimeDays, progress }) => {
+    const duration = lifetimeDays * 86_400_000;
+    const grantExpiresAt = reviewedAt + duration;
+    const renewal = reviewedAt + (duration * progress) / 10_000;
+
+    for (const current of [reviewedAt, renewal, grantExpiresAt - 1, grantExpiresAt]) {
+      const { accessExpiresAt, refreshExpiresAt } = decideOAuthCredentialExpirations({
+        current,
+        grantExpiresAt,
+      });
+
+      expect(accessExpiresAt).toBeLessThanOrEqual(grantExpiresAt);
+      expect(refreshExpiresAt).toBeLessThanOrEqual(grantExpiresAt);
+      expect(accessExpiresAt).toBeGreaterThanOrEqual(current);
+
+      expect(accessExpiresAt > current).toBe(current < grantExpiresAt);
+      expect(refreshExpiresAt).toBeGreaterThanOrEqual(accessExpiresAt);
+    }
+  }
+);
