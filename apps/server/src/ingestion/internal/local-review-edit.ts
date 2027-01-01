@@ -1,3 +1,4 @@
+import { userReviewedInterpretation } from "~/source-attestation/model.pure";
 import { settleStatementReview } from "./statement-settlement";
 import { localReviewEditConfirmation } from "./oauth-review";
 import { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
@@ -46,7 +47,7 @@ const reviewCapture = Effect.fn(function* (command: ReviewCommand, user: UserId,
       {
         kind: "manual",
         context,
-        revision: "user-reviewed-v1",
+        revision: userReviewedInterpretation,
         reviewId: command.id,
         statementId,
         mediaId,

@@ -267,7 +267,8 @@ const refusedOutcome = Effect.fn(function* (
 ) {
   if (
     operation.policy.agentConfirmation === "required" &&
-    tool.operation !== atomicBatchOperation
+    tool.operation !== atomicBatchOperation &&
+    rejection.code !== "not_found"
   ) {
     return failure("user_action_required");
   }

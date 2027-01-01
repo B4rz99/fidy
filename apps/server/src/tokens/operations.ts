@@ -21,6 +21,7 @@ import {
 import {
   type PATAuthority,
   PATGrantSelection,
+  type PATRevocationAuthority,
   type PATSubject,
   PairingGrantSelection,
 } from "./declarations";
@@ -181,59 +182,51 @@ export const recordAuditedPATUseFromAuthority = ({
 type RevokeOneInput = Readonly<{ shortId: string; current: number }>;
 
 export const revokeOnePAT = ({
-  session,
+  authority,
   input,
-}: Readonly<{ session: FreshSessionSubject; input: RevokeOneInput }>): OwnedStatement =>
+}: Readonly<{ authority: PATRevocationAuthority; input: RevokeOneInput }>): OwnedStatement =>
   protectPATRevocationStatement({
     statement: {
       sql: `UPDATE pats SET revoked_at_ms = ? WHERE user_id = ? AND short_id = ? AND revoked_at_ms IS NULL
-        AND expires_at_ms > ? AND ${freshSessionExists}`,
+        AND expires_at_ms > ? AND ${authority.live.sql}`,
       params: [
         input.current,
-        session.user_id,
+        authority.userId,
         input.shortId,
         input.current,
-        ...freshSessionParams({ session, time: input.current }),
+        ...authority.live.params,
       ],
     },
     evidence: PATRevocationProtection.UserPAT({
-      sessionId: session.id,
+      authority,
       occurredAtMs: Option.some(input.current),
     }),
   });
 
 export const revokeEveryPAT = ({
-  session,
+  authority,
   current,
-}: Readonly<{ session: FreshSessionSubject; current: number }>): OwnedStatement =>
+}: Readonly<{ authority: PATRevocationAuthority; current: number }>): OwnedStatement =>
   protectPATRevocationStatement({
     statement: {
       sql: `UPDATE pats SET revoked_at_ms = ? WHERE user_id = ? AND revoked_at_ms IS NULL
-        AND expires_at_ms > ? AND ${freshSessionExists}`,
-      params: [
-        current,
-        session.user_id,
-        current,
-        ...freshSessionParams({ session, time: current }),
-      ],
+        AND expires_at_ms > ? AND ${authority.live.sql}`,
+      params: [current, authority.userId, current, ...authority.live.params],
     },
     evidence: PATRevocationProtection.UserPAT({
-      sessionId: session.id,
+      authority,
       occurredAtMs: Option.none(),
     }),
   });
 
-export const revokeEveryPairing = ({
-  session,
-  current,
-}: Readonly<{ session: FreshSessionSubject; current: number }>): OwnedStatement =>
+export const revokeEveryPairing = (authority: PATRevocationAuthority): OwnedStatement =>
   protectPATRevocationStatement({
     statement: {
       sql: `UPDATE pat_pairings SET state = 'revoked_unclaimed' WHERE user_id = ?
-        AND state = 'approved_awaiting_claim' AND ${freshSessionExists}`,
-      params: [session.user_id, ...freshSessionParams({ session, time: current })],
+        AND state = 'approved_awaiting_claim' AND ${authority.live.sql}`,
+      params: [authority.userId, ...authority.live.params],
     },
-    evidence: PATRevocationProtection.UserPairing({ sessionId: session.id }),
+    evidence: PATRevocationProtection.UserPairing({ authority }),
   });
 
 export const expireApprovedPairings = (current: number): OwnedStatement =>

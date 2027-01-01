@@ -21453,7 +21453,7 @@
     },
     "/pats": {
       "delete": {
-        "description": "Revoke every active PAT and close approved unclaimed PAT authorization for the User. The count describes active PATs only.",
+        "description": "Revoke every active PAT and close approved unclaimed PAT authorization for the User. The count describes active PATs only. In the WhatsApp chat, having nothing to revoke answers not_found without asking for a confirmation.",
         "operationId": "pats.revokeAllPATs",
         "parameters": [],
         "responses": {
@@ -21529,6 +21529,16 @@
               }
             },
             "description": "ConsentRequired | UserActionRequired | ScopeMissing"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundEncoded"
+                }
+              }
+            },
+            "description": "NotFound"
           },
           "429": {
             "content": {
@@ -21853,7 +21863,7 @@
     },
     "/pats/{shortId}": {
       "delete": {
-        "description": "Revoke one User-owned PAT by safe short id. Unknown and foreign identifiers are indistinguishable; an owned retry is idempotent.",
+        "description": "Revoke one User-owned PAT by safe short id. Unknown and foreign identifiers are indistinguishable; an owned retry is idempotent in the browser. In the WhatsApp chat, a PAT that is no longer active answers not_found without asking for a confirmation.",
         "operationId": "pats.revokePAT",
         "parameters": [
           {

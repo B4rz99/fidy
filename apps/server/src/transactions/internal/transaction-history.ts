@@ -360,6 +360,12 @@ const presentationGuard = (
     }),
   });
 
+const sourceKinds = (transaction: "original" | "requested"): string =>
+  `(SELECT json_group_array(kind) FROM (
+    SELECT DISTINCT kind FROM source_attestations attestation
+    WHERE attestation.user_id = ${transaction}.user_id AND attestation.transaction_id = ${transaction}.id
+    ORDER BY kind LIMIT ${maximumSourceKinds}))`;
+
 const originalProjection = (member: "first" | "second"): string => `(SELECT json_object(
   'id', original.id, 'amount', original.amount, 'currency', original.currency,
   'direction', original.direction, 'counterparty', original.counterparty,
@@ -367,10 +373,7 @@ const originalProjection = (member: "first" | "second"): string => `(SELECT json
   'occurred_at', strftime('%Y-%m-%dT%H:%M:%fZ',original.occurred_at_ms/1000.0,'unixepoch'),
   'created_at', strftime('%Y-%m-%dT%H:%M:%fZ',original.created_at_ms/1000.0,'unixepoch'),
   'revision', original.revision,
-  'source_kinds', json((SELECT json_group_array(kind) FROM (
-    SELECT DISTINCT kind FROM source_attestations attestation
-    WHERE attestation.user_id = original.user_id AND attestation.transaction_id = original.id
-    ORDER BY kind LIMIT ${maximumSourceKinds}))))
+  'source_kinds', json(${sourceKinds("original")}))
   FROM transactions original WHERE original.user_id = requested.user_id
     AND original.id = requested.reconciliation_${member}_id
     AND original.deleted_at_ms IS NULL) AS ${member}_original`;
@@ -392,6 +395,7 @@ export const presentationQuery = ({
         effective.direction, effective.counterparty, effective.category_id, effective.notes,
         effective.occurred_at, effective.created_at, requested.revision AS revision,
         requested.id AS requested_id, (linked.id IS NOT NULL) AS linked,
+        ${sourceKinds("requested")} AS source_kinds,
         ${originalProjection("first")}, ${originalProjection("second")}
       FROM transactions requested
       LEFT JOIN linked_member linked ON linked.id = requested.id
@@ -408,6 +412,7 @@ export const presentationQuery = ({
         strftime('%Y-%m-%dT%H:%M:%fZ',effective.created_at_ms/1000.0,'unixepoch') AS created_at,
         requested.revision AS revision, requested.id AS requested_id,
         (requested.reconciliation_first_id IS NOT NULL) AS linked,
+        ${sourceKinds("requested")} AS source_kinds,
         ${originalProjection("first")}, ${originalProjection("second")}
       FROM transactions requested
       LEFT JOIN transaction_reconciliation_decisions decision
@@ -480,13 +485,18 @@ const presentationMetadata = (row: typeof PresentationRow.Type): PresentationMet
 
 export type StoredTransaction = typeof TransactionOutput.Type;
 
+const SourceKinds = Schema.Array(SourceAttestationKind).check(
+  Schema.isMaxLength(maximumSourceKinds)
+);
+
 const InspectionOriginal = Schema.Struct({
   ...Row.fields,
-  source_kinds: Schema.Array(SourceAttestationKind).check(Schema.isMaxLength(maximumSourceKinds)),
+  source_kinds: SourceKinds,
 });
 
 const InspectionRow = Schema.Struct({
   ...PresentationRow.fields,
+  source_kinds: Schema.fromJsonString(SourceKinds),
   first_original: InspectionOriginal.pipe(Schema.fromJsonString, Schema.NullOr),
   second_original: InspectionOriginal.pipe(Schema.fromJsonString, Schema.NullOr),
 });
@@ -502,7 +512,7 @@ export const decodeInspectionRow = (raw: unknown): Option.Option<TransactionInsp
     return Schema.decodeOption(TransactionInspection)({
       ...base,
       reconciliation: { kind: "independent" },
-      sources: [],
+      sources: [{ transactionId: row.id, kinds: row.source_kinds }],
     });
   }
 

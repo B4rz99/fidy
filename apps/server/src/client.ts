@@ -258,6 +258,8 @@ export {
   minimumSearchLength,
 } from "~/transactions/model.pure";
 
+export { userReviewedInterpretation } from "~/source-attestation/model.pure";
+
 export { Category, CategoryId, categoryIds } from "~/categories/model.pure";
 
 export {

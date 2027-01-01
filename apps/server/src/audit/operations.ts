@@ -29,7 +29,7 @@ export {
   recordClaimedPAT,
   recordPATList,
   recordOnePATRevocation,
-  recordAllPATRevocations,
+  recordPATRevocationCall,
   recordCanonicalPATWork,
   recordRejectedPATWork,
 } from "~/audit/internal/pat-evidence";

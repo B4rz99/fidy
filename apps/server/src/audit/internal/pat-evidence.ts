@@ -4,8 +4,11 @@ import { Option } from "effect";
 import { authorizedCallStatement } from "./recording";
 import type { OwnedStatement } from "~/owner-write/declarations";
 import type { FreshSessionSubject } from "~/web-session/declarations";
-import { freshSessionExists, freshSessionParams } from "~/web-session/operations";
-import type { AuditedPATOperation, PATAuthority } from "~/tokens/declarations";
+import {
+  type AuditedPATOperation,
+  type PATAuthority,
+  PATRevocationAuthority,
+} from "~/tokens/declarations";
 
 type AuditTime = Readonly<{ id: string; current: number }>;
 
@@ -74,33 +77,58 @@ export const recordPATList = ({
   params: [input.id, input.current, ...authority.bindings],
 });
 
+const auditedCaller = PATRevocationAuthority.$match({
+  WebSession: ({ sessionId }) => ({ column: "session_id", id: sessionId }),
+  HostedTurn: ({ turnId }) => ({ column: "hosted_turn_id", id: turnId }),
+});
+
 type RevokeAuditInput = AuditTime & Readonly<{ shortId: string }>;
 
 export const recordOnePATRevocation = ({
-  session,
+  authority,
   input,
-}: Readonly<{ session: FreshSessionSubject; input: RevokeAuditInput }>): OwnedStatement => {
-  const selected = patIdentityQuery({ userId: session.user_id, shortId: input.shortId });
+}: Readonly<{ authority: PATRevocationAuthority; input: RevokeAuditInput }>): OwnedStatement =>
+  PATRevocationAuthority.$match(authority, {
+    WebSession: ({ userId, sessionId }): OwnedStatement => {
+      const selected = patIdentityQuery({ userId, shortId: input.shortId });
+
+      return {
+        sql: `INSERT INTO audit_entries(record_type,id,user_id,session_id,pat_id,operation,outcome,occurred_at_ms) SELECT 'credential_call',?,?,?,id,'pats.revokePAT','accepted',? FROM (${selected.sql}) WHERE changes() = 1`,
+        params: [input.id, userId, sessionId, input.current, ...selected.params],
+      };
+    },
+    HostedTurn: ({ userId, turnId }): OwnedStatement => ({
+      sql: `INSERT INTO audit_entries(record_type,id,user_id,hosted_turn_id,operation,outcome,occurred_at_ms) SELECT 'credential_call',?,?,?,'pats.revokePAT','accepted',? WHERE changes() = 1`,
+      params: [input.id, userId, turnId, input.current],
+    }),
+  });
+
+export const recordPATRevocationCall = ({
+  authority,
+  input,
+}: Readonly<{
+  authority: PATRevocationAuthority;
+  input: AuditTime &
+    (
+      | Readonly<{ operation: "pats.revokeAllPATs"; outcome: "accepted" }>
+      | Readonly<{ operation: "pats.revokePAT" | "pats.revokeAllPATs"; outcome: "rejected" }>
+    );
+}>): OwnedStatement => {
+  const caller = auditedCaller(authority);
 
   return {
-    sql: `INSERT INTO audit_entries(record_type,id,user_id,session_id,pat_id,operation,outcome,occurred_at_ms) SELECT 'credential_call',?,?,?,id,'pats.revokePAT','accepted',? FROM (${selected.sql}) WHERE changes() = 1`,
-    params: [input.id, session.user_id, session.id, input.current, ...selected.params],
+    sql: `INSERT INTO audit_entries(record_type,id,user_id,${caller.column},operation,outcome,occurred_at_ms) SELECT 'credential_call',?,?,?,?,?,? WHERE ${authority.live.sql}`,
+    params: [
+      input.id,
+      authority.userId,
+      caller.id,
+      input.operation,
+      input.outcome,
+      input.current,
+      ...authority.live.params,
+    ],
   };
 };
-
-export const recordAllPATRevocations = ({
-  session,
-  input,
-}: Readonly<{ session: FreshSessionSubject; input: AuditTime }>): OwnedStatement => ({
-  sql: `INSERT INTO audit_entries(record_type,id,user_id,session_id,operation,outcome,occurred_at_ms) SELECT 'credential_call',?,?,?,'pats.revokeAllPATs','accepted',? WHERE ${freshSessionExists}`,
-  params: [
-    input.id,
-    session.user_id,
-    session.id,
-    input.current,
-    ...freshSessionParams({ session, time: input.current }),
-  ],
-});
 
 type CanonicalAuditInput = AuditTime &
   Readonly<{

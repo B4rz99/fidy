@@ -1,4 +1,5 @@
 import { type HostedCard, StoredCards } from "~/agent/cards.pure";
+import { currentWhatsAppInbound } from "./whatsapp-decision";
 import { HostedPauseNotice } from "~/insights/insights-contract";
 import { amendOnboardingAnswer } from "~/onboarding/onboarding";
 import { type LocalTurn, turnChannel } from "./local-turn";
@@ -299,7 +300,7 @@ export const liveTurn = Effect.fn(function* (
     LEFT JOIN web_sessions w ON w.user_id=u.id AND w.id=t.browser_id
     WHERE t.id=${turn.id} AND t.user_id=${turn.user_id} AND s.id=${turn.session_id} AND t.state=${state} AND t.deadline_ms>${now}
     AND ((w.id IS NOT NULL AND w.revoked_at_ms IS NULL AND w.hard_expires_at_ms>${now} AND w.idle_expires_at_ms>${now}) OR
-      (t.browser_id IS NULL AND EXISTS(SELECT 1 FROM hosted_whatsapp_inbound i WHERE i.turn_id=t.id AND i.user_id=u.id AND i.portfolio=u.whatsapp_portfolio_id AND i.bsuid=u.whatsapp_bsuid AND u.whatsapp_verified_at_ms<=i.occurred_ms+999)))
+      (t.browser_id IS NULL AND EXISTS(${sql.literal(currentWhatsAppInbound)})))
     AND NOT EXISTS(SELECT 1 FROM erasure_requests WHERE user_id=u.id)`;
 
   return yield* Schema.decodeUnknownEffect(UserContext)(row);

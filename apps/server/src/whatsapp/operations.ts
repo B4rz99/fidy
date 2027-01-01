@@ -164,7 +164,7 @@ export const formatWhatsAppLocalDate = ({
 export const formatWhatsAppTimeZone = (zone: string): string =>
   zone === "America/Bogota" ? "Bogotá" : (zone.split("/").at(-1)?.replaceAll("_", " ") ?? zone);
 
-const echoedCounterpartyLength = 40;
+const echoedTextLength = 40;
 
 const linkLike = /:\/\/|^www\.|@|[\p{L}\p{N}-]\.\p{L}{2,}/iu;
 
@@ -177,13 +177,22 @@ export const formatWhatsAppWords = (text: string): string =>
     .replaceAll(/\s+/gu, " ")
     .trim();
 
+const echoedText = (text: string): string =>
+  Array.from(formatWhatsAppWords(text)).slice(0, echoedTextLength).join("").trim();
+
 export const formatWhatsAppCounterparty = (name: string): Option.Option<string> => {
-  const echoed = Array.from(formatWhatsAppWords(name))
-    .slice(0, echoedCounterpartyLength)
-    .join("")
-    .trim();
+  const echoed = echoedText(name);
 
   return /[\p{L}\p{N}]/u.test(echoed) ? Option.some(echoed) : Option.none();
+};
+
+export const quoteWhatsAppText = (text: string): string =>
+  `«${text.replaceAll(/[«»\p{Cc}\p{Cf}]/gu, " ")}»`;
+
+export const quoteUntrustedWhatsAppText = (text: string): string => {
+  const shown = echoedText(text.replaceAll(/[«»\p{Cf}]/gu, " "));
+
+  return quoteWhatsAppText(shown === text.trim() ? shown : `${shown}…`);
 };
 
 export const formatWhatsAppCategory = (id: string): Option.Option<string> =>

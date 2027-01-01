@@ -14,13 +14,13 @@ import {
 } from "./decisions.pure";
 import {
   ApprovedUnclaimedExpiryPATRevocation,
-  AuthenticatedWebPATRevocation,
   ConsentInboundContent,
   ConsentIngressExchange,
   type ConsentIngressMessage,
   ConsentReplyDecision,
   FixedLifetimeExpiryPATRevocation,
   Sha256Digest,
+  UserPATRevocation,
 } from "./model.pure";
 
 const Content = ConsentInboundContent.pipe(Schema.toTaggedUnion("_tag")).cases;
@@ -179,9 +179,9 @@ it("records who or which policy revoked a PAT", () => {
       ] as const
     ).map((origin) => decidePATRevocation(origin))
   ).toEqual([
-    AuthenticatedWebPATRevocation.make({ revision, text: "User revoked this PAT." }),
-    AuthenticatedWebPATRevocation.make({ revision, text: "User revoked all active PATs." }),
-    AuthenticatedWebPATRevocation.make({
+    UserPATRevocation.make({ revision, text: "User revoked this PAT." }),
+    UserPATRevocation.make({ revision, text: "User revoked all active PATs." }),
+    UserPATRevocation.make({
       revision,
       text: "User revoked all unclaimed PAT approvals.",
     }),

@@ -93,6 +93,8 @@ export const SourceAttestation = Schema.Union([
 
 export type SourceAttestation = typeof SourceAttestation.Type;
 
+export const userReviewedInterpretation = "user-reviewed-v1";
+
 export const SourceAttestationKind = Schema.Union([
   ReceiptPhotoSource.fields.kind,
   ConnectionMovementSource.fields.kind,

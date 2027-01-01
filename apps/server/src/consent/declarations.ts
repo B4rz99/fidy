@@ -6,7 +6,11 @@ import type { OAuthConnectionId } from "~/oauth-agents/model.pure";
 import type { PATScopes } from "~/tokens/model.pure";
 import { DisclosureSnapshot } from "./model.pure";
 import { type OwnedStatement } from "~/owner-write/declarations";
-import { type PATGrantSelection, type PairingGrantSelection } from "~/tokens/declarations";
+import {
+  type PATGrantSelection,
+  type PATRevocationAuthority,
+  type PairingGrantSelection,
+} from "~/tokens/declarations";
 import { type FreshSessionSubject } from "~/web-session/declarations";
 
 export const ProactivityOptInKind = Schema.Literals([
@@ -92,14 +96,14 @@ export const PendingDisclosureJson = DisclosureSnapshot.pipe(
 );
 
 export type RevokeOnePATConsentInput = Readonly<{
-  session: FreshSessionSubject;
+  authority: PATRevocationAuthority;
   input: Readonly<{ id: string; shortId: string; current: number }>;
   candidates: PATGrantSelection;
 }>;
 
 export type RevokeAllPATConsentsInput = Readonly<{
   candidates: PATGrantSelection;
-  session: FreshSessionSubject;
+  authority: PATRevocationAuthority;
   current: number;
 }>;
 
@@ -152,8 +156,11 @@ export type ConsentAuthority = Readonly<{
 }>;
 
 export type PATRevocationProtection = Data.TaggedEnum<{
-  UserPAT: { readonly sessionId: string; readonly occurredAtMs: Option.Option<number> };
-  UserPairing: { readonly sessionId: string };
+  UserPAT: {
+    readonly authority: PATRevocationAuthority;
+    readonly occurredAtMs: Option.Option<number>;
+  };
+  UserPairing: { readonly authority: PATRevocationAuthority };
   ExpiredPAT: {};
   ExpiredPairing: {};
 }>;
@@ -161,7 +168,7 @@ export type PATRevocationProtection = Data.TaggedEnum<{
 export const PATRevocationProtection = Data.taggedEnum<PATRevocationProtection>();
 
 export type RevokeAllPairingConsentsInput = Readonly<{
-  session: FreshSessionSubject;
+  authority: PATRevocationAuthority;
   current: number;
   candidates: PairingGrantSelection;
 }>;

@@ -20,8 +20,8 @@ import {
   formatWhatsAppMoney,
   formatWhatsAppMonth,
   formatWhatsAppWords,
+  quoteWhatsAppText as quote,
 } from "~/whatsapp/operations";
-import { quote } from "./confirmation-description";
 import { payloadOf } from "./confirmation-facts";
 import {
   type HostedToolAction,

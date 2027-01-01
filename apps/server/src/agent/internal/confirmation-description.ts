@@ -33,11 +33,12 @@ import {
 import { AtomicBatchAdmission } from "~/operations/declarations";
 import {
   formatWhatsAppCategory as categoryText,
-  formatWhatsAppCounterparty as counterpartyText,
   formatWhatsAppDate as dateText,
   formatWhatsAppLocalDate as localDateText,
   formatWhatsAppMoney as moneyText,
   formatWhatsAppMonth as monthText,
+  quoteWhatsAppText as quote,
+  quoteUntrustedWhatsAppText as quoteUntrusted,
   formatWhatsAppTimeZone as timeZoneName,
 } from "~/whatsapp/operations";
 
@@ -63,14 +64,6 @@ const allPresent = <Item, Value>(
   );
 
 export const addressed = Schema.Struct({ params: Schema.Struct({ id: Schema.String }) });
-
-export const quote = (text: string): string => `«${text.replaceAll(/[«»\p{Cc}\p{Cf}]/gu, " ")}»`;
-
-const quoteUntrusted = (text: string): string => {
-  const shown = Option.getOrElse(counterpartyText(text.replaceAll(/[«»\p{Cf}]/gu, " ")), () => "");
-
-  return quote(shown === text.trim() ? shown : `${shown}…`);
-};
 
 const decode = <A>(schema: Schema.Decoder<A>, input: unknown): Option.Option<A> =>
   Schema.decodeUnknownOption(schema)(input);

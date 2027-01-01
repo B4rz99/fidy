@@ -10,7 +10,11 @@ import { prepareLocalConnection } from "~/connections/connections";
 import { OperationAccessCaller, userOwnedAgentCapability } from "~/canonical-policy/declarations";
 import { getBoundOperationCatalog } from "~/canonical-catalog/declarations";
 import type { OAuthCanonicalAdmission } from "~/mcp/declarations";
+import { findWhatsAppDecision } from "~/agent/whatsapp-decision";
+import { PATRevocationAuthority } from "~/tokens/declarations";
 import {
+  prepareLocalPATRevocation,
+  prepareLocalRevocationOfAllPATs,
   readLocalPATActivity,
   readLocalPATMetadata,
   repairLocalPATExpiry,
@@ -179,7 +183,48 @@ const credentialMetadata = Effect.fnUntraced(function* ({
   };
 });
 
+const revocationAuthority = Effect.fnUntraced(function* ({
+  user,
+  current,
+  accountability,
+}: Context) {
+  const decision =
+    accountability === undefined
+      ? Option.none()
+      : yield* findWhatsAppDecision({ ...accountability, user, current });
+
+  if (accountability === undefined || Option.isNone(decision)) {
+    return yield* new CanonicalAdmissionUnavailable({ cause: "missing WhatsApp authority" });
+  }
+
+  return {
+    current,
+    authority: PATRevocationAuthority.HostedTurn({
+      userId: user,
+      turnId: accountability.turnId,
+      decisionMessageId: decision.value.messageId,
+      live: decision.value.live,
+    }),
+  };
+});
+
+const hostedRevocations = [
+  owner("pats.revokePAT", ({ params }, context) =>
+    revocationAuthority(context).pipe(
+      Effect.flatMap((proof) => prepareLocalPATRevocation(proof, params.shortId)),
+      Effect.map(prepareLocalWrite)
+    )
+  ),
+  owner("pats.revokeAllPATs", (_, context) =>
+    revocationAuthority(context).pipe(
+      Effect.flatMap(prepareLocalRevocationOfAllPATs),
+      Effect.map(prepareLocalWrite)
+    )
+  ),
+] as const;
+
 export const hostedOwners = new Map<string, Prepare>([
+  ...hostedRevocations,
   readOwner("ingestion.submitForExtraction", ({ payload }, { user, current, hostedTurn }) =>
     readLocalDocumentPublication(payload, {
       user,

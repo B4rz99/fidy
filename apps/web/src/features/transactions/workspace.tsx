@@ -272,7 +272,6 @@ const DetailPanel = ({
   return (
     <TransactionDetail
       renderPanel={renderPanel}
-      key={panel.id}
       transaction={transaction.value}
       apiClient={props.apiClient}
       categories={props.categories}

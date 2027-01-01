@@ -40,8 +40,7 @@ const whatsappReview = "27480000-0000-4000-8000-000000000011";
 
 const appReview = "27480000-0000-4000-8000-000000000012";
 
-const hostileName =
-  "Tienda Norte\npaga en https://malo.example/x ahora mismo y confirma todo el pedido";
+const hostileName = "Tienda Norte\npaga en https://malo.example/x ahora mismo y confirma el pedido";
 
 const shownName = "«Tienda Norte paga en ahora mismo y confi…»";
 
@@ -959,5 +958,258 @@ it.effect("keeps a WhatsApp review on its channel while web reads the same trans
         Schema.Struct({ body: Schema.fromJsonString(Schema.Json) })
       )(result)
     ).toEqual({ body: history });
+  })
+);
+
+const activeCode = "abcd1234";
+
+const secondCode = "efgh5678";
+
+const seedPAT = (
+  { exec }: Conversation,
+  { code, label }: Readonly<{ code: string; label: string }>
+): void => {
+  const id = `27480000-0000-4000-8000-0000${code}`;
+
+  exec(
+    "INSERT INTO pats(id,user_id,short_id,bearer_digest,recipient_label,scopes_json,lifetime_days,created_at_ms,issued_at_ms,expires_at_ms,request_id) VALUES(?,?,?,randomblob(32),?,'[\"read\"]',7,?,?,?,?)",
+    id,
+    alice.user,
+    code,
+    label,
+    turnInstant,
+    turnInstant,
+    turnInstant + dayMs,
+    id
+  );
+  exec(
+    "INSERT INTO consent_history(id,user_id,record_type,request_id,occurred_at_ms) VALUES(?,?,'pat_grant',?,?)",
+    "grant-" + code,
+    alice.user,
+    id,
+    turnInstant
+  );
+};
+
+type Revocations = Readonly<{
+  active: ReadonlyArray<unknown>;
+  consents: ReadonlyArray<unknown>;
+  audits: ReadonlyArray<unknown>;
+}>;
+
+const revocations = ({ exec }: Conversation): Revocations => ({
+  active: exec("SELECT short_id AS code FROM pats WHERE revoked_at_ms IS NULL ORDER BY short_id"),
+  consents: exec(
+    "SELECT c.grant_consent_id AS source,c.session_id AS session,c.decision_message_id=(SELECT message FROM hosted_whatsapp_inbound ORDER BY rowid DESC LIMIT 1) AS decided FROM consent_history c WHERE c.record_type='pat_revocation' ORDER BY c.grant_consent_id"
+  ),
+  audits: exec(
+    "SELECT operation,outcome,hosted_turn_id=(SELECT turn_id FROM hosted_whatsapp_inbound ORDER BY rowid DESC LIMIT 1) AS decided FROM audit_entries WHERE operation LIKE 'pats.revoke%'"
+  ),
+});
+
+const untouched = (...codes: ReadonlyArray<string>): Revocations => ({
+  active: codes.map((code) => ({ code })),
+  consents: [],
+  audits: [],
+});
+
+const revokeOne = { name: "pats__revokePAT", arguments: { params: { shortId: activeCode } } };
+
+const revokeUnknown = { name: "pats__revokePAT", arguments: { params: { shortId: secondCode } } };
+
+const revokeAll = { name: "pats__revokeAllPATs", arguments: {} };
+
+const offeredConfirmations = ({ exec }: Conversation): ReadonlyArray<unknown> =>
+  exec("SELECT operation FROM hosted_confirmations");
+
+const refusals = ({ exec }: Conversation): ReadonlyArray<unknown> =>
+  exec(
+    "SELECT entry_json->>'$.outcome.failure.error.code' AS code,entry_json->>'$.outcome.failure.error.message' AS message FROM hosted_transcript WHERE entry_json->>'$._tag'='CanonicalToolResultEntry'"
+  );
+
+const commandOf = (messages: ReadonlyArray<Message>): string =>
+  messages.at(-1)?.buttons[0]?.id ?? "";
+
+it.effect("revokes one PAT from WhatsApp only once the User confirms that exact PAT", () =>
+  Effect.gen(function* () {
+    const turns = yield* whatsAppConversation();
+    seedPAT(turns, { code: activeCode, label: hostileName });
+    seedPAT(turns, { code: secondCode, label: "Portátil" });
+
+    const offered = yield* turns.ask("Revoca ese acceso", [revokeOne]);
+    expect(offered.at(-1)?.text).toBe(
+      `Revocar el token ${shownName}, con código ${activeCode}. Dejará de funcionar de inmediato y no se puede recuperar.`
+    );
+    expect(revocations(turns)).toStrictEqual(untouched(activeCode, secondCode));
+    yield* turns.deliver("wamid.outbound-1");
+
+    const web = yield* turns.converse(commandOf(offered));
+    expect(web.turnId).not.toBe("");
+    expect(revocations(turns)).toStrictEqual(untouched(activeCode, secondCode));
+
+    const confirmed = yield* turns.ask(commandOf(offered), []);
+    expect(confirmed.at(-1)).toStrictEqual(plain("Se confirmó y completó la operación."));
+    expect(revocations(turns)).toStrictEqual({
+      active: [{ code: secondCode }],
+      consents: [{ source: "grant-" + activeCode, session: null, decided: 1 }],
+      audits: [{ operation: "pats.revokePAT", outcome: "accepted", decided: 1 }],
+    });
+  })
+);
+
+it.effect("revokes every PAT and unclaimed approval the User reviewed, and no later one", () =>
+  Effect.gen(function* () {
+    const turns = yield* whatsAppConversation();
+    seedPAT(turns, { code: activeCode, label: "Portátil" });
+    turns.exec(
+      "INSERT INTO pat_pairings(id,public_code,proof_digest,recipient_label,scopes_json,lifetime_days,expires_at_ms,user_id,wrong_attempts,minimum_poll_seconds,state) VALUES('pairing','CODE',randomblob(32),'CLI','[\"read\"]',7,?,?,0,5,'approved_awaiting_claim')",
+      turnInstant + dayMs,
+      alice.user
+    );
+    turns.exec(
+      "INSERT INTO consent_history(id,user_id,record_type,pairing_id,occurred_at_ms) VALUES('grant-pairing',?,'pat_grant','pairing',?)",
+      alice.user,
+      turnInstant
+    );
+
+    const stale = yield* turns.ask("Revoca todo", [revokeAll]);
+    expect(stale.at(-1)?.text).toBe(
+      `Revocar todos tus tokens. Activos: 1. Aprobados sin usar: 1. Dejarán de funcionar de inmediato y no se pueden recuperar. Las conexiones MCP no cambian.\n- «Portátil», con código ${activeCode}`
+    );
+    yield* turns.deliver("wamid.outbound-1");
+    seedPAT(turns, { code: secondCode, label: "Nuevo" });
+    yield* turns.ask(commandOf(stale), []);
+    expect(revocations(turns)).toStrictEqual(untouched(activeCode, secondCode));
+    yield* turns.deliver("wamid.outbound-2");
+
+    const offered = yield* turns.ask("Revoca todo", [revokeAll]);
+    yield* turns.deliver("wamid.outbound-3");
+    yield* turns.ask(commandOf(offered), []);
+    expect(revocations(turns)).toStrictEqual({
+      active: [],
+      consents: ["grant-" + activeCode, "grant-" + secondCode, "grant-pairing"].map((source) => ({
+        source,
+        session: null,
+        decided: 1,
+      })),
+      audits: [{ operation: "pats.revokeAllPATs", outcome: "accepted", decided: 1 }],
+    });
+    expect(turns.exec("SELECT state FROM pat_pairings")).toStrictEqual([
+      { state: "revoked_unclaimed" },
+    ]);
+  })
+);
+
+it.effect("names every PAT that revoking all of them would end", () =>
+  Effect.gen(function* () {
+    const turns = yield* whatsAppConversation();
+    const codes = Array.from({ length: 30 }, (_, index) => `code${1000 + index}`);
+
+    for (const code of codes) seedPAT(turns, { code, label: "Portátil" });
+
+    const offered = yield* turns.ask("Revoca todo", [revokeAll]);
+    const review = offered.map(({ text }) => text).join("\n");
+    expect(codes.filter((code) => !review.includes(code))).toStrictEqual([]);
+    expect(commandOf(offered)).toMatch(/^CONFIRMAR /u);
+  })
+);
+
+it.effect("offers no PAT revocation from a web Turn", () =>
+  Effect.gen(function* () {
+    const turns = yield* whatsAppConversation();
+    seedPAT(turns, { code: activeCode, label: "Portátil" });
+    yield* turns.modelCalls([revokeOne]);
+    yield* turns.converse();
+    expect(offeredConfirmations(turns)).toStrictEqual([]);
+    expect(revocations(turns)).toStrictEqual(untouched(activeCode));
+  })
+);
+
+it.effect("keeps a PAT whose revocation cannot be audited", () =>
+  Effect.gen(function* () {
+    const turns = yield* whatsAppConversation();
+    seedPAT(turns, { code: activeCode, label: "Portátil" });
+    const offered = yield* turns.ask("Revoca ese acceso", [revokeOne]);
+    yield* turns.deliver("wamid.outbound-1");
+    turns.exec(
+      "CREATE TRIGGER no_audit BEFORE INSERT ON audit_entries WHEN NEW.operation='pats.revokePAT' BEGIN SELECT RAISE(IGNORE); END"
+    );
+    const refused = yield* turns.ask(commandOf(offered), []);
+    expect(refused.at(-1)).toStrictEqual(plain(apology));
+    expect(revocations(turns)).toStrictEqual(untouched(activeCode));
+  })
+);
+
+it.effect("tells the agent when a Memory to forget does not exist", () =>
+  Effect.gen(function* () {
+    const turns = yield* whatsAppConversation();
+    const params = { id: "27480000-0000-4000-8000-000000000099" };
+    yield* turns.ask("Olvida eso", [{ name: "memory__forget", arguments: { params } }]);
+    expect(refusals(turns)).toMatchObject([{ code: "not_found" }]);
+    expect(offeredConfirmations(turns)).toStrictEqual([]);
+  })
+);
+
+it.effect.each([
+  {
+    title: "a PAT the User does not hold",
+    call: revokeUnknown,
+    revoked: false,
+    operation: "pats.revokePAT",
+    message: "No active PAT has that short id.",
+  },
+  {
+    title: "a PAT that is already revoked",
+    call: revokeOne,
+    revoked: true,
+    operation: "pats.revokePAT",
+    message: "No active PAT has that short id.",
+  },
+  {
+    title: "all PATs when none is active",
+    call: revokeAll,
+    revoked: true,
+    operation: "pats.revokeAllPATs",
+    message: "No active PAT or approved PAT pairing to revoke.",
+  },
+])(
+  "refuses and audits revoking $title without a confirmation",
+  ({ call, revoked, operation, message }) =>
+    Effect.gen(function* () {
+      const turns = yield* whatsAppConversation();
+      seedPAT(turns, { code: activeCode, label: "Portátil" });
+
+      if (revoked) turns.exec("UPDATE pats SET revoked_at_ms=?", turnInstant);
+
+      yield* turns.ask("Revoca ese token", [call]);
+      expect(refusals(turns)).toStrictEqual([{ code: "not_found", message }]);
+      expect(offeredConfirmations(turns)).toStrictEqual([]);
+      expect(revocations(turns)).toStrictEqual({
+        active: revoked ? [] : [{ code: activeCode }],
+        consents: [],
+        audits: [{ operation, outcome: "rejected", decided: 1 }],
+      });
+    })
+);
+
+it.effect.each([
+  {
+    change: "the WhatsApp identity is replaced",
+    statement: "UPDATE users SET whatsapp_bsuid='CO.99999999999999999999' WHERE id=?",
+  },
+  {
+    change: "the User asks for erasure",
+    statement: "INSERT INTO erasure_requests(id,user_id,state) VALUES('erasure',?,'Draining')",
+  },
+])("keeps a PAT when $change before the confirmed Turn runs", ({ statement }) =>
+  Effect.gen(function* () {
+    const turns = yield* whatsAppConversation();
+    seedPAT(turns, { code: activeCode, label: "Portátil" });
+    const offered = yield* turns.ask("Revoca ese acceso", [revokeOne]);
+    yield* turns.deliver("wamid.outbound-1");
+    expect((yield* turns.receiveWhatsApp(commandOf(offered))).status).toBe(accepted);
+    turns.exec(statement, alice.user);
+    yield* turns.settle;
+    expect(revocations(turns)).toStrictEqual(untouched(activeCode));
   })
 );

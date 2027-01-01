@@ -12,6 +12,7 @@ import {
   type Category,
   type OriginalTransactions,
   type Transaction,
+  captureLabels,
   presentTransactionRows,
 } from "./presentation";
 
@@ -100,14 +101,6 @@ type Props = Readonly<{
   onDelete: (transaction: Transaction) => void;
   selectedId: Transaction["id"];
 }>;
-
-const captureLabels: Readonly<Record<CaptureSources[number]["kinds"][number], string>> = {
-  manual: "Registro manual",
-  "connection-movement": "Movimiento bancario",
-  "notification-email": "Correo de notificación",
-  "receipt-photo": "Foto de recibo",
-  "statement-line": "Línea de extracto",
-};
 
 const captureLabel = (sources: CaptureSources, id: Transaction["id"]): string => {
   const source = sources.find((capture) => capture.transactionId === id);

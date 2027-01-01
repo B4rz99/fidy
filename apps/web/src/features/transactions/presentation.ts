@@ -13,6 +13,16 @@ export type LinkedPair = Extract<
 
 export type CaptureSources = CanonicalSuccess<"transactions.getTransaction">["data"]["sources"];
 
+export type AttestationKind = CaptureSources[number]["kinds"][number];
+
+export const captureLabels: Readonly<Record<AttestationKind, string>> = {
+  manual: "Registro manual",
+  "connection-movement": "Movimiento bancario",
+  "notification-email": "Correo de notificación",
+  "receipt-photo": "Foto de recibo",
+  "statement-line": "Línea de extracto",
+};
+
 export type OriginalTransactions = Pick<LinkedPair, "firstTransaction" | "secondTransaction">;
 
 export type Transaction = CanonicalSuccess<"transactions.listTransactions">["data"][number];

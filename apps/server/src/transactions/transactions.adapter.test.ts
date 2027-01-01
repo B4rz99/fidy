@@ -813,6 +813,7 @@ it.live("restores both originals on unlink and links the pair again", () =>
       { id: transactionId(1), notes: "uno", createdAt: instant - hour + 5 },
       { id: transactionId(2), notes: "dos", occurredAt: instant - 3 * hour }
     );
+    user.attest({ transaction: transactionId(1), kind: "statement-line" });
     const correction = transactions.correct(1, 0, { notes: "uno corregido" });
     yield* succeeds(run(user, correction));
     const link = alone(transactions.link(1, 2));
@@ -842,7 +843,7 @@ it.live("restores both originals on unlink and links the pair again", () =>
         ...originals[0],
         ...independent,
         reconciliation: { kind: "independent" },
-        sources: [],
+        sources: [{ transactionId: transactionId(1), kinds: ["statement-line"] }],
       })
     );
     expect(decisions(user)).toStrictEqual([decision([1, 2], [], instant + 1)]);
@@ -1420,6 +1421,7 @@ it.live("reads a linked member alike whatever the state of the projection", () =
       { id: transactionId(9), notes: "sola" }
     );
     user.attest({ transaction: transactionId(3) });
+    user.attest({ transaction: transactionId(9) });
     yield* succeeds(run(user, transactions.link(1, 2)));
     yield* succeeds(run(user, transactions.link(3, 4)));
     yield* succeeds(run(user, transactions.correct(4, 0, { notes: "corregida" })));

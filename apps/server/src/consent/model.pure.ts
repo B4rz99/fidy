@@ -225,10 +225,7 @@ export type PATRevocationOrigin = typeof PATRevocationOrigin.Type;
 
 const PATRevocationStatement = { revision: Schema.String, text: Schema.String };
 
-export const AuthenticatedWebPATRevocation = Schema.TaggedStruct(
-  "AuthenticatedWeb",
-  PATRevocationStatement
-);
+export const UserPATRevocation = Schema.TaggedStruct("UserDecision", PATRevocationStatement);
 
 export const ApprovedUnclaimedExpiryPATRevocation = Schema.TaggedStruct("AutomaticPolicy", {
   ...PATRevocationStatement,
@@ -241,9 +238,9 @@ export const FixedLifetimeExpiryPATRevocation = Schema.TaggedStruct("AutomaticPo
 });
 
 export type PATRevocationDisclosures = Readonly<{
-  "user-revoke-one": typeof AuthenticatedWebPATRevocation.Type;
-  "user-revoke-all": typeof AuthenticatedWebPATRevocation.Type;
-  "user-revoke-unclaimed": typeof AuthenticatedWebPATRevocation.Type;
+  "user-revoke-one": typeof UserPATRevocation.Type;
+  "user-revoke-all": typeof UserPATRevocation.Type;
+  "user-revoke-unclaimed": typeof UserPATRevocation.Type;
   "approved-unclaimed-expiry": typeof ApprovedUnclaimedExpiryPATRevocation.Type;
   "fixed-lifetime-expiry": typeof FixedLifetimeExpiryPATRevocation.Type;
 }>;

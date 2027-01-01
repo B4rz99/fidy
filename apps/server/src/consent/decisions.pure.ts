@@ -2,7 +2,6 @@ import { DateTime, Duration, Effect, Match, Option, Predicate } from "effect";
 import type { WhatsAppBusinessPhoneNumberId } from "~/identity/model.pure";
 import {
   ApprovedUnclaimedExpiryPATRevocation,
-  AuthenticatedWebPATRevocation,
   type ConsentInboundContent,
   type ConsentIngressExchange,
   type ConsentIngressMessage,
@@ -11,6 +10,7 @@ import {
   type PATRevocationDisclosure,
   type PATRevocationDisclosures,
   type PATRevocationOrigin,
+  UserPATRevocation,
 } from "./model.pure";
 import {
   declinedReplies,
@@ -21,15 +21,15 @@ import {
 const patRevocationRevision = "pat-revocation-2026-09";
 
 const patRevocationDisclosures: PATRevocationDisclosures = {
-  "user-revoke-one": AuthenticatedWebPATRevocation.make({
+  "user-revoke-one": UserPATRevocation.make({
     revision: patRevocationRevision,
     text: "User revoked this PAT.",
   }),
-  "user-revoke-all": AuthenticatedWebPATRevocation.make({
+  "user-revoke-all": UserPATRevocation.make({
     revision: patRevocationRevision,
     text: "User revoked all active PATs.",
   }),
-  "user-revoke-unclaimed": AuthenticatedWebPATRevocation.make({
+  "user-revoke-unclaimed": UserPATRevocation.make({
     revision: patRevocationRevision,
     text: "User revoked all unclaimed PAT approvals.",
   }),

@@ -25,6 +25,7 @@ fresh-web-session-only; safe PAT listing, activity, and revocation are web-or-ho
 hosted-tool, MCP, CLI, and SuggestedOperation surfaces all consume that declaration.
 
 Each PAT receives one absolute expiration at issuance from the reviewed 7, 30, 90, or 365-day lifetime. Successful authenticated use may advance `lastUsedAt`, but it never changes, renews, or revives that expiration; creating a replacement PAT is the only way to obtain a later expiration. Web and chat may list safe PAT metadata, answer from at most the latest 50 retained metadata-only AuditLogEntries, and revoke one or all PATs; chat may not issue or approve them. PAT-wide revocation never affects Hosted Agent Sessions.
+In the browser, revoking a PAT that is already revoked, or every PAT when none is active, answers an idempotent success. With nothing active to revoke, the WhatsApp chat refuses with `not_found` and a rejected AuditLogEntry, because there is no exact action for the User to confirm. The web chat is not offered revocation.
 
 ## Rejected alternatives
 

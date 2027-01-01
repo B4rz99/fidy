@@ -178,18 +178,23 @@
   gap: 12px;
 }
 [data-transaction-slot~="transaction-detail-identity"] p:first-child {
-  font-size: 17px;
+  font-size: 1.0625rem;
   font-weight: 400;
   overflow-wrap: anywhere;
 }
 [data-transaction-slot~="transaction-detail-identity"] p:last-child {
-  font-size: 12px;
+  font-size: 0.75rem;
   margin-top: 4px;
 }
 [data-transaction-slot~="transaction-detail-value"] {
-  font-size: 29px;
+  font-size: 1.8125rem;
   font-weight: 600;
   letter-spacing: -1px;
+}
+[data-transaction-slot~="transaction-detail-value"]:has(
+  + [data-transaction-slot~="transaction-attestation-entry"]
+) {
+  margin-bottom: 16px;
 }
 [data-transaction-slot~="transaction-context-panel"] form {
   gap: 20px;
@@ -468,6 +473,11 @@ dialog[data-transaction-slot~="transaction-context-panel"] {
   max-width: none;
   color: inherit;
 }
+dialog[data-transaction-slot~="transaction-context-panel"]:has(
+    [data-transaction-slot~="transaction-attestations"]
+  ) {
+  height: auto;
+}
 @media (min-width: 1051px) {
   dialog[data-transaction-slot~="transaction-context-panel"] {
     max-height: 100dvh;
@@ -614,8 +624,24 @@ aside[data-transaction-slot~="transaction-context-panel"] > div:focus-visible {
 [data-transaction-slot~="transaction-workspace"] [aria-label="Detalle de transacción"] {
   gap: 0;
 }
-[data-transaction-slot~="transaction-workspace"] [aria-label="Detalle de transacción"] > header {
+[data-transaction-slot~="transaction-workspace"] [aria-label="Detalle de transacción"] > header,
+[data-transaction-slot~="transaction-workspace"]
+  [data-transaction-slot~="transaction-attestations"]
+  > header {
   margin-bottom: 22px;
+}
+[data-transaction-slot~="transaction-workspace"]
+  [data-transaction-slot~="transaction-attestation-entry"] {
+  min-height: 48px;
+  margin-bottom: 24px;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+[data-transaction-slot~="transaction-workspace"]
+  [data-transaction-slot~="transaction-attestation-entry"]:has(
+    + [data-transaction-slot~="transaction-relationship"]
+  ) {
+  margin-bottom: 8px;
 }
 [data-transaction-slot~="transaction-workspace"] button[aria-label="Cerrar detalle"],
 [data-transaction-slot~="transaction-workspace"] button[aria-label="Cerrar registro"] {
@@ -783,7 +809,7 @@ aside[data-transaction-slot~="transaction-context-panel"] > div:focus-visible {
   }
 }
 [data-transaction-slot~="transaction-context-panel"] h2 {
-  font-size: 19px;
+  font-size: 1.1875rem;
 }
 [data-transaction-slot~="transaction-summary"] h2 {
   margin-bottom: 23px;
@@ -855,6 +881,12 @@ aside[data-transaction-slot~="transaction-context-panel"] > div:focus-visible {
 }
 [data-transaction-slot~="transaction-form-actions"] [data-slot="button"] {
   min-height: 46px;
+}
+[data-transaction-slot~="transaction-workspace"]
+  [data-transaction-slot~="transaction-attestations"]
+  [data-slot="button"] {
+  font-size: 0.875rem;
+  font-weight: 600;
 }
 [data-transaction-slot~="transaction-workspace"]
   [data-transaction-slot~="transaction-detail-identity"] {
