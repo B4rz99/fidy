@@ -272,6 +272,76 @@ it.live("captures exact Money with one manual SourceAttestation and one Audit", 
   })
 );
 
+it.live("explains a captured Transaction through its Correction, link and deletion", () =>
+  Effect.gen(function* () {
+    const user = yield* openUser;
+    const sources = (id: string): Call => ({ path: `/transactions/${id}/source-attestations` });
+    user.rows("UPDATE users SET time_zone='America/Lima'");
+
+    const first = createdId(yield* run(user, transactions.capture(purchase)));
+    vi.setSystemTime(instant + 1);
+    user.rows("UPDATE users SET time_zone='America/Bogota'");
+    const second = createdId(yield* run(user, transactions.capture(purchase)));
+
+    const captured = (transactionId: string, timeZone: string, offset: number): Schema.Json => ({
+      id: String(
+        user.rows("SELECT id FROM source_attestations WHERE transaction_id=?", transactionId)[0]?.id
+      ),
+      transactionId,
+      kind: "manual",
+      serviceMarket: "CO",
+      locale: "es-CO",
+      timeZone,
+      interpretationRevision: "manual-v1",
+      createdAt: at(offset),
+    });
+
+    const [original, other] = [
+      captured(first, "America/Lima", 0),
+      captured(second, "America/Bogota", 1),
+    ];
+
+    const linked = first < second ? [original, other] : [other, original];
+
+    yield* shows(user, sources(first), [original]);
+
+    yield* succeeds(run(user, transactions.correct(first, 0, { notes: "corregida" })));
+    yield* shows(user, sources(first), [original]);
+
+    yield* succeeds(run(user, transactions.link(first, second)));
+    yield* shows(user, sources(first), linked);
+    yield* shows(user, sources(second), linked);
+
+    yield* succeeds(run(user, transactions.unlink(first, second)));
+    yield* shows(user, sources(second), [other]);
+
+    yield* succeeds(run(user, transactions.remove(first)));
+    yield* shows(user, sources(first), [original]);
+  })
+);
+
+it.live("shows SourceAttestations only under a live credential, read scope and Consent", () =>
+  Effect.gen(function* () {
+    const user = yield* openUser;
+    const captured = createdId(yield* run(user, transactions.capture(purchase)));
+    const operation = "transactions.listSourceAttestations";
+    const sources: Call = { path: `/transactions/${captured}/source-attestations` };
+    vi.setSystemTime(instant - 7 * 24 * hour);
+    const expired = yield* openAgent(user, "read");
+    vi.setSystemTime(instant);
+    const reader = yield* openAgent(user, "read");
+    const writer = yield* openAgent(user, "write");
+
+    yield* accepts(user, reader.call(sources), patAudit(operation));
+    yield* lacksScope(user, writer.call(sources), operation);
+    yield* refuses(user, expired.call(sources), [401, unauthenticated, []]);
+    user.rows("UPDATE web_sessions SET revoked_at_ms=?", instant);
+    yield* refuses(user, user.call(sources), [401, unauthenticated, []]);
+    withdrawConsent(user);
+    yield* refuses(user, reader.call(sources), [403, consentWithdrawn, []]);
+  })
+);
+
 it.live("refuses a capture without leaving more than its refusal Audit", () =>
   Effect.gen(function* () {
     const user = yield* openUser;

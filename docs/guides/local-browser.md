@@ -53,3 +53,13 @@ occupied-port refusal against the platform's service manager. It leaves the loca
 ```sh
 FIDY_BROWSER_SMOKE=1 bun node_modules/vitest/vitest.mjs run --config scripts/vitest.config.ts scripts/dev-browser.test.ts
 ```
+
+The opt-in SourceAttestation check builds the web app and drives it in Chromium against real local Core,
+on desktop and mobile. It does not run in CI. It needs the certificate from `setup` and ports 4173 and
+4174, so stop the local service first. Set `ASSESSMENT_CHROMIUM` to a Chromium executable when
+Playwright's own browser is not installed:
+
+```sh
+bun run dev:browser stop
+bun scripts/check-source-attestations.ts
+```

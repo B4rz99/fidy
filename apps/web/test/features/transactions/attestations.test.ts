@@ -1,8 +1,8 @@
 import { it } from "@effect/vitest";
-import { useAtomValue } from "@effect/atom-react";
-import { DateTime, Effect, Option, Schema } from "effect";
-import { type JSX, type PropsWithChildren, createElement } from "react";
-import type { Atom } from "effect/reactivity";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import { Array as Arr, DateTime, Effect, Option, Schema } from "effect";
+import { type JSX, type PropsWithChildren, createElement, useContext } from "react";
+import type { Atom, AtomRegistry } from "effect/reactivity";
 import { afterEach, beforeEach, expect, vi } from "vitest";
 import { TransactionCorrectionContext } from "@/features/transactions/correction-context";
 import {
@@ -12,12 +12,13 @@ import {
 import { TransactionDetail } from "@/features/transactions/detail";
 import { DetailMode } from "@/features/transactions/panel-state";
 import { transactionRouteHistory } from "@/features/transactions/route-history";
+import { SessionRegistryProvider } from "@/session/session";
+import { type SessionContextValue, useSession } from "@/session/session-context";
 import { Category, Transaction, TransactionId } from "@/transport/client";
 import { workspaceCategoriesQuery } from "@/transport/workspace-query";
 import { TransactionContextPanel } from "@/ui/components/transactions";
 import { type Wire, categoryId, wireTransaction } from "../recurring/fixtures";
 import {
-  type Mounted,
   type Server,
   type Work,
   answer,
@@ -108,14 +109,16 @@ type Panel = ReturnType<typeof within> &
     click: (name: string) => Work;
     escape: () => Work;
     corrections: () => TransactionCorrections;
+    replaceUser: () => Work;
     moments: () => ReadonlyArray<string>;
   }>;
 
-const openCorrections = (
-  server: Server,
-  registry: Mounted["registry"]
-): Atom.Atom<TransactionCorrections> => {
-  const { client } = server;
+type OpenCorrections = Readonly<{
+  owner: Atom.Atom<TransactionCorrections>;
+  keep: (registry: AtomRegistry.AtomRegistry) => void;
+}>;
+
+const openCorrections = ({ client }: Server): OpenCorrections => {
   const categories = workspaceCategoriesQuery(client).view;
 
   const { action, firstPage, state } = transactionRouteHistory({
@@ -126,10 +129,7 @@ const openCorrections = (
     initialPages: 1,
   });
 
-  onCleanup(registry.mount(categories));
-  onCleanup(registry.mount(state));
-
-  return transactionCorrections({
+  const owner = transactionCorrections({
     client,
     firstPage,
     categories,
@@ -137,23 +137,45 @@ const openCorrections = (
     historyAction: action,
     saved: () => undefined,
   });
+
+  return {
+    owner,
+    keep: (registry): void => {
+      onCleanup(registry.mount(categories));
+      onCleanup(registry.mount(state));
+      onCleanup(registry.get(owner).mount());
+    },
+  };
 };
+
+type SignedIn = Readonly<{ session: SessionContextValue; registry: AtomRegistry.AtomRegistry }>;
 
 const Corrections = ({
   owner,
+  onSession,
   children,
-}: PropsWithChildren<Readonly<{ owner: Atom.Atom<TransactionCorrections> }>>): JSX.Element =>
-  createElement(
+}: PropsWithChildren<
+  Readonly<{
+    owner: Atom.Atom<TransactionCorrections>;
+    onSession: (signedIn: SignedIn) => void;
+  }>
+>): JSX.Element => {
+  onSession({ session: useSession(), registry: useContext(RegistryContext) });
+
+  return createElement(
     TransactionCorrectionContext.Provider,
     { value: Option.some(useAtomValue(owner)) },
     children
   );
+};
 
 const openPanel = (server: Server): Work<Panel> =>
   Effect.gen(function* () {
-    const { container, registry, render } = mount();
-    const owner = openCorrections(server, registry);
+    const { container, render } = mount();
+    const { owner, keep } = openCorrections(server);
     const onClose = vi.fn();
+    const sessions: Array<SignedIn> = [];
+    const current = (): SignedIn => Option.getOrThrow(Arr.last(sessions));
 
     const panel = {
       active: true,
@@ -167,34 +189,38 @@ const openPanel = (server: Server): Work<Panel> =>
     const show = (shown: string): Work =>
       render(
         createElement(
-          Corrections,
-          { owner },
+          SessionRegistryProvider,
+          null,
           createElement(
-            TransactionContextPanel,
-            { ...panel, identity: shown },
-            createElement(TransactionDetail, {
-              renderPanel: (content) => content,
-              apiClient: server.client,
-              transaction: Schema.decodeUnknownSync(Transaction)(transactionWire(shown)),
-              categories: [category],
-              locale: "es-CO",
-              timeZone: "America/Bogota",
-              onDeleted: () => undefined,
-              onRefresh: () => undefined,
-              onClose,
-              editable: true,
-              inspectable: true,
-              fromReview: false,
-              recurringMonth: Option.none(),
-              mode: DetailMode.Editing(),
-              onMode: () => undefined,
-            })
+            Corrections,
+            { owner, onSession: (signedIn) => sessions.push(signedIn) },
+            createElement(
+              TransactionContextPanel,
+              { ...panel, identity: shown },
+              createElement(TransactionDetail, {
+                renderPanel: (content) => content,
+                apiClient: server.client,
+                transaction: Schema.decodeUnknownSync(Transaction)(transactionWire(shown)),
+                categories: [category],
+                locale: "es-CO",
+                timeZone: "America/Bogota",
+                onDeleted: () => undefined,
+                onRefresh: () => undefined,
+                onClose,
+                editable: true,
+                inspectable: true,
+                fromReview: false,
+                recurringMonth: Option.none(),
+                mode: DetailMode.Editing(),
+                onMode: () => undefined,
+              })
+            )
           )
         )
       );
 
     yield* show(receiptId);
-    onCleanup(registry.get(owner).mount());
+    yield* settle(() => keep(current().registry));
     yield* settle();
     const page = within(container);
 
@@ -210,7 +236,8 @@ const openPanel = (server: Server): Work<Panel> =>
             new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })
           );
         }),
-      corrections: () => registry.get(owner),
+      corrections: () => current().registry.get(owner),
+      replaceUser: () => settle(() => current().session.replaceAuthenticationLifetime()),
       moments: () =>
         Array.from(container.querySelectorAll("li"), ({ textContent }) =>
           textContent.replaceAll(/\s/gu, " ")
@@ -317,6 +344,33 @@ it.live("never shows a late SourceAttestation under another Transaction", () =>
   })
 );
 
+it.live("never shows a pending SourceAttestation to the User who replaced its owner", () =>
+  Effect.gen(function* () {
+    const [first, second] = [Promise.withResolvers<Response>(), Promise.withResolvers<Response>()];
+
+    const server = makeServer({
+      [detailRoute(receiptId)]: () => inspected(receiptId, ["receipt-photo"]),
+      [attestationRoute(receiptId)]: () => first.promise,
+    });
+
+    const panel = yield* openPanel(server);
+    yield* panel.click("De dónde salió: Foto de recibo");
+    server.answer(detailRoute(receiptId), () => inspected(receiptId, ["statement-line"]));
+    server.answer(attestationRoute(receiptId), () => second.promise);
+    yield* panel.replaceUser();
+    yield* settle(() => first.resolve(answer([attestation({})])));
+    expect(panel.buttonNames()).not.toContain("Volver al detalle");
+
+    yield* panel.click("De dónde salió: Línea de extracto");
+    expect(server.requests(attestationRoute(receiptId))).toHaveLength(2);
+    expect(panel.moments()).toEqual([]);
+
+    yield* settle(() => second.resolve(answer([{ ...statementLine, transactionId: receiptId }])));
+    expect(panel.container.textContent).toContain("Llegó en un extracto");
+    expect(panel.container.textContent).not.toContain("Llegó en la foto de un recibo");
+  })
+);
+
 it.live("opens the SourceAttestations when the Transaction could not be inspected", () =>
   Effect.gen(function* () {
     const server = makeServer({
@@ -362,22 +416,44 @@ it.live("keeps focus in the detail when a Correction started behind the SourceAt
 );
 
 it.live.each([
-  { interpretationRevision: "manual-v1", title: "La registraste a mano" },
-  { interpretationRevision: "user-reviewed-v1", title: "La revisaste y aprobaste" },
-])("says $title for a manual SourceAttestation read as $interpretationRevision", (manual) =>
-  Effect.gen(function* () {
-    const server = makeServer({
-      [detailRoute(receiptId)]: () => inspected(receiptId, ["manual"]),
-      [attestationRoute(receiptId)]: () =>
-        answer([
-          attestation({ kind: "manual", interpretationRevision: manual.interpretationRevision }),
-        ]),
-    });
+  {
+    kind: "manual",
+    revision: "manual-v1",
+    entry: "Registro manual",
+    title: "La registraste a mano",
+  },
+  {
+    kind: "manual",
+    revision: "user-reviewed-v1",
+    entry: "Registro manual",
+    title: "La revisaste y aprobaste",
+  },
+  {
+    kind: "notification-email",
+    revision: "email-v1",
+    entry: "Correo de notificación",
+    title: "Llegó en un correo",
+  },
+  {
+    kind: "connection-movement",
+    revision: "movement-v1",
+    entry: "Movimiento bancario",
+    title: "Llegó desde tu banco",
+  },
+])(
+  "says $title for a $kind SourceAttestation read as $revision",
+  ({ kind, revision, entry, title }) =>
+    Effect.gen(function* () {
+      const server = makeServer({
+        [detailRoute(receiptId)]: () => inspected(receiptId, [kind]),
+        [attestationRoute(receiptId)]: () =>
+          answer([attestation({ kind, interpretationRevision: revision })]),
+      });
 
-    const panel = yield* openPanel(server);
-    yield* panel.click("De dónde salió: Registro manual");
-    expect(panel.moments()[1]).toContain(manual.title);
-  })
+      const panel = yield* openPanel(server);
+      yield* panel.click(`De dónde salió: ${entry}`);
+      expect(panel.moments()[1]).toContain(title);
+    })
 );
 
 const originals = (...revisions: readonly [number, number]): Wire => ({

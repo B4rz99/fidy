@@ -28,6 +28,7 @@ const testRunner = new Set([
 const sharedTestSupport = new Set([
   "../../scripts/dev-app-api.ts",
   "../../scripts/dev-browser-api.ts",
+  "../../scripts/check-source-attestations.ts",
   "tools/cloudflare/workflow-test-runtime.ts",
 ]);
 
