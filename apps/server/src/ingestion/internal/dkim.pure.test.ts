@@ -1,4 +1,5 @@
 import { Array as Arr, Option } from "effect";
+import { Base64 } from "effect/encoding";
 import { expect, it } from "vitest";
 import type { DkimVerification } from "~/ingestion/model.pure";
 import {
@@ -18,7 +19,7 @@ const now = 20_000;
 
 const bodyHash = new Uint8Array(32).fill(7);
 
-const hashOf = (length: number): string => new Uint8Array(length).fill(7).toBase64();
+const hashOf = (length: number): string => Base64.encode(new Uint8Array(length).fill(7));
 
 const read = (raw: string): Option.Option<SignedMessage> =>
   readSignedMessage({ raw: encoder.encode(raw), addressOf: Option.some });
