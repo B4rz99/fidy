@@ -6,6 +6,7 @@ import {
   type NativeSubject,
   category,
   closeSharedNativeRuntimes,
+  grantProcessingForJourney,
   makeSharedNativeTransactionJourney,
 } from "~/test-support/financial-user-store.test-fixture";
 import { inProcessUserPlatform } from "~/test-support/in-process-platform.test-fixture";
@@ -26,7 +27,9 @@ import {
 
 afterAll(closeSharedNativeRuntimes);
 
-const journey = makeSharedNativeTransactionJourney(inProcessUserPlatform);
+const journey = makeSharedNativeTransactionJourney(inProcessUserPlatform).pipe(
+  Effect.tap(grantProcessingForJourney)
+);
 
 const rename = (title: string): Parameters<Call>[0] => edit({ op: "set-title", title });
 
@@ -56,11 +59,8 @@ const withdrawConsent = Effect.fn(function* (
     "INSERT INTO consent_history(id,user_id,record_type,grant_record_id,session_id,occurred_at_ms) VALUES";
 
   yield* native(() =>
-    owner(user).exec(`${insert}('grant',?,'processing_grant',NULL,NULL,1)`, user)
-  );
-  yield* native(() =>
     owner(user).exec(
-      `${insert}('withdrawal',?,'processing_withdrawal','grant',?,2)`,
+      `${insert}('withdrawal',?,'processing_withdrawal',(SELECT id FROM consent_history WHERE record_type='processing_grant'),?,2)`,
       user,
       sessionId
     )

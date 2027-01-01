@@ -141,7 +141,7 @@ export type ConsentSubject = Data.TaggedEnum<{
 
 export const ConsentSubject = Data.taggedEnum<ConsentSubject>();
 
-export type ConsentStandingRequirement = "granted" | "unrevoked" | "active";
+export type ConsentStandingRequirement = "granted" | "active";
 
 export type ConsentProtectedStatement = Readonly<{
   statement: OwnedStatement;

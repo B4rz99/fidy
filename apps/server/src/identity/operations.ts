@@ -67,7 +67,7 @@ export const liveWebSessionAuthority = (
   return protectConsentAuthority({
     authority: credential,
     subject: ConsentSubject.Owner({ column: "web_sessions.user_id" }),
-    requirement: "unrevoked",
+    requirement: "active",
   });
 };
 

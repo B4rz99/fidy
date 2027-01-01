@@ -7,6 +7,7 @@ import {
   alice,
   bob,
   category,
+  grantProcessingForJourney,
   makeNativeTransactionJourney,
   seedNativePAT,
 } from "~/test-support/financial-user-store.test-fixture";
@@ -182,6 +183,7 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) =>
   test.effect("lets a PAT with read list Insights but not move them, until it is revoked", () =>
     Effect.gen(function* () {
       const db = yield* makeNativeTransactionJourney(undefined, inProcessUserPlatform);
+      yield* grantProcessingForJourney(db);
       const token = `fin_abcdefgh_${"x".repeat(43)}`;
       const current = yield* Clock.currentTimeMillis;
       yield* native(() => db.exec(...stored(alice.user, 1)));

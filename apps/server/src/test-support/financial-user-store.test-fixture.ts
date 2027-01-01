@@ -256,6 +256,24 @@ const journeyOn = Effect.fn(function* (runtime: Miniflare, subjects: NativeSubje
   };
 });
 
+export const grantProcessingForJourney = (
+  db: Effect.Success<ReturnType<typeof journeyOn>>
+): Effect.Effect<void> =>
+  Effect.forEach(
+    db.subjects,
+    ({ user }) =>
+      native(() =>
+        db
+          .owner(user)
+          .exec(
+            "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms) SELECT ?,id,'processing_grant',created_at_ms FROM users WHERE id=?",
+            newId(),
+            user
+          )
+      ),
+    { discard: true }
+  );
+
 export const makeNativeTransactionJourney = Effect.fn(function* (
   ceiling?: string,
   platform: typeof nativeUserPlatform = nativeUserPlatform,

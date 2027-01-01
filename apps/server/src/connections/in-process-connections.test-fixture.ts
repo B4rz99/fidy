@@ -6,6 +6,7 @@ import {
 } from "~/test-support/connection-worker.test-fixture";
 import {
   alice,
+  grantProcessingForJourney,
   makeNativeTransactionJourney,
 } from "~/test-support/financial-user-store.test-fixture";
 import { InProcessNamespace } from "~/test-support/in-process-objects.test-fixture";
@@ -53,6 +54,8 @@ export const openConnections = Effect.fn(function* () {
     undefined,
     Effect.succeed(() => Effect.succeed(fidy.runtime))
   );
+
+  yield* grantProcessingForJourney(journey);
 
   return { ...fidy, journey, bank: banks.getByName("provider") };
 });

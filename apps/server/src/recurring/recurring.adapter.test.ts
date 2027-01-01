@@ -5,6 +5,7 @@ import { afterAll, expect } from "vitest";
 import { categoryIds } from "~/categories/model.pure";
 import {
   closeSharedNativeRuntimes,
+  grantProcessingForJourney,
   makeSharedNativeTransactionJourney,
   nativeBrowserWrite,
 } from "~/test-support/financial-user-store.test-fixture";
@@ -35,12 +36,7 @@ const openJourney = Effect.fn(function* () {
   const [alice] = db.subjects;
   const store = yield* userStoreOf(db.runtime)(alice.user);
 
-  yield* native(() =>
-    db.exec(
-      "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms) VALUES('grant',?,'processing_grant',0)",
-      alice.user
-    )
-  );
+  yield* grantProcessingForJourney(db);
 
   const capture = Effect.fn(function* (occurredAt: string) {
     const response = yield* nativeBrowserWrite(db)(alice, {

@@ -54,7 +54,7 @@ export const sessionDigestLookup = ({
     ? protectConsentAuthority({
         authority: requested,
         subject: ConsentSubject.Owner({ column: "web_sessions.user_id" }),
-        requirement: "unrevoked",
+        requirement: "active",
       })
     : requested;
 

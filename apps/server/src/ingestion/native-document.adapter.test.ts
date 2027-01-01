@@ -556,13 +556,26 @@ it.live("finishes a queued statement after withdrawal and admits nothing new", (
   Effect.gen(function* () {
     const journey = startJourney();
     const user = yield* journey.join({ phone: true });
-    expect(yield* file(user, "media_statement_123")).toBe(202);
+    const deliver = yield* message(user);
+    expect(yield* deliver("media_statement_123")).toBe(202);
+    const admitted = submissions(user);
+    expect(admitted).toHaveLength(1);
     yield* withdraw(user);
     yield* journey.settle;
 
-    expect(submissions(user)).toMatchObject([{ status: "completed", clarification: "awaiting" }]);
-    expect(items(user)).toHaveLength(2);
+    const completed = submissions(user);
+    const reviewed = items(user);
+    const usage = freeStatement(user);
+    expect(completed).toMatchObject([
+      { id: admitted[0]?.id, status: "completed", clarification: "awaiting" },
+    ]);
+    expect(reviewed).toHaveLength(2);
+    expect(yield* deliver("media_statement_123")).toBe(403);
     expect(yield* file(user, "media_statement_123")).toBe(403);
+    yield* journey.settle;
+    expect(submissions(user)).toStrictEqual(completed);
+    expect(items(user)).toStrictEqual(reviewed);
+    expect(freeStatement(user)).toStrictEqual(usage);
     expect(user.rows("SELECT count(*) AS held FROM statement_documents")).toEqual([{ held: 1 }]);
     expect([401, 403]).toContain((yield* user.app("/ingestion/review-workspace")).status);
   })
