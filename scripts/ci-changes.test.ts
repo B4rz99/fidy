@@ -381,6 +381,11 @@ it.each([
   "apps/server/tools/cloudflare/test-shards.ts",
   "apps/server/tools/cloudflare/vitest.config.ts",
   "scripts/transaction-isolation.ts",
+  "scripts/transaction-isolation.test.ts",
+  "scripts/merge-gate.ts",
+  "scripts/ci-changes.ts",
+  "apps/server/src/test-support/financial-user-store.test-fixture.ts",
+  "apps/server/tools/cloudflare/test-sequencer.ts",
   ".github/workflows/ci.yml",
 ])("requires adapter evidence for %s", (path) => {
   expect(selectChecks([path])["cloudflare-adapters"]).toBe(true);

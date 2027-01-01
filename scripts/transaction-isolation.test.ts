@@ -6,7 +6,7 @@ import {
   operationPolicy,
   userOwnedAgentScoped,
 } from "../apps/server/src/canonical-policy/declarations";
-import { type Requirement, isolationGate } from "./transaction-isolation";
+import { type Requirement, isolationGate, requirements } from "./transaction-isolation";
 
 const endpoint = HttpApiEndpoint.get("inspectProbe", "/transactions/probe/:id", {
   params: Schema.Struct({ id: Schema.String }),
@@ -105,4 +105,56 @@ it("rejects removals, renames, policy drift and duplicate identities independent
     "PILOT-06 transactions.inspectProbe missing, duplicated or contract changed"
   );
   expect(isolationGate([rule])({ testResults: [] })).toHaveLength(1);
+});
+
+it("rejects wrong subjects and foreign matches with identical search statuses and assertion counts", () => {
+  const search = requirements.filter(({ name }) => name === "searchTransactions");
+
+  const operations = inventory.map((item) => ({
+    ...item,
+    id: "transactions.searchTransactions",
+    route: "/transactions/search",
+    httpFields: ["query"],
+  }));
+
+  const verify = (exclusive: string): ReadonlyArray<string> =>
+    isolationGate(search)(
+      report(
+        [
+          {
+            title: "answers a PAT and the hosted agent with the same private history",
+            status: "passed",
+            meta: {
+              checks: 14,
+              actors: 2,
+              calls: Array.from({ length: 6 }, () => "GET /transactions/search 200"),
+              historyTrace: [
+                "0 pat /transactions/search shared matches",
+                "0 pat /transactions/search first continued",
+                "0 browser /transactions/search page second",
+                "1 browser /transactions/search page peer",
+                exclusive,
+                "1 browser /transactions/search exclusive marker",
+              ],
+            },
+          },
+        ],
+        operations
+      )
+    );
+
+  expect(verify("0 pat /transactions/search exclusive empty")).toEqual([]);
+
+  for (const altered of [
+    "1 browser /transactions/search exclusive marker",
+    "1 pat /transactions/search exclusive empty",
+    "0 browser /transactions/search exclusive empty",
+    "0 pat /transactions/search exclusive marker",
+    "0 pat /transactions/search exclusive unexpected",
+    "0 pat /transactions/search shared empty",
+  ]) {
+    expect(verify(altered)).toEqual([
+      "PILOT-04 transactions.searchTransactions missing or weakened answers a PAT and the hosted agent with the same private history",
+    ]);
+  }
 });
