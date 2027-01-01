@@ -56,7 +56,7 @@ const candidatePlanJob = "Plan CLI candidates";
 
 export const publishedCandidatesStep = "Skip CLI candidates for the published CLI";
 
-const recordedPublishedCli = (
+const recordedStep = (
   jobs: ReadonlyArray<CiJob>,
   marker: Readonly<{ job: string; step: string }>
 ): boolean =>
@@ -69,13 +69,20 @@ const recordedPublishedCli = (
       )
   );
 
+export const isolationStep = "Verify executed Transaction isolation evidence";
+
+const adapterGroups = (selected: boolean): ReadonlyArray<Group> =>
+  selected
+    ? [1, 2, 3, 4].map((index) => ({ names: [`Cloudflare adapters (${index}/4)`], selected }))
+    : [{ names: ["Cloudflare adapters"], selected }];
+
 const selectedGroups = (
   { plan, native, nativeHarness, mobile }: Selection,
   jobs: ReadonlyArray<CiJob>
 ): ReadonlyArray<Group> => [
   { names: ["Builds"], selected: plan.builds },
   { names: ["Unit and artifact tests"], selected: plan.unit },
-  { names: ["Cloudflare adapters"], selected: plan["cloudflare-adapters"] },
+  ...adapterGroups(plan["cloudflare-adapters"]),
   { names: ["Cloudflare infrastructure tests"], selected: plan["cloudflare-infra"] },
   { names: ["SAST"], selected: plan["security-sast"] },
   { names: ["SCA"], selected: plan["security-sca"] },
@@ -84,8 +91,7 @@ const selectedGroups = (
     names: ["CLI native store"],
     selected:
       native &&
-      (nativeHarness ||
-        !recordedPublishedCli(jobs, { job: nativePackageJob, step: publishedCliStep })),
+      (nativeHarness || !recordedStep(jobs, { job: nativePackageJob, step: publishedCliStep })),
   },
   { names: [candidatePlanJob], selected: native },
   {
@@ -93,7 +99,7 @@ const selectedGroups = (
     selected:
       native &&
       (nativeHarness ||
-        !recordedPublishedCli(jobs, { job: candidatePlanJob, step: publishedCandidatesStep })),
+        !recordedStep(jobs, { job: candidatePlanJob, step: publishedCandidatesStep })),
   },
   { names: ["Android emulator"], selected: mobile },
 ];
@@ -109,6 +115,16 @@ const groupReasons = (group: Group, jobs: ReadonlyArray<CiJob>): ReadonlyArray<s
 
   if (present.length === 0) {
     return [`${group.names[0]} was selected but did not report`];
+  }
+
+  const firstShard = "Cloudflare adapters (1/4)";
+
+  if (
+    group.names.includes(firstShard) &&
+    present.every((job) => job.conclusion === "success") &&
+    !recordedStep(present, { job: firstShard, step: isolationStep })
+  ) {
+    return ["PILOT-06 missing successful Transaction isolation check"];
   }
 
   return present.flatMap((job) =>

@@ -202,6 +202,9 @@ jobs:
           export NATIVE_TEST_IMAGE_CACHE="$TMPDIR/pristine-native-images"
           trap 'rm -rf "$TMPDIR"' EXIT
           bun run verify -- --group cloudflare-adapters
+      - name: Verify executed Transaction isolation evidence
+        if: matrix.shard == 1
+        run: bun scripts/transaction-isolation.ts apps/server/test-results/cloudflare-adapters.json
       - name: Summarize adapter file timings
         if: ${{ !cancelled() }}
         run: |
