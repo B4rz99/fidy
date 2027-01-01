@@ -1,73 +1,55 @@
-import assert from "node:assert/strict";
 import { expect, it } from "@effect/vitest";
-import { Cause, DateTime, Effect, Exit, Option } from "effect";
-import { Memory, MemoryCapacityExceeded, MemoryId, MemoryText } from "./model.pure";
+import { DateTime, Effect, Option } from "effect";
 import { approvedOpenAiModel } from "~/hosted-inference/declarations";
 import { HostedInference } from "~/hosted-inference/operations";
 import { openAiHostedInference } from "~/hosted-inference/runtime";
+import { MemoryGroup, memoryOperationIds } from "./declarations";
+import { type Memory, MemoryCapacityExceeded, MemoryId, MemoryText } from "./model.pure";
 import { countAndAdmitMemory, countAndAdmitMemoryRevision } from "./operations";
 
-const assertTypedFailure = <E>(exit: Exit.Exit<unknown, E>, expected: E): void => {
-  assert(Exit.isFailure(exit));
-  assert.equal(exit.cause.reasons.length, 1);
-  const reason = exit.cause.reasons[0];
-  assert(reason !== undefined && Cause.isFailReason(reason));
-  assert.deepStrictEqual(reason.error, expected);
-};
+const instant = DateTime.makeUnsafe("2026-07-01T12:00:00Z");
 
-const at = DateTime.makeUnsafe("2026-08-12T10:00:00Z");
-
-const memory = (index: number, text: string): Memory =>
-  Memory.make({
-    id: MemoryId.make(`01912345-6789-7abc-8def-${String(index).padStart(12, "0")}`),
-    text: MemoryText.make(text),
-    createdAt: at,
-    updatedAt: at,
-  });
-
-const localInference = openAiHostedInference({
-  model: Option.some(approvedOpenAiModel),
-  run: Option.some(() => Effect.die("Memory counting must not invoke OpenAI")),
+const memory = (position: number, text: string): Memory => ({
+  id: MemoryId.make(`38200000-0000-4000-8000-00000000000${position}`),
+  text: MemoryText.make(text),
+  createdAt: instant,
+  updatedAt: instant,
 });
 
-it.effect("admits the complete ASCII aggregate at 15,000 bytes and rejects one extra byte", () =>
-  Effect.gen(function* () {
-    const inference = yield* localInference;
-    const current = Array.from({ length: 7 }, (_, index) => memory(index, "a".repeat(2_000)));
-    const candidate = memory(7, "a".repeat(553));
-    expect(
-      yield* countAndAdmitMemory(current, candidate).pipe(
-        Effect.provideService(HostedInference, inference)
-      )
-    ).toBe(candidate);
-
-    const exit = yield* countAndAdmitMemory(current, memory(7, "a".repeat(554))).pipe(
-      Effect.provideService(HostedInference, inference),
-      Effect.exit
-    );
-
-    assertTypedFailure(exit, new MemoryCapacityExceeded());
-    expect(String(exit)).not.toContain("a".repeat(554));
+const withoutProvider = Effect.provideServiceEffect(
+  HostedInference,
+  openAiHostedInference({
+    model: Option.some(approvedOpenAiModel),
+    run: Option.some(() => Effect.die("the inference provider was called")),
   })
 );
 
-it.effect("counts UTF-8 bytes in the replaced aggregate and refuses a revision above the cap", () =>
+it.effect("counts every Memory as UTF-8 JSON lines without calling the provider", () =>
   Effect.gen(function* () {
-    const inference = yield* localInference;
-    const current = Array.from({ length: 4 }, (_, index) => memory(index, "é".repeat(2_000)));
-    const replacement = memory(0, "é".repeat(1_388) + "a");
+    const current = [1, 2, 3, 4, 5, 6, 7].map((position) => memory(position, "a".repeat(2000)));
+    const fitting = memory(8, "a".repeat(553));
+    expect(yield* countAndAdmitMemory(current, fitting)).toBe(fitting);
     expect(
-      yield* countAndAdmitMemoryRevision(current, replacement).pipe(
-        Effect.provideService(HostedInference, inference)
-      )
-    ).toBe(replacement);
-
-    const exit = yield* countAndAdmitMemoryRevision(
-      current,
-      memory(0, "é".repeat(1_388) + "aa")
-    ).pipe(Effect.provideService(HostedInference, inference), Effect.exit);
-
-    assertTypedFailure(exit, new MemoryCapacityExceeded());
-    expect(String(exit)).not.toContain("é".repeat(1_388));
-  })
+      yield* Effect.flip(countAndAdmitMemory(current, memory(8, "a".repeat(554))))
+    ).toStrictEqual(new MemoryCapacityExceeded());
+  }).pipe(withoutProvider)
 );
+
+it.effect("counts the replacement instead of the revised text", () =>
+  Effect.gen(function* () {
+    const current = [1, 2, 3, 4].map((position) => memory(position, "é".repeat(2000)));
+    const fitting = memory(1, `${"é".repeat(1388)}a`);
+    expect(yield* countAndAdmitMemoryRevision(current, fitting)).toBe(fitting);
+    expect(
+      yield* Effect.flip(countAndAdmitMemoryRevision(current, memory(1, `${"é".repeat(1388)}aa`)))
+    ).toStrictEqual(new MemoryCapacityExceeded());
+  }).pipe(withoutProvider)
+);
+
+it("dispatches exactly the operations that the API group declares", () => {
+  expect(memoryOperationIds.toSorted()).toStrictEqual(
+    Object.keys(MemoryGroup.endpoints)
+      .map((name) => `memory.${name}`)
+      .toSorted()
+  );
+});

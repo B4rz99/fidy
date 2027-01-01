@@ -1,159 +1,146 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { spawnSync } from "node:child_process";
-import { test } from "node:test";
+import { resolve } from "node:path";
+import { text } from "node:stream/consumers";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
 
-await test("explicit generation publishes agent operations and their reachable schemas, excluding browser authority", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "fidy-docs-reference-"));
+const generator = fileURLToPath(new URL("../scripts/generate-reference.ts", import.meta.url));
 
-  try {
-    const source = join(directory, "source.json");
-    await writeFile(
-      source,
-      JSON.stringify({
-        openapi: "3.1.0",
-        info: { title: "Fidy", version: "1" },
-        paths: {
-          "/transactions": {
-            get: {
-              operationId: "transactions.listTransactions",
-              description: "List transactions.",
-              parameters: [],
-              responses: {
-                200: {
-                  description: "Success",
-                  content: {
-                    "application/json": { schema: { $ref: "#/components/schemas/Result" } },
-                  },
-                },
-              },
-              "x-fidy-access": {
-                type: "user-owned-agent-scoped",
-                scope: { evaluation: "operation", capability: "read" },
-              },
-              "x-fidy-agent-confirmation": "not-required",
-              "x-fidy-operation-kind": "query",
-              "x-fidy-required-tier": "free",
-            },
-          },
-          "/private": {
-            post: {
-              operationId: "tokens.createPAT",
-              "x-fidy-access": { type: "fresh-web-session-only" },
-            },
-          },
-        },
-        components: {
-          schemas: {
-            Result: {
-              anyOf: [
-                {
-                  type: "object",
-                  properties: {
-                    amount: { type: "string" },
-                    operation: { enum: ["transactions.listTransactions"] },
-                  },
-                },
-                {
-                  type: "object",
-                  properties: {
-                    operation: { enum: ["tokens.createPAT"] },
-                    input: { $ref: "#/components/schemas/Private" },
-                  },
-                },
-              ],
-            },
-            Private: { type: "string" },
-          },
-        },
-      })
-    );
+const root = mkdtempSync(resolve(tmpdir(), "fidy-reference-"));
 
-    const result = spawnSync(
-      "bun",
-      ["apps/docs/scripts/generate-reference.ts", "--source", source, "--destination", directory],
-      { encoding: "utf8" }
-    );
+process.once("exit", () => rmSync(root, { recursive: true, force: true }));
 
-    assert.equal(result.status, 0, result.stderr);
-    const published = await readFile(join(directory, "public/reference/openapi.json"), "utf8");
-    assert.match(published, /transactions.listTransactions/u);
-    assert.doesNotMatch(published, /tokens.createPAT|"Private"|"\/private"/u);
+const ref = (name = "") => ({ $ref: `#/components/schemas/${name}` });
 
-    const page = await readFile(
-      join(directory, "src/content/docs/reference/transactions.listTransactions.md"),
-      "utf8"
-    );
+const json = (schema = {}) => ({ content: { "application/json": { schema } } });
 
-    assert.match(page, /read/u);
-    assert.match(page, /200/u);
-    assert.match(page, /Result/u);
-
-    const again = spawnSync(
-      "bun",
-      ["apps/docs/scripts/generate-reference.ts", "--source", source, "--destination", directory],
-      { encoding: "utf8" }
-    );
-
-    assert.equal(again.status, 0, again.stderr);
-    assert.equal(
-      await readFile(
-        join(directory, "src/content/docs/reference/transactions.listTransactions.md"),
-        "utf8"
-      ),
-      page
-    );
-  } finally {
-    await rm(directory, { recursive: true, force: true });
-  }
+const variant = (operation = "") => ({
+  type: "object",
+  properties: { operation: { type: "string", enum: [operation] } },
 });
 
-await test("rejects operation-level access without a capability before replacing the published reference", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "fidy-docs-invalid-scope-"));
+const browserOnly = (operationId = "", schema = "") => ({
+  operationId,
+  parameters: [],
+  responses: { 200: { description: "Success", ...json(ref(schema)) } },
+  "x-fidy-access": { type: "web-session-only" },
+});
 
-  try {
-    const source = join(directory, "source.json");
-    const prior = join(directory, "public/reference/openapi.json");
-    const { mkdir } = await import("node:fs/promises");
-    await mkdir(join(directory, "public/reference"), { recursive: true });
-    await writeFile(prior, "previous reviewed contract");
-    await writeFile(
-      source,
-      JSON.stringify({
-        openapi: "3.1.0",
-        info: {},
-        components: { schemas: {} },
-        paths: {
-          "/transactions": {
-            get: {
-              operationId: "transactions.listTransactions",
-              parameters: [],
-              responses: {},
-              "x-fidy-access": {
-                type: "user-owned-agent-scoped",
-                scope: { evaluation: "operation" },
-              },
-              "x-fidy-agent-confirmation": "not-required",
-              "x-fidy-operation-kind": "query",
-              "x-fidy-required-tier": "free",
-            },
-          },
-        },
-      })
-    );
+const batchBody = (variants = [variant()]) => ({
+  required: true,
+  ...json({ type: "array", items: { anyOf: variants } }),
+});
 
-    const result = spawnSync(
-      "bun",
-      ["apps/docs/scripts/generate-reference.ts", "--source", source, "--destination", directory],
-      { encoding: "utf8" }
-    );
+const responses = {
+  200: { description: "Success", ...json(ref("Note")) },
+  404: { description: "NoteMissing", ...json(ref("Missing")) },
+};
 
-    assert.notEqual(result.status, 0);
-    assert.match(result.stderr, /capability/u);
-    assert.equal(await readFile(prior, "utf8"), "previous reviewed contract");
-  } finally {
-    await rm(directory, { recursive: true, force: true });
+const agentOperation = (scope = {}) => ({
+  operationId: "notes.changeNotes",
+  description: "Change several notes.",
+  parameters: [],
+  responses,
+  "x-fidy-access": { type: "user-owned-agent-scoped", scope },
+  "x-fidy-agent-confirmation": "not-required",
+  "x-fidy-operation-kind": "mutation",
+  "x-fidy-required-tier": "free",
+});
+
+const writable = agentOperation({ evaluation: "operation", capability: "write" });
+
+const publicSchemas = {
+  Note: { type: "object", properties: { author: ref("Author") } },
+  Missing: { type: "string", enum: ["missing"] },
+  Author: { type: "string" },
+};
+
+const contract = (operation = {}) => ({
+  openapi: "3.1.0",
+  info: { title: "Notes", version: "1" },
+  paths: {
+    "/notes": {
+      post: {
+        ...operation,
+        requestBody: batchBody([variant("notes.changeNotes"), variant("notes.eraseNotes")]),
+      },
+      delete: browserOnly("notes.eraseNotes", "Secret"),
+    },
+    "/sessions": { get: browserOnly("sessions.listSessions", "Session") },
+  },
+  components: {
+    schemas: { ...publicSchemas, Secret: { type: "string" }, Session: ref("Secret") },
+  },
+});
+
+const generate = async (name = "", document = {}, published = false) => {
+  const destination = resolve(root, name);
+  const source = resolve(root, `${name}.json`);
+  const pages = resolve(destination, "src/content/docs/reference");
+  const artifact = resolve(destination, "public/reference/openapi.json");
+  writeFileSync(source, JSON.stringify(document));
+
+  if (published) {
+    mkdirSync(pages, { recursive: true });
+    mkdirSync(resolve(artifact, ".."), { recursive: true });
+    writeFileSync(resolve(pages, "notes.changeNotes.md"), "previous page");
+    writeFileSync(resolve(pages, "notes.retired.md"), "retired page");
+    writeFileSync(artifact, "previous artifact");
   }
+
+  const child = spawn("bun", [generator, "--source", source, "--destination", destination]);
+  const [stderr] = await Promise.all([text(child.stderr), once(child, "close")]);
+
+  return {
+    code: child.exitCode,
+    stderr,
+    artifact: readFileSync(artifact, "utf8"),
+    page: readFileSync(resolve(pages, "notes.changeNotes.md"), "utf8"),
+    pageNames: readdirSync(pages).sort(),
+  };
+};
+
+await test("publishes only what User-owned agents can use and keeps the last reference on failure", async () => {
+  const [first, again, refused] = await Promise.all([
+    generate("first", contract(writable)),
+    generate("again", contract(writable), true),
+    generate("refused", contract(agentOperation({ evaluation: "operation" })), true),
+  ]);
+
+  assert.equal(first.stderr, "");
+  assert.deepEqual(JSON.parse(first.artifact), {
+    openapi: "3.1.0",
+    info: { title: "Notes", version: "1" },
+    servers: [{ url: "https://api.fidyapp.com" }],
+    paths: {
+      "/notes": {
+        post: {
+          ...writable,
+          requestBody: batchBody([variant("notes.changeNotes")]),
+          security: [{ agentBearer: [] }],
+        },
+      },
+    },
+    components: {
+      schemas: publicSchemas,
+      securitySchemes: { agentBearer: { type: "http", scheme: "bearer" } },
+    },
+  });
+  assert.deepEqual(first.pageNames, ["index.md", "notes.changeNotes.md"]);
+
+  const [, declared = ""] = first.page.split("## Respuestas y errores declarados");
+  assert.ok(first.page.includes("\nPermiso: **write**.\n"));
+  assert.deepEqual(JSON.parse(declared.split("```")[1].replace(/^json/u, "")), responses);
+
+  assert.deepEqual(again, first);
+
+  assert.equal(refused.code, 1);
+  assert.match(refused.stderr, /capability/u);
+  assert.equal(refused.artifact, "previous artifact");
+  assert.equal(refused.page, "previous page");
+  assert.deepEqual(refused.pageNames, ["notes.changeNotes.md", "notes.retired.md"]);
 });

@@ -1,28 +1,16 @@
 import { expect, it } from "@effect/vitest";
-import { Result, Schema } from "effect";
+import { Schema } from "effect";
 import { WebSessionBearer } from "./model.pure";
 
-const decodeBearer = Schema.decodeUnknownResult(WebSessionBearer);
+const bearer = "AZaz09_-".padEnd(43, "Qm");
 
-const validBearer = "A".repeat(43);
-
-it("accepts exactly 43 base64url characters as a WebSession bearer", () => {
-  expect(Result.isSuccess(decodeBearer(validBearer))).toBe(true);
-});
-
-it("rejects a WebSession bearer with an invalid leading character", () => {
-  expect(Result.isFailure(decodeBearer(`!${validBearer}`))).toBe(true);
-});
-
-it("rejects a WebSession bearer with an invalid trailing character", () => {
-  expect(Result.isFailure(decodeBearer(`${validBearer}!`))).toBe(true);
-});
-
-it("rejects a WebSession bearer made entirely of characters outside the base64url alphabet", () => {
-  expect(Result.isFailure(decodeBearer("!".repeat(43)))).toBe(true);
-});
-
-it("rejects WebSession bearers shorter or longer than 43 characters", () => {
-  expect(Result.isFailure(decodeBearer(validBearer.slice(0, 42)))).toBe(true);
-  expect(Result.isFailure(decodeBearer(`${validBearer}A`))).toBe(true);
+it.each([
+  [bearer, true],
+  [bearer.slice(1), false],
+  [`${bearer}a`, false],
+  [`+${bearer.slice(1)}`, false],
+  [`${bearer.slice(0, 20)}+${bearer.slice(21)}`, false],
+  [`${bearer.slice(1)}=`, false],
+])("accepts only 43 base64url characters as a WebSession bearer: %s", (input, expected) => {
+  expect(Schema.is(WebSessionBearer)(input)).toBe(expected);
 });

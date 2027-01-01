@@ -36,12 +36,15 @@ export {
   OAuthInvalid,
   ProviderLinkConflict,
   ProviderLinkStale,
+  browserLoginApprovalUrl,
+  browserLoginPairingLifetime,
   connectCommand,
   fidyWhatsAppUrl,
   TransactionId,
   ReviewCommand,
   ReviewDraft,
   TransactionQueryValues,
+  defaultBudgetGroup,
 } from "@fidy/server/client";
 
 export {
@@ -106,6 +109,7 @@ export {
   PaymentRequestId,
   BillingEmail,
   PaymentEnrollment,
+  ProviderRequestLimited,
   EnrollmentDecisions,
   PaymentEnrollmentId,
   PaymentSubmission,
@@ -132,10 +136,13 @@ const UnauthenticatedResponse = Schema.Struct({
 const observeAuthenticationExpiration =
   (observer?: CanonicalAuthenticationObserver) =>
   <A, E, R>(response: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
-    Effect.tapError(observeBrowserDecode(response), (error) =>
-      observer !== undefined && Schema.is(UnauthenticatedResponse)(error)
-        ? Effect.sync(observer.onAuthenticationExpired)
-        : Effect.void
+    response.pipe(
+      observeBrowserDecode,
+      Effect.tapError((error) =>
+        observer !== undefined && Schema.is(UnauthenticatedResponse)(error)
+          ? Effect.sync(observer.onAuthenticationExpired)
+          : Effect.void
+      )
     );
 
 type FidyClientOptions =
@@ -257,7 +264,7 @@ export { ManualPATReauthenticationRequired, User } from "@fidy/server/client";
 
 export { Budget, Category, BudgetStatusReport } from "@fidy/server/client";
 
-export { Transaction, currencyMetadata } from "@fidy/server/client";
+export { Transaction, currencyMetadata, userReviewedInterpretation } from "@fidy/server/client";
 
 export type {
   BrowserSessionBinding,

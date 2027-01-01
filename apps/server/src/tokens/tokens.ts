@@ -24,6 +24,8 @@ export {
   dispatchManagement as dispatchLocalPATManagement,
   readMetadata as readLocalPATMetadata,
   readActivity as readLocalPATActivity,
+  prepareRevocation as prepareLocalPATRevocation,
+  prepareRevocationOfAll as prepareLocalRevocationOfAllPATs,
 } from "~/tokens/internal/native-management";
 
 export {

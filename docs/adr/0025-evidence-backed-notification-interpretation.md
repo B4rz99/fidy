@@ -1,6 +1,9 @@
 # Evidence-backed notification interpretation
 
 - **Amended:** 2026-12-01 by [ADR 0064](0064-whatsapp-first-onboarding-and-email-capture.md): emails without a deterministic format get a model fallback over model-safe text.
+- **Amended:** 2026-12-28 by [ADR 0028](0028-statement-bytes-are-staged-outside-atomic-batches.md): a statement or receipt photo that names no Currency is also in COP.
+- **Amended:** 2026-12-30 — the BBVA card-purchase format also retains the card's last four digits, so
+  that a User can later see which card or account a purchase belongs to.
 
 Notification-email interpretation uses one deterministic, in-process interface over bounded email
 content and captured interpretation context. Independently authored, evidence-backed format modules
@@ -17,7 +20,7 @@ selects interpretation rules; it never authenticates a bank or establishes User 
 first-match ordering nor dropping an invalid competing format may manufacture a unique match.
 
 The first supported formats are the DAVIbank card notification, BBVA PSE notification, and RappiCard
-purchase notification documented in [the evidence note](https://github.com/B4rz99/fidy-ai/blob/8ddab8fedb4f8e62837017f99f0484ca065bd80a/docs/research/notification-email-format-evidence.md).
+purchase notification documented in [the evidence note](https://github.com/B4rz99/fidy/blob/8ddab8fedb4f8e62837017f99f0484ca065bd80a/docs/research/notification-email-format-evidence.md).
 For those recognized revisions, missing Currency or a bare `$` means COP under an explicit format
 rule; explicit unambiguous Currency takes precedence and conflicting/unsupported Currency goes to
 review. This deliberately replaces explicit-Currency-only email extraction for these formats, not

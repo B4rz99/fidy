@@ -77,10 +77,12 @@ export const registerUser = Effect.fn(function* (
   const { user, now } = registration;
   const trial = trialPeriodStartingAt(DateTime.makeUnsafe(now));
 
-  const whatsapp = Option.match(registration.whatsapp, {
-    onNone: () => ({ portfolio: null, bsuid: null, endpoint: null, verifiedAt: null }),
-    onSome: (identity) => identity,
-  });
+  const whatsapp = Option.getOrElse(registration.whatsapp, () => ({
+    portfolio: null,
+    bsuid: null,
+    endpoint: null,
+    verifiedAt: null,
+  }));
 
   const created = yield* sql.withTransaction(
     Effect.gen(function* () {

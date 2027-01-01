@@ -94,8 +94,8 @@ type OfferIdentityAndPeriod = Readonly<{
 const authoritativeOfferSet = Schema.makeFilter<
   readonly [OfferIdentityAndPeriod, OfferIdentityAndPeriod, OfferIdentityAndPeriod]
 >((offers) => {
-  for (const [index, expectedPeriod] of subscriptionOfferPeriodOrder.entries()) {
-    if (offers[index]?.billingPeriod !== expectedPeriod) {
+  for (const [index, offer] of offers.entries()) {
+    if (offer.billingPeriod !== subscriptionOfferPeriodOrder[index]) {
       return {
         path: [index, "billingPeriod"],
         issue: `Subscription offers must be ordered ${subscriptionOfferPeriodOrder.join(", ")}`,
@@ -472,6 +472,12 @@ export const RefundAttempt = Schema.Union([
     ...RefundSnapshot,
     status: Schema.Literal("pending"),
     progress: Schema.Literals(["queued", "verifying", "outcome-unknown"]),
+    recovery: Schema.Literals([
+      "unclaimed",
+      "provider-evidence-required",
+      "automatic-void-checks",
+      "operator-void-check",
+    ]),
   }),
   Schema.Struct({
     ...RefundSnapshot,

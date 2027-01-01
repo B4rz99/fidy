@@ -12,15 +12,15 @@
     "test": "bun --bun vitest run",
     "test:native": "bun test/native-store.ts",
     "build:native": "bun build test/native-store.ts --target=bun --outfile=dist/native-store/native-store.js && cp test/windows-persistence.ps1 dist/native-store/windows-persistence.ps1",
-    "lint:deps": "bun ../../tools/depcruise/run.mjs . src test"
+    "lint:deps": "node ../../tools/depcruise/run.mjs . src test"
   },
   "dependencies": {
-    "@effect/platform-bun": "4.2.1",
+    "@effect/platform-bun": "4.2.2",
     "@fidy/server": "workspace:0.0.0",
-    "effect": "4.2.1"
+    "effect": "4.2.2"
   },
   "devDependencies": {
-    "@effect/vitest": "4.2.1",
+    "@effect/vitest": "4.2.2",
     "vitest": "5.1.2"
   }
 }

@@ -4,97 +4,98 @@ import { commentsIn } from "./comment-syntax";
 
 test.each([
   [
-    "sample.tsx",
-    'const label = "https://fidy.app";\nconst pattern = /\\/\\//;\n<div>{/* JSX */}</div>;',
-    ["/* JSX */"],
+    "view.tsx",
+    'const url = "https://x.co // no";\nconst slash = /\\/\\* no \\*\\//u; // sí\nconst view = <p title="/* no */">// no {/* child */}</p>; /* last\nline */',
+    ["2 // sí", "3 /* child */", "3 /* last\nline */"],
   ],
   [
-    "sample.astro",
-    "---\n// Setup\n---\n<p>ó😀<!-- Markup --></p><script>// Script\n</script><style>a { color: /* CSS */ red; }</style>",
-    ["// Setup", "<!-- Markup -->", "// Script", "/* CSS */"],
+    "page.astro",
+    '---\nconst title = "ñ // no"; // front\n---\n<!-- markup -->\n<p>{title /* expression */} // no</p>\n<script>\n  const url = "https://x.co"; // script\n</script>\n<style>\n  /* style */\n  p { content: "/* no */"; }\n</style>\n',
+    ["2 // front", "4 <!-- markup -->", "5 /* expression */", "7 // script", "10 /* style */"],
   ],
   [
-    "sample.html",
-    '<template><!-- Template --></template><script type="application/json">{"value":"// text"}</script><script>// JS\n</script>',
-    ["<!-- Template -->", "// JS"],
-  ],
-  ["sample.css", 'a::before { content: "/* text */"; color: /* Value */ red; }', ["/* Value */"]],
-  ["sample.jsonc", '{"url":"https://fidy.app","text":"/* text */"} // Config', ["// Config"]],
-  [
-    "sample.yaml",
-    'body: | # Header\n  # Literal body\nvalue: "abc # quoted" # Inline\n',
-    ["# Header", "# Inline"],
+    "page.html",
+    '<p title="<!-- no -->">ñ // no</p><!-- top -->\n<template><b></b><!-- inside --></template>\n<script>\n  "// no"; // script\n</script>\n<script type="application/json">{"url": "https://x.co", "a": "/* no */"}</script>\n<style>/* style */</style>\n',
+    ["1 <!-- top -->", "2 <!-- inside -->", "4 // script", "7 /* style */"],
   ],
   [
-    "sample.sh",
-    "#!/bin/bash\necho '# literal ó😀' # Inline\ncat <<'END'\n# Literal body\nEND\n",
-    ["# Inline"],
+    "theme.css",
+    'a { content: "ñ /* no */"; background: url(https://x.co/*no*/); }\n/* yes */',
+    ["2 /* yes */"],
   ],
-  ["sample.toml", 'value = "# literal" # Inline', ["# Inline"]],
   [
-    "sample.sql",
-    "SELECT '-- literal', [-- identifier]; /* SQL */ -- Inline",
-    ["/* SQL */", "-- Inline"],
+    "config.jsonc",
+    '{\n  "url": "https://ñ.co /* no */", // line\n  /* block */ "a": 1\n}',
+    ["2 // line", "3 /* block */"],
   ],
-])("recognizes comment syntax in %s without flagging literals", (file, source, expected) => {
-  expect(commentsIn({ file, source }).map(({ text }) => text)).toEqual(expected);
+  [
+    "ci.yml",
+    "# top\nrun: |\n  # no\n  echo ñ # no\nfolded: >\n  # no\nquoted: \"a # no\"\nsingle: 'b # no'\nurl: https://x.co/#no\nplain: ñ # yes\n",
+    ["1 # top", "10 # yes"],
+  ],
+  [
+    "run.sh",
+    "#!/usr/bin/env bash\n# top\necho \"ñ # no\" '# no' a#no # yes\ncat <<END\n# no\nEND\n# last\n",
+    ["2 # top", "3 # yes", "7 # last"],
+  ],
+  [
+    "tool.toml",
+    'a = "ñ # no" # yes\nb = """\n# no\n"""\nc = \'# no\'\n# last\n',
+    ["1 # yes", "6 # last"],
+  ],
+  [
+    "schema.sql",
+    "SELECT 'ñ '' -- no', \"a -- no\", `b /* no */`, [c -- no] -- yes\n/* block\n*/ FROM t;",
+    ["1 -- yes", "2 /* block\n*/"],
+  ],
+])("finds only the real comments of %s, in source order", (file, source, expected) => {
+  const comments = commentsIn({ file, source });
+  expect(comments.map(({ line, text }) => `${line} ${text}`)).toEqual(expected);
+  expect(comments.map(({ start, end }) => source.slice(start, end))).toEqual(
+    comments.map(({ text }) => text)
+  );
 });
 
-test("only the original occurrences at their original paths count against the baseline", () => {
-  const text = "// Existing";
-  const hash = new Bun.CryptoHasher("sha256").update(text).digest("base64url");
-  const baseline = readBaseline(`"old.ts"\t${hash}\n"deleted.ts"\t${hash}\n`);
-  const old = { file: "old.ts", line: 27, text };
-  const duplicate = { ...old, line: 28 };
-  const edited = { ...old, line: 29, text: "// Edited" };
-  const copied = { ...old, file: "new.ts" };
-  const reported = compareComments({ comments: [old, duplicate, edited, copied], baseline });
+const hashOf = (text: string): string =>
+  new Bun.CryptoHasher("sha256").update(text).digest("base64url");
 
-  expect(reported.added).toEqual([duplicate, edited, copied]);
-  expect(reported.removed).toBe(1);
-  expect([...reported.retained]).toEqual([["old.ts", [hash]]]);
+test("allows each recorded comment once at its recorded path", () => {
+  const kept = { file: "a.ts", line: 1, text: "// kept" };
+  const secondCopy = { ...kept, line: 2 };
+  const edited = { file: "a.ts", line: 3, text: "// edited" };
+  const elsewhere = { ...kept, file: "b.ts" };
+
+  const baseline = readBaseline(
+    `"a.ts"\t${hashOf("// kept")}\t${hashOf("// original")}\n"gone.ts"\t${hashOf("// gone")}\n`
+  );
+
+  expect(compareComments({ comments: [kept, secondCopy, edited, elsewhere], baseline })).toEqual({
+    added: [secondCopy, edited, elsewhere],
+    retained: new Map([["a.ts", [hashOf("// kept")]]]),
+    removed: 2,
+  });
 });
 
-test("a moved file keeps the comments it had at its old path", () => {
-  const hash = new Bun.CryptoHasher("sha256").update("// Existing").digest("base64url");
-  const previous = readBaseline(`"old.ts"\t${hash}\n`);
-  const baseline = readBaseline(`"new.ts"\t${hash}\n`);
+const previous = new Map([
+  ["old.ts", ["one", "two"]],
+  ["same.ts", ["three"]],
+]);
 
-  expect(() =>
-    checkBaselineShrinks({
-      baseline,
-      previous,
-      renames: [{ from: "old.ts", to: "new.ts" }],
-    })
-  ).not.toThrow();
+const renames = [{ from: "old.ts", to: "new.ts" }];
+
+test("lets the baseline shrink and follow a renamed file", () => {
+  expect(() => {
+    checkBaselineShrinks({ baseline: new Map([["new.ts", ["two", "one"]]]), previous, renames });
+  }).not.toThrow();
 });
 
-test("a comment added to a moved file fails", () => {
-  const existing = new Bun.CryptoHasher("sha256").update("// Existing").digest("base64url");
-  const added = new Bun.CryptoHasher("sha256").update("// Added").digest("base64url");
-  const previous = readBaseline(`"old.ts"\t${existing}\n`);
-  const baseline = readBaseline(`"new.ts"\t${existing}\t${added}\n`);
-
-  expect(() =>
-    checkBaselineShrinks({
-      baseline,
-      previous,
-      renames: [{ from: "old.ts", to: "new.ts" }],
-    })
-  ).toThrow("new.ts: comment baseline can only shrink.");
-});
-
-test("an unrelated new comment still fails", () => {
-  const existing = new Bun.CryptoHasher("sha256").update("// Existing").digest("base64url");
-  const added = new Bun.CryptoHasher("sha256").update("// New").digest("base64url");
-  const previous = readBaseline(`"old.ts"\t${existing}\n`);
-  const baseline = readBaseline(`"new.ts"\t${existing}\n"other.ts"\t${added}\n`);
-
-  expect(() =>
-    checkBaselineShrinks({
-      baseline,
-      previous,
-      renames: [{ from: "old.ts", to: "new.ts" }],
-    })
-  ).toThrow("other.ts: comment baseline can only shrink.");
+test.each([
+  ["new.ts", ["one", "two", "extra"]],
+  ["new.ts", ["one", "one"]],
+  ["old.ts", ["one"]],
+  ["unrelated.ts", ["three"]],
+])("refuses a baseline that grows in %s to %p", (file, hashes) => {
+  expect(() => {
+    checkBaselineShrinks({ baseline: new Map([[file, hashes]]), previous, renames });
+  }).toThrow(new Error(`${file}: comment baseline can only shrink.`));
 });

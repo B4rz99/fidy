@@ -287,8 +287,35 @@ What review looks for:
   operation set; use exhaustive typed probes when each operation needs explicit behavior.
 - **Vitest `expect` is the default for ordinary values.** Its Effect equality testers are a no-op in
   the current beta, so use `Equal.equals` for `BigDecimal` and hashed collections. When a tagged
-  error class is part of the contract, compare the whole `Exit` with `assert.deepStrictEqual` so a
-  structurally identical instance of the wrong class cannot pass.
+  error class is part of the contract, compare the whole `Exit` with `toStrictEqual` so a
+  structurally identical instance of the wrong class cannot pass. The `assert`
+  that `@effect/vitest` exports accepts any two tagged errors with the same tag, whatever their
+  fields.
+
+### Waiting in tests
+
+Tests never wait on the wall clock: no sleeps, timeouts or interval polls. Await the signal that
+ends the wait, and drive code that waits by time with `TestClock` or fake timers.
+
+- **Durable Object rows:** `settledRows` and `settledCount` in `src/test-support/user-store.test-fixture.ts`
+  answer once a query returns rows. Every statement the object runs, including after a response, in
+  an alarm or in `waitUntil`, rechecks waiters after its transaction commits. Writes a test makes
+  through `unsafeGetDurableObjectStorage` run outside the object and wake no waiter, so make them
+  before waiting.
+- **Fixture events:** a fixture records what it saw with `recording` and answers `?atLeast=N`. A
+  stateless Worker request cannot await a promise another request resolves, because the runtime
+  cancels it as hung, so stateless fixtures record into the `FixtureLedger` Durable Object.
+- **Workflows:** `workflowReaches` awaits a Workflow instance status.
+- **Timers inside Workers:** a platform created with `virtualTimersDeployment` holds every timer
+  of a second or more until the test advances it with `advanceTimers`, after `scheduledTimers`
+  confirms the timers are pending.
+- **Shared runtimes:** adapter files share a process, and `runtime-pool.ts` reuses a Miniflare
+  runtime after deleting every Durable Object. Finish work a test starts before it ends, release
+  what a fixture holds, and register hooks inside the test file: a hook at the top level of a
+  fixture module runs only for the first file that imports it.
+- **Child processes:** a child signals readiness on stdout, through the test server, or by
+  renaming a finished file. A child that only idles until the test kills it may keep an interval
+  or a long sleep.
 
 ### Worked example: contract, not plumbing
 

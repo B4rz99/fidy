@@ -83,8 +83,9 @@ const remove = (node: PlacementLayout, id: string): Option.Option<PlacementLayou
   if (node.kind === "leaf") return node.widget.widget.id === id ? Option.none() : Option.some(node);
 
   const children = node.children.flatMap((child) =>
-    Option.toArray(
-      Option.map(remove(child.node, id), (remaining) => ({ ...child, node: remaining }))
+    remove(child.node, id).pipe(
+      Option.map((remaining) => ({ ...child, node: remaining })),
+      Option.toArray
     )
   );
 
@@ -165,9 +166,14 @@ const projectMove = (
   const source = find(layout, edit.widgetId);
   const remaining = remove(layout, edit.widgetId);
 
-  return Option.isSome(source) && Option.isSome(remaining)
-    ? insert(remaining.value, source.value, edit.at)
-    : layout;
+  if (Option.isNone(source) || Option.isNone(remaining)) return layout;
+
+  const neighborMissing =
+    edit.at !== "top" &&
+    edit.at !== "bottom" &&
+    Option.isNone(find(remaining.value, edit.at.besideWidget));
+
+  return neighborMissing ? layout : insert(remaining.value, source.value, edit.at);
 };
 
 const ratioParts = {

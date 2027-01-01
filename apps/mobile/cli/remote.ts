@@ -1,7 +1,7 @@
 import { Deferred, Effect, FiberSet, Match, Option, Schema, type Scope } from "effect";
 import type { HttpClient } from "effect/http";
-import type { AppCommand, AppState } from "../src/commands/catalog";
-import { LoginApproval } from "../src/commands/login-approval";
+import type { AppCommand, AppState } from "@/commands/catalog";
+import { LoginApproval } from "@/commands/login-approval.fixture";
 import {
   Approval,
   type Approve,
@@ -9,7 +9,7 @@ import {
   FromAppFrame,
   Run,
   ToAppFrame,
-} from "../src/bridge/protocol";
+} from "@/bridge/protocol";
 import { HostFailure } from "./host";
 
 const connectionDeadline = "30 seconds";
@@ -39,7 +39,7 @@ const approved = (
     Effect.isSuccess
   );
 
-const bridgeHosts: ReadonlyArray<string> = ["127.0.0.1", "10.0.2.2"];
+const bridgeHost = "127.0.0.1";
 
 const fromBridgeOrigin = (request: Request, port: number): boolean => {
   const origin = request.headers.get("origin");
@@ -50,7 +50,7 @@ const fromBridgeOrigin = (request: Request, port: number): boolean => {
 
   const { protocol, hostname, port: originPort } = new URL(origin);
 
-  return protocol === "http:" && originPort === String(port) && bridgeHosts.includes(hostname);
+  return protocol === "http:" && originPort === String(port) && hostname === bridgeHost;
 };
 
 const answerApproval = ({
@@ -67,7 +67,7 @@ const answerApproval = ({
   as: (typeof Approve.Type)["as"];
 }>): Effect.Effect<void> =>
   Match.value(command).pipe(
-    Match.tag("login", (login) => login.as === as),
+    Match.tag("login", "whatsapp", (login) => login.as === as),
     Match.orElse(() => false)
   )
     ? approved(approval, publicCode, as).pipe(

@@ -1,99 +1,89 @@
-import { EmailAddress, EmailVerificationCode } from "./model.pure";
 import { expect, it } from "@effect/vitest";
-import { Result, Schema } from "effect";
+import { Option, Schema } from "effect";
+import { EmailAddress, EmailProofPurpose, EmailVerificationCode } from "./model.pure";
 
-const decodeEmail = Schema.decodeUnknownResult(EmailAddress);
+const decode = Schema.decodeUnknownOption(EmailAddress);
 
-it("trims and lowercases a conservative mailbox without provider alias folding", () => {
-  expect(decodeEmail("  Person.Name+Fidy@Example.COM  ")).toEqual(
-    Result.succeed(EmailAddress.make("person.name+fidy@example.com"))
-  );
-  expect(decodeEmail("person.name@example.com")).not.toEqual(decodeEmail("personname@example.com"));
+const isCode = Schema.is(EmailVerificationCode);
+
+const longLabel = "a".repeat(63);
+
+const domainOf = (last: number): string =>
+  [longLabel, longLabel, longLabel, "b".repeat(last)].join(".");
+
+it("stores one canonical address and encodes it unchanged", () => {
+  const address = Schema.decodeSync(EmailAddress)("  First.Last+Tag@Mail.Example.TEST\n");
+
+  expect(address).toBe("first.last+tag@mail.example.test");
+  expect(Schema.encodeSync(EmailAddress)(address)).toBe("first.last+tag@mail.example.test");
 });
 
-it("rejects mailbox forms outside the bounded launch grammar", () => {
-  const rejected = [
-    "a@localhost",
-    "a@example.com!",
-    "a@example.com@other.com",
-    ".a@example.com",
-    "a.@example.com",
-    "a..b@example.com",
-    '"a b"@example.com',
-    "a@[127.0.0.1]",
-    `a@${"x".repeat(64)}.com`,
-    `${"a".repeat(251)}@x.co`,
-  ];
-
-  for (const candidate of rejected) {
-    expect(Result.isFailure(decodeEmail(candidate))).toBe(true);
-  }
+it.each([
+  "a@b.co",
+  "a@b.c",
+  "a@x-y.co",
+  "a.b.c@d.e.co",
+  `a@${longLabel}.${longLabel}`,
+  `a@${domainOf(60)}`,
+  "!#$%&'*+/=?^_`{|}~-.!#$%&'*+/=?^_`{|}~-@example.test",
+])("accepts %s", (address) => {
+  expect(decode(address)).toStrictEqual(Option.some(address));
 });
 
-it("accepts only six unambiguous uppercase groups at the browser proof boundary", () => {
-  const decodeCode = Schema.decodeUnknownResult(EmailVerificationCode);
-  expect(decodeCode("ABCD-EFGH-JKLM-NPQR-STUV-WXYZ")).toEqual(
-    Result.succeed(EmailVerificationCode.make("ABCD-EFGH-JKLM-NPQR-STUV-WXYZ"))
-  );
-
-  for (const input of [
-    "abcd-EFGH-JKLM-NPQR-STUV-WXYZ",
-    "ABCI-EFGH-JKLM-NPQR-STUV-WXYZ",
-    "ABCD-EFGH-JKLM-NPQR-STUV-WXY0",
-    "ABCD-EFGH-JKLM-NPQR-STUV",
-    "ABCD-EFGH-JKLM-NPQR-STUV-WXYZ-2345",
-    " ABCD-EFGH-JKLM-NPQR-STUV-WXYZ ",
-  ]) {
-    expect(Result.isFailure(decodeCode(input))).toBe(true);
-  }
+it.each([
+  "",
+  "@example.test",
+  "a@",
+  "a.example.test",
+  "a@localhost",
+  ".a@example.test",
+  "a.@example.test",
+  "a..b@example.test",
+  "a@.example.test",
+  "a@example.test.",
+  "a@example..test",
+  "a@-example.test",
+  "a@example-.test",
+  "a@example.-test",
+  "a@example.test-",
+  `a@${longLabel}a.test`,
+  `a@example.${longLabel}a`,
+  "a@exam_ple.test",
+  '"a"@example.test',
+  "a b@example.test",
+  "a@exa mple.test",
+  "a@[127.0.0.1]",
+  "a@b@example.test",
+  "a@example.test\nb@example.test",
+  `a@${domainOf(61)}`,
+])("refuses %j", (address) => {
+  expect(decode(address)).toStrictEqual(Option.none());
 });
 
-it("preserves allowed local-part punctuation and accepts one-character and maximum-length domain labels", () => {
-  for (const address of [
-    "a@b.c",
-    "a@b.c.d",
-    "person@billing.mail.example.com",
-    "0@1.9",
-    "z@z.z",
-    "a.b.c@a-b.c-d",
-    "a!#$%&'*+/=?^_`{|}~-z@example.com",
-    `a@${"x".repeat(63)}.com`,
-    `a@b.${"x".repeat(63)}`,
-    `${"a".repeat(249)}@x.co`,
-  ]) {
-    expect(decodeEmail(address)).toEqual(Result.succeed(EmailAddress.make(address)));
-  }
+it("accepts a code of six groups of four unambiguous symbols only", () => {
+  const code = "ABCD-EFGH-JKLM-NPQR-STUV-WXYZ";
+  const digits = "2345-6789-2345-6789-2345-6789";
 
-  for (const address of [
-    "",
-    "@b.c",
-    "a@",
-    "a@b",
-    "a@b.",
-    "a@.b",
-    "a@-b.c",
-    "a@b-.c",
-    "a@b.-c",
-    "a@b.c-",
-    "a@b..c",
-    "a@b_c.d",
-    "a@b.c_d",
-    "a@b/c.d",
-    "a@b.c/d",
-    "a@b@c.d",
-    "a b@c.d",
-    "a:b@c.d",
-    "a,b@c.d",
-    "a\\b@c.d",
-    "a@b.c\nx",
-    `a@b.${"x".repeat(64)}`,
-    `${"a".repeat(250)}@x.co`,
-  ]) {
-    expect(Result.isFailure(decodeEmail(address)), address).toBe(true);
-  }
+  expect([code, digits].filter(isCode)).toEqual([code, digits]);
+  expect(
+    [
+      code.toLowerCase(),
+      ...["I", "O", "0", "1"].map((symbol) => code.replace("A", symbol)),
+      code.slice(5),
+      code + "-ABCD",
+      code.slice(1),
+      code + "A",
+      code.replaceAll("-", ""),
+      " " + code,
+      code + "\n",
+    ].filter(isCode)
+  ).toEqual([]);
 });
 
-it("encodes a canonical mailbox without losing the normalization established at decode", () => {
-  const decoded = Schema.decodeSync(EmailAddress)(" Person.Name+Fidy@Example.COM ");
-  expect(Schema.encodeSync(EmailAddress)(decoded)).toBe("person.name+fidy@example.com");
+it("knows only the two purposes of an email proof", () => {
+  expect(
+    ["credential-replacement", "browser-pairing-approval", "onboarding", ""].filter(
+      Schema.is(EmailProofPurpose)
+    )
+  ).toEqual(["credential-replacement", "browser-pairing-approval"]);
 });

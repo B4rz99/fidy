@@ -1,5 +1,5 @@
 import type { OwnedStatement } from "~/owner-write/declarations";
-import { hostedStatementSelection } from "./local-statement-scope";
+import { hostedReviewSelection } from "./local-statement-scope";
 import { localDetail, missing, readDetail, result } from "./local-review-snapshot";
 import { localReviewMaterial } from "./local-review-material";
 import { localReviewPage, localSubmission } from "./local-review-list";
@@ -41,15 +41,9 @@ const originFilter = (
   current: number
 ): OwnedStatement => {
   if (Option.isNone(turn)) return { sql: "", params: [] };
-  const source = hostedStatementSelection({ turn: turn.value, user, current });
+  const source = hostedReviewSelection({ turn: turn.value, user, current });
 
-  return {
-    sql:
-      " AND id IN (SELECT id FROM ingestion_review_items WHERE user_id=? AND statement_submission_id IN (" +
-      source.sql +
-      "))",
-    params: [user, ...source.params],
-  };
+  return { sql: ` AND id IN (${source.sql})`, params: source.params };
 };
 
 const readContext = Effect.fn(function* ({
@@ -123,8 +117,9 @@ export const workspace = Effect.fn(function* (
   const rows = yield* Schema.decodeUnknownEffect(Schema.Array(ReviewRow))(raw);
   const items = yield* Effect.forEach(rows, (row) => projectReviewSummary({ row, current }));
 
-  const selectedDetail = yield* Effect.transposeOption(
-    Option.map(Option.fromUndefinedOr(rows[0]), (row) => localDetail({ row, user, current }))
+  const selectedDetail = yield* Option.fromUndefinedOr(rows[0]).pipe(
+    Option.map((row) => localDetail({ row, user, current })),
+    Effect.transposeOption
   );
 
   const totals = yield* Schema.decodeUnknownEffect(

@@ -1,1074 +1,637 @@
 import { NodeFileSystem } from "@effect/platform-node";
+import { it } from "@effect/vitest";
+import { Clock, DateTime, Effect, Schema } from "effect";
+import { afterAll, expect } from "vitest";
 import {
-  nativeTransactionJourney,
+  category,
+  closeSharedNativeRuntimes,
+  nativeBrowserWrite,
   seedNativePAT,
+  sharedNativeTransactionJourney,
 } from "~/test-support/financial-user-store.test-fixture";
-import { type Cause, DateTime, Effect, Array as EffectArray, Option, Schema } from "effect";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { Budget, BudgetStatusReport } from "./model.pure";
-import { IanaTimeZone } from "~/kernel/context.pure";
-import { deriveCurrentBudgetMonth } from "./decisions.pure";
-import { encodeMoneyAmount } from "~/kernel/money.pure";
-import { AtomicBatchRejected } from "~/operations/declarations";
-import { canonicalRequestProtection } from "~/canonical-admission/canonical-admission-contract";
+import { native } from "~/test-support/user-store.test-fixture";
+import type { UpdateTransactionInput } from "~/transactions/model.pure";
+import { Budget, type CreateBudgetInput } from "./model.pure";
 
-const users = [
-  "10000000-0000-4000-8000-000000000051",
-  "10000000-0000-4000-8000-000000000052",
-] as const;
+afterAll(closeSharedNativeRuntimes);
 
-const category = "10000000-0000-4000-8000-000000000016";
+type Journey = Effect.Success<typeof sharedNativeTransactionJourney>;
 
-const sessions = [
-  "10000000-0000-4000-8000-000000000061",
-  "10000000-0000-4000-8000-000000000062",
-] as const;
+type Subject = Journey["subjects"][number];
 
-const bearer = (index: number): string => String(index + 1).repeat(43);
+const absentBudget = "30000000-0000-4000-8000-000000000099";
 
-beforeEach(() => vi.useFakeTimers({ toFake: ["Date"] }));
+const EncodedBudget = Schema.toEncoded(Budget);
 
-afterEach(() => {
-  vi.useRealTimers();
-  vi.unstubAllGlobals();
+const budgetIn = Schema.decodeUnknownEffect(Schema.Struct({ data: EncodedBudget }));
+
+const resultsIn = Schema.decodeUnknownEffect(
+  Schema.Struct({
+    data: Schema.Struct({
+      results: Schema.Tuple([
+        Schema.Struct({ output: Schema.Struct({ data: EncodedBudget }) }),
+        Schema.Struct({ output: Schema.Struct({ data: EncodedBudget }) }),
+      ]),
+    }),
+  })
+);
+
+type ChildOutput = Readonly<{ output: Readonly<{ data: ReturnType<typeof saved> | string }> }>;
+
+const output = (data: ReturnType<typeof saved> | string): ChildOutput => ({
+  output: { data },
 });
 
-const request = (
-  index: number,
-  path: string,
-  ...args: [method?: string, body?: object]
-): Request => {
-  const [method = "GET", body] = args;
+const transactionIn = Schema.decodeUnknownEffect(
+  Schema.Struct({ data: Schema.Struct({ id: Schema.String }) })
+);
 
-  const headers = {
-    origin: "https://app.fidyapp.com",
-    "Fidy-Session-Binding": sessions[index] ?? "invalid",
-    cookie: `__Host-fidy_session=${bearer(index)}`,
-  };
+const reportIn = Schema.decodeUnknownEffect(
+  Schema.Struct({
+    data: Schema.Struct({
+      statuses: Schema.Tuple([Schema.Struct({ spent: Schema.Struct({ amount: Schema.String }) })]),
+    }),
+  })
+);
 
-  return new Request(
-    `https://api.fidyapp.com${path}`,
-    body === undefined
-      ? { method, headers }
-      : {
-          method,
-          headers: { ...headers, "content-type": "application/json" },
-          body: JSON.stringify(body),
-        }
-  );
-};
+type BudgetInput = typeof CreateBudgetInput.Encoded;
 
-const seedMonthlyMovements = <Rows>(
-  execute: (query: string, ...bindings: Array<string | number>) => Promise<Rows>,
-  input: Readonly<{
-    categoryId: string;
-    currency: string;
-    occurredAt: string;
-    count: number;
-    offset: number;
-  }>
-): Effect.Effect<void, Cause.UnknownError> =>
-  Effect.asVoid(
-    Effect.tryPromise(() =>
-      execute(
-        `INSERT INTO transactions
-    (id, user_id, amount, currency, direction, category_id, occurred_at_ms, created_at_ms)
-    WITH RECURSIVE seq(n) AS (SELECT ? + 1 UNION ALL SELECT n + 1 FROM seq WHERE n < ?)
-    SELECT printf('30000000-0000-4000-8000-%012d', n), ?, '0.01', ?, 'outflow', ?, CAST(round(unixepoch(?,'subsec')*1000) AS INTEGER),
-      CAST(unixepoch(date('2024-01-01', '+' || (n / 99) || ' days'))*1000 AS INTEGER)
-    FROM seq`,
-        input.offset,
-        input.offset + input.count,
-        users[0],
-        input.currency,
-        input.categoryId,
-        input.occurredAt
-      )
-    )
-  );
-
-const patRequest = (
-  token: string,
-  path: string,
-  ...args: [method?: string, body?: object]
-): Request => {
-  const [method = "GET", body] = args;
-
-  const headers = {
-    origin: "https://app.fidyapp.com",
-    authorization: `Bearer ${token}`,
-    "x-provider-id": users[0],
-  };
-
-  return new Request(
-    `https://api.fidyapp.com${path}`,
-    body === undefined
-      ? { method, headers }
-      : {
-          method,
-          headers: { ...headers, "content-type": "application/json" },
-          body: JSON.stringify(body),
-        }
-  );
-};
-
-type BudgetPayload = Readonly<{
-  categoryId: string;
-  cap: Readonly<{ amount: string; currency: string }>;
-}>;
-
-type BudgetCall = Readonly<{ callId: string; operation: string; input: unknown }>;
-
-const payload = (cap = "100"): BudgetPayload => ({
+const budgetInput = (
+  amount: string,
+  currency: BudgetInput["cap"]["currency"] = "COP"
+): BudgetInput => ({
   categoryId: category,
-  cap: { amount: cap, currency: "COP" },
+  cap: { amount, currency },
+  month: "2025-01",
+  groupName: currency,
 });
 
-const budgetBatch = (calls: ReadonlyArray<object>): Request =>
-  request(0, "/operations/atomic-batch", "POST", { calls });
+const saved = (...input: Parameters<typeof budgetInput>): Omit<BudgetInput, "month"> => {
+  const { month: _month, ...budget } = budgetInput(...input);
 
-const budgetCall = (index: number, operation: string, input: unknown): BudgetCall => ({
-  callId: `20000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
-  operation,
-  input,
+  return budget;
+};
+
+const answer = Effect.fn(function* (sent: Effect.Effect<Response>) {
+  const response = yield* sent;
+  const body = yield* native(() => response.json());
+
+  return { status: response.status, body };
 });
 
-const Created = Schema.Struct({
-  data: Schema.toCodecJson(Budget),
-  next: Schema.Array(Schema.Unknown),
-});
+type Answer = Effect.Success<ReturnType<typeof answer>>;
 
-const Report = Schema.Struct({
-  data: Schema.toCodecJson(BudgetStatusReport),
-  next: Schema.Array(Schema.Unknown),
-});
+type Send = (method: string, path: string, body?: unknown) => Effect.Effect<Answer>;
 
-it("classifies a skipped Budget update after an earlier deletion as not_found without partial state", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const db = yield* nativeTransactionJourney;
+const browserOf =
+  (db: Journey, subject: Subject): Send =>
+  (method, path, body) =>
+    answer(nativeBrowserWrite(db)(subject, { path, method, body }));
 
-      const createResponse5 = yield* Effect.tryPromise(() =>
-        db.send(request(0, "/budgets", "POST", payload()))
-      );
+type Rows = Awaited<ReturnType<Journey["exec"]>>;
 
-      const created = yield* Schema.decodeUnknownEffect(Created)(
-        yield* Effect.tryPromise(() => createResponse5.json())
-      );
+const rowsOf =
+  (db: Journey, { user }: Subject) =>
+  (sql: string, ...params: ReadonlyArray<string | number>): Effect.Effect<Rows> =>
+    native(() => db.owner(user).exec(sql, ...params));
 
-      const refused = yield* Effect.tryPromise(() =>
-        db.send(
-          budgetBatch([
-            budgetCall(1, "budgets.deleteBudget", { params: { id: created.data.id } }),
-            budgetCall(2, "budgets.updateBudget", {
-              params: { id: created.data.id },
-              payload: payload("200"),
-            }),
-          ])
-        )
-      );
+const auditOf = (db: Journey, subject: Subject): Effect.Effect<Rows> =>
+  rowsOf(db, subject)("SELECT operation,outcome FROM audit_entries ORDER BY rowid");
 
-      expect(refused.status).toBe(400);
+const refill = (db: Journey, { user }: Subject): Effect.Effect<void> =>
+  native(() => db.refillRequestBurst(user));
 
-      const rejection = yield* Schema.decodeUnknownEffect(AtomicBatchRejected)(
-        yield* Effect.tryPromise(() => refused.json())
-      );
+const patOf = Effect.fn(function* (
+  db: Journey,
+  { user }: Subject,
+  { shortId, scopes }: Readonly<{ shortId: string; scopes: ReadonlyArray<"read" | "write"> }>
+) {
+  const token = `fin_${shortId}_${"b".repeat(43)}`;
+  const current = yield* Clock.currentTimeMillis;
+  yield* seedNativePAT({ db, userId: user, token, scopes, current });
 
-      expect(rejection.error.code).toBe("not_found");
-      expect(rejection.error.failedCallIndex).toBe(1);
-      expect(rejection.error.operation).toBe("budgets.updateBudget");
-      expect(
-        yield* Effect.tryPromise(() =>
-          db.exec("SELECT cap FROM budgets WHERE id=?", created.data.id)
-        )
-      ).toEqual([{ cap: "100" }]);
-      expect(
-        yield* Effect.tryPromise(() =>
-          db.exec(
-            "SELECT outcome,count(*) AS n FROM audit_entries WHERE record_type='session_call' AND operation GLOB 'budgets.*' GROUP BY outcome ORDER BY outcome"
-          )
-        )
-      ).toEqual([
-        { outcome: "not_found", n: 1 },
-        { outcome: "success", n: 1 },
-      ]);
-    }).pipe(Effect.scoped, Effect.provide(NodeFileSystem.layer))
-  ));
-
-it("creates a positive User-owned Budget and never reveals it to another User", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const db = yield* nativeTransactionJourney;
-
-      const created = yield* Effect.tryPromise(() =>
-        db.send(request(0, "/budgets", "POST", payload()))
-      );
-
-      expect(created.status).toBe(201);
-
-      const body = yield* Schema.decodeUnknownEffect(Created)(
-        yield* Effect.tryPromise(() => created.json())
-      );
-
-      expect(encodeMoneyAmount(body.data.cap.amount)).toBe("100");
-
-      const foreign = yield* Effect.tryPromise(() =>
-        db.send(request(1, `/budgets/${body.data.id}`))
-      );
-
-      expect(foreign.status).toBe(404);
-      const own = yield* Effect.tryPromise(() => db.send(request(0, `/budgets/${body.data.id}`)));
-      expect(own.status).toBe(200);
-    }).pipe(Effect.scoped, Effect.provide(NodeFileSystem.layer))
-  ));
-
-it("combines Category and Currency filters without including other Budgets or Users", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const db = yield* nativeTransactionJourney;
-      const otherCategory = "10000000-0000-4000-8000-000000000001";
-
-      yield* Effect.forEach(
-        [
-          { categoryId: category, currency: "COP" },
-          { categoryId: category, currency: "USD" },
-          { categoryId: otherCategory, currency: "COP" },
-        ],
-        Effect.fnUntraced(function* ({ categoryId, currency }) {
-          expect(
-            (yield* Effect.tryPromise(() =>
-              db.send(
-                request(0, "/budgets", "POST", {
-                  categoryId,
-                  cap: { amount: "100", currency },
-                })
-              )
-            )).status
-          ).toBe(201);
-        }),
-        { discard: true }
-      );
-
-      const foreign = yield* Effect.tryPromise(() =>
-        db.send(request(1, "/budgets", "POST", payload()))
-      );
-
-      expect(foreign.status).toBe(201);
-
-      const foreignBudget = yield* Schema.decodeUnknownEffect(Created)(
-        yield* Effect.tryPromise(() => foreign.json())
-      );
-
-      yield* Effect.forEach(
-        [
-          { query: `categoryId=${category}`, expected: [`${category}:COP`, `${category}:USD`] },
-          { query: "currency=COP", expected: [`${category}:COP`, `${otherCategory}:COP`] },
-          { query: `categoryId=${category}&currency=COP`, expected: [`${category}:COP`] },
-          { query: `categoryId=${otherCategory}&currency=USD`, expected: [] },
-        ],
-        Effect.fnUntraced(function* (selection) {
-          const response = yield* Effect.tryPromise(() =>
-            db.send(request(0, `/budget-status?timeZone=America%2FBogota&${selection.query}`))
-          );
-
-          expect(response.status).toBe(200);
-
-          const report = yield* Schema.decodeUnknownEffect(Report)(
-            yield* Effect.tryPromise(() => response.json())
-          );
-
-          expect(report.data.statuses.map(({ budget }) => budget.id)).not.toContain(
-            foreignBudget.data.id
-          );
-          expect(
-            report.data.statuses
-              .map(({ budget }) => `${budget.categoryId}:${budget.cap.currency}`)
-              .sort()
-          ).toEqual(selection.expected.toSorted());
-        }),
-        { discard: true }
-      );
-    }).pipe(Effect.scoped, Effect.provide(NodeFileSystem.layer))
-  ));
-
-it("revises a Budget without changing Currency and deletes only its owner's Budget", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const db = yield* nativeTransactionJourney;
-
-      const createResponse7 = yield* Effect.tryPromise(() =>
-        db.send(request(0, "/budgets", "POST", payload()))
-      );
-
-      const created = yield* Schema.decodeUnknownEffect(Created)(
-        yield* Effect.tryPromise(() => createResponse7.json())
-      );
-
-      const id = created.data.id;
-
-      const foreign = yield* Effect.tryPromise(() =>
-        db.send(request(1, `/budgets/${id}`, "PUT", payload("200")))
-      );
-
-      expect(foreign.status).toBe(404);
-      expect(
-        (yield* Effect.tryPromise(() => db.send(request(1, `/budgets/${id}`, "DELETE")))).status
-      ).toBe(404);
-
-      const refused = yield* Effect.tryPromise(() =>
-        db
-          .owner(users[1])
-          .exec(
-            "SELECT operation,outcome FROM audit_entries WHERE record_type='session_call' AND operation GLOB 'budgets.*' ORDER BY operation"
-          )
-      );
-
-      expect(refused).toEqual([
-        { operation: "budgets.deleteBudget", outcome: "not_found" },
-        { operation: "budgets.updateBudget", outcome: "not_found" },
-      ]);
-      expect((yield* Effect.tryPromise(() => db.send(request(0, `/budgets/${id}`)))).status).toBe(
-        200
-      );
-      expect(
-        (yield* Effect.tryPromise(() => db.send(request(0, "/budgets/not-a-budget", "DELETE"))))
-          .status
-      ).toBe(404);
-      expect(
-        (yield* Effect.tryPromise(() =>
-          db.send(
-            request(0, "/budgets", "POST", {
-              categoryId: category,
-              cap: { amount: "-1", currency: "COP" },
-            })
-          )
-        )).status
-      ).toBe(400);
-      expect(
-        (yield* Effect.tryPromise(() => db.send(request(0, "/budget-status?timeZone=not-a-zone"))))
-          .status
-      ).toBe(400);
-
-      const invalidAudits = yield* Effect.tryPromise(() =>
-        db.exec(
-          "SELECT operation FROM audit_entries WHERE record_type='session_call' AND operation GLOB 'budgets.*' AND outcome IN ('validation_failed','not_found') ORDER BY operation"
-        )
-      );
-
-      expect(invalidAudits.map((row) => row.operation)).toEqual([
-        "budgets.createBudget",
-        "budgets.deleteBudget",
-        "budgets.getBudgetStatus",
-      ]);
-
-      const wrongCurrency = yield* Effect.tryPromise(() =>
-        db.send(
-          request(0, `/budgets/${id}`, "PUT", {
-            categoryId: category,
-            cap: { amount: "200", currency: "USD" },
-          })
-        )
-      );
-
-      expect(wrongCurrency.status).toBe(400);
-
-      const duplicate = yield* Effect.tryPromise(() =>
-        db.send(request(0, "/budgets", "POST", payload("300")))
-      );
-
-      expect(duplicate.status).toBe(400);
-
-      const updated = yield* Effect.tryPromise(() =>
-        db.send(request(0, `/budgets/${id}`, "PUT", payload("250.25")))
-      );
-
-      expect(updated.status).toBe(200);
-
-      const changed = yield* Schema.decodeUnknownEffect(Created)(
-        yield* Effect.tryPromise(() => updated.json())
-      );
-
-      expect(encodeMoneyAmount(changed.data.cap.amount)).toBe("250.25");
-      expect(
-        (yield* Effect.tryPromise(() => db.send(request(0, `/budgets/${id}`, "DELETE")))).status
-      ).toBe(200);
-      expect((yield* Effect.tryPromise(() => db.send(request(0, `/budgets/${id}`)))).status).toBe(
-        404
-      );
-      expect(
-        (yield* Effect.tryPromise(() => db.send(request(1, "/budgets", "POST", payload())))).status
-      ).toBe(201);
-    }).pipe(Effect.scoped, Effect.provide(NodeFileSystem.layer))
-  ));
-
-it("reads back Budget creation, replacement and removal through the atomic batch without leaking a foreign Budget", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const db = yield* nativeTransactionJourney;
-
-      const call = (operation: string, input: unknown, index: number): BudgetCall => ({
-        callId: `30000000-0000-4000-8000-00000000000${index}`,
-        operation,
-        input,
-      });
-
-      const batch = (calls: ReadonlyArray<object>): Promise<Response> =>
-        db.send(request(0, "/operations/atomic-batch", "POST", { calls }));
-
-      const created = yield* Effect.tryPromise(() =>
-        batch([call("budgets.createBudget", { payload: payload() }, 1)])
-      );
-
-      expect(created.status).toBe(200);
-      const result = yield* Effect.tryPromise(() => created.json());
-
-      const id = (yield* Schema.decodeUnknownEffect(
-        Schema.Struct({
-          data: Schema.Struct({
-            results: Schema.Array(
-              Schema.Struct({
-                output: Schema.Struct({ data: Schema.Struct({ id: Schema.String }) }),
-              })
-            ),
-          }),
-        })
-      )(result)).data.results[0]?.output.data.id;
-
-      expect(id).toBeDefined();
-
-      const changed = yield* Effect.tryPromise(() =>
-        batch([
-          call(
-            "budgets.updateBudget",
-            {
-              params: { id },
-              payload: payload("250.25"),
-            },
-            2
-          ),
-        ])
-      );
-
-      expect(changed.status).toBe(200);
-
-      const updated = yield* Schema.decodeUnknownEffect(
-        Schema.Struct({
-          data: Schema.Struct({
-            results: Schema.Array(
-              Schema.Struct({
-                output: Schema.Struct({ data: Schema.toCodecJson(Budget) }),
-              })
-            ),
-          }),
-        })
-      )(yield* Effect.tryPromise(() => changed.json()));
-
-      const first = updated.data.results[0];
-
-      if (first === undefined) throw new Error("Missing batch Budget result");
-      expect(encodeMoneyAmount(first.output.data.cap.amount)).toBe("250.25");
-      const foreign = yield* Effect.tryPromise(() => db.send(request(1, `/budgets/${id}`)));
-      expect(foreign.status).toBe(404);
-
-      const removed = yield* Effect.tryPromise(() =>
-        batch([call("budgets.deleteBudget", { params: { id } }, 3)])
-      );
-
-      expect(removed.status).toBe(200);
-      expect(yield* Effect.tryPromise(() => removed.json())).toMatchObject({
-        data: { results: [{ output: { data: id } }] },
-      });
-      expect((yield* Effect.tryPromise(() => db.send(request(0, `/budgets/${id}`)))).status).toBe(
-        404
-      );
-    }).pipe(Effect.scoped, Effect.provide(NodeFileSystem.layer))
-  ));
-
-it("reports only this User's exact same-Currency outflows in the applied half-open month", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const db = yield* nativeTransactionJourney;
-      expect(
-        (yield* Effect.tryPromise(() => db.send(request(0, "/budgets", "POST", payload())))).status
-      ).toBe(201);
-
-      const period = deriveCurrentBudgetMonth({
-        now: DateTime.nowUnsafe(),
-        timeZone: IanaTimeZone.make("America/Bogota"),
-      });
-
-      const capture = (
-        index: number,
-        amount: string,
-        ...args: [currency: string, direction: string, occurredAt: string]
-      ): Promise<Response> => {
-        const [currency, direction, occurredAt] = args;
-
-        return db.send(
-          request(index, "/transactions", "POST", {
-            money: { amount, currency },
-            categoryId: category,
-            direction,
-            occurredAt,
-          })
-        );
+  return (key: string): Send =>
+    (method, path, body) => {
+      const headers = {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+        "Fidy-Retry-Key": key,
       };
 
-      expect(
-        (yield* Effect.tryPromise(() =>
-          capture(0, "80.01", "COP", "outflow", DateTime.formatIso(period.from))
-        )).status
-      ).toBe(201);
-      expect(
-        (yield* Effect.tryPromise(() =>
-          capture(0, "19.98", "COP", "outflow", DateTime.formatIso(period.from))
-        )).status
-      ).toBe(201);
-      expect(
-        (yield* Effect.tryPromise(() =>
-          capture(0, "5", "USD", "outflow", DateTime.formatIso(period.from))
-        )).status
-      ).toBe(201);
-      expect(
-        (yield* Effect.tryPromise(() =>
-          capture(0, "5", "COP", "inflow", DateTime.formatIso(period.from))
-        )).status
-      ).toBe(201);
-      expect(
-        (yield* Effect.tryPromise(() =>
-          capture(1, "5", "COP", "outflow", DateTime.formatIso(period.from))
-        )).status
-      ).toBe(201);
-      const before = DateTime.makeUnsafe(period.from.epochMilliseconds - 1);
-      expect(
-        (yield* Effect.tryPromise(() =>
-          capture(0, "5", "COP", "outflow", DateTime.formatIso(before))
-        )).status
-      ).toBe(201);
-      yield* Effect.tryPromise(() =>
-        db.exec(
-          `INSERT INTO transactions
-    (id, user_id, amount, currency, direction, category_id, occurred_at_ms, created_at_ms)
-    VALUES (?, ?, '900', 'COP', 'outflow', ?,CAST(round(unixepoch(?,'subsec')*1000) AS INTEGER),CAST(round(unixepoch(?,'subsec')*1000) AS INTEGER))`,
-          "30000000-0000-4000-8000-000000000093",
-          users[0],
-          category,
-          DateTime.formatIso(period.to),
-          DateTime.formatIso(DateTime.nowUnsafe())
-        )
-      );
+      const init = { method, headers, body: JSON.stringify(body) };
 
-      const response = yield* Effect.tryPromise(() =>
-        db.send(request(0, "/budget-status?timeZone=America%2FBogota"))
-      );
+      return answer(native(() => db.send(new Request("https://api.fidyapp.com" + path, init))));
+    };
+});
 
-      expect(response.status).toBe(200);
-      const workspace = yield* Effect.tryPromise(() => response.clone().json());
-      expect(workspace).toMatchObject({
-        data: { budgets: [expect.objectContaining({ categoryId: category })] },
-      });
+type Spend = Readonly<{ currency: string; amount: string }>;
 
-      const report = yield* Schema.decodeUnknownEffect(Report)(
-        yield* Effect.tryPromise(() => response.json())
-      );
+const sortedSpending = (statuses: ReadonlyArray<{ spent: Spend }>): ReadonlyArray<Spend> =>
+  statuses
+    .map(({ spent }) => spent)
+    .sort((left, right) => left.currency.localeCompare(right.currency));
 
-      expect(report.data.statuses).toHaveLength(1);
-      const [first] = report.data.statuses;
+const statusPath = "/budget-status?timeZone=America/Bogota";
 
-      if (first === undefined) throw new Error("Budget status missing");
-      expect(encodeMoneyAmount(first.spent.amount)).toBe("99.99");
-
-      const other = yield* Effect.tryPromise(() =>
-        db.send(request(1, "/budget-status?timeZone=America%2FBogota"))
-      );
-
-      expect(other.status).toBe(200);
-      expect(
-        (yield* Schema.decodeUnknownEffect(Report)(yield* Effect.tryPromise(() => other.json())))
-          .data.statuses
-      ).toEqual([]);
-    }).pipe(Effect.scoped, Effect.provide(NodeFileSystem.layer))
-  ));
-
-it("returns complete exact spending for multiple Budgets in the first request", () =>
-  Effect.runPromise(
+it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
+  test.effect("keeps a Budget with its User and audits every refused operation", () =>
     Effect.gen(function* () {
-      const db = yield* nativeTransactionJourney;
-      const otherCategory = "10000000-0000-4000-8000-000000000001";
-      expect(
-        (yield* Effect.tryPromise(() => db.send(request(0, "/budgets", "POST", payload())))).status
-      ).toBe(201);
-      expect(
-        (yield* Effect.tryPromise(() =>
-          db.send(
-            request(0, "/budgets", "POST", {
-              categoryId: otherCategory,
-              cap: { amount: "100", currency: "COP" },
-            })
-          )
-        )).status
-      ).toBe(201);
-      const occurredAt = DateTime.formatIso(DateTime.nowUnsafe());
-      yield* seedMonthlyMovements(db.exec, {
-        categoryId: category,
-        currency: "COP",
-        count: 2500,
-        offset: 0,
-        occurredAt,
+      const db = yield* sharedNativeTransactionJourney;
+      const [alice, bob] = db.subjects;
+      const owner = browserOf(db, alice);
+      const stranger = browserOf(db, bob);
+      const exact = budgetInput("9007199254740993.15", "USD");
+
+      const created = yield* owner("POST", "/budgets", exact);
+      expect(created).toMatchObject({
+        status: 201,
+        body: { data: saved("9007199254740993.15", "USD") },
       });
-      yield* seedMonthlyMovements(db.exec, {
-        categoryId: otherCategory,
-        currency: "COP",
-        count: 2500,
-        offset: 2500,
-        occurredAt,
+      const { data: budget } = yield* budgetIn(created.body);
+      const path = "/budgets/" + budget.id;
+
+      expect(yield* owner("GET", statusPath + "&month=2025-01")).toMatchObject({
+        status: 200,
+        body: { data: { initialized: true, statuses: [{ type: "under", budget }] } },
       });
 
-      const report = yield* Effect.tryPromise(() =>
-        db.send(request(0, "/budget-status?timeZone=America%2FBogota"))
-      );
-
-      expect(report.status).toBe(200);
-
-      const statuses = (yield* Schema.decodeUnknownEffect(Report)(
-        yield* Effect.tryPromise(() => report.json())
-      )).data.statuses;
-
-      expect(statuses.map((status) => encodeMoneyAmount(status.spent.amount))).toEqual([
-        "25",
-        "25",
+      const foreign = yield* Effect.all([
+        stranger("GET", path),
+        stranger("PUT", path, budgetInput("1", "USD")),
+        stranger("DELETE", path),
       ]);
-    }).pipe(Effect.scoped, Effect.provide(NodeFileSystem.layer))
-  ));
 
-it("denies read-scoped PAT writes and write-scoped PAT reads without disclosure or mutation", () =>
-  Effect.runPromise(
+      expect(foreign.map(({ status }) => status)).toStrictEqual([404, 404, 404]);
+      expect(yield* auditOf(db, bob)).toStrictEqual([
+        { operation: "budgets.getBudget", outcome: "not_found" },
+        { operation: "budgets.updateBudget", outcome: "not_found" },
+        { operation: "budgets.deleteBudget", outcome: "not_found" },
+      ]);
+
+      const refused = yield* Effect.all([
+        owner("POST", "/budgets", budgetInput("0")),
+        owner("PUT", path, budgetInput("5", "EUR")),
+        owner("DELETE", "/budgets/" + absentBudget),
+        owner("DELETE", "/budgets/budget"),
+        owner("GET", statusPath + "&month=2025-13"),
+      ]);
+
+      expect(refused.map(({ status }) => status)).toStrictEqual([400, 400, 404, 404, 400]);
+      expect(yield* owner("GET", path)).toMatchObject({ status: 200, body: { data: budget } });
+      expect(yield* auditOf(db, alice)).toStrictEqual([
+        { operation: "budgets.createBudget", outcome: "success" },
+        { operation: "budgets.getBudgetStatus", outcome: "success" },
+        { operation: "budgets.createBudget", outcome: "validation_failed" },
+        { operation: "budgets.updateBudget", outcome: "validation_failed" },
+        { operation: "budgets.deleteBudget", outcome: "not_found" },
+        { operation: "budgets.deleteBudget", outcome: "not_found" },
+        { operation: "budgets.getBudgetStatus", outcome: "validation_failed" },
+        { operation: "budgets.getBudget", outcome: "success" },
+      ]);
+    })
+  );
+
+  test.effect("limits a PAT to the Budget operations of its scope", () =>
     Effect.gen(function* () {
-      const db = yield* nativeTransactionJourney;
-      const readToken = `fin_${"r".repeat(8)}_${"a".repeat(43)}`;
-      const writeToken = `fin_${"w".repeat(8)}_${"b".repeat(43)}`;
-      yield* seedNativePAT({
-        db,
-        userId: users[0],
-        current: DateTime.nowUnsafe().epochMilliseconds,
-        token: readToken,
-        scopes: ["read"],
+      const db = yield* sharedNativeTransactionJourney;
+      const [alice] = db.subjects;
+      const reader = yield* patOf(db, alice, { shortId: "budgread", scopes: ["read"] });
+      const writer = yield* patOf(db, alice, { shortId: "budgwrit", scopes: ["write"] });
+
+      const created = yield* writer("create")("POST", "/budgets", budgetInput("40"));
+      const { data: budget } = yield* budgetIn(created.body);
+      const path = "/budgets/" + budget.id;
+
+      const denied = yield* Effect.all([
+        reader("denied")("POST", "/budgets", budgetInput("5", "USD")),
+        reader("other")("DELETE", path),
+        writer("other")("GET", path),
+        writer("other")("GET", statusPath),
+      ]);
+
+      expect(denied.map(({ status }) => status)).toStrictEqual([403, 403, 403, 403]);
+      expect(yield* reader("other")("GET", "/budgets")).toMatchObject({
+        status: 200,
+        body: { data: [budget] },
       });
-      yield* seedNativePAT({
-        db,
-        userId: users[0],
-        current: DateTime.nowUnsafe().epochMilliseconds,
-        token: writeToken,
-        scopes: ["write"],
-      });
-      expect(
-        (yield* Effect.tryPromise(() =>
-          db.send(patRequest(readToken, "/budgets", "POST", payload()))
-        )).status
-      ).toBe(403);
+    })
+  );
 
-      const created = yield* Effect.tryPromise(() =>
-        db.send(request(0, "/budgets", "POST", payload()))
-      );
-
-      expect(created.status).toBe(201);
-
-      const owner = (yield* Schema.decodeUnknownEffect(Created)(
-        yield* Effect.tryPromise(() => created.json())
-      )).data;
-
-      expect(
-        (yield* Effect.tryPromise(() =>
-          db.send(patRequest(readToken, `/budgets/${owner.id}`, "DELETE"))
-        )).status
-      ).toBe(403);
-
-      const denied = yield* Effect.tryPromise(() =>
-        db.send(patRequest(writeToken, `/budgets/${owner.id}`))
-      );
-
-      expect(denied.status).toBe(403);
-      expect(
-        (yield* Effect.tryPromise(() =>
-          db.send(patRequest(writeToken, "/budget-status?timeZone=America%2FBogota"))
-        )).status
-      ).toBe(403);
-      expect(
-        (yield* Effect.tryPromise(() => db.send(request(0, `/budgets/${owner.id}`)))).status
-      ).toBe(200);
-
-      const count = yield* Effect.tryPromise(() =>
-        db.exec("SELECT count(*) AS count FROM budgets WHERE user_id=?", users[0])
-      );
-
-      expect(count[0]?.count).toBe(1);
-    }).pipe(Effect.scoped, Effect.provide(NodeFileSystem.layer))
-  ));
-
-it("exposes spending without a matching Category and Currency cap in the monthly report", () =>
-  Effect.runPromise(
+  test.effect("stores one PAT Budget write per retry key, or nothing without its Audit entry", () =>
     Effect.gen(function* () {
-      const db = yield* nativeTransactionJourney;
-      expect(
-        (yield* Effect.tryPromise(() => db.send(request(0, "/budgets", "POST", payload("10000")))))
-          .status
-      ).toBe(201);
-      const unbudgetedCategory = "10000000-0000-4000-8000-000000000015";
+      const db = yield* sharedNativeTransactionJourney;
+      const [alice] = db.subjects;
+      const rows = rowsOf(db, alice);
+      const pat = yield* patOf(db, alice, { shortId: "budgetry", scopes: ["write"] });
+      const input = budgetInput("40");
+      const create = pat("create")("POST", "/budgets", input);
 
-      yield* Effect.forEach(
-        [
-          [0, category, "20000", "COP", "outflow"],
-          [0, unbudgetedCategory, "5000", "COP", "outflow"],
-          [0, category, "7.25", "USD", "outflow"],
-          [0, unbudgetedCategory, "90000", "COP", "inflow"],
-          [1, unbudgetedCategory, "999", "COP", "outflow"],
-        ] as const,
-        Effect.fnUntraced(function* ([index, categoryId, amount, currency, direction]) {
-          expect(
-            (yield* Effect.tryPromise(() =>
-              db.send(
-                request(index, "/transactions", "POST", {
-                  money: { amount, currency },
-                  categoryId,
-                  direction,
-                  occurredAt: DateTime.formatIso(DateTime.nowUnsafe()),
-                })
-              )
-            )).status
-          ).toBe(201);
-        }),
-        { discard: true }
+      const stored = rows(
+        "SELECT (SELECT count(*) FROM budgets) AS budgets,(SELECT count(*) FROM budget_month_plan_records) AS plans,(SELECT count(*) FROM canonical_request_receipts) AS receipts,(SELECT count(*) FROM commercial_allowance_consumptions) AS charges,(SELECT count(*) FROM audit_entries WHERE record_type='credential_call') AS calls,(SELECT count(*) FROM audit_entries WHERE record_type<>'credential_call') AS admissions"
       );
 
-      const response = yield* Effect.tryPromise(() =>
-        db.send(request(0, "/budget-status?timeZone=America%2FBogota"))
+      yield* rows(
+        "CREATE TRIGGER refused_audit BEFORE INSERT ON audit_entries WHEN NEW.record_type='credential_call' BEGIN SELECT RAISE(ABORT,'refused_audit'); END"
+      );
+      expect((yield* create).status).toBe(503);
+      expect(yield* stored).toStrictEqual([
+        { budgets: 0, plans: 0, receipts: 0, charges: 0, calls: 0, admissions: 0 },
+      ]);
+      yield* rows("DROP TRIGGER refused_audit");
+
+      const [created, repeated] = yield* Effect.all([create, create], { concurrency: 2 });
+      expect(created).toMatchObject({ status: 201, body: { data: saved("40") } });
+      expect(repeated).toStrictEqual(created);
+      expect(yield* stored).toStrictEqual([
+        { budgets: 1, plans: 2, receipts: 1, charges: 1, calls: 2, admissions: 1 },
+      ]);
+
+      const { data: budget } = yield* budgetIn(created.body);
+      const path = "/budgets/" + budget.id;
+      const update = pat("update")("PUT", path, budgetInput("70"));
+      const updated = yield* update;
+      expect(updated).toMatchObject({ status: 200, body: { data: saved("70") } });
+      expect(yield* update).toStrictEqual(updated);
+      expect(yield* create).toStrictEqual(created);
+      expect((yield* pat("update")("DELETE", path)).status).toBe(400);
+
+      const remove = pat("delete")("DELETE", path);
+      const removed = yield* remove;
+      expect(removed).toMatchObject({ status: 200, body: { data: budget.id } });
+      expect(yield* remove).toStrictEqual(removed);
+
+      yield* rows("UPDATE pats SET revoked_at_ms=created_at_ms+1");
+      yield* refill(db, alice);
+      expect((yield* create).status).toBe(401);
+    })
+  );
+
+  test.effect("commits Budget changes of an atomic batch together or not at all", () =>
+    Effect.gen(function* () {
+      const db = yield* sharedNativeTransactionJourney;
+      const [alice] = db.subjects;
+      const rows = rowsOf(db, alice);
+      const send = browserOf(db, alice);
+
+      const batch = (...calls: ReadonlyArray<readonly [string, unknown]>): ReturnType<Send> =>
+        send("POST", "/operations/atomic-batch", {
+          calls: calls.map(([operation, input], index) => ({
+            callId: `60000000-0000-4000-8000-00000000000${index}`,
+            operation: "budgets." + operation,
+            input,
+          })),
+        });
+
+      const refusals = rows(
+        "SELECT operation,outcome FROM audit_entries WHERE outcome<>'success' ORDER BY rowid"
       );
 
-      expect(response.status).toBe(200);
-      expect(yield* Effect.tryPromise(() => response.json())).toMatchObject({
-        data: {
-          unbudgetedExpenses: [
-            { categoryId: unbudgetedCategory, spent: { amount: "5000", currency: "COP" } },
-            { categoryId: category, spent: { amount: "7.25", currency: "USD" } },
-          ],
+      const pair = yield* batch(
+        ["createBudget", { payload: budgetInput("40") }],
+        ["createBudget", { payload: budgetInput("7", "USD") }]
+      );
+
+      expect(pair).toMatchObject({
+        status: 200,
+        body: { data: { results: [saved("40"), saved("7", "USD")].map(output) } },
+      });
+      const [kept, dropped] = (yield* resultsIn(pair.body)).data.results;
+      const params = { id: kept.output.data.id };
+
+      const update = (amount: string): readonly [string, unknown] => [
+        "updateBudget",
+        { params, payload: budgetInput(amount) },
+      ];
+
+      const mixed = yield* batch(
+        ["createBudget", { payload: budgetInput("9", "EUR") }],
+        update("55"),
+        ["deleteBudget", { params: { id: dropped.output.data.id } }]
+      );
+
+      expect(mixed).toMatchObject({
+        status: 200,
+        body: {
+          data: {
+            results: [saved("9", "EUR"), saved("55"), dropped.output.data.id].map(output),
+          },
         },
       });
 
-      const filtered = yield* Effect.tryPromise(() =>
-        db.send(
-          request(0, `/budget-status?timeZone=America%2FBogota&categoryId=${category}&currency=COP`)
-        )
-      );
-
-      expect(yield* Effect.tryPromise(() => filtered.json())).toMatchObject({
-        data: { unbudgetedExpenses: [] },
+      expect(yield* batch(["deleteBudget", { params }], update("60"))).toMatchObject({
+        status: 400,
+        body: {
+          error: { code: "not_found", failedCallIndex: 1, operation: "budgets.updateBudget" },
+        },
       });
-    }).pipe(Effect.scoped, Effect.provide(NodeFileSystem.layer))
-  ));
 
-it("freezes monthly plans, inherits forward without rollover, and isolates owners", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const db = yield* nativeTransactionJourney;
+      const caps = rows(
+        "SELECT b.currency,p.cap FROM budgets b JOIN budget_month_plan_records p ON p.kind='cap' AND p.budget_id=b.id ORDER BY b.currency"
+      );
 
-      const response = yield* Effect.tryPromise(() =>
-        db.send(
-          request(0, "/budgets", "POST", { ...payload(), month: "2026-10", groupName: "Hogar" })
+      const committed = [
+        { currency: "COP", cap: "55" },
+        { currency: "EUR", cap: "9" },
+      ];
+
+      expect(yield* caps).toStrictEqual(committed);
+      expect(yield* refusals).toStrictEqual([
+        { operation: "budgets.updateBudget", outcome: "not_found" },
+        { operation: "operations.executeAtomicBatch", outcome: "validation_failed" },
+      ]);
+
+      yield* rows(
+        "WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<16) INSERT INTO categories SELECT printf('10000000-0000-4000-8000-%012d',i),'Otros',100+i FROM seq WHERE true ON CONFLICT DO NOTHING"
+      );
+      yield* rows(
+        "INSERT INTO budgets(id,user_id,category_id,category_revision,currency,cap,created_at_ms,updated_at_ms,group_name) SELECT printf('40000000-0000-4000-8000-%012d',row_number() OVER ()),?,c.id,'co-1',k.value,'1',0,0,k.value FROM categories c,json_each(?) k LIMIT 125",
+        alice.user,
+        '["AED","AUD","BRL","CAD","CHF","CLP","CNY","DKK"]'
+      );
+
+      expect(
+        yield* batch(
+          ["createBudget", { payload: budgetInput("3", "USD") }],
+          ["createBudget", { payload: budgetInput("4", "GBP") }]
         )
+      ).toMatchObject({
+        status: 400,
+        body: {
+          error: {
+            code: "validation_failed",
+            failedCallIndex: 1,
+            operation: "budgets.createBudget",
+          },
+        },
+      });
+      expect(yield* caps).toStrictEqual(committed);
+      expect(yield* refusals).toStrictEqual([
+        { operation: "budgets.updateBudget", outcome: "not_found" },
+        { operation: "operations.executeAtomicBatch", outcome: "validation_failed" },
+        { operation: "budgets.createBudget", outcome: "validation_failed" },
+        { operation: "operations.executeAtomicBatch", outcome: "validation_failed" },
+      ]);
+
+      const last = yield* Effect.all(
+        [
+          send("POST", "/budgets", budgetInput("3", "USD")),
+          send("POST", "/budgets", budgetInput("4", "GBP")),
+        ],
+        { concurrency: 2 }
       );
 
-      expect(response.status).toBe(201);
+      expect(
+        last.map(({ status }) => status).toSorted((left, right) => left - right)
+      ).toStrictEqual([201, 400]);
+      expect(yield* rows("SELECT count(*) AS count FROM budgets")).toStrictEqual([{ count: 128 }]);
 
-      const created = yield* Schema.decodeUnknownEffect(Created)(
-        yield* Effect.tryPromise(() => response.json())
+      const sameGroup = { ...budgetInput("8", "GBP"), groupName: "COP" };
+
+      const regrouped = [
+        "updateBudget",
+        {
+          params,
+          payload: { month: "2025-01", group: { from: "COP", name: "COP", currency: "GBP" } },
+        },
+      ] as const;
+
+      const unchanged = yield* caps;
+
+      const conflict = {
+        status: 400,
+        body: { error: { message: "Two children address the same retained target." } },
+      };
+
+      expect(yield* batch(regrouped, ["createBudget", { payload: sameGroup }])).toMatchObject(
+        conflict
       );
+      expect(yield* batch(regrouped, update("70"))).toMatchObject(conflict);
+      expect(yield* caps).toStrictEqual(unchanged);
+    })
+  );
 
-      const report = (
-        month: string,
-        owner = 0
-      ): Effect.Effect<BudgetStatusReport, Cause.UnknownError | Schema.SchemaError> =>
-        Effect.gen(function* () {
-          const res = yield* Effect.tryPromise(() =>
-            db.send(request(owner, `/budget-status?timeZone=America%2FBogota&month=${month}`))
-          );
+  test.effect("follows corrected and linked Transactions while stored crossings stay", () =>
+    Effect.gen(function* () {
+      const db = yield* sharedNativeTransactionJourney;
+      const [alice, bob] = db.subjects;
+      const rows = rowsOf(db, alice);
+      const send = browserOf(db, alice);
 
-          expect(res.status).toBe(200);
+      yield* rows(
+        "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms) VALUES('grant',?,'processing_grant',0)",
+        alice.user
+      );
+      const created = yield* budgetIn((yield* send("POST", "/budgets", budgetInput("100"))).body);
+      const occurredAt = created.data.createdAt;
 
-          return (yield* Schema.decodeUnknownEffect(Report)(
-            yield* Effect.tryPromise(() => res.json())
-          )).data;
+      yield* rowsOf(db, bob)(
+        "INSERT INTO transactions(id,user_id,amount,currency,direction,category_id,occurred_at_ms,created_at_ms) VALUES (?,?,'120.5','COP','outflow',?,?,0)",
+        absentBudget,
+        bob.user,
+        category,
+        DateTime.toEpochMillis(DateTime.makeUnsafe(occurredAt))
+      );
+      yield* rows("UPDATE category_opportunities SET next_ms=4102444800000");
+
+      const capture = Effect.fn(function* () {
+        const { body } = yield* send("POST", "/transactions", {
+          money: { amount: "120.5", currency: "COP" },
+          direction: "outflow",
+          categoryId: category,
+          occurredAt,
         });
 
-      const preview = yield* report("2026-11");
-      expect(preview.initialized).toBe(false);
-      expect(
-        encodeMoneyAmount(Option.getOrThrow(EffectArray.head(preview.statuses)).budget.cap.amount)
-      ).toBe("100");
-
-      yield* Effect.forEach(
-        [
-          ["2026-11", "200"],
-          ["2026-10", "50"],
-        ],
-        Effect.fnUntraced(function* ([month, cap]) {
-          const saved = yield* Effect.tryPromise(() =>
-            db.send(request(0, `/budgets/${created.data.id}`, "PUT", { ...payload(cap), month }))
-          );
-
-          expect(saved.status).toBe(200);
-          expect(
-            encodeMoneyAmount(
-              (yield* Schema.decodeUnknownEffect(Created)(
-                yield* Effect.tryPromise(() => saved.json())
-              )).data.cap.amount
-            )
-          ).toBe(cap);
-        }),
-        { discard: true }
-      );
-
-      expect(
-        encodeMoneyAmount(
-          Option.getOrThrow(EffectArray.head((yield* report("2026-10")).statuses)).budget.cap.amount
-        )
-      ).toBe("50");
-      const november = yield* report("2026-11");
-      expect(november.initialized).toBe(true);
-      expect(
-        encodeMoneyAmount(Option.getOrThrow(EffectArray.head(november.statuses)).budget.cap.amount)
-      ).toBe("200");
-      expect(
-        encodeMoneyAmount(
-          Option.getOrThrow(EffectArray.head((yield* report("2026-12")).statuses)).budget.cap.amount
-        )
-      ).toBe("200");
-      expect((yield* report("2026-09")).statuses).toEqual([]);
-      expect((yield* report("2026-11", 1)).statuses).toEqual([]);
-      yield* Effect.sleep("250 millis");
-
-      const renamed = yield* Effect.tryPromise(() =>
-        db.send(
-          request(0, `/budgets/${created.data.id}`, "PUT", {
-            ...payload("200"),
-            month: "2026-11",
-            groupName: "Casa",
-            groupCategoryIds: [category],
-          })
-        )
-      );
-
-      expect(renamed.status).toBe(200);
-      expect(
-        Option.getOrThrow(EffectArray.head((yield* report("2026-10")).statuses)).budget.groupName
-      ).toBe("Casa");
-      expect(
-        (yield* Effect.tryPromise(() =>
-          db.send(request(0, "/budget-status?timeZone=America%2FBogota&month=2026-13"))
-        )).status
-      ).toBe(400);
-    }).pipe(Effect.scoped, Effect.provide(NodeFileSystem.layer))
-  ));
-
-const canonicalBurstRefill =
-  canonicalRequestProtection.intervalMs * canonicalRequestProtection.burst;
-
-const groupCurrenciesAt = (
-  db: Effect.Success<typeof nativeTransactionJourney>,
-  month: string,
-  owner = 0
-): Effect.Effect<ReadonlyArray<string>, Cause.UnknownError | Schema.SchemaError> =>
-  Effect.gen(function* () {
-    const response = yield* Effect.tryPromise(() =>
-      db.send(request(owner, `/budget-status?timeZone=America%2FBogota&month=${month}`))
-    );
-
-    const report = yield* Schema.decodeUnknownEffect(Schema.Struct({ data: BudgetStatusReport }))(
-      yield* Effect.tryPromise(() => response.json())
-    );
-
-    return report.data.statuses.map((status) => status.budget.cap.currency);
-  });
-
-it("versions currency for every group member without changing earlier months or another owner", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const db = yield* nativeTransactionJourney;
-
-      const response = yield* Effect.tryPromise(() =>
-        db.send(
-          request(0, "/budgets", "POST", { ...payload(), month: "2026-10", groupName: "Hogar" })
-        )
-      );
-
-      const created = yield* Schema.decodeUnknownEffect(Created)(
-        yield* Effect.tryPromise(() => response.json())
-      );
-
-      const second = "10000000-0000-4000-8000-000000000012";
-      expect(
-        (yield* Effect.tryPromise(() =>
-          db.send(
-            request(0, "/budgets", "POST", {
-              categoryId: second,
-              cap: { amount: "250", currency: "COP" },
-              month: "2026-10",
-              groupName: "Hogar",
-            })
-          )
-        )).status
-      ).toBe(201);
-      expect(
-        (yield* Effect.tryPromise(() =>
-          db.send(
-            request(1, "/budgets", "POST", { ...payload(), month: "2026-10", groupName: "Hogar" })
-          )
-        )).status
-      ).toBe(201);
-      expect(
-        (yield* Effect.tryPromise(() =>
-          db.send(
-            request(0, `/budgets/${created.data.id}`, "PUT", {
-              ...payload(),
-              month: "2026-11",
-              groupName: "Hogar",
-              groupCategoryIds: [category, second],
-              groupCurrency: "USD",
-            })
-          )
-        )).status
-      ).toBe(200);
-      expect(yield* groupCurrenciesAt(db, "2026-10")).toEqual(["COP", "COP"]);
-      expect(yield* groupCurrenciesAt(db, "2026-11")).toEqual(["USD", "USD"]);
-      expect(yield* groupCurrenciesAt(db, "2026-12")).toEqual(["USD", "USD"]);
-      expect((yield* groupCurrenciesAt(db, "2026-11", 1))[0]).toBe("COP");
-
-      const staleGroup = yield* Effect.tryPromise(() =>
-        db.send(
-          request(0, `/budgets/${created.data.id}`, "PUT", {
-            ...payload(),
-            month: "2026-11",
-            groupName: "Borrador",
-            groupCategoryIds: [category, second],
-            groupCurrency: "COP",
-          })
-        )
-      );
-
-      expect(staleGroup.status).toBe(400);
-      expect(yield* Effect.tryPromise(() => staleGroup.json())).toMatchObject({
-        error: { code: "validation_failed", fields: [{ path: "cap.currency" }] },
+        return (yield* transactionIn(body)).data.id;
       });
-      expect(yield* groupCurrenciesAt(db, "2026-11")).toEqual(["USD", "USD"]);
-      yield* Effect.sleep(canonicalBurstRefill);
 
-      yield* Effect.forEach(
-        ["2026-10", "2026-11"],
-        Effect.fnUntraced(function* (month) {
-          const duplicate = yield* Effect.tryPromise(() =>
-            db.send(
-              request(0, "/budgets", "POST", {
-                categoryId: second,
-                cap: { amount: "100", currency: "USD" },
-                month,
-              })
-            )
-          );
-
-          expect(duplicate.status).toBe(400);
-        }),
-        { discard: true }
+      const crossings = rows(
+        "SELECT threshold,grant_id,crossing_json->>'$.cap.amount' AS cap,crossing_json->>'$.spent.amount' AS spent FROM budget_threshold_crossings ORDER BY threshold"
       );
 
-      expect(
-        (yield* Effect.tryPromise(() =>
-          db.send(
-            request(0, `/budgets/${created.data.id}`, "PUT", {
-              categoryId: category,
-              cap: { amount: "100", currency: "EUR" },
-              month: "2026-11",
-              groupName: "Hogar",
-            })
-          )
-        )).status
-      ).toBe(400);
-      expect(yield* groupCurrenciesAt(db, "2026-11")).toEqual(["USD", "USD"]);
-    }).pipe(Effect.scoped, Effect.provide(NodeFileSystem.layer))
-  ));
+      const spent = send("GET", statusPath).pipe(
+        Effect.flatMap(({ body }) => reportIn(body)),
+        Effect.map(({ data }) => data.statuses[0].spent.amount)
+      );
 
-it.each(["2026-09", "2026-12"])(
-  "refuses group currency precision loss from a member cap saved in %s",
-  (capMonth) =>
-    Effect.runPromise(
+      const crossed = [
+        { threshold: 80, grant_id: null, cap: "100", spent: "120.5" },
+        { threshold: 100, grant_id: null, cap: "100", spent: "120.5" },
+      ];
+
+      const first = yield* capture();
+      expect(yield* crossings).toStrictEqual(crossed);
+      const second = yield* capture();
+
+      const foreign = yield* send("POST", "/transactions/link", {
+        firstTransactionId: first,
+        secondTransactionId: absentBudget,
+      });
+
+      expect(foreign.status).toBe(404);
+      expect(yield* spent).toBe("241");
+
+      const pair = { firstTransactionId: first, secondTransactionId: second };
+      expect((yield* send("POST", "/transactions/link", pair)).status).toBe(200);
+      expect(yield* spent).toBe("120.5");
+      yield* refill(db, alice);
+
+      const revision = rows("SELECT fact_revision AS revision FROM transaction_projection_state");
+
+      const correct = Effect.fn(function* (
+        id: string,
+        expectedRevision: number,
+        changes: typeof UpdateTransactionInput.Encoded.changes
+      ) {
+        const before = yield* revision;
+        const { status } = yield* send("PUT", "/transactions/" + id, { expectedRevision, changes });
+
+        expect(yield* revision).not.toEqual(before);
+
+        return { status, spent: yield* spent };
+      });
+
+      expect(yield* correct(first, 0, { money: { amount: "50", currency: "COP" } })).toStrictEqual({
+        status: 200,
+        spent: "50",
+      });
+      expect(yield* correct(second, 0, { money: { amount: "70", currency: "COP" } })).toStrictEqual(
+        { status: 200, spent: "70" }
+      );
+      expect(yield* correct(first, 1, { notes: "Almuerzo" })).toStrictEqual({
+        status: 200,
+        spent: "70",
+      });
+      expect((yield* send("POST", "/transactions/unlink", pair)).status).toBe(200);
+      expect(yield* spent).toBe("120");
+
+      expect(yield* crossings).toStrictEqual(crossed);
+      expect(yield* rows("SELECT next_ms,closed_ms FROM category_opportunities")).toStrictEqual([
+        { next_ms: 4102444800000, closed_ms: null },
+      ]);
+      expect(yield* rows("SELECT * FROM category_alert_groups")).toStrictEqual([]);
+      expect(yield* rowsOf(db, bob)("SELECT * FROM budget_threshold_crossings")).toStrictEqual([]);
+    })
+  );
+
+  test.effect(
+    "reads both budget months through a linked correction interrupting an owner rebuild",
+    () =>
       Effect.gen(function* () {
-        const db = yield* nativeTransactionJourney;
+        const db = yield* sharedNativeTransactionJourney;
+        const [alice] = db.subjects;
+        const rows = rowsOf(db, alice);
+        const send = browserOf(db, alice);
+        yield* rows(
+          "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms) VALUES('grant',?,'processing_grant',0)",
+          alice.user
+        );
+        const created = yield* budgetIn((yield* send("POST", "/budgets", budgetInput("100"))).body);
+        const now = created.data.createdAt;
 
-        const response = yield* Effect.tryPromise(() =>
-          db.send(
-            request(0, "/budgets", "POST", {
-              categoryId: category,
-              cap: { amount: "100", currency: "USD" },
-              month: "2026-08",
-              groupName: "Hogar",
-            })
-          )
+        const localDate = DateTime.makeUnsafe(now).pipe(
+          DateTime.subtract({ hours: 5 }),
+          DateTime.formatIsoDate
         );
 
-        const created = yield* Schema.decodeUnknownEffect(Created)(
-          yield* Effect.tryPromise(() => response.json())
+        const month = localDate.slice(0, 7);
+
+        const earlier = DateTime.subtract(DateTime.makeUnsafe(month + "-01T12:00:00Z"), {
+          days: 1,
+        });
+
+        const previous = DateTime.formatIsoDate(earlier).slice(0, 7);
+        expect((yield* send("POST", "/budgets", budgetInput("100", "USD"))).status).toBe(201);
+
+        const capture = Effect.fn(function* (currency: string, occurredAt: string) {
+          const response = yield* send("POST", "/transactions", {
+            money: { amount: "120", currency },
+            direction: "outflow",
+            categoryId: category,
+            occurredAt,
+          });
+
+          return (yield* transactionIn(response.body)).data.id;
+        });
+
+        const first = yield* capture("COP", now);
+        const second = yield* capture("COP", now);
+        yield* capture("USD", now);
+        yield* capture("COP", DateTime.formatIso(earlier));
+        const pair = { firstTransactionId: first, secondTransactionId: second };
+
+        const statuses = Schema.decodeUnknownEffect(
+          Schema.Struct({
+            data: Schema.Struct({
+              statuses: Schema.Array(
+                Schema.Struct({
+                  spent: Schema.Struct({ currency: Schema.String, amount: Schema.String }),
+                })
+              ),
+            }),
+          })
         );
 
-        const second = "10000000-0000-4000-8000-000000000012";
+        const compare = Effect.fn(function* (period: string) {
+          yield* refill(db, alice);
+          const report = yield* send("GET", statusPath + "&month=" + period);
+          const { data } = yield* statuses(report.body);
 
-        const other = yield* Effect.tryPromise(() =>
-          db.send(
-            request(0, "/budgets", "POST", {
-              categoryId: second,
-              cap: { amount: "50", currency: "USD" },
-              month: "2026-08",
-              groupName: "Hogar",
-            })
-          )
-        );
+          const sums = yield* rows(
+            "SELECT c.value AS currency,CAST(coalesce(sum(CAST(t.amount AS INTEGER)),0) AS TEXT) AS amount FROM json_each('[\"COP\",\"USD\"]') c LEFT JOIN transaction_effective_source t ON t.currency=c.value AND strftime('%Y-%m',t.occurred_at_ms/1000,'unixepoch','-5 hours')=? AND t.direction='outflow' AND t.category_id=? GROUP BY c.value ORDER BY c.value",
+            period,
+            category
+          );
 
-        const member = yield* Schema.decodeUnknownEffect(Created)(
-          yield* Effect.tryPromise(() => other.json())
-        );
+          expect(sortedSpending(data.statuses)).toEqual(sums);
+        });
 
+        const both = compare(previous).pipe(Effect.andThen(compare(month)));
+        yield* both;
+        expect((yield* send("POST", "/transactions/link", pair)).status).toBe(200);
+        yield* both;
+
+        const clear = Effect.gen(function* () {
+          yield* rows("UPDATE transaction_projection_state SET readiness='dirty'");
+          yield* rows("DELETE FROM transaction_projection_leaf");
+          yield* rows("DELETE FROM transaction_projection_bucket");
+          yield* rows("DELETE FROM transaction_projection_digit");
+          yield* rows("UPDATE transaction_projection_state SET readiness='rebuilding'");
+        });
+
+        const rebuild =
+          "INSERT INTO transaction_projection_leaf(user_id,id,amount,currency,direction,category_id,category_revision,counterparty,notes,occurred_at_ms,created_at_ms,revision) SELECT user_id,id,amount,currency,direction,category_id,category_revision,counterparty,notes,occurred_at_ms,created_at_ms,revision FROM transaction_effective_source";
+
+        yield* clear;
+        yield* rows(rebuild + " ORDER BY id LIMIT 1");
         expect(
-          (yield* Effect.tryPromise(() =>
-            db.send(
-              request(0, `/budgets/${member.data.id}`, "PUT", {
-                categoryId: second,
-                cap: { amount: "10.25", currency: "USD" },
-                month: capMonth,
-                groupName: "Hogar",
-              })
-            )
-          )).status
+          (yield* send("PUT", "/transactions/" + second, {
+            expectedRevision: 0,
+            changes: {
+              money: { currency: "USD", amount: "90" },
+              occurredAt: DateTime.formatIso(earlier),
+            },
+          })).status
         ).toBe(200);
+        expect(yield* rows("SELECT readiness FROM transaction_projection_state")).toEqual([
+          { readiness: "dirty" },
+        ]);
+        yield* both;
+        yield* clear;
+        yield* rows(rebuild);
+        yield* rows("UPDATE transaction_projection_state SET readiness='ready'");
+        yield* both;
+        expect((yield* send("POST", "/transactions/unlink", pair)).status).toBe(200);
+        yield* both;
+        expect((yield* send("DELETE", "/transactions/" + second)).status).toBe(200);
+        yield* both;
         expect(
-          (yield* Effect.tryPromise(() =>
-            db.send(
-              request(0, `/budgets/${created.data.id}`, "PUT", {
-                categoryId: category,
-                cap: { amount: "100", currency: "USD" },
-                month: "2026-11",
-                groupName: "Hogar",
-                groupCategoryIds: [category, second],
-                groupCurrency: "JPY",
-              })
-            )
-          )).status
-        ).toBe(400);
-        expect(yield* groupCurrenciesAt(db, "2026-11")).toEqual(["USD", "USD"]);
-        expect(
-          yield* Effect.tryPromise(() =>
-            db.exec(
-              "SELECT 1 FROM budget_month_plan_records WHERE kind='plan' AND user_id=? AND month='2026-11'",
-              users[0]
-            )
+          yield* rows(
+            "SELECT threshold,count(*) AS n,count(DISTINCT budget_id) AS budgets,count(DISTINCT month_start) AS months FROM budget_threshold_crossings GROUP BY threshold ORDER BY threshold"
           )
-        ).toEqual([]);
-      }).pipe(Effect.scoped, Effect.provide(NodeFileSystem.layer))
-    )
-);
+        ).toEqual([
+          { threshold: 80, n: 2, budgets: 2, months: 1 },
+          { threshold: 100, n: 2, budgets: 2, months: 1 },
+        ]);
+      })
+  );
+});

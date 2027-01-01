@@ -1,475 +1,271 @@
-import {
-  Cause,
-  Clock,
-  Context,
-  Data,
-  Effect,
-  Exit,
-  Fiber,
-  Layer,
-  Option,
-  Predicate,
-  Schema,
-  type Scope,
-} from "effect";
-import { type JWK, SignJWT, exportJWK, generateKeyPair } from "jose";
+import { expect, it } from "@effect/vitest";
+import { Cause, Context, Effect, Exit, Fiber, Layer, Option } from "effect";
 import { FetchHttpClient, HttpClient } from "effect/http";
-import { afterEach, assert, expect, it, vi } from "vitest";
-import type { SupportAccessConfiguration } from "./recovery-contract";
+import { TestClock } from "effect/testing";
+import { SignJWT, exportJWK, generateKeyPair } from "jose";
 import { OutboundHttpLive } from "~/outbound-http/outbound-http-runtime";
-import { makeAccessSigningKeysOutboundHttp } from "~/outbound-http/operations";
+import { accessSigningKeysOutboundHttp } from "~/outbound-http/operations";
 import { handleSupportProof } from "~/recovery/internal/support-recovery";
 
-const isRequest = Schema.is(Schema.instanceOf(Request));
+const instant = 1_700_000_000_000;
 
-class TestFailure extends Data.TaggedError("TestFailure")<{ cause: unknown }> {}
+const issuedAt = instant / 1000;
 
-const wait = <A>(run: () => Promise<A>): Effect.Effect<A, TestFailure> =>
-  Effect.tryPromise({ try: run, catch: (cause) => new TestFailure({ cause }) });
+const lifetime = 900;
 
-afterEach(() => vi.restoreAllMocks());
+const audience = "support";
 
-let sequence = 0;
+const signing = Effect.gen(function* () {
+  const { privateKey, publicKey } = yield* Effect.tryPromise(() => generateKeyPair("RS256"));
+  const jwk = yield* Effect.tryPromise(() => exportJWK(publicKey));
 
-const fetchUrl = (input: string | URL | Request): string => {
-  if (Predicate.isString(input)) return input;
+  return { privateKey, keys: { keys: [{ ...jwk, kid: "access", alg: "RS256" }] } };
+}).pipe(Effect.orDie, Effect.cached, Effect.runSync);
 
-  if (isRequest(input)) return input.url;
-
-  return input.href;
-};
-
-const RecoveryBody = Schema.fromJsonString(
-  Schema.Struct({
-    pairingCode: Schema.String,
-    backupRecoveryCode: Schema.String,
-  })
-);
-
-const ownedClock = (live: Clock.Clock, current: () => number): Clock.Clock => ({
-  currentTimeMillisUnsafe: current,
-  currentTimeMillis: Effect.sync(current),
-  currentTimeNanosUnsafe: () => BigInt(current()) * 1_000_000n,
-  currentTimeNanos: Effect.sync(() => BigInt(current()) * 1_000_000n),
-  monotonicTimeNanosUnsafe: () => live.monotonicTimeNanosUnsafe(),
-  monotonicTimeNanos: live.monotonicTimeNanos,
-  sleep: (duration) => live.sleep(duration),
-});
-
-type AssertionTimes = Readonly<{
-  issuedAt: number;
-  expiresAt: number;
-  subject: Option.Option<string>;
+type HeldBody = Readonly<{
+  stream: ReadableStream<Uint8Array>;
+  pulled: Promise<void>;
+  cancelled: Promise<void>;
+  wasPulled: () => boolean;
 }>;
 
-type Fixture = {
-  admitted: number;
-  approved: number;
-  config: SupportAccessConfiguration;
-  request: (assertion: string) => Request;
-  assertion: (times: AssertionTimes) => Effect.Effect<string, TestFailure>;
-  jwk: JWK;
-  httpClient: HttpClient.HttpClient;
+const never = Promise.withResolvers<void>().promise;
+
+const heldBody = (answer: Option.Option<Uint8Array>, settled: Promise<void> = never): HeldBody => {
+  const pulled = Promise.withResolvers<void>();
+  const cancelled = Promise.withResolvers<void>();
+  let reads = 0;
+
+  const stream = new ReadableStream<Uint8Array>(
+    {
+      pull: (controller): Promise<void> => {
+        reads += 1;
+        pulled.resolve();
+
+        if (Option.isNone(answer)) return never;
+        controller.enqueue(answer.value);
+
+        return Promise.resolve();
+      },
+      cancel: (): Promise<void> => {
+        cancelled.resolve();
+
+        return settled;
+      },
+    },
+    { highWaterMark: 0 }
+  );
+
+  return {
+    stream,
+    pulled: pulled.promise,
+    cancelled: cancelled.promise,
+    wasPulled: () => reads > 0,
+  };
 };
 
-const setup = (): Effect.Effect<Fixture, TestFailure, Scope.Scope> =>
-  Effect.gen(function* () {
-    const config = {
-      CLOUDFLARE_ACCESS_ISSUER: `https://support-clock-${++sequence}.cloudflareaccess.com`,
-      CLOUDFLARE_ACCESS_AUDIENCE: "support-clock-audience",
-    };
+const payload = JSON.stringify({
+  pairingCode: "ABCD-2345",
+  backupRecoveryCode: "AAAAA-BBBBB-CCCCC-DDDDD-EEEEE",
+});
 
-    const { publicKey, privateKey } = yield* wait(() => generateKeyPair("RS256"));
+let issuers = 0;
 
-    const jwk: JWK = {
-      ...(yield* wait(() => exportJWK(publicKey))),
-      kid: "support-clock-key",
-      alg: "RS256",
-      use: "sig",
-    };
+const controller = (): AbortController => new AbortController();
 
-    vi.spyOn(globalThis, "fetch").mockImplementation((input): Promise<Response> => {
-      expect(fetchUrl(input)).toBe(`${config.CLOUDFLARE_ACCESS_ISSUER}/cdn-cgi/access/certs`);
+const fetching = (answer: Effect.Effect<Response>): typeof globalThis.fetch =>
+  Object.assign(
+    (_input: string | URL | Request, init?: RequestInit) =>
+      Effect.runPromise(
+        answer,
+        Option.match(Option.fromNullishOr(init?.signal), {
+          onNone: () => ({}),
+          onSome: (signal) => ({ signal }),
+        })
+      ),
+    { preconnect: (): void => undefined }
+  );
 
-      return Promise.resolve(Response.json({ keys: [jwk] }));
-    });
+const scene = Effect.fn(function* (
+  keys: (published: Response) => Effect.Effect<Response>,
+  body: BodyInit = payload,
+  expiresAt: number = issuedAt + lifetime
+) {
+  yield* TestClock.setTime(instant);
+  const { privateKey, keys: published } = yield* signing;
+  issuers += 1;
+  const issuer = `https://support-${issuers}.cloudflareaccess.com`;
+  const decisions: Array<string> = [];
+  const abort = controller();
 
-    const body = yield* Schema.encodeEffect(RecoveryBody)({
-      pairingCode: "BCDF-GHJK",
-      backupRecoveryCode: "ABCDE-FGHJK-LMNPQ-RSTUV-WXYZ2",
-    }).pipe(Effect.mapError((cause) => new TestFailure({ cause })));
+  const assertion = yield* Effect.tryPromise(() =>
+    new SignJWT({})
+      .setProtectedHeader({ alg: "RS256", kid: "access" })
+      .setIssuer(issuer)
+      .setAudience(audience)
+      .setSubject("operator")
+      .setIssuedAt(issuedAt)
+      .setExpirationTime(expiresAt)
+      .sign(privateKey)
+  );
 
-    const clients = yield* Layer.build(OutboundHttpLive).pipe(
-      Effect.provideService(FetchHttpClient.Fetch, globalThis.fetch)
-    );
+  const clients = yield* Layer.build(OutboundHttpLive).pipe(
+    Effect.provideService(FetchHttpClient.Fetch, fetching(keys(Response.json(published))))
+  );
 
-    return {
-      admitted: 0,
-      approved: 0,
-      config,
-      jwk,
-      httpClient: Context.get(clients, HttpClient.HttpClient),
-      request: (assertion): Request =>
-        new Request("https://api.fidyapp.com/internal/support-recovery", {
-          method: "POST",
-          headers: { "content-type": "application/json", "cf-access-jwt-assertion": assertion },
-          body,
-        }),
-      assertion: ({ issuedAt, expiresAt, subject }): Effect.Effect<string, TestFailure> =>
-        wait(() =>
-          new SignJWT({})
-            .setProtectedHeader({ alg: "RS256", kid: "support-clock-key" })
-            .setIssuer(config.CLOUDFLARE_ACCESS_ISSUER)
-            .setAudience(config.CLOUDFLARE_ACCESS_AUDIENCE)
-            .setSubject(Option.getOrElse(subject, () => "support-clock-operator"))
-            .setIssuedAt(issuedAt)
-            .setExpirationTime(expiresAt)
-            .sign(privateKey)
-        ),
-    };
+  const http = yield* accessSigningKeysOutboundHttp(issuer).pipe(
+    Effect.provideService(HttpClient.HttpClient, Context.get(clients, HttpClient.HttpClient))
+  );
+
+  const request = new Request("https://core.internal/internal/support-recovery", {
+    method: "POST",
+    headers: { "content-type": "application/json", "cf-access-jwt-assertion": assertion },
+    body,
+    signal: abort.signal,
+    duplex: "half",
   });
 
-const checkProof = Effect.fn(function* ({
-  request,
-  fixture,
-}: {
-  request: Request;
-  fixture: Fixture;
-}) {
-  return yield* handleSupportProof({
+  const answer = handleSupportProof({
     request,
-    config: fixture.config,
-    http: makeAccessSigningKeysOutboundHttp({
-      issuer: fixture.config.CLOUDFLARE_ACCESS_ISSUER,
-      httpClient: yield* HttpClient.HttpClient,
-    }),
-    admit: () => {
-      fixture.admitted++;
+    http,
+    config: { CLOUDFLARE_ACCESS_ISSUER: issuer, CLOUDFLARE_ACCESS_AUDIENCE: audience },
+    admit: ({ subject }) => {
+      decisions.push(`admit ${subject}`);
 
       return Promise.resolve("allowed");
     },
-    approve: () => {
-      fixture.approved++;
+    approve: ({ operator, publicCode }) => {
+      decisions.push(`approve ${operator.subject} ${publicCode}`);
 
       return Promise.resolve(Response.json({ status: "approved" }));
     },
   });
+
+  return { answer, abort, decisions };
 });
 
-it.each(["owning Effect", "native Request"])(
-  "initiates held support body cleanup on %s cancellation without a later recovery decision",
-  (source) => {
-    const requestAbort = new AbortController();
-    const ready = Promise.withResolvers<void>();
-    const released = Promise.withResolvers<void>();
-    const cancelled = Promise.withResolvers<void>();
-    const cancelSettled = Promise.withResolvers<void>();
-    let cancelStarted = false;
+const expectUnauthorized = Effect.fn(function* (response: Response) {
+  expect(response.status).toBe(401);
+  expect(response.headers.get("cache-control")).toBe("no-store");
+  expect(yield* Effect.tryPromise(() => response.json())).toEqual({ status: "unauthorized" });
+});
 
-    return Effect.runPromise(
-      Effect.gen(function* () {
-        const current = yield* Clock.currentTimeMillis;
-        const fixture = yield* setup();
+it.effect("approves once with an assertion that only the supplied Clock finds current", () =>
+  Effect.gen(function* () {
+    const { answer, decisions } = yield* scene(Effect.succeed);
 
-        const assertion = yield* fixture.assertion({
-          subject: Option.none(),
-          issuedAt: Math.floor(current / 1000),
-          expiresAt: Math.floor(current / 1000) + 300,
-        });
+    expect((yield* answer).status).toBe(200);
+    expect(decisions).toEqual(["admit operator", "approve operator ABCD-2345"]);
+  })
+);
 
-        const original = fixture.request(assertion);
-        const bytes = new Uint8Array(yield* wait(() => original.arrayBuffer()));
+it.effect("refuses an assertion that lives longer than 15 minutes before any admission", () =>
+  Effect.gen(function* () {
+    const { answer, decisions } = yield* scene(Effect.succeed, payload, issuedAt + lifetime + 1);
 
-        const request = new Request(original.url, {
-          method: "POST",
-          headers: original.headers,
-          signal: requestAbort.signal,
-          body: new ReadableStream<Uint8Array>(
-            {
-              pull(controller): Promise<void> {
-                ready.resolve();
+    yield* expectUnauthorized(yield* answer);
+    expect(decisions).toEqual([]);
+  })
+);
 
-                return released.promise.then(() => {
-                  if (!cancelStarted) {
-                    controller.enqueue(bytes);
-                    controller.close();
-                  }
-                });
-              },
-              cancel(): Promise<void> {
-                cancelStarted = true;
-                cancelled.resolve();
+it.effect.each([
+  { name: "at its exact expiry", before: lifetime, during: lifetime },
+  { name: "issued in the future", before: -1, during: -1 },
+  { name: "that expires while the signing keys load", before: 0, during: lifetime },
+])("refuses an assertion $name before any admission", ({ before, during }) =>
+  Effect.gen(function* () {
+    const loading = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
 
-                return cancelSettled.promise;
-              },
-            },
-            { highWaterMark: 0 }
-          ),
-        });
-
-        const pending = yield* checkProof({
-          request,
-          fixture,
-        }).pipe(Effect.provideService(HttpClient.HttpClient, fixture.httpClient), Effect.forkChild);
-
-        yield* wait(() => ready.promise);
-
-        if (source === "owning Effect") yield* Fiber.interrupt(pending);
-        else {
-          requestAbort.abort();
-          yield* wait(() => cancelled.promise).pipe(Effect.timeout("250 millis"));
-        }
-
-        const exit = yield* Fiber.await(pending);
-        expect(Exit.isFailure(exit)).toBe(true);
-
-        assert(Exit.isFailure(exit));
-        expect(Cause.hasInterruptsOnly(exit.cause)).toBe(true);
-
-        expect(cancelStarted).toBe(true);
-        expect(request.body?.locked).toBe(false);
-        expect(fixture.admitted).toBe(1);
-        expect(fixture.approved).toBe(0);
-      }).pipe(
-        Effect.ensuring(
-          Effect.sync(() => {
-            requestAbort.abort();
-            released.resolve();
-            cancelSettled.resolve();
-          })
-        ),
-        Effect.scoped
+    const { answer, decisions } = yield* scene((published) =>
+      Effect.sync(loading.resolve).pipe(
+        Effect.andThen(Effect.tryPromise(() => release.promise)),
+        Effect.orDie,
+        Effect.as(published)
       )
     );
-  }
+
+    yield* TestClock.setTime(instant + before * 1000);
+    const running = yield* Effect.forkScoped(answer);
+    yield* Effect.tryPromise(() => loading.promise);
+    yield* TestClock.setTime(instant + during * 1000);
+    release.resolve();
+    yield* expectUnauthorized(yield* Fiber.join(running));
+    expect(decisions).toEqual([]);
+  })
 );
 
-it.each([
-  {
-    description:
-      "refuses exact assertion expiry on the supplied Clock before consuming recovery proof",
-    clockOffset: 300,
-  },
-  {
-    description:
-      "refuses future-issued assertions on the supplied Clock before consuming recovery proof",
-    clockOffset: -60,
-  },
-])("$description", ({ clockOffset }) =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const nativeSeconds = Math.floor((yield* Clock.currentTimeMillis) / 1000);
-      const current = (nativeSeconds + clockOffset) * 1000;
-      const clock = ownedClock(yield* Clock.Clock, () => current);
-      const fixture = yield* setup().pipe(Effect.provideService(Clock.Clock, clock));
+it.effect.each([
+  { name: "settles", settled: Promise.resolve() },
+  { name: "never settles", settled: Promise.withResolvers<void>().promise },
+])("refuses oversized signing keys whose cancel $name without reading the request", ({ settled }) =>
+  Effect.gen(function* () {
+    const keys = heldBody(Option.some(new Uint8Array(1_000_000)), settled);
+    const body = heldBody(Option.none());
 
-      const assertion = yield* fixture.assertion({
-        subject: Option.none(),
-        issuedAt: nativeSeconds,
-        expiresAt: nativeSeconds + 300,
-      });
-
-      const response = yield* checkProof({
-        request: fixture.request(assertion),
-        fixture,
-      }).pipe(
-        Effect.provideService(HttpClient.HttpClient, fixture.httpClient),
-        Effect.provideService(Clock.Clock, clock)
-      );
-
-      expect(response.status).toBe(401);
-      expect(yield* wait(() => response.json())).toEqual({ status: "unauthorized" });
-      expect(response.headers.get("cache-control")).toBe("no-store");
-      expect(fixture.admitted).toBe(0);
-      expect(fixture.approved).toBe(0);
-    }).pipe(Effect.scoped)
-  )
-);
-
-it("refuses an assertion that expires on the supplied Clock while foreign key verification is held", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      let current = Math.floor((yield* Clock.currentTimeMillis) / 1000) * 1000;
-      const clock = ownedClock(yield* Clock.Clock, () => current);
-      const fixture = yield* setup().pipe(Effect.provideService(Clock.Clock, clock));
-
-      const expiresAt = current / 1000 + 300;
-
-      const assertion = yield* fixture.assertion({
-        subject: Option.none(),
-        issuedAt: current / 1000,
-        expiresAt,
-      });
-
-      const requested = Promise.withResolvers<void>();
-      const keys = Promise.withResolvers<Response>();
-      vi.spyOn(globalThis, "fetch").mockImplementation((input): Promise<Response> => {
-        expect(fetchUrl(input)).toBe(
-          `${fixture.config.CLOUDFLARE_ACCESS_ISSUER}/cdn-cgi/access/certs`
-        );
-        requested.resolve();
-
-        return keys.promise;
-      });
-
-      const pending = yield* checkProof({
-        request: fixture.request(assertion),
-        fixture,
-      }).pipe(
-        Effect.provideService(HttpClient.HttpClient, fixture.httpClient),
-        Effect.provideService(Clock.Clock, clock),
-        Effect.forkChild
-      );
-
-      yield* wait(() => requested.promise);
-      current = expiresAt * 1000;
-      keys.resolve(Response.json({ keys: [fixture.jwk] }));
-      const response = yield* Fiber.join(pending);
-      expect(response.status).toBe(401);
-      expect(yield* wait(() => response.json())).toEqual({ status: "unauthorized" });
-      expect(fixture.admitted).toBe(0);
-      expect(fixture.approved).toBe(0);
-    }).pipe(Effect.scoped)
-  ));
-
-it.each(["settled", "pending"] as const)(
-  "rejects oversized streamed signing keys with %s cancellation before consuming recovery proof",
-  (cancellation) => {
-    const cancelSettled = Promise.withResolvers<void>();
-
-    return Effect.runPromise(
-      Effect.gen(function* () {
-        const current = Math.floor((yield* Clock.currentTimeMillis) / 1000) * 1000;
-        const fixture = yield* setup();
-
-        const assertion = yield* fixture.assertion({
-          subject: Option.none(),
-          issuedAt: current / 1000,
-          expiresAt: current / 1000 + 300,
-        });
-
-        let cancelled = false;
-
-        const body = new ReadableStream<Uint8Array>(
-          {
-            pull(controller): void {
-              controller.enqueue(new Uint8Array(64 * 1024));
-            },
-            cancel(): Promise<void> {
-              cancelled = true;
-
-              return cancellation === "pending" ? cancelSettled.promise : Promise.resolve();
-            },
-          },
-          { highWaterMark: 0 }
-        );
-
-        vi.spyOn(globalThis, "fetch").mockImplementation(() => Promise.resolve(new Response(body)));
-        const request = fixture.request(assertion);
-
-        if (request.body === null) throw new Error("Expected request body");
-        const reader = vi.spyOn(request.body, "getReader");
-
-        const response = yield* checkProof({
-          request,
-          fixture,
-        }).pipe(
-          Effect.provideService(HttpClient.HttpClient, fixture.httpClient),
-          Effect.timeout("1 second")
-        );
-
-        expect(response.status).toBe(401);
-        expect(cancelled).toBe(true);
-        expect(body.locked).toBe(false);
-        expect(reader).not.toHaveBeenCalled();
-        expect(fixture.admitted).toBe(0);
-        expect(fixture.approved).toBe(0);
-      }).pipe(Effect.ensuring(Effect.sync(() => cancelSettled.resolve())), Effect.scoped)
+    const { answer, decisions } = yield* scene(
+      () => Effect.sync(() => new Response(keys.stream)),
+      body.stream
     );
-  }
+
+    yield* expectUnauthorized(yield* answer);
+    yield* Effect.tryPromise(() => keys.cancelled);
+    expect(keys.stream.locked).toBe(false);
+    expect(body.wasPulled()).toBe(false);
+    expect(decisions).toEqual([]);
+  })
 );
 
-it.each(["request", "fiber"] as const)(
-  "cancels pending signing-key retrieval with its owning %s",
-  (owner) => {
-    const controller = new AbortController();
+it.effect.each(["request", "fiber"])("aborts the signing keys load with its %s", (source) =>
+  Effect.gen(function* () {
+    const loading = Promise.withResolvers<void>();
+    let aborted = false;
 
-    return Effect.runPromise(
-      Effect.gen(function* () {
-        const current = Math.floor((yield* Clock.currentTimeMillis) / 1000) * 1000;
-        const fixture = yield* setup();
+    const markAborted = Effect.sync(() => {
+      aborted = true;
+    });
 
-        const assertion = yield* fixture.assertion({
-          subject: Option.none(),
-          issuedAt: current / 1000,
-          expiresAt: current / 1000 + 300,
-        });
+    const body = heldBody(Option.none());
 
-        const started = Promise.withResolvers<void>();
-        let cancelled = false;
-        vi.spyOn(globalThis, "fetch").mockImplementation((_input, init) => {
-          const result = Promise.withResolvers<Response>();
-          init?.signal?.addEventListener(
-            "abort",
-            () => {
-              cancelled = true;
-              result.reject(new Error("aborted"));
-            },
-            { once: true }
-          );
-          started.resolve();
-
-          return result.promise;
-        });
-        const request = new Request(fixture.request(assertion), { signal: controller.signal });
-
-        if (request.body === null) throw new Error("Expected request body");
-        const reader = vi.spyOn(request.body, "getReader");
-
-        const pending = yield* checkProof({
-          request,
-          fixture,
-        }).pipe(Effect.provideService(HttpClient.HttpClient, fixture.httpClient), Effect.forkChild);
-
-        yield* wait(() => started.promise);
-
-        const status = yield* owner === "request"
-          ? Effect.sync(() => controller.abort()).pipe(
-              Effect.andThen(Fiber.join(pending)),
-              Effect.map((response) => Option.some(response.status))
-            )
-          : Fiber.interrupt(pending).pipe(Effect.as(Option.none()));
-
-        expect(status).toEqual(owner === "request" ? Option.some(401) : Option.none());
-
-        expect(cancelled).toBe(true);
-        expect(reader).not.toHaveBeenCalled();
-        expect(fixture.admitted).toBe(0);
-        expect(fixture.approved).toBe(0);
-      }).pipe(Effect.scoped)
+    const { answer, abort, decisions } = yield* scene(
+      () =>
+        Effect.sync(loading.resolve).pipe(
+          Effect.andThen(Effect.never),
+          Effect.onInterrupt(() => markAborted)
+        ),
+      body.stream
     );
-  }
+
+    const running = yield* Effect.forkScoped(answer);
+    yield* Effect.tryPromise(() => loading.promise);
+
+    if (source === "request") {
+      abort.abort();
+      yield* expectUnauthorized(yield* Fiber.join(running));
+    } else {
+      yield* Fiber.interrupt(running);
+    }
+
+    expect(aborted).toBe(true);
+    expect(body.wasPulled()).toBe(false);
+    expect(decisions).toEqual([]);
+  })
 );
 
-it("accepts a signed support assertion on the composing Clock and authorizes exactly one decision", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const now = Math.floor((yield* Clock.currentTimeMillis) / 1000) - 600;
-      const clock = ownedClock(yield* Clock.Clock, () => now * 1000);
-      const fixture = yield* setup();
+it.effect.each(["request", "fiber"])("releases a body being read with its %s", (source) =>
+  Effect.gen(function* () {
+    const body = heldBody(Option.none());
+    const { answer, abort, decisions } = yield* scene(Effect.succeed, body.stream);
+    const running = yield* Effect.forkScoped(answer);
+    yield* Effect.tryPromise(() => body.pulled);
 
-      const assertion = yield* fixture.assertion({
-        subject: Option.none(),
-        issuedAt: now,
-        expiresAt: now + 300,
-      });
+    if (source === "request") abort.abort();
+    else yield* running.pipe(Fiber.interrupt, Effect.forkScoped);
 
-      const response = yield* checkProof({ request: fixture.request(assertion), fixture }).pipe(
-        Effect.provideService(HttpClient.HttpClient, fixture.httpClient),
-        Effect.provideService(Clock.Clock, clock)
-      );
-
-      expect(response.status).toBe(200);
-      expect([fixture.admitted, fixture.approved]).toEqual([1, 1]);
-    }).pipe(Effect.scoped)
-  ));
+    const exit = yield* Fiber.await(running);
+    yield* Effect.tryPromise(() => body.cancelled);
+    expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
+    expect(body.stream.locked).toBe(false);
+    expect(decisions).toEqual(["admit operator"]);
+  })
+);

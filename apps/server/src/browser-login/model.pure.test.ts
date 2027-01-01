@@ -1,36 +1,111 @@
-import { expect, it } from "@effect/vitest";
+import { describe, expect, it } from "@effect/vitest";
 import { Result, Schema } from "effect";
-import { BrowserLoginPrivateVerifier, BrowserLoginPublicCodeInput } from "./model.pure";
+import {
+  BrowserLoginPairingLifecycle,
+  BrowserLoginPrivateVerifier,
+  BrowserLoginPublicCode,
+  BrowserLoginPublicCodeInput,
+  BrowserLoginPublicCodeSymbols,
+  ConfirmationNumberChallenge,
+} from "./model.pure";
 
-const decodePrivateVerifier = Schema.decodeUnknownResult(BrowserLoginPrivateVerifier);
+const decodeInput = Schema.decodeUnknownResult(BrowserLoginPublicCodeInput);
 
-const validPrivateVerifier = "A".repeat(43);
+const verifier = "AZaz09_-".padEnd(43, "Qm");
 
-it("accepts exactly 43 base64url characters as a private verifier", () => {
-  expect(Result.isSuccess(decodePrivateVerifier(validPrivateVerifier))).toBe(true);
+describe("private verifier", () => {
+  it.each([
+    [verifier, true],
+    [verifier.slice(1), false],
+    [`${verifier}a`, false],
+    [`+${verifier.slice(1)}`, false],
+    [`${verifier.slice(0, 20)}+${verifier.slice(21)}`, false],
+    [`${verifier.slice(1)}=`, false],
+  ])("accepts only 43 base64url characters: %s", (input, expected) => {
+    expect(Schema.is(BrowserLoginPrivateVerifier)(input)).toBe(expected);
+  });
 });
 
-it("rejects a private verifier with an invalid leading character", () => {
-  expect(Result.isFailure(decodePrivateVerifier(`!${validPrivateVerifier}`))).toBe(true);
+describe("public code input", () => {
+  it.each([
+    ["BCDF-GHJK", "BCDF-GHJK"],
+    ["bcdf-ghjk", "BCDF-GHJK"],
+    ["bcdfghjk", "BCDF-GHJK"],
+    ["GHJKBCDF", "GHJK-BCDF"],
+    ["lmnpqrst", "LMNP-QRST"],
+    ["QRST-LMNP", "QRST-LMNP"],
+    ["vwxzvwxz", "VWXZ-VWXZ"],
+    [" BCDF-GHJK", "BCDF-GHJK"],
+    ["\tBCDF-GHJK\t", "BCDF-GHJK"],
+    ["\rBCDFGHJK\r", "BCDF-GHJK"],
+    ["\nbcdf-ghjk\n", "BCDF-GHJK"],
+    ["BCDF-GHJK ", "BCDF-GHJK"],
+    [" \t\r\nbcdfghjk\n\r\t ", "BCDF-GHJK"],
+  ])("decodes %j to the canonical code", (input, code) => {
+    expect(decodeInput(input)).toStrictEqual(Result.succeed(code));
+    expect(Schema.encodeSync(BrowserLoginPublicCodeInput)(BrowserLoginPublicCode.make(code))).toBe(
+      code
+    );
+  });
+
+  it.each([
+    "\u00a0BCDF-GHJK",
+    "BCDF-GHJK\u00a0",
+    "BCDF -GHJK",
+    "BCD FGHJK",
+    "BCD-FGHJK",
+    "BCDFG-HJK",
+    "BCDF\u2010GHJK",
+    "ABCD-GHJK",
+    "BCDF-GHJA",
+    "BCDFGHJ",
+    "BCDFGHJKL",
+    "",
+  ])("refuses %j", (input) => {
+    expect(Result.isFailure(decodeInput(input))).toBe(true);
+  });
 });
 
-it("rejects a private verifier with an invalid trailing character", () => {
-  expect(Result.isFailure(decodePrivateVerifier(`${validPrivateVerifier}!`))).toBe(true);
+describe("public code symbols", () => {
+  it.each([
+    [BrowserLoginPublicCode, "BCDF-GHJK", true],
+    [BrowserLoginPublicCode, "GHJK-QRST", true],
+    [BrowserLoginPublicCode, "LMNP-VWXZ", true],
+    [BrowserLoginPublicCode, "QRST-LMNP", true],
+    [BrowserLoginPublicCode, "VWXZ-BCDF", true],
+    [BrowserLoginPublicCode, "BBCDF-GHJK", false],
+    [BrowserLoginPublicCode, "BCDF-GHJKK", false],
+    [BrowserLoginPublicCode, "BCDF-GHJE", false],
+    [BrowserLoginPublicCode, "bcdf-ghjk", false],
+    [BrowserLoginPublicCodeSymbols, "BCDFGHJK", true],
+    [BrowserLoginPublicCodeSymbols, "LMNPQRST", true],
+    [BrowserLoginPublicCodeSymbols, "VWXZBCDF", true],
+    [BrowserLoginPublicCodeSymbols, "BBCDFGHJK", false],
+    [BrowserLoginPublicCodeSymbols, "BCDFGHJKK", false],
+    [BrowserLoginPublicCodeSymbols, "BCDFGHJ", false],
+    [BrowserLoginPublicCodeSymbols, "BCDFGHJA", false],
+  ] as const)("accepts only the exact length and alphabet: %#", (schema, input, expected) => {
+    expect(Schema.is(schema)(input)).toBe(expected);
+  });
 });
 
-it("rejects a private verifier containing a character outside the base64url alphabet", () => {
-  const invalidCharacter = `${validPrivateVerifier.slice(0, 21)}!${validPrivateVerifier.slice(22)}`;
+it("accepts exactly the six pairing lifecycle values", () => {
+  for (const lifecycle of [
+    "pending_approval",
+    "ready",
+    "expired",
+    "superseded",
+    "consumed",
+    "invalidated",
+  ]) {
+    expect(Schema.is(BrowserLoginPairingLifecycle)(lifecycle)).toBe(true);
+  }
 
-  expect(Result.isFailure(decodePrivateVerifier(invalidCharacter))).toBe(true);
+  expect(Schema.is(BrowserLoginPairingLifecycle)("pending")).toBe(false);
 });
 
-it("rejects private verifiers shorter or longer than 43 characters", () => {
-  expect(Result.isFailure(decodePrivateVerifier(validPrivateVerifier.slice(0, 42)))).toBe(true);
-  expect(Result.isFailure(decodePrivateVerifier(`${validPrivateVerifier}A`))).toBe(true);
-});
-
-it("preserves an already canonical browser pairing code through its input codec", () => {
-  const decoded = Schema.decodeSync(BrowserLoginPublicCodeInput)("BCDF-GHJK");
-  expect(decoded).toBe("BCDF-GHJK");
-  expect(Schema.encodeSync(BrowserLoginPublicCodeInput)(decoded)).toBe("BCDF-GHJK");
+it("accepts a confirmation challenge only when it offers the matching number", () => {
+  const offered = [10, 55, 99];
+  expect(Schema.is(ConfirmationNumberChallenge)({ matching: 55, offered })).toBe(true);
+  expect(Schema.is(ConfirmationNumberChallenge)({ matching: 56, offered })).toBe(false);
 });

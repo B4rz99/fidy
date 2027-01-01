@@ -17,7 +17,7 @@ const retryMs = 60000,
   dayMs = 86400000,
   timestampSlopMs = 999;
 
-const scheduleCodec = Schema.fromJsonString(Schema.toCodecJson(WeeklySchedule));
+const scheduleCodec = WeeklySchedule.pipe(Schema.toCodecJson, Schema.fromJsonString);
 
 export const activateWeekly = Effect.fn(function* (user: string, grant: string, now: number) {
   const sql = yield* SqliteClient;
@@ -85,7 +85,7 @@ export const repairWeekly = Effect.fn(function* (now: number, storage: DurableOb
   const sql = yield* SqliteClient;
 
   const [row] =
-    yield* sql`SELECT min(at) AS at FROM (SELECT attempt_ms AS at FROM reminder_disclosures WHERE state='ready' AND kind='weekly-summary' UNION ALL SELECT s.next_ms FROM weekly_schedules s JOIN proactive_grants g ON g.id=s.grant_id WHERE g.revoked_at_ms IS NULL AND NOT EXISTS(SELECT 1 FROM weekly_attention a WHERE a.grant_id=g.id AND (a.paused_ms IS NOT NULL OR (a.ask_ms IS NOT NULL AND a.question_delivered_ms IS NULL))) UNION ALL SELECT d.offer_ms FROM reminder_deliveries d JOIN proactive_grants g ON g.id=d.grant_id WHERE d.state='ready' AND g.kind='weekly-summary' UNION ALL SELECT min(expires_ms) FROM weekly_summary_reports UNION ALL SELECT min(ask_ms) FROM weekly_attention WHERE question_id IS NULL AND paused_ms IS NULL)`;
+    yield* sql`SELECT CASE WHEN EXISTS(SELECT 1 FROM erasure_requests) THEN (SELECT min(expires_ms) FROM weekly_summary_reports) ELSE min(at) END AS at FROM (SELECT attempt_ms AS at FROM reminder_disclosures WHERE state='ready' AND kind='weekly-summary' UNION ALL SELECT s.next_ms FROM weekly_schedules s JOIN proactive_grants g ON g.id=s.grant_id WHERE g.revoked_at_ms IS NULL AND NOT EXISTS(SELECT 1 FROM weekly_attention a WHERE a.grant_id=g.id AND (a.paused_ms IS NOT NULL OR (a.ask_ms IS NOT NULL AND a.question_delivered_ms IS NULL))) UNION ALL SELECT d.offer_ms FROM reminder_deliveries d JOIN proactive_grants g ON g.id=d.grant_id WHERE d.state='ready' AND g.kind='weekly-summary' UNION ALL SELECT min(expires_ms) FROM weekly_summary_reports UNION ALL SELECT min(ask_ms) FROM weekly_attention WHERE question_id IS NULL AND paused_ms IS NULL)`;
 
   const at = row?.at;
 
@@ -101,7 +101,7 @@ export const offerWeeklyQuestions = Effect.fn(function* (
   yield* sql`UPDATE reminder_disclosures SET state='expired' WHERE kind='weekly-summary' AND state='ready' AND expires_ms<=${now}`;
 
   const jobs = yield* Schema.decodeUnknownEffect(Schema.Array(weeklyReady))(
-    yield* sql`UPDATE reminder_disclosures SET attempt_ms=min(expires_ms,${now + retryMs}) WHERE id IN(SELECT id FROM reminder_disclosures WHERE state='ready' AND kind='weekly-summary' AND attempt_ms<=${now} ORDER BY attempt_ms LIMIT 8) RETURNING id,user_id`
+    yield* sql`UPDATE reminder_disclosures SET attempt_ms=min(expires_ms,${now + retryMs}) WHERE id IN(SELECT id FROM reminder_disclosures WHERE NOT EXISTS(SELECT 1 FROM erasure_requests) AND state='ready' AND kind='weekly-summary' AND attempt_ms<=${now} ORDER BY attempt_ms LIMIT 8) RETURNING id,user_id`
   );
 
   const sent = yield* Effect.forEach(jobs, (job) => {

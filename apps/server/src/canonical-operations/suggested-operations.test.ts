@@ -1,251 +1,176 @@
-import { expect, it } from "@effect/vitest";
+import { expect, it } from "vitest";
 import { BigDecimal, DateTime, Option, Result, Schema } from "effect";
 import { OpenApi } from "effect/http-api";
-import { categoryIds } from "~/categories/model.pure";
-import { FidyApi, operationCatalog } from "~/api";
+import { FidyApi } from "~/api";
 import {
+  OperationAccessCaller,
+  type OperationPolicyValue,
+  userOwnedAgentScoped,
+  webOrHosted,
+} from "~/canonical-policy/declarations";
+import type { SuggestedOperation } from "~/public-http/declarations";
+import {
+  type SuggestedOperationCandidate,
   canCallOperation,
   checkpointSuggestedOperations,
   freePatCaller,
   suggestOperation,
 } from "./operations";
-import {
-  OperationAccessCaller,
-  userOwnedAgentCapability,
-  userOwnedAgentScoped,
-  webOrHosted,
-} from "~/canonical-policy/declarations";
-import { SuggestedOperation } from "~/public-http/declarations";
 
-const allCapabilities = ["read", "write", "dashboard"] as const;
+const agent = freePatCaller(["read", "write"]);
 
-const freeCaller = freePatCaller(allCapabilities);
+const checkpoint = (
+  candidates: ReadonlyArray<SuggestedOperationCandidate>,
+  caller = agent
+): ReadonlyArray<SuggestedOperation> => checkpointSuggestedOperations({ candidates, caller });
 
-const strictEncoding = { errors: "all", onExcessProperty: "error" } as const;
+const recall = (hint = "Read what the User asked to keep."): SuggestedOperationCandidate =>
+  suggestOperation({ tool: "memory.recall", hint });
 
-const SuggestedMemberSpec = Schema.Struct({
-  properties: Schema.Struct({
-    tool: Schema.Struct({ enum: Schema.Array(Schema.String) }),
-    args: Schema.optionalKey(Schema.Unknown),
+const capture = (
+  payload: Option.Option.Value<
+    Extract<SuggestedOperationCandidate, { tool: "transactions.createTransaction" }>["args"]
+  >["payload"]
+): SuggestedOperationCandidate =>
+  suggestOperation({
+    tool: "transactions.createTransaction",
+    args: Option.some({ payload }),
+    hint: "Record the movement.",
+  });
+
+const captureOf = (pesos: bigint): SuggestedOperationCandidate =>
+  capture({
+    money: { amount: BigDecimal.make(pesos, 0), currency: "COP" },
+    counterparty: Option.none(),
+    direction: "outflow",
+    categoryId: Option.none(),
+    notes: Option.none(),
+    occurredAt: DateTime.makeUnsafe("2026-03-04T05:06:07Z"),
+  });
+
+const Published = Schema.Struct({
+  paths: Schema.Record(
+    Schema.String,
+    Schema.Record(
+      Schema.String,
+      Schema.Struct({
+        operationId: Schema.String,
+        "x-fidy-access": Schema.Struct({
+          scope: Schema.optionalKey(Schema.Struct({ evaluation: Schema.String })),
+        }),
+      })
+    )
+  ),
+  components: Schema.Struct({
+    schemas: Schema.StructWithRest(
+      Schema.Struct({
+        SuggestedOperation: Schema.Struct({
+          anyOf: Schema.Array(
+            Schema.Struct({
+              properties: Schema.Struct({
+                tool: Schema.Struct({ enum: Schema.Array(Schema.String) }),
+                args: Schema.optionalKey(Schema.Json),
+              }),
+            })
+          ),
+        }),
+      }),
+      [Schema.Record(Schema.String, Schema.Json)]
+    ),
   }),
 });
 
-it("publishes one partial-input OpenAPI member per PAT-callable canonical operation", () => {
-  const spec = OpenApi.fromApi(FidyApi);
+it("publishes one suggestion with partial arguments for each operation of one agent capability", () => {
+  const { paths, components } = FidyApi.pipe(OpenApi.fromApi, Schema.decodeUnknownSync(Published));
+  const members = components.schemas.SuggestedOperation.anyOf.map(({ properties }) => properties);
 
-  const suggested = Schema.decodeUnknownSync(
-    Schema.Struct({ anyOf: Schema.Array(SuggestedMemberSpec) })
-  )(spec.components.schemas.SuggestedOperation);
+  const suggestible = Object.values(paths)
+    .flatMap((methods) => Object.values(methods))
+    .filter((operation) => operation["x-fidy-access"].scope?.evaluation === "operation");
 
-  const publishedTools = suggested.anyOf.flatMap((member) => member.properties.tool.enum);
-
-  const createMember = suggested.anyOf.find((member) =>
-    member.properties.tool.enum.includes("transactions.createTransaction")
+  expect(members.flatMap(({ tool }) => tool.enum).toSorted()).toEqual(
+    suggestible.map(({ operationId }) => operationId).toSorted()
   );
-
-  const createArgs = Schema.decodeUnknownSync(
-    Schema.Struct({
-      properties: Schema.Struct({
-        payload: Schema.Struct({
-          required: Schema.optionalKey(Schema.Array(Schema.String)),
-        }),
-      }),
-    })
-  )(createMember?.properties.args);
-
-  expect(publishedTools.sort()).toEqual(
-    operationCatalog.operations
-      .filter((operation) => Option.isSome(userOwnedAgentCapability(operation.policy.access)))
-      .map((operation) => operation.id)
-      .sort()
-  );
-  expect(publishedTools).not.toContain("emailAuthentication.requestEmailReplacement");
-  expect(createArgs.properties.payload.required).toBeUndefined();
+  expect(
+    members.find(({ tool }) => tool.enum.includes("transactions.createTransaction"))
+  ).toMatchObject({
+    args: { properties: { payload: { $ref: "#/components/schemas/CreateTransactionInput" } } },
+  });
+  expect(components.schemas.CreateTransactionInput).toHaveProperty("properties.money");
+  expect(components.schemas.CreateTransactionInput).not.toHaveProperty("required");
 });
 
-it("accepts typed partials without running checks whose nested input is incomplete", () => {
-  const counterpartyOnly = suggestOperation({
-    tool: "transactions.createTransaction",
-    args: Option.some({ payload: { counterparty: Option.some("Rappi") } }),
-    hint: "Record the Transaction while its counterparty is known.",
-  });
+it("accepts complete arguments and partial ones whose checks cannot run yet", () => {
+  const candidates = [captureOf(1n), capture({ money: { currency: "COP" } })];
 
-  const incompleteMoney = suggestOperation({
-    tool: "transactions.createTransaction",
-    args: Option.some({
-      payload: {
-        money: { currency: "COP" },
-        counterparty: Option.some("Rappi"),
-        direction: "outflow",
-        occurredAt: DateTime.makeUnsafe("2026-07-20T12:30:00Z"),
-      },
-    }),
-    hint: "Record the Transaction after learning its amount.",
-  });
+  expect(checkpoint(candidates)).toStrictEqual(candidates);
+});
+
+it.each([
+  ["complete arguments that break a check", captureOf(0n)],
+  ["an unknown tool", Object.assign(recall(), { tool: "memory.unknown" })],
+  [
+    "a value that the target refuses",
+    Object.assign(capture({}), { args: Option.some({ payload: { direction: "sideways" } }) }),
+  ],
+  [
+    "an argument that the target does not have",
+    Object.assign(capture({}), { args: Option.some({ payload: { amount: 1 } }) }),
+  ],
+  ["arguments for an operation without input", Object.assign(recall(), { args: Option.some({}) })],
+])("rejects %s", (_, candidate) => {
+  expect(() => checkpoint([candidate])).toThrow();
+});
+
+it("takes one sentence of at most 140 characters as a hint", () => {
+  const hints = [
+    `${"a".repeat(139)}.`,
+    "Check fees, e.g. transfers, before v1.2 ships.",
+    `${"a".repeat(140)}.`,
+    "Check the fees. Then pay.",
+  ];
 
   expect(
-    checkpointSuggestedOperations({
-      candidates: [counterpartyOnly, incompleteMoney],
-      caller: freeCaller,
-    })
-  ).toEqual([counterpartyOnly, incompleteMoney]);
+    hints.map((hint) => Result.isSuccess(Result.try(() => checkpoint([recall(hint)]))))
+  ).toEqual([true, true, false, false]);
 });
 
-it("rejects fully known arguments that violate a target object check", () => {
-  const invalidTransaction = Schema.encodeUnknownResult(
-    SuggestedOperation,
-    strictEncoding
-  )({
-    tool: "transactions.createTransaction",
-    args: Option.some({
-      payload: {
-        money: { amount: BigDecimal.fromStringUnsafe("0"), currency: "COP" },
-        counterparty: "Rappi",
-        direction: "outflow",
-        occurredAt: DateTime.makeUnsafe("2026-07-20T12:30:00Z"),
-        categoryId: categoryIds.otros,
-      },
-    }),
-    hint: "Record the Transaction while all its details are known.",
-  });
+it("limits suggestions to three after removing those the caller cannot call", () => {
+  const callable = [recall("First."), recall("Second."), recall("Third.")];
+  const reader = freePatCaller(["read"]);
 
-  expect(Result.isFailure(invalidTransaction)).toBe(true);
+  expect(checkpoint([captureOf(1n), ...callable], reader)).toStrictEqual(callable);
+  expect(() => checkpoint([recall("Zeroth."), ...callable], reader)).toThrow();
 });
 
-it("rejects tools and arguments that do not belong to a canonical operation", () => {
-  const unknownTool = Schema.encodeUnknownResult(
-    SuggestedOperation,
-    strictEncoding
-  )({
-    tool: "transactions.eraseEverything",
-    hint: "Erase everything now.",
-  });
-
-  const invalidArgument = Schema.encodeUnknownResult(
-    SuggestedOperation,
-    strictEncoding
-  )({
-    tool: "transactions.getTransaction",
-    args: Option.some({ params: { id: "not-a-transaction-id" } }),
-    hint: "Fetch the Transaction already under discussion.",
-  });
-
-  const inputForInputlessOperation = Schema.encodeUnknownResult(
-    SuggestedOperation,
-    strictEncoding
-  )({
-    tool: "identity.getCurrentUser",
-    args: {},
-    hint: "Read the current User preferences.",
-  });
-
-  expect(Result.isFailure(unknownTool)).toBe(true);
-  expect(Result.isFailure(invalidArgument)).toBe(true);
-  expect(Result.isFailure(inputForInputlessOperation)).toBe(true);
-});
-
-it("accepts one sentence containing an abbreviation or version number", () => {
-  const abbreviated = Schema.encodeUnknownResult(SuggestedOperation)({
-    tool: "transactions.listTransactions",
-    args: Option.none(),
-    hint: "List Transactions, e.g. the latest matching entries.",
-  });
-
-  const versioned = Schema.encodeUnknownResult(SuggestedOperation)({
-    tool: "transactions.listTransactions",
-    args: Option.none(),
-    hint: "Use v1.2 to list the matching Transactions.",
-  });
-
-  expect(Result.isSuccess(abbreviated)).toBe(true);
-  expect(Result.isSuccess(versioned)).toBe(true);
-});
-
-it("rejects a multi-sentence or overlong hint", () => {
-  const multiSentence = Schema.encodeUnknownResult(SuggestedOperation)({
-    tool: "transactions.listTransactions",
-    args: Option.none(),
-    hint: "List Transactions. Then inspect them.",
-  });
-
-  const overlong = Schema.encodeUnknownResult(SuggestedOperation)({
-    tool: "transactions.listTransactions",
-    args: Option.none(),
-    hint: `${"x".repeat(140)}.`,
-  });
-
-  expect(Result.isFailure(multiSentence)).toBe(true);
-  expect(Result.isFailure(overlong)).toBe(true);
-});
-
-it("filters missing scopes before enforcing the three-item cap", () => {
-  const write = suggestOperation({
-    tool: "transactions.createTransaction",
-    args: Option.none(),
-    hint: "Record the Transaction while its details are known.",
-  });
-
-  const read = suggestOperation({
-    tool: "transactions.listTransactions",
-    args: Option.none(),
-    hint: "List Transactions to answer the current question.",
-  });
-
-  expect(
-    checkpointSuggestedOperations({
-      candidates: [write, write, write, read],
-      caller: freePatCaller(["read"]),
-    })
-  ).toEqual([read]);
-});
-
-it("fails loudly when more than three callable operations remain", () => {
-  const read = suggestOperation({
-    tool: "transactions.listTransactions",
-    args: Option.none(),
-    hint: "List Transactions to answer the current question.",
-  });
-
-  expect(() =>
-    checkpointSuggestedOperations({
-      candidates: [read, read, read, read],
-      caller: freeCaller,
-    })
-  ).toThrow();
-});
-
-it("hides non-PAT operations from PAT suggestions while allowing an eligible web caller", () => {
-  const policy = {
+it("allows an operation only to a caller with both its access and its AccessTier", () => {
+  const web: OperationPolicyValue = {
     access: webOrHosted,
     requiredTier: "free",
     agentConfirmation: "not-required",
     kind: "query",
     webSessionCarriers: "browser-and-app",
-  } as const;
+  };
 
-  expect(canCallOperation(policy, freeCaller)).toBe(false);
-  expect(
-    canCallOperation(policy, {
-      accessCaller: OperationAccessCaller.WebSession({ fresh: false, carrier: "browser" }),
-      tier: "free",
-    })
-  ).toBe(true);
-});
-
-it("keeps Pro operations out of free responses", () => {
-  const policy = {
+  const pro: OperationPolicyValue = {
+    ...web,
     access: userOwnedAgentScoped("read"),
     requiredTier: "pro",
-    agentConfirmation: "not-required",
-    kind: "query",
-    webSessionCarriers: "browser-and-app",
-  } as const;
+  };
 
-  expect(canCallOperation(policy, freeCaller)).toBe(false);
+  const session = OperationAccessCaller.WebSession({ fresh: false, carrier: "browser" });
+
+  const cases = [
+    { policy: web, caller: agent, callable: false },
+    { policy: web, caller: { accessCaller: session, tier: "pro" }, callable: true },
+    { policy: pro, caller: agent, callable: false },
+    { policy: pro, caller: { ...agent, tier: "pro" }, callable: true },
+  ] as const;
+
   expect(
-    canCallOperation({
-      accessCaller: OperationAccessCaller.PAT({ capabilities: ["read"] }),
-      tier: "pro",
-    })(policy)
-  ).toBe(true);
+    cases.map(({ policy, caller }) => [
+      canCallOperation(policy, caller),
+      canCallOperation(caller)(policy),
+    ])
+  ).toEqual(cases.map(({ callable }) => [callable, callable]));
 });

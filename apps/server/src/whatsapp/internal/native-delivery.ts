@@ -165,7 +165,7 @@ export const nativeDeliveryRequest = Effect.fn(function* (
     const work = yield* Schema.decodeUnknownEffect(SendReply)(body);
 
     if (!owns(work.userId)) return answer(noContentStatus);
-    yield* recordDeliveryReply(work);
+    yield* recordDeliveryReply(work).pipe(withStoreCapacity("required"));
 
     return answer(noContentStatus);
   }

@@ -21,7 +21,13 @@ export const providerJson = ({
   return Response.json(body, { status, headers: result });
 };
 
-const authorizationUrl = ({
+const authorizationEndpoints = {
+  google: "https://accounts.google.com/o/oauth2/v2/auth",
+  microsoft: "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+  apple: "https://appleid.apple.com/auth/authorize",
+} as const;
+
+export const authorizationUrl = ({
   environment,
   provider,
   state,
@@ -36,11 +42,7 @@ const authorizationUrl = ({
 }>): string => {
   const configuration = providerConfiguration({ environment, provider });
 
-  const authorization = new URL(
-    provider === "google"
-      ? "https://accounts.google.com/o/oauth2/v2/auth"
-      : "https://login.microsoftonline.com/common/oauth2/v2.0/authorize"
-  );
+  const authorization = new URL(authorizationEndpoints[provider]);
 
   authorization.search = new URLSearchParams({
     client_id: configuration.clientId,
@@ -52,6 +54,8 @@ const authorizationUrl = ({
     code_challenge: Base64Url.encode(challenge),
     code_challenge_method: "S256",
   }).toString();
+
+  if (provider === "apple") authorization.searchParams.set("response_mode", "form_post");
 
   return authorization.href;
 };
@@ -109,7 +113,38 @@ export const startedResponse = ({
       }),
     },
     status: successStatus,
+    headers: { "set-cookie": verifierCookie({ environment, provider, verifier }) },
+  });
+
+export const verifierCookie = ({
+  environment,
+  provider,
+  verifier,
+}: Readonly<{
+  environment: ProviderConfiguration;
+  provider: AuthenticationProvider;
+  verifier: string;
+}>): string => {
+  const { cookieName } = providerConfiguration({ environment, provider });
+
+  return `${cookieName}=${verifier}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=600`;
+};
+
+export const appTicketResponse = (ticket: string): Response =>
+  providerJson({ body: { ticket }, status: successStatus });
+
+const redirectStatus = 303;
+
+export const redirectTo = ({
+  location,
+  cookie,
+}: Readonly<{ location: string; cookie: string }>): Response =>
+  new Response(null, {
+    status: redirectStatus,
     headers: {
-      "set-cookie": `${providerConfiguration({ environment, provider }).cookieName}=${verifier}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=600`,
+      location,
+      "set-cookie": cookie,
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
     },
   });

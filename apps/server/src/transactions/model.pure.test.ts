@@ -1,274 +1,364 @@
+import { expect, it } from "@effect/vitest";
+import { Option, Result, Schema, Struct } from "effect";
 import {
+  NotificationEmailSourceAttestation,
+  SourceAttestation,
+} from "~/source-attestation/model.pure";
+import {
+  AccountHints,
   CreateTransactionInput,
   Direction,
   InstrumentLabel,
+  LastFourDigits,
+  NotificationCurrencyBasis,
   NotificationFormatId,
   RestoredTransactionPair,
   Transaction,
   TransactionExtraction,
+  TransactionInspection,
   TransactionPresentation,
   TransactionQueryValues,
 } from "./model.pure";
-import { SourceAttestation } from "~/source-attestation/model.pure";
-import { expect, it } from "@effect/vitest";
-import { Result, Schema } from "effect";
 
-const decodeDirection = Schema.decodeUnknownResult(Direction);
+type WireSchema = Schema.ConstraintCodec<unknown, unknown>;
 
-const decodeTransaction = Schema.decodeUnknownResult(Transaction);
+const roundTrip =
+  (schema: WireSchema) =>
+  (input: unknown): ReadonlyArray<unknown> =>
+    Result.match(Schema.decodeUnknownResult(schema)(input), {
+      onFailure: () => [],
+      onSuccess: (value) => [Schema.encodeSync(schema)(value)],
+    });
 
-const decodeCreateInput = Schema.decodeUnknownResult(CreateTransactionInput);
+const refusedAt = (schema: WireSchema, input: unknown): string =>
+  Result.match(Schema.decodeUnknownResult(schema)(input), {
+    onFailure: (error) => error.message.split("\n  at ").slice(1).join(""),
+    onSuccess: () => "accepted",
+  });
 
-const decodeExtraction = Schema.decodeUnknownResult(TransactionExtraction);
+const id = "00000000-0000-4000-8000-00000000000a";
 
-type TransactionInput = typeof Transaction.Encoded;
-
-const apiTransaction = (overrides: Partial<TransactionInput> = {}): TransactionInput => ({
-  id: "f1d1a000-0000-4000-8000-0000000000aa",
-  money: { amount: "25000", currency: "COP" },
+const transaction = {
+  id,
+  money: { amount: "25000.75", currency: "COP" },
   counterparty: "El Corral",
   direction: "outflow",
   categoryId: "10000000-0000-4000-8000-000000000001",
-  occurredAt: "2026-07-20T12:30:00Z",
-  createdAt: "2026-07-21T08:00:00Z",
+  notes: "Almuerzo",
+  occurredAt: "2026-03-14T14:30:00.000Z",
+  createdAt: "2026-07-01T09:00:00.123Z",
   revision: 0,
-  ...overrides,
+};
+
+const zero = { ...transaction, money: { amount: "0", currency: "COP" } };
+
+const independent = { ...transaction, presentation: { kind: "independent" } };
+
+const visible = { ...transaction, presentation: { kind: "visible-member" } };
+
+const suppressed = {
+  ...transaction,
+  presentation: { kind: "suppressed-member", requestedId: id },
+};
+
+const pair = {
+  firstTransaction: independent,
+  secondTransaction: { ...independent, id: "00000000-0000-4000-8000-00000000000b" },
+};
+
+const inspection = { ...independent, reconciliation: { kind: "independent" } };
+
+const linked = {
+  kind: "linked",
+  firstTransaction: transaction,
+  secondTransaction: { ...transaction, id: "00000000-0000-4000-8000-00000000000b" },
+};
+
+const cursor = {
+  occurredAt: transaction.occurredAt,
+  createdAt: transaction.createdAt,
+  id,
+  revision: "10",
+};
+
+const position = (overrides: Partial<typeof cursor> = {}): string =>
+  Object.values({ ...cursor, ...overrides }).join("|");
+
+const digest = "0123456789abcdef".repeat(4);
+
+const attestation = {
+  id,
+  transactionId: id,
+  serviceMarket: "CO",
+  locale: "es-CO",
+  timeZone: "America/Bogota",
+  interpretationRevision: "interpretation-v1",
+  createdAt: transaction.createdAt,
+};
+
+const manual = { ...attestation, kind: "manual" };
+
+const statementLine = {
+  ...attestation,
+  kind: "statement-line",
+  statementSubmissionId: id,
+  statementRecordNumber: 1,
+  statementContentHash: "statement-hash",
+  sourceFormat: "csv",
+  extractorRevision: "extractor-v1",
+};
+
+const notificationEmail = {
+  ...attestation,
+  kind: "notification-email",
+  receivedEmailId: "received-email-1",
+  messageEvidence: {
+    channel: "forwarded-email",
+    provider: "cloudflare-email",
+    providerMessageId: "message-1",
+  },
+  messageContentSha256: digest,
+  sourceFormat: "notification-email",
+  extractorRevision: "extractor-v1",
+};
+
+it.each<readonly [string, WireSchema, ReadonlyArray<unknown>, ReadonlyArray<unknown>]>([
+  [
+    "reads a last-four hint only from exactly four ASCII digits",
+    LastFourDigits,
+    ["0012", "9876"],
+    ["", "012", "00123", "*0012", " 0012", "0012\n", "００１２", "4111111111110012"],
+  ],
+  [
+    "limits a visible instrument label to 64 code points",
+    InstrumentLabel,
+    ["n", "💳".repeat(64)],
+    ["", " \t\u3000", "ne\u0007qui", "ne\u200bqui", "ne\u202equi", "💳".repeat(65)],
+  ],
+  [
+    "reads a notification format only from hyphenated lower-case ASCII groups",
+    NotificationFormatId,
+    ["bancolombia-purchase-v2", "7", "a".repeat(64)],
+    ["", "-a", "a-", "a--b", "Nequi", "a_b", "a.b", "a/b", "ñ", "a\n", "a".repeat(65)],
+  ],
+  [
+    "reads a notification Currency basis only when explicit or the legacy COP default",
+    NotificationCurrencyBasis,
+    ["explicit", "format-cop-default-v1"],
+    ["", "inferred", "format-cop-default-v2"],
+  ],
+  ["moves Money only in or out", Direction, ["inflow", "outflow"], ["transfer", "Inflow"]],
+  [
+    "keeps every fact of a Transaction in any Currency, precision and direction",
+    Transaction,
+    [
+      transaction,
+      Struct.omit(transaction, ["counterparty"]),
+      { ...transaction, money: { amount: "9007199254740993", currency: "JPY" } },
+      { ...transaction, money: { amount: "12.345", currency: "KWD" }, direction: "inflow" },
+      { ...transaction, money: { amount: "0.0001", currency: "UYW" }, direction: "inflow" },
+    ],
+    [],
+  ],
+  [
+    "presents a Transaction as independent, visible, or suppressed behind its requested ID",
+    TransactionPresentation,
+    [independent, visible, suppressed],
+    [{ ...suppressed, presentation: { kind: "suppressed-member" } }],
+  ],
+  [
+    "restores a pair only as two independent Transactions",
+    RestoredTransactionPair,
+    [pair],
+    [
+      { ...pair, firstTransaction: visible },
+      { ...pair, secondTransaction: visible },
+    ],
+  ],
+  [
+    "inspects an independent Transaction or both members of a linked pair",
+    TransactionInspection,
+    [inspection, { ...visible, reconciliation: linked }],
+    [
+      { ...visible, reconciliation: { ...linked, kind: "merged" } },
+      { ...visible, reconciliation: Struct.omit(linked, ["firstTransaction"]) },
+      { ...visible, reconciliation: Struct.omit(linked, ["secondTransaction"]) },
+    ],
+  ],
+  [
+    "extracts a Transaction from Money, Counterparty, direction and occurrence alone",
+    TransactionExtraction,
+    [
+      {
+        money: { amount: "9007199254740993.75", currency: "COP" },
+        counterparty: "Acme S.A.",
+        direction: "inflow",
+        occurredAt: transaction.occurredAt,
+      },
+    ],
+    [],
+  ],
+  [
+    "resumes Transaction history only from one complete position",
+    TransactionQueryValues.fields.cursor,
+    [position(), position({ revision: "1" })],
+    [
+      `x${position()}`,
+      `${position()}x`,
+      `${position()}\n`,
+      position().replace("|10", ""),
+      position({ revision: "" }),
+      position({ revision: "0" }),
+      position({ revision: "-1" }),
+      position({ id: id.replace("a", "g") }),
+      position({ id: id.slice(1) }),
+      position({ id: `0${id}` }),
+      position({ occurredAt: "2026-03-14T14:30:00Z" }),
+      position({ occurredAt: "2026-03-14T14:30:00.000" }),
+      position({ createdAt: "2026-07-01T09:00:00Z" }),
+      position({ createdAt: "2026-07-01T09:00:00.123" }),
+      position().replace("|", ","),
+      position().replace(`|${id}`, `,${id}`),
+      position().replace("|10", ",10"),
+    ],
+  ],
+  [
+    "keeps manual, statement-line and notification-email SourceAttestation evidence",
+    SourceAttestation,
+    [
+      manual,
+      { ...manual, userProvidedFields: ["money", "counterparty"] },
+      statementLine,
+      notificationEmail,
+      {
+        ...notificationEmail,
+        sourceChannel: "forwarded-email",
+        sourceProvider: "cloudflare-email",
+        deterministicInterpretation: {
+          formatId: "bancolombia-purchase-v2",
+          currencyBasis: "explicit",
+          accountHints: { cardLastFour: "0012", instrumentLabel: "nómina" },
+        },
+      },
+    ],
+    [],
+  ],
+  [
+    "identifies message content only by 64 lower-case hexadecimal characters",
+    NotificationEmailSourceAttestation.fields.messageContentSha256,
+    [digest],
+    [
+      digest.slice(1),
+      `${digest}0`,
+      `x${digest}`,
+      `${digest}x`,
+      digest.replace("a", "g"),
+      digest.toUpperCase(),
+    ],
+  ],
+])("%s", (...[, schema, accepted, refused]) => {
+  expect([...accepted, ...refused].flatMap(roundTrip(schema))).toStrictEqual(accepted);
 });
 
-it("preserves agent-facing timestamp meanings through calendar refinement JSON Schema derivation", () => {
-  const definitions = Schema.toJsonSchemaDocument(Transaction).definitions;
-  expect(definitions.TransactionOccurredAt).toHaveProperty(
-    "description",
-    expect.stringContaining("When the money actually moved")
+it("normalizes an instrument label once and keeps that spelling when encoding", () => {
+  const spellings = [
+    ["ＮＥＱＵＩ", "nequi"],
+    ["\u0085\tTarjeta\u3000\u2028\u00a0Débito \n", "tarjeta débito"],
+    ["NO\u0301MINA Visa™", "nómina visatm"],
+    [`A${" ".repeat(64)}B`, "a b"],
+  ] as const;
+
+  const decoded = spellings.map(([raw]) => Schema.decodeSync(InstrumentLabel)(raw));
+
+  expect(decoded).toStrictEqual(spellings.map(([, normalized]) => normalized));
+  expect(decoded.map((label) => Schema.encodeSync(InstrumentLabel)(label))).toStrictEqual(decoded);
+});
+
+it("keeps leading zeros in an account hint and reads omitted hints as none", () => {
+  expect(Schema.decodeSync(AccountHints)({ cardLastFour: "0012" })).toStrictEqual({
+    cardLastFour: Option.some("0012"),
+    accountLastFour: Option.none(),
+    instrumentLabel: Option.none(),
+  });
+});
+
+it("tells agents when the Money moved apart from when fidy learned of it", () => {
+  const { definitions } = Schema.toJsonSchemaDocument(Transaction);
+
+  expect(definitions).toMatchObject({
+    Transaction: {
+      properties: {
+        occurredAt: { $ref: "#/$defs/TransactionOccurredAt" },
+        createdAt: { $ref: "#/$defs/TransactionCreatedAt" },
+      },
+    },
+  });
+  expect(definitions).toHaveProperty(
+    "TransactionOccurredAt.description",
+    expect.stringMatching(/^When the money actually moved\./u)
   );
-  expect(definitions.TransactionCreatedAt).toHaveProperty(
-    "description",
-    expect.stringContaining("When fidy learned of it")
+  expect(definitions).toHaveProperty(
+    "TransactionCreatedAt.description",
+    expect.stringMatching(/^When fidy learned of it/u)
   );
 });
 
-it("rejects a third kind of movement, which is a domain decision and not a spelling", () => {
-  expect(Result.isFailure(decodeDirection("transfer"))).toBe(true);
-});
+it("limits a Counterparty to 120 characters in a Transaction and in the history filter", () => {
+  const longest = "ñ".repeat(120);
+  const tooLong = "ñ".repeat(121);
+  const recorded = [longest, tooLong].map((counterparty) => ({ ...transaction, counterparty }));
 
-it("accepts a positive Transaction with nested Money and both instants", () => {
-  expect(Result.isSuccess(decodeTransaction(apiTransaction()))).toBe(true);
-});
-
-it("accepts a Transaction whose captured material identifies no Counterparty", () => {
-  const { counterparty: _, ...withoutCounterparty } = apiTransaction();
-
-  expect(Result.isSuccess(decodeTransaction(withoutCounterparty))).toBe(true);
-});
-
-it("bounds a Counterparty to the same length wherever it is read", () => {
-  const longest = "a".repeat(120);
-  const filter = Schema.decodeUnknownResult(TransactionQueryValues.fields.counterparty);
-
-  expect(Result.isSuccess(decodeTransaction(apiTransaction({ counterparty: longest })))).toBe(true);
-  expect(Result.isFailure(decodeTransaction(apiTransaction({ counterparty: `${longest}a` })))).toBe(
-    true
-  );
-  expect(Result.isSuccess(filter(longest))).toBe(true);
-  expect(Result.isFailure(filter(`${longest}a`))).toBe(true);
-});
-
-it("accepts Transaction Money in a Currency independent of the Colombia ServiceMarket", () => {
+  expect(recorded.flatMap(roundTrip(Transaction))).toStrictEqual([recorded[0]]);
   expect(
-    Result.isSuccess(
-      decodeTransaction(apiTransaction({ money: { amount: "12.34", currency: "USD" } }))
-    )
-  ).toBe(true);
+    [longest, tooLong].flatMap(roundTrip(TransactionQueryValues.fields.counterparty))
+  ).toStrictEqual([longest]);
 });
 
-it("rejects zero Transaction Money at the nested amount field", () => {
-  const decoded = decodeTransaction(apiTransaction({ money: { amount: "0", currency: "COP" } }));
+it("refuses zero Money wherever a Transaction appears and points at the amount", () => {
+  const { money } = zero;
+  const amount = '["money"]["amount"]';
 
-  expect(Result.isFailure(decoded) ? String(decoded.failure) : "").toContain('["money"]["amount"]');
-});
+  const refusals: ReadonlyArray<readonly [string, WireSchema, unknown, string]> = [
+    ["Transaction", Transaction, zero, amount],
+    ["capture", CreateTransactionInput, zero, amount],
+    ["extraction", TransactionExtraction, zero, amount],
+    ["inspection", TransactionInspection, { ...inspection, money }, amount],
+    ["independent", TransactionPresentation, { ...independent, money }, amount],
+    ["visible member", TransactionPresentation, { ...visible, money }, amount],
+    ["suppressed member", TransactionPresentation, { ...suppressed, money }, amount],
+    [
+      "first restored",
+      RestoredTransactionPair,
+      { ...pair, firstTransaction: { ...pair.firstTransaction, money } },
+      `["firstTransaction"]${amount}`,
+    ],
+    [
+      "second restored",
+      RestoredTransactionPair,
+      { ...pair, secondTransaction: { ...pair.secondTransaction, money } },
+      `["secondTransaction"]${amount}`,
+    ],
+  ];
 
-it("preserves positive Money checks in independent and linked Transaction presentations", () => {
-  const decode = Schema.decodeUnknownResult(TransactionPresentation);
-
-  for (const presentation of [
-    { kind: "independent" },
-    { kind: "visible-member" },
-    { kind: "suppressed-member", requestedId: "f1d1a000-0000-4000-8000-0000000000bb" },
-  ]) {
-    expect(Result.isSuccess(decode({ ...apiTransaction(), presentation }))).toBe(true);
-    expect(
-      Result.isFailure(
-        decode({ ...apiTransaction({ money: { amount: "0", currency: "COP" } }), presentation })
-      )
-    ).toBe(true);
-  }
-});
-
-it("rejects restored pairs with zero Money in either independent Transaction", () => {
-  const decode = Schema.decodeUnknownResult(RestoredTransactionPair);
-  const positive = { ...apiTransaction(), presentation: { kind: "independent" } };
-
-  const zero = {
-    ...apiTransaction({ money: { amount: "0", currency: "COP" } }),
-    presentation: { kind: "independent" },
-  };
-
-  expect(
-    Result.isSuccess(decode({ firstTransaction: positive, secondTransaction: positive }))
-  ).toBe(true);
-  expect(Result.isFailure(decode({ firstTransaction: zero, secondTransaction: positive }))).toBe(
-    true
-  );
-  expect(Result.isFailure(decode({ firstTransaction: positive, secondTransaction: zero }))).toBe(
-    true
+  expect(refusals.map(([name, schema, input]) => [name, refusedAt(schema, input)])).toStrictEqual(
+    refusals.map(([name, , , path]) => [name, path])
   );
 });
 
-it("allows Category omission only on capture input", () => {
-  const {
-    categoryId: _,
-    createdAt: _createdAt,
-    id: _id,
-    revision: _revision,
-    ...capture
-  } = apiTransaction();
+it("lets only a capture omit the Category", () => {
+  const capture = Struct.omit(transaction, ["id", "createdAt", "revision", "categoryId"]);
 
-  expect(Result.isSuccess(decodeCreateInput(capture))).toBe(true);
-  expect(Result.isFailure(decodeTransaction(capture))).toBe(true);
+  expect(roundTrip(CreateTransactionInput)(capture)).toStrictEqual([capture]);
+  expect(refusedAt(Transaction, Struct.omit(transaction, ["categoryId"]))).toBe('["categoryId"]');
 });
 
-it("derives extraction facts with nested exact Money", () => {
-  expect(
-    Result.isSuccess(
-      decodeExtraction({
-        money: { amount: "450000000000.75", currency: "USD" },
-        counterparty: "Proveedor",
-        direction: "outflow",
-        occurredAt: "2026-07-20T12:30:00Z",
-      })
-    )
-  ).toBe(true);
-});
-
-it("carries no owner, so a client cannot name whose transaction it is creating", () => {
-  expect(Object.keys(CreateTransactionInput.fields)).not.toContain("userId");
-});
-
-it("accepts both manual and statement-line provenance variants", () => {
-  const common = {
-    id: "f1d1a000-0000-4000-8000-000000000101",
-    transactionId: "f1d1a000-0000-4000-8000-000000000102",
-    serviceMarket: "CO",
-    locale: "es-CO",
-    timeZone: "America/Bogota",
-    interpretationRevision: "manual-v1",
-    createdAt: "2026-07-21T08:00:00Z",
-  };
-
-  const decode = Schema.decodeUnknownResult(SourceAttestation);
-
-  expect(Result.isSuccess(decode({ ...common, kind: "manual" }))).toBe(true);
-  expect(
-    Result.isSuccess(
-      decode({
-        ...common,
-        kind: "statement-line",
-        statementSubmissionId: "f1d1a000-0000-4000-8000-000000000103",
-        statementRecordNumber: 7,
-        statementContentHash: "sha256:row",
-        sourceFormat: "csv",
-        extractorRevision: "extractor-v1",
-      })
-    )
-  ).toBe(true);
-});
-
-it("accepts only complete keyset positions with two millisecond UTC instants and one UUID-shaped identity", () => {
-  const decode = Schema.decodeUnknownResult(TransactionQueryValues.fields.cursor);
-
-  const position =
-    "2026-10-22T12:34:56.789Z|2026-10-21T01:02:03.456Z|10000000-0000-4000-8000-000000000001";
-
-  expect(Result.isSuccess(decode(position))).toBe(true);
-
-  for (const value of [
-    `x${position}`,
-    `${position}x`,
-    position.slice(0, -1),
-    position.replace("10000000-0000-4000-8000-000000000001", "z".repeat(36)),
-    position.replace(".789Z", "Z"),
-    position.replace(".456Z", "Z"),
-    position.replaceAll("|", ","),
-  ]) {
-    expect(Result.isFailure(decode(value))).toBe(true);
-  }
-});
-
-it("normalizes instrument labels on decode and preserves the normalized spelling on encode", () => {
-  const label = Schema.decodeSync(InstrumentLabel)("  Tarjeta   DÉBITO  ");
-  expect(label).toBe("tarjeta débito");
-  expect(Schema.encodeSync(InstrumentLabel)(label)).toBe("tarjeta débito");
-  const decode = Schema.decodeUnknownResult(NotificationFormatId);
-
-  for (const value of ["a", "bank12", "bank-alert-09"]) {
-    expect(Result.isSuccess(decode(value))).toBe(true);
-  }
-
-  for (const value of [
-    "",
-    "-bank",
-    "bank-",
-    "bank--alert",
-    "Bank",
-    "bank_alert",
-    "x.bank",
-    "bank!",
-    "a".repeat(65),
-  ]) {
-    expect(Result.isFailure(decode(value))).toBe(true);
-  }
-});
-
-it("preserves notification-email attestation integrity and the fields explicitly supplied by a User", () => {
-  const common = {
-    id: "10000000-0000-4000-8000-000000000001",
-    transactionId: "10000000-0000-4000-8000-000000000002",
-    serviceMarket: "CO",
-    locale: "es-CO",
-    timeZone: "America/Bogota",
-    interpretationRevision: "test-v1",
-    createdAt: "2026-10-22T12:00:00.000Z",
-  };
-
-  const notification = {
-    ...common,
-    kind: "notification-email",
-    receivedEmailId: "10000000-0000-4000-8000-000000000003",
-    messageEvidence: { channel: "email", provider: "mail", providerMessageId: "message-1" },
-    messageContentSha256: "a".repeat(64),
-    sourceFormat: "notification-email",
-    extractorRevision: "test-v1",
-  };
-
-  const manual = { ...common, kind: "manual", userProvidedFields: ["money", "counterparty"] };
-  expect(
-    Schema.encodeSync(SourceAttestation)(Schema.decodeUnknownSync(SourceAttestation)(manual))
-  ).toEqual(manual);
-  expect(
-    Schema.encodeSync(SourceAttestation)(Schema.decodeUnknownSync(SourceAttestation)(notification))
-  ).toEqual(notification);
-
-  for (const messageContentSha256 of [
-    "a".repeat(63),
-    "a".repeat(65),
-    `x${"a".repeat(64)}`,
-    `${"a".repeat(64)}x`,
-    "z".repeat(64),
-  ]) {
-    expect(
-      Result.isFailure(
-        Schema.decodeUnknownResult(SourceAttestation)({ ...notification, messageContentSha256 })
-      )
-    ).toBe(true);
-  }
+it("lets a client describe a capture but never whose Transaction it creates", () => {
+  expect(Object.keys(CreateTransactionInput.fields).toSorted()).toStrictEqual([
+    "categoryId",
+    "counterparty",
+    "direction",
+    "money",
+    "notes",
+    "occurredAt",
+  ]);
 });

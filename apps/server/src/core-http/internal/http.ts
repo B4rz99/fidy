@@ -25,6 +25,7 @@ import {
 import { sessionBearer } from "~/web-session/web-session";
 import { admitsAppCarrier } from "~/canonical-policy/operations";
 import { appLoginPaths, loginPairingPaths } from "~/browser-login/declarations";
+import { logoutEverywherePath } from "~/web-session/declarations";
 
 import { sampleReviewPath } from "~/ingestion/model.pure";
 
@@ -85,7 +86,7 @@ import { type CatalogOperation } from "~/canonical-catalog/declarations";
 
 import { contractDigestPattern, gitRevisionPattern } from "~/runtime/runtime-contract";
 
-import { statementStagingPath } from "~/ingestion/declarations";
+import { statementStagingPath, submittedFileId } from "~/ingestion/declarations";
 
 import { WhatsAppInboundAdmission } from "~/whatsapp/whatsapp-contract";
 
@@ -531,10 +532,18 @@ const nativeSessionWrite = (path: string, nativePrivacy: boolean): boolean =>
     path
   );
 
-const appSessionPath = (request: Request, path: string): boolean =>
-  request.method === "POST"
-    ? path === appLoginPaths.logout
-    : request.method === "GET" && path === "/user" && Option.isSome(sessionBearer(request));
+const appSessionPath = (request: Request, path: string): boolean => {
+  if (request.method === "POST") {
+    return (
+      path === appLoginPaths.logout ||
+      (isLocalHostedPath(path) && Option.isSome(sessionBearer(request)))
+    );
+  }
+
+  if (request.method === "PUT") return Option.isSome(submittedFileId(path));
+
+  return request.method === "GET" && path === "/user" && Option.isSome(sessionBearer(request));
+};
 
 const bearerIdentityResponse = (
   input: RequestExecution,
@@ -561,18 +570,21 @@ const nativeIdentityResponse = (
     return Option.some(routeSessionRequest({ request, environment }));
   }
 
-  if (request.method === "POST" && nativeSessionWrite(path, environment.USER_STORE !== undefined)) {
-    return Option.some(routeSessionRequest({ request, environment }));
-  }
-
   const bearerIdentity = bearerIdentityResponse(input, path);
 
   if (Option.isSome(bearerIdentity)) return bearerIdentity;
 
+  if (request.method === "POST" && nativeSessionWrite(path, environment.USER_STORE !== undefined)) {
+    return Option.some(routeSessionRequest({ request, environment }));
+  }
+
   if (
-    ["GET /user", "GET /web/session/binding", "POST /web/session/logout"].includes(
-      request.method + " " + path
-    )
+    [
+      "GET /user",
+      "GET /web/session/binding",
+      "POST /web/session/logout",
+      "POST " + logoutEverywherePath,
+    ].includes(request.method + " " + path)
   ) {
     return Option.some(routeBrowserSession(request, environment));
   }

@@ -1,3 +1,5 @@
+import { userReviewedInterpretation } from "~/source-attestation/model.pure";
+import { settleStatementReview } from "./statement-settlement";
 import { localReviewEditConfirmation } from "./oauth-review";
 import { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
 import { Effect, Option, Predicate, Schema } from "effect";
@@ -11,6 +13,7 @@ import {
   validationRejection,
 } from "~/canonical-admission/canonical-admission-contract";
 import { prepareSourcedCapture } from "~/transactions/transactions";
+import { mayReclaimFreeStatement, reclaimFreeStatement } from "./local-document";
 import { reviewDraftJson } from "./review-store";
 import { readOwnedDetail, result } from "./local-review-snapshot";
 
@@ -19,37 +22,56 @@ export const invalid = (): CanonicalRejection =>
 
 const captured = Schema.Struct({ data: Schema.Struct({ id: Schema.String }) });
 
+const ReviewOrigin = Schema.Struct({
+  ...UserContext.fields,
+  statementId: Schema.OptionFromNullOr(Schema.String),
+  mediaId: Schema.OptionFromNullOr(Schema.String),
+  interpretation: Schema.OptionFromNullOr(Schema.String),
+});
+
 const reviewCapture = Effect.fn(function* (command: ReviewCommand, user: UserId, current: number) {
   const sql = yield* SqliteClient;
 
   if (!Predicate.isTagged(command, "Create")) return Option.none();
 
   const [owner] =
-    yield* sql`SELECT service_market AS serviceMarket,locale,time_zone AS timeZone FROM ingestion_review_items WHERE user_id=${user} AND id=${command.id}`;
+    yield* sql`SELECT service_market AS serviceMarket,locale,time_zone AS timeZone,statement_submission_id AS statementId,media_submission_id AS mediaId,interpretation_json AS interpretation FROM ingestion_review_items WHERE user_id=${user} AND id=${command.id}`;
 
-  const context = yield* Schema.decodeUnknownEffect(UserContext)(owner);
+  const { statementId, mediaId, interpretation, ...context } =
+    yield* Schema.decodeUnknownEffect(ReviewOrigin)(owner);
 
   return Option.some(
     yield* prepareSourcedCapture(
       { ...command.extraction, categoryId: command.categoryId, notes: Option.none() },
       { userId: user, current },
-      { kind: "manual", context, revision: "user-reviewed-v1", reviewId: command.id }
+      {
+        kind: "manual",
+        context,
+        revision: userReviewedInterpretation,
+        reviewId: command.id,
+        statementId,
+        mediaId,
+        interpretation,
+      }
     )
   );
 });
 
+type Editor = Readonly<{ user: UserId; current: number; isWebSession: boolean }>;
+
 const reviewStatements = Effect.fn(function* (
   refs: ReadonlyArray<{ id: string; revision: number }>,
-  user: UserId,
-  { current, expected }: { current: number; expected: string }
+  { user, current, isWebSession }: Editor,
+  expected: string
 ) {
   const sql = yield* SqliteClient;
+  const allowedOrigin = isWebSession ? sql`1=1` : sql`s.hosted_session_id IS NULL`;
 
   const rows = yield* Effect.forEach(
     refs,
     Effect.fnUntraced(function* (ref) {
       const [row] =
-        yield* sql`SELECT r.statement_submission_id FROM ingestion_review_items r LEFT JOIN statement_submissions s ON s.id=r.statement_submission_id AND s.user_id=r.user_id WHERE r.id=${ref.id} AND r.user_id=${user} AND coalesce(r.workspace_state,'pending')=${expected} AND coalesce(r.workspace_revision,0)=${ref.revision} AND r.evidence_expires_at_ms>${current} AND s.hosted_session_id IS NULL AND (s.id IS NULL OR s.clarification_state!='abandoned')`;
+        yield* sql`SELECT r.statement_submission_id FROM ingestion_review_items r LEFT JOIN statement_submissions s ON s.id=r.statement_submission_id AND s.user_id=r.user_id WHERE r.id=${ref.id} AND r.user_id=${user} AND coalesce(r.workspace_state,'pending')=${expected} AND coalesce(r.workspace_revision,0)=${ref.revision} AND r.evidence_expires_at_ms>${current} AND ${allowedOrigin} AND (s.id IS NULL OR s.clarification_state!='abandoned')`;
 
       return yield* Effect.fromNullishOr(row);
     })
@@ -66,21 +88,28 @@ const reviewStatements = Effect.fn(function* (
   );
 });
 
-const completeReviewStatements = Effect.fnUntraced(function* (
-  statements: Iterable<string>,
-  user: UserId,
-  current: number
+const settleStatements = Effect.fnUntraced(function* (
+  command: ReviewCommand,
+  statements: ReadonlySet<string>,
+  { user, current }: Editor
 ) {
-  const sql = yield* SqliteClient;
+  if (Predicate.isTagged(command, "Create") || Predicate.isTagged(command, "Skip")) {
+    yield* Effect.forEach(
+      statements,
+      (id) =>
+        settleStatementReview({
+          user,
+          id,
+          current,
+          captured: Predicate.isTagged(command, "Create"),
+        }),
+      { discard: true }
+    );
+  }
 
-  yield* Effect.forEach(
-    statements,
-    Effect.fnUntraced(function* (id) {
-      yield* sql`UPDATE statement_backfill SET consumed_at_ms=coalesce(consumed_at_ms,${current}) WHERE user_id=${user} AND submission_id=${id}`;
-      yield* sql`UPDATE statement_submissions SET clarification_state='completed',clarification_ended_at_ms=${current} WHERE user_id=${user} AND id=${id} AND clarification_state='awaiting' AND NOT EXISTS(SELECT 1 FROM ingestion_review_items WHERE statement_submission_id=${id} AND coalesce(workspace_state,'pending')='pending')`;
-    }),
-    { discard: true }
-  );
+  if (Predicate.isTagged(command, "Restore")) {
+    yield* reclaimFreeStatement({ statements, user, current });
+  }
 });
 
 const capturedTransaction = Effect.fnUntraced(function* (
@@ -94,21 +123,24 @@ const capturedTransaction = Effect.fnUntraced(function* (
   return decoded.data.id;
 });
 
-export const prepareLocalReviewEdit = Effect.fn(function* (
-  command: ReviewCommand,
-  user: UserId,
-  current: number
-) {
+export const prepareLocalReviewEdit = Effect.fn(function* (command: ReviewCommand, editor: Editor) {
   const sql = yield* SqliteClient;
+  const { user, current } = editor;
   const refs = "items" in command ? command.items : [command];
 
   if (new Set(refs.map((ref) => ref.id)).size !== refs.length) return yield* invalid();
   const expected = Predicate.isTagged(command, "Restore") ? "skipped" : "pending";
   const targets = refs.map((ref) => "review:" + ref.id);
-  const eligible = yield* reviewStatements(refs, user, { current, expected });
+  const eligible = yield* reviewStatements(refs, editor, expected);
 
   if (Option.isNone(eligible)) return yield* invalid();
   const statements = eligible.value;
+
+  if (Predicate.isTagged(command, "Restore")) {
+    if (!(yield* mayReclaimFreeStatement({ statements, user, current }))) {
+      return yield* validationRejection("Tu extracto gratis ya está en uso con otro archivo.");
+    }
+  }
 
   const capture = yield* reviewCapture(command, user, current).pipe(
     Effect.catchTag("CanonicalRejection", () => Effect.fail(invalid()))
@@ -152,9 +184,7 @@ export const prepareLocalReviewEdit = Effect.fn(function* (
         })
       );
 
-      if (Predicate.isTagged(command, "Create")) {
-        yield* completeReviewStatements(statements, user, current);
-      }
+      yield* settleStatements(command, statements, editor);
 
       return result(yield* Schema.encodeEffect(Schema.toCodecJson(ReviewEditResult))(details));
     }),

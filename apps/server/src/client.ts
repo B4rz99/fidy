@@ -7,6 +7,22 @@ export { FidyApi, operationCatalog, type FidyApiGroups, type OperationId } from 
 
 export { AppLoginApi, AuthenticatedAppPairing } from "~/web-authentication/declarations";
 
+export {
+  AppProviderReturnProof,
+  AppProviderTicket,
+  AppleIdentityToken,
+  AuthenticationProvider as AuthenticationProviderSchema,
+  StartedAppProviderAuthentication,
+  appProviderPaths,
+  appProviderReturn,
+  appProviderReturnParameter,
+  appProviderTicketParameter,
+  ProviderCompletion,
+  type StartAppProviderAuthentication,
+  ProviderRefusal,
+  ProviderRequestLimited,
+} from "~/provider-authentication/declarations";
+
 export { ConnectInstitutionResult } from "~/connections/model.pure";
 
 export { decideOperationAccess } from "~/canonical-policy/operations";
@@ -22,6 +38,8 @@ export {
 } from "~/operations/declarations";
 
 export {
+  HostedConversation,
+  HostedConversations,
   HostedTurnApi,
   HostedTurnRequest,
   HostedTurnQuotaExceeded,
@@ -30,7 +48,10 @@ export {
   HostedTurnProcessing,
   HostedTurnProgressRequest,
   type HostedTurnApiGroups,
+  pendingExecutionRecoveryMs,
 } from "~/agent/declarations";
+
+export { HostedAgentSessionId, TranscriptText, TranscriptTurnId } from "~/agent/model.pure";
 
 export {
   OAuthConnectionLifetimeDays,
@@ -146,7 +167,10 @@ export {
   type WebAuthApiGroups,
 } from "~/web-authentication/declarations";
 
-export { StartedBrowserLoginPairing } from "~/browser-login/model.pure";
+export {
+  StartedBrowserLoginPairing,
+  browserLoginPairingLifetime,
+} from "~/browser-login/model.pure";
 
 export { EmailAddress, EmailVerificationCode } from "~/email-authentication/model.pure";
 
@@ -217,6 +241,8 @@ export { StartProviderAuthentication } from "~/web-authentication/declarations";
 
 export { fidyWhatsAppUrl } from "~/web-authentication/declarations";
 
+export { browserLoginApprovalUrl } from "~/browser-login/declarations";
+
 export { connectCommand } from "~/onboarding/declarations";
 
 export type {
@@ -224,9 +250,13 @@ export type {
   WhatsAppConnectionStanding,
 } from "~/onboarding/declarations";
 
-export { BudgetMonth } from "~/budgets/model.pure";
+export { BudgetGroupName, BudgetMonth, maximumBudgetGroupNameLength } from "~/budgets/model.pure";
+
+export { budgetMonthPeriod } from "~/budgets/decisions.pure";
 
 export { Currency, currencyMetadata } from "~/kernel/money.pure";
+
+export { NormalizedSearchText } from "~/search/model.pure";
 
 export {
   CategoryTotal,
@@ -236,11 +266,21 @@ export {
   Transaction,
   TransactionId,
   TransactionQueryValues,
+  maximumCounterpartyLength,
+  maximumSearchLength,
+  maximumTransactionNotesLength,
+  minimumSearchLength,
 } from "~/transactions/model.pure";
+
+export { userReviewedInterpretation } from "~/source-attestation/model.pure";
 
 export { Category, CategoryId, categoryIds } from "~/categories/model.pure";
 
-export { AppliedDashboardPeriod, DashboardPeriod } from "~/kernel/time.pure";
+export {
+  AppliedDashboardPeriod,
+  DashboardPeriod,
+  resolveDashboardPeriod,
+} from "~/kernel/time.pure";
 
 export { User } from "~/identity/model.pure";
 
@@ -253,7 +293,9 @@ export {
   browserSessionBindingPath,
 } from "~/browser-transport/declarations";
 
-export { Budget, BudgetStatusReport } from "~/budgets/model.pure";
+export { HostedCard, ReviewOutcome } from "~/agent/cards.pure";
+
+export { Budget, BudgetStatusReport, defaultBudgetGroup } from "~/budgets/model.pure";
 
 export type {
   ProcessingConsentStatus,
@@ -262,8 +304,12 @@ export type {
 } from "~/processing-consent/declarations";
 
 export {
+  MonthDay,
   RecurringCommand,
+  RecurringDocument,
   RecurringEdit,
+  RecurringFulfillment,
+  RecurringOccurrence,
   RecurringPlanInput,
   RecurringFilters,
   RecurringPlanId,
@@ -271,7 +317,28 @@ export {
   RecurringMonth,
 } from "~/recurring-plans/model.pure";
 
-export { ReviewCommand, ReviewDraft } from "~/ingestion/model.pure";
+export {
+  automaticFulfillments,
+  planAt,
+  projectRecurringMonth,
+  readRecurringOccurrence,
+  recurringAfter,
+  recurringEditOver,
+  withoutStaleMarks,
+} from "~/recurring-plans/decisions.pure";
+
+export { ListedRecurringSeries } from "~/recurring/model.pure";
+
+export {
+  NeedsReviewItemId,
+  ReviewCommand,
+  ReviewDraft,
+  StatementSubmission,
+  StatementSubmissionId,
+  maximumStatementBytes,
+} from "~/ingestion/model.pure";
+
+export { submittedFilePathPrefix } from "~/ingestion/declarations";
 
 export { telemetryTraceHeader } from "~/browser-transport/declarations";
 

@@ -1,6 +1,7 @@
 import { BigDecimal, Schema } from "effect";
 import { Money, type ReadonlyMoney } from "~/kernel/money.pure";
 import { UtcTimestamp } from "~/kernel/time.pure";
+import { CategoryId } from "~/categories/model.pure";
 import {
   Counterparty,
   type RecurringTransactionFact,
@@ -88,8 +89,15 @@ export const EvaluationStatus = Schema.Union([
 
 const maximumCursorLength = 1024;
 
+export const ListedRecurringSeries = Schema.Struct({
+  ...RecurringSeries.fields,
+  categoryId: Schema.OptionFromOptionalKey(CategoryId),
+}).annotate({ identifier: "ListedRecurringSeries" });
+
+export type ListedRecurringSeries = typeof ListedRecurringSeries.Type;
+
 export const RecurringSeriesPage = Schema.Struct({
-  series: Schema.Array(RecurringSeries),
+  series: Schema.Array(ListedRecurringSeries),
   evaluation: EvaluationStatus,
   cursor: Schema.OptionFromOptionalKey(
     Schema.String.check(Schema.isMaxLength(maximumCursorLength))

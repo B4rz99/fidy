@@ -39,7 +39,7 @@ const parseRequest = Effect.fn(function* (request: Request) {
     elapsedMilliseconds: performance.now() - startedAt,
     format: parsed.sourceFormat,
     outcome: "parsed",
-    rowCount: parsed.rows.length,
+    rowCount: parsed.sheets.reduce((sum, { rows }) => sum + rows.length - 1, 0),
   });
 });
 

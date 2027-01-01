@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 
 import { Data, Effect, Option } from "effect";
+import { isDependencyInput } from "./ci-changes";
 
 const workspaceRoot = Bun.fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/u, "");
 
@@ -94,6 +95,21 @@ const cloudflareReportArguments = (report: string): ReadonlyArray<string> =>
     ? ["--reporter=default", "--reporter=json", `--outputFile=test-results/${report}.json`]
     : [];
 
+const enforcesDependencyPolicy = (): boolean => {
+  if (Bun.env.BASE_REF === undefined) return true;
+
+  const diff = Bun.spawnSync(["git", "diff", "--name-only", "-z", `${Bun.env.BASE_REF}...HEAD`], {
+    cwd: workspaceRoot,
+  });
+
+  if (diff.exitCode !== 0) return true;
+
+  return new TextDecoder()
+    .decode(diff.stdout)
+    .split("\0")
+    .some((path) => isDependencyInput(path) || path.startsWith("dependency-policy."));
+};
+
 const checks: Array<Check> = [
   {
     group: "static",
@@ -103,9 +119,17 @@ const checks: Array<Check> = [
     env: Bun.env,
   },
   rootCheck("static", "Lint rule regressions", ["bun", "run", "lint:rules"]),
+  rootCheck("static", "Synchronization, Transactions, Consent and Erasure model checks", [
+    "bun",
+    "run",
+    "formal:check",
+  ]),
   rootCheck("static", "Code comments", ["bun", "run", "lint:comments"]),
   rootCheck("static", "Lint suppressions", ["bun", "run", "lint:suppressions"]),
-  rootCheck("static", "oxlint type-aware", ["bun", "run", "lint:type-aware"]),
+  {
+    ...rootCheck("static", "oxlint type-aware", ["bun", "run", "lint:type-aware"]),
+    env: { ...Bun.env, GOGC: "50", GOMAXPROCS: "1", RAYON_NUM_THREADS: "4" },
+  },
   rootCheck("static", "Format", ["bun", "run", "format:check"]),
   rootCheck("static", "Project-reference build", ["bun", "run", "typecheck"]),
   rootCheck("static", "Oxlint plugin JS types", ["bun", "run", "typecheck:oxlint"]),
@@ -125,7 +149,6 @@ const checks: Array<Check> = [
   rootCheck("static", "Effect dependency family", ["bun", "run", "check:effect-family"]),
   rootCheck("static", "Git hook configuration", ["bun", "run", "check:hooks"]),
   rootCheck("static", "Pattern source references", ["bun", "run", "check:pattern-sources"]),
-  rootCheck("static", "Dependency policy", ["bun", "run", "lint:dependencies"]),
   rootCheck("static", "Credential path evidence", ["bun", "run", "check:credential-evidence"]),
   {
     ...rootCheck("builds", "Production web build", [
@@ -137,8 +160,14 @@ const checks: Array<Check> = [
     ]),
     env: { ...Bun.env, RELEASE_GIT_SHA: gitRevision },
   },
+  rootCheck("unit", "Web tests and Istanbul coverage", [
+    "bun",
+    "run",
+    "--cwd",
+    "apps/web",
+    "test:coverage",
+  ]),
   rootCheck("unit", "CLI behavior tests", ["bun", "run", "--cwd", "apps/cli", "test"]),
-  rootCheck("unit", "Headless app tests", ["bun", "run", "--cwd", "apps/mobile", "test"]),
   rootCheck("builds", "Store app bundles exclude the remote bridge", [
     "bun",
     "run",
@@ -172,12 +201,12 @@ const checks: Array<Check> = [
     "test",
     ...cloudflareReportArguments("cloudflare-infra"),
   ]),
-  rootCheck("unit", "Web tests and Istanbul coverage", [
+  rootCheck("cloudflare-infra", "Headless app tests", [
     "bun",
     "run",
     "--cwd",
-    "apps/web",
-    "test:coverage",
+    "apps/mobile",
+    "test",
   ]),
   rootCheck("unit", "CI tooling", ["bun", "run", "test:ci-tools"]),
   rootCheck("unit", "Contract checker tests", ["bun", "run", "test:contracts"]),
@@ -196,6 +225,10 @@ const checks: Array<Check> = [
   ]),
   rootCheck("mutation", "Mutation tests", ["bun", "run", "test:mutation"]),
 ];
+
+if (groupIsSelected("static") && enforcesDependencyPolicy()) {
+  checks.push(rootCheck("static", "Dependency policy", ["bun", "run", "lint:dependencies"]));
+}
 
 if (Bun.env.PR_TITLE !== undefined && groupIsSelected("static")) {
   checks.push(rootCheck("static", "PR title", ["bun", "scripts/check-pr-title.ts"]));
@@ -252,16 +285,18 @@ await Effect.runPromise(
     const groupChecks = selectedChecks.filter((check) => check.group === group);
 
     if (group === "static") {
-      const bootstrap = groupChecks.filter(
-        (check) =>
-          check.label === "Install dependency graph analyzer" ||
-          check.label === "Lint rule regressions"
+      const exclusive = groupChecks.filter((check) =>
+        [
+          "Install dependency graph analyzer",
+          "Lint rule regressions",
+          "oxlint type-aware",
+        ].includes(check.label)
       );
 
-      const validation = groupChecks.filter((check) => !bootstrap.includes(check));
+      const validation = groupChecks.filter((check) => !exclusive.includes(check));
 
       return Effect.gen(function* () {
-        yield* Effect.forEach(bootstrap, (check) => runCheck(check), { discard: true });
+        yield* Effect.forEach(exclusive, (check) => runCheck(check), { discard: true });
         yield* Effect.forEach(validation, (check) => runCheck(check), {
           concurrency: 4,
           discard: true,

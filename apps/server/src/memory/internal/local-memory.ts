@@ -49,6 +49,31 @@ type Edit =
   | { kind: "revise"; id: MemoryId; text: MemoryText }
   | { kind: "forget"; id: MemoryId };
 
+const reviewChange = Effect.fn(function* (
+  edit: Exclude<Edit, { kind: "remember" }>,
+  memories: ReadonlyArray<Memory>
+) {
+  const previous = memories.find((item) => item.id === edit.id);
+
+  if (previous === undefined) return yield* absent();
+
+  return {
+    revision: yield* Schema.encodeEffect(MemoryJson.pipe(Schema.Array, Schema.fromJsonString))(
+      memories
+    ),
+    effect:
+      edit.kind === "forget"
+        ? `Eliminar definitivamente la memoria ${edit.id}: ${quote(previous.text)}.`
+        : `Reemplazar la memoria ${edit.id}: ${quote(previous.text)} por ${quote(edit.text)}.`,
+  };
+});
+
+const changeReview = (
+  edit: Edit,
+  memories: ReadonlyArray<Memory>
+): {} | { review: ReturnType<typeof reviewChange> } =>
+  edit.kind === "remember" ? {} : { review: reviewChange(edit, memories) };
+
 export const prepareMemory = Effect.fn(function* (edit: Edit, user: UserId, current: number) {
   const sql = yield* SqliteClient;
   const before = yield* currentMemories(user);
@@ -57,25 +82,9 @@ export const prepareMemory = Effect.fn(function* (edit: Edit, user: UserId, curr
 
   if (edit.kind !== "remember" && previous === undefined) return yield* absent();
 
-  const review = Effect.gen(function* () {
-    const snapshot = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Array(MemoryJson)))(
-      before
-    );
-
-    const original = previous === undefined ? "ausente" : quote(previous.text);
-
-    return {
-      revision: snapshot,
-      effect:
-        edit.kind === "forget"
-          ? `Eliminar definitivamente la memoria ${id}: ${original}.`
-          : `Reemplazar la memoria ${id}: ${original} por ${quote(edit.text)}.`,
-    };
-  });
-
   return prepareLocalWrite({
     targets: [`memory:${id}`],
-    review,
+    ...changeReview(edit, before),
     commit: Effect.gen(function* () {
       if (edit.kind === "forget") {
         const removed =

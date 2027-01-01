@@ -49,9 +49,9 @@ export const serveEmailCapture = (
 > => {
   switch (scope.request.url) {
     case arrivalUrl:
-      return Option.some(answered(arrival(scope)));
+      return arrival(scope).pipe(answered, Option.some);
     case workUrl:
-      return Option.some(answered(processEmail(scope)));
+      return processEmail(scope).pipe(answered, Option.some);
     default:
       return Option.none();
   }

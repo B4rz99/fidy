@@ -1,6 +1,31 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
-import { SignJWT, exportJWK, generateKeyPair } from "jose";
+import {
+  type JWK,
+  type JWTPayload,
+  SignJWT,
+  exportJWK,
+  generateKeyPair,
+  importJWK,
+  jwtVerify,
+} from "jose";
 import { Clock, Effect, Option, Schema } from "effect";
+import { Base64Url } from "effect/encoding";
+import { digestBytes } from "~/secret-material/secret-material";
+import { answerEntries, recordEntry } from "~/test-support/fixture-ledger.test-fixture";
+import { assistantModelReply } from "~/agent/assistant-model.test-fixture";
+import {
+  FixtureReceiptEntries,
+  fixtureReceiptUrl,
+  receiptModelReply,
+} from "~/ingestion/receipt-model.test-fixture";
+import {
+  AppleFixtureCode,
+  AppleIdentityRequest,
+  appleIdentityTokenUrl,
+  appleSigningIdentity,
+  issuerOf,
+  fixtureTenant as tenant,
+} from "./oidc-issuers.test-fixture";
 
 const millisecondsPerSecond = 1000;
 
@@ -20,9 +45,8 @@ const certs = new Set([
   "https://fixture.cloudflareaccess.com/cdn-cgi/access/certs",
   "https://www.googleapis.com/oauth2/v3/certs",
   "https://login.microsoftonline.com/common/discovery/v2.0/keys",
+  "https://appleid.apple.com/auth/keys",
 ]);
-
-const tenant = "9188040d-6c67-4c5b-b112-36a304b66dad";
 
 const enterpriseTenant = "aabbccdd-eeff-4567-8123-1234567890ab";
 
@@ -32,7 +56,15 @@ let redirectedKeys = 0;
 
 let jwksTenant = "{tenantid}";
 
-const messages = new Map<string, Array<string>>();
+export { FixtureLedger } from "~/test-support/fixture-ledger.test-fixture";
+
+type OidcEnvironment = Readonly<{ LEDGER: DurableObjectNamespace; APPLE_PUBLIC_KEY: JWK }>;
+
+const mailbox = (address: string): string => "mailbox:" + address;
+
+const kapsoLedger = "kapso";
+
+const stalledLedger = "stalled-lookup";
 
 const keyCache = new Map<string, ReturnType<typeof generateKeyPair>>();
 
@@ -45,8 +77,6 @@ const signingKeys = (id: string): ReturnType<typeof generateKeyPair> => {
 
   return generated;
 };
-
-const issuerOf = (company: string): string => `https://login.microsoftonline.com/${company}/v2.0`;
 
 const futureIssuedAt = 4102444800;
 
@@ -78,10 +108,12 @@ const issuedToken = ({
   claims,
   issuer,
   subject,
+  audience,
   now,
   scenario,
 }: Readonly<{
-  claims: ProviderClaims;
+  claims: JWTPayload;
+  audience: string;
   issuer: string;
   subject: string;
   now: number;
@@ -90,7 +122,7 @@ const issuedToken = ({
   new SignJWT(claims)
     .setProtectedHeader({ alg: "RS256", kid: keyId })
     .setIssuer(scenario === "issuer" ? "https://invalid.example" : issuer)
-    .setAudience(scenario === "audience" ? "another-client" : "test-browser-client")
+    .setAudience(scenario === "audience" ? "another-client" : audience)
     .setSubject(scenario === "emptySubject" ? "" : subject)
     .setIssuedAt(scenario === "future" ? futureIssuedAt : now)
     .setExpirationTime(scenario === "expiry" ? now - 100 : now + tokenLifetimeSeconds);
@@ -120,21 +152,103 @@ const makeToken = Effect.fn(function* (request: Request) {
   );
 
   const jwt = yield* Effect.tryPromise(() =>
-    issuedToken({ claims, issuer, subject, now, scenario }).sign(keys.privateKey)
+    issuedToken({
+      claims,
+      issuer,
+      subject,
+      audience: "test-browser-client",
+      now,
+      scenario,
+    }).sign(keys.privateKey)
   );
 
   return Response.json({ id_token: jwt });
 });
 
-const acceptMail = Effect.fn(function* (request: Request) {
+const appleEmail = (scenario: string): Readonly<Record<string, string>> =>
+  scenario === "privateRelay"
+    ? { email: "x7k2m9q4@privaterelay.appleid.com", is_private_email: "true" }
+    : { email: "shared@example.test" };
+
+const appleIdentityToken = Effect.fn(function* ({
+  nonce,
+  subject,
+  audience,
+  scenario,
+}: typeof AppleIdentityRequest.Type) {
+  const now = Math.floor((yield* Clock.currentTimeMillis) / millisecondsPerSecond);
+
+  const keys = yield* Effect.tryPromise(() =>
+    signingKeys(scenario === "signature" ? "other" : keyId)
+  );
+
+  const token = issuedToken({
+    claims: {
+      nonce: scenario === "nonce" ? "wrong" : nonce,
+      nonce_supported: true,
+      email_verified: "true",
+      ...appleEmail(scenario),
+    },
+    issuer: "https://appleid.apple.com",
+    subject,
+    audience,
+    now,
+    scenario,
+  });
+
+  return yield* Effect.tryPromise(() => token.sign(keys.privateKey));
+});
+
+const appleClientAuthenticated = (form: URLSearchParams, publicKey: JWK): Effect.Effect<boolean> =>
+  Effect.tryPromise(() =>
+    importJWK(publicKey, "ES256").then((key) =>
+      jwtVerify(form.get("client_secret") ?? "", key, {
+        algorithms: ["ES256"],
+        issuer: appleSigningIdentity.teamId,
+        subject: form.get("client_id") ?? "",
+        audience: "https://appleid.apple.com",
+        requiredClaims: ["iat", "exp"],
+      })
+    )
+  ).pipe(
+    Effect.map(({ protectedHeader }) => protectedHeader.kid === appleSigningIdentity.keyId),
+    Effect.orElseSucceed(() => false)
+  );
+
+const appleExchange = Effect.fn(function* (request: Request, publicKey: JWK) {
+  const form = new URLSearchParams(yield* Effect.tryPromise(() => request.text()));
+
+  if (!(yield* appleClientAuthenticated(form, publicKey))) {
+    return Response.json({ error: "invalid_client" }, { status: 400 });
+  }
+
+  const code = Schema.decodeUnknownOption(AppleFixtureCode)(form.get("code"));
+  const verifier = new TextEncoder().encode(form.get("code_verifier") ?? "");
+  const challenge = Base64Url.encode(yield* digestBytes(verifier));
+
+  if (
+    Option.isNone(code) ||
+    code.value.challenge !== challenge ||
+    code.value.redirectUri !== form.get("redirect_uri") ||
+    form.get("grant_type") !== "authorization_code"
+  ) {
+    return Response.json({ error: "invalid_grant" }, { status: 400 });
+  }
+
+  return Response.json({ id_token: yield* appleIdentityToken(code.value) });
+});
+
+const acceptMail = Effect.fn(function* (request: Request, ledger: DurableObjectNamespace) {
   const body = yield* Schema.decodeUnknownEffect(
     Schema.Struct({ to: Schema.Array(Schema.String), text: Schema.String })
   )(yield* Effect.tryPromise(() => request.json()));
 
-  for (const address of body.to) {
-    const delivered = messages.get(address) ?? [];
-    messages.set(address, [...delivered, body.text]);
-  }
+  yield* Effect.forEach(
+    body.to,
+    (address) =>
+      Effect.tryPromise(() => recordEntry(ledger)({ name: mailbox(address), value: body.text })),
+    { discard: true }
+  );
 
   if (body.to.includes("lost@example.test")) throw new Error("Lost provider reply");
 
@@ -152,16 +266,19 @@ const operatorApplications = new Map([
   ["/erasure-assertion", { email: "obarboza@fidyapp.com", audience: "fixture-erasure" }],
 ]);
 
-const supportAndMailbox = Effect.fn(function* (request: Request) {
-  if (request.url === "https://api.resend.com/emails") return yield* acceptMail(request);
+const supportAndMailbox = Effect.fn(function* (request: Request, ledger: DurableObjectNamespace) {
+  if (request.url === "https://api.resend.com/emails") return yield* acceptMail(request, ledger);
 
-  if (new URL(request.url).hostname === "mailbox.fixture.invalid") {
+  const url = new URL(request.url);
+
+  if (url.hostname === "mailbox.fixture.invalid") {
     return Option.some(
-      Response.json(messages.get(new URL(request.url).searchParams.get("to") ?? "") ?? [])
+      yield* Effect.tryPromise(() =>
+        answerEntries(ledger)({ name: mailbox(url.searchParams.get("to") ?? ""), url })
+      )
     );
   }
 
-  const url = new URL(request.url);
   const application = operatorApplications.get(url.pathname);
   const scenario = url.searchParams.get("scenario");
 
@@ -199,20 +316,53 @@ const supportAndMailbox = Effect.fn(function* (request: Request) {
   return Option.none<Response>();
 });
 
-const kapsoSent: Array<string> = [];
-
 const kapsoReply = (): Response =>
   Response.json({ messaging_product: "whatsapp", messages: [{ id: "wamid.signup" }] });
 
-const kapsoRequest = Effect.fn(function* (request: Request) {
-  if (request.url === "https://kapso.fixture.invalid/sent") {
-    return Option.some(Response.json(kapsoSent));
+const kapsoRequest = Effect.fn(function* (request: Request, ledger: DurableObjectNamespace) {
+  const url = new URL(request.url);
+
+  if (url.origin + url.pathname === "https://kapso.fixture.invalid/sent") {
+    return Option.some(
+      yield* Effect.tryPromise(() => answerEntries(ledger)({ name: kapsoLedger, url }))
+    );
   }
 
-  if (new URL(request.url).hostname !== "api.kapso.ai") return Option.none<Response>();
-  kapsoSent.push(yield* Effect.tryPromise(() => request.text()));
+  if (url.hostname !== "api.kapso.ai") return Option.none<Response>();
+  const sent = yield* Effect.tryPromise(() => request.text());
+  yield* Effect.tryPromise(() => recordEntry(ledger)({ name: kapsoLedger, value: sent }));
 
   return Option.some(kapsoReply());
+});
+
+const receiptLedger = "receipt-model";
+
+const receiptModel = Effect.fn(function* (request: Request, ledger: DurableObjectNamespace) {
+  if (request.url === fixtureReceiptUrl) {
+    const value = yield* Effect.tryPromise(() => request.text());
+
+    yield* Effect.tryPromise(() => recordEntry(ledger)({ name: receiptLedger, value }));
+
+    return Option.some(new Response(null, { status: 204 }));
+  }
+
+  if (new URL(request.url).hostname !== "api.openai.com") return Option.none<Response>();
+
+  const body = yield* Effect.tryPromise(() => request.text());
+
+  if (!body.includes('"response_format"')) return Option.some(yield* assistantModelReply(body));
+
+  if (!body.includes('"receipt_reading"')) return Option.some(new Response(null, { status: 400 }));
+
+  const chosen = yield* Effect.tryPromise(() =>
+    answerEntries(ledger)({ name: receiptLedger, url: new URL(fixtureReceiptUrl) }).then((reply) =>
+      reply.text()
+    )
+  );
+
+  return Option.some(
+    yield* receiptModelReply(yield* Schema.decodeEffect(FixtureReceiptEntries)(chosen))
+  );
 });
 
 const redirectStatus = 302;
@@ -231,26 +381,60 @@ const redirectedIssuerResponse = (url: string): Option.Option<Response> => {
   return Option.none();
 };
 
-export class BrowserOidcFixture extends WorkerEntrypoint {
+const mintedToken = Effect.fn(function* (request: Request, applePublicKey: JWK) {
+  if (tokens.has(request.url) && request.method === "POST") {
+    return Option.some(yield* makeToken(request));
+  }
+
+  if (request.url === "https://appleid.apple.com/auth/token" && request.method === "POST") {
+    return Option.some(yield* appleExchange(request, applePublicKey));
+  }
+
+  if (request.url !== appleIdentityTokenUrl) return Option.none<Response>();
+
+  const identity = yield* Schema.decodeUnknownEffect(AppleIdentityRequest)(
+    yield* Effect.tryPromise(() => request.json())
+  );
+
+  return Option.some(new Response(yield* appleIdentityToken(identity)));
+});
+
+export class BrowserOidcFixture extends WorkerEntrypoint<OidcEnvironment> {
   override fetch(request: Request): Promise<Response> {
+    const { LEDGER: ledger, APPLE_PUBLIC_KEY: applePublicKey } = this.env;
+
     return Effect.runPromise(
       Effect.gen(function* () {
         const redirect = redirectedIssuerResponse(request.url);
 
         if (Option.isSome(redirect)) return redirect.value;
-        const simulated = yield* supportAndMailbox(request);
+        const simulated = yield* supportAndMailbox(request, ledger);
 
         if (Option.isSome(simulated)) return simulated.value;
 
-        const kapso = yield* kapsoRequest(request);
+        const kapso = yield* kapsoRequest(request, ledger);
 
         if (Option.isSome(kapso)) return kapso.value;
 
-        if (tokens.has(request.url) && request.method === "POST") return yield* makeToken(request);
+        const receipt = yield* receiptModel(request, ledger);
+
+        if (Option.isSome(receipt)) return receipt.value;
+
+        const issued = yield* mintedToken(request, applePublicKey);
+
+        if (Option.isSome(issued)) return issued.value;
 
         if (!certs.has(request.url)) return new Response(null, { status: 404 });
 
-        if (stalledLookup) yield* Effect.sleep("30 seconds");
+        if (stalledLookup) {
+          yield* Effect.tryPromise(() =>
+            answerEntries(ledger)({
+              name: stalledLedger,
+              url: new URL("https://fixture.invalid/?atLeast=1"),
+            })
+          );
+        }
+
         const keys = yield* Effect.tryPromise(() => signingKeys(keyId));
         const jwk = yield* Effect.tryPromise(() => exportJWK(keys.publicKey));
 
@@ -261,3 +445,5 @@ export class BrowserOidcFixture extends WorkerEntrypoint {
     );
   }
 }
+
+export default BrowserOidcFixture;

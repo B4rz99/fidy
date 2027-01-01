@@ -1,9 +1,12 @@
+import { signedProjectionBuckets } from "~/user-store/internal/signed-buckets";
+import { transactionAuthority } from "~/user-store/internal/transaction-authority";
 import { auditRetentionSchema } from "~/audit/audit-contract";
 import { sampleSchema } from "~/user-store/internal/sample-schema";
 import { hostedSchema } from "~/user-store/internal/hosted-schema";
 import {
   emailModelReviewReasonSchema,
   ingestionSchema,
+  photoReviewReasonSchema,
 } from "~/user-store/internal/ingestion-schema";
 import {
   emailCaptureFingerprintSchema,
@@ -33,8 +36,10 @@ import { registerUserLifetime } from "~/user-store/internal/registration";
 import { Effect, Exit, Schema } from "effect";
 import { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
 import { UserId } from "~/identity/model.pure";
-import type { StoreHistory } from "~/runtime/sqlite/sqlite-contract";
+
+import type { BaselinedStoreHistory } from "~/runtime/sqlite/sqlite-contract";
 import { noticeSchema } from "~/notices/notices-contract";
+import baseline from "~/user-store/internal/store-baseline.generated.json";
 
 export { registerUserLifetime };
 
@@ -64,6 +69,60 @@ const transactionFactAttestation = `CREATE TRIGGER transaction_fact_attestation 
       THEN NEW.time_zone ELSE time_zone END
   WHERE user_id = NEW.user_id AND fact_revision IS NOT NULL;
 END`;
+
+const orderedFactAttestation = `CREATE TRIGGER transaction_fact_attestation AFTER INSERT ON source_attestations BEGIN
+  UPDATE transaction_projection_state SET fact_revision = fact_revision + 1,
+    time_zone = CASE WHEN EXISTS (SELECT 1 FROM transactions attested WHERE attested.user_id = NEW.user_id AND attested.id = NEW.transaction_id
+        AND NOT EXISTS (SELECT 1 FROM transactions earlier WHERE earlier.user_id = attested.user_id
+          AND (earlier.created_at_ms, earlier.id) < (attested.created_at_ms, attested.id)))
+      AND (SELECT count(*) FROM source_attestations WHERE user_id = NEW.user_id AND transaction_id = NEW.transaction_id) = 1
+      THEN NEW.time_zone ELSE time_zone END
+  WHERE user_id = NEW.user_id AND fact_revision IS NOT NULL;
+END`;
+
+const attestationsWithPhotos = [
+  "CREATE TABLE saved_attestations AS SELECT * FROM source_attestations",
+  "DROP TABLE source_attestations",
+  sourceTable.replace(
+    "'notification-email'",
+    "'notification-email','connection-movement','receipt-photo'"
+  ),
+  ...ingestionSchema().filter((statement) =>
+    statement.startsWith("ALTER TABLE source_attestations ADD COLUMN")
+  ),
+  "INSERT INTO source_attestations SELECT * FROM saved_attestations",
+  "DROP TABLE saved_attestations",
+  "ALTER TABLE source_attestations ADD COLUMN media_submission_id TEXT",
+  "CREATE INDEX source_attestation_transaction ON source_attestations(user_id,transaction_id,kind)",
+  attestationImmutable,
+  dashboardAttestedMember,
+  orderedFactAttestation,
+];
+
+const noticesAdmitting = (kinds: string): ReadonlyArray<string> => [
+  "ALTER TABLE whatsapp_notices RENAME TO saved_notices",
+  "DROP INDEX whatsapp_notice_due",
+  "DROP INDEX whatsapp_notice_retention",
+  "DROP INDEX whatsapp_notice_caps",
+  ...whatsappNoticeSchema().map((statement) =>
+    statement.replace("'ManualForwardOutcome'", `'ManualForwardOutcome',${kinds}`)
+  ),
+  "INSERT INTO whatsapp_notices SELECT * FROM saved_notices",
+  "DROP TABLE saved_notices",
+];
+
+const retainedReviewIndex =
+  "CREATE INDEX retained_review_content ON ingestion_review_items(evidence_expires_at_ms) WHERE evidence_state='retained' OR draft_json IS NOT NULL OR suggestions_json IS NOT NULL";
+
+const photoReading = [
+  "ALTER TABLE media_submissions ADD COLUMN endpoint TEXT",
+  "ALTER TABLE media_submissions ADD COLUMN work_published_at_ms INTEGER",
+  "ALTER TABLE media_submissions ADD COLUMN work_last_attempt_at_ms INTEGER",
+  "ALTER TABLE media_submissions ADD COLUMN sent_at_ms INTEGER",
+  "ALTER TABLE media_submissions ADD COLUMN settled_at_ms INTEGER",
+  "ALTER TABLE media_submissions ADD COLUMN outcome TEXT CHECK(outcome IN('recorded','needs-review','several','unreadable','failed'))",
+  "CREATE INDEX media_reading_work ON media_submissions(work_published_at_ms) WHERE work_published_at_ms IS NOT NULL",
+];
 
 const initialUserSchema = [
   `CREATE TABLE users (
@@ -568,19 +627,9 @@ WHEN (NEW.id IS NOT OLD.id OR NEW.user_id IS NOT OLD.user_id OR NEW.amount IS NO
 BEGIN SELECT RAISE(ABORT, 'transaction_user_decision'); END`,
 ] as const;
 
-const budgetPlanningMigration = [
-  `ALTER TABLE canonical_request_receipts RENAME TO receipts_before_budgets`,
-  `CREATE TABLE canonical_request_receipts (
-    user_id TEXT NOT NULL REFERENCES users(id),retry_key_digest TEXT NOT NULL CHECK(length(retry_key_digest)=64),
-    operation TEXT NOT NULL,input_digest TEXT NOT NULL CHECK(length(input_digest)=64),
-    accepted_at_ms INTEGER NOT NULL,status INTEGER NOT NULL CHECK(status BETWEEN 200 AND 499),
-    body TEXT, PRIMARY KEY(user_id,retry_key_digest),
-    CHECK(body IS NULL OR (operation IN ('subscription.cancelSubscription','transactions.createTransaction','transactions.updateTransaction','transactions.linkTransactions','transactions.unlinkTransactions','budgets.createBudget','budgets.updateBudget','budgets.deleteBudget') AND json_valid(body)))
-  ) STRICT`,
-  `INSERT INTO canonical_request_receipts SELECT * FROM receipts_before_budgets`,
-  `DROP TABLE receipts_before_budgets`,
-  `CREATE INDEX canonical_receipt_expiry ON canonical_request_receipts(accepted_at_ms)`,
-  `CREATE TABLE budget_month_plan_records (
+const budgetSchema = {
+  records: [
+    `CREATE TABLE budget_month_plan_records (
  kind TEXT NOT NULL CHECK(kind IN ('cap','plan','currency')),
  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
  month TEXT NOT NULL,
@@ -593,13 +642,34 @@ const budgetPlanningMigration = [
  OR(kind='plan' AND budget_id IS NULL AND cap IS NULL AND group_name IS NULL AND currency IS NULL)
  OR(kind='currency' AND budget_id IS NULL AND cap IS NULL AND group_name IS NOT NULL AND currency IS NOT NULL))
 ) STRICT`,
-  `CREATE UNIQUE INDEX budget_month_cap_identity ON budget_month_plan_records(user_id,budget_id,month) WHERE kind='cap'`,
-  `CREATE UNIQUE INDEX budget_month_currency_identity ON budget_month_plan_records(user_id,group_name,month) WHERE kind='currency'`,
-  `CREATE UNIQUE INDEX budget_month_plan_identity ON budget_month_plan_records(user_id,month) WHERE kind='plan'`,
-  `CREATE INDEX budgets_by_user ON budgets(user_id, currency, category_id)`,
-  `CREATE TRIGGER budget_capacity BEFORE INSERT ON budgets
+    `CREATE UNIQUE INDEX budget_month_cap_identity ON budget_month_plan_records(user_id,budget_id,month) WHERE kind='cap'`,
+    `CREATE UNIQUE INDEX budget_month_currency_identity ON budget_month_plan_records(user_id,group_name,month) WHERE kind='currency'`,
+    `CREATE UNIQUE INDEX budget_month_plan_identity ON budget_month_plan_records(user_id,month) WHERE kind='plan'`,
+  ],
+  budgets: [
+    `CREATE INDEX budgets_by_user ON budgets(user_id, currency, category_id)`,
+    `CREATE TRIGGER budget_capacity BEFORE INSERT ON budgets
 WHEN (SELECT COUNT(*) FROM budgets WHERE user_id = NEW.user_id) >= 128
 BEGIN SELECT RAISE(ABORT, 'budget_capacity_limit'); END`,
+  ],
+  firstOffer:
+    "CREATE TRIGGER first_budget_offer AFTER INSERT ON budgets BEGIN INSERT OR IGNORE INTO category_opportunities(user_id,kind,source,next_ms) VALUES(NEW.user_id,'budget-threshold',NEW.id,(SELECT NEW.created_at_ms FROM insight_contacts c WHERE c.user_id=NEW.user_id)); END",
+} as const;
+
+const budgetPlanningMigration = [
+  `ALTER TABLE canonical_request_receipts RENAME TO receipts_before_budgets`,
+  `CREATE TABLE canonical_request_receipts (
+    user_id TEXT NOT NULL REFERENCES users(id),retry_key_digest TEXT NOT NULL CHECK(length(retry_key_digest)=64),
+    operation TEXT NOT NULL,input_digest TEXT NOT NULL CHECK(length(input_digest)=64),
+    accepted_at_ms INTEGER NOT NULL,status INTEGER NOT NULL CHECK(status BETWEEN 200 AND 499),
+    body TEXT, PRIMARY KEY(user_id,retry_key_digest),
+    CHECK(body IS NULL OR (operation IN ('subscription.cancelSubscription','transactions.createTransaction','transactions.updateTransaction','transactions.linkTransactions','transactions.unlinkTransactions','budgets.createBudget','budgets.updateBudget','budgets.deleteBudget') AND json_valid(body)))
+  ) STRICT`,
+  `INSERT INTO canonical_request_receipts SELECT * FROM receipts_before_budgets`,
+  `DROP TABLE receipts_before_budgets`,
+  `CREATE INDEX canonical_receipt_expiry ON canonical_request_receipts(accepted_at_ms)`,
+  ...budgetSchema.records,
+  ...budgetSchema.budgets,
 ] as const;
 
 const dashboardSchema = [
@@ -1009,8 +1079,9 @@ BEGIN
 END`,
 ];
 
-export const userStoreHistory: StoreHistory = {
+export const userStoreHistory: BaselinedStoreHistory = {
   owner: "user",
+  baseline,
   steps: [
     { version: 1, id: "initial-user-schema", statements: initialUserSchema },
     { version: 2, id: "category-taxonomy", statements: categoryTaxonomyMigration },
@@ -1048,7 +1119,7 @@ export const userStoreHistory: StoreHistory = {
         "CREATE TRIGGER audit_entries_immutable BEFORE UPDATE ON audit_entries BEGIN SELECT RAISE(ABORT,'audit_immutable'); END",
         `CREATE TABLE browser_handoffs(id TEXT PRIMARY KEY,pairing_id TEXT NOT NULL UNIQUE,user_id TEXT NOT NULL,ordinal INTEGER NOT NULL UNIQUE,
         verifier_digest TEXT NOT NULL,expires_at_ms INTEGER NOT NULL,wrong_attempts INTEGER NOT NULL,last_poll_ms INTEGER,minimum_poll_seconds INTEGER NOT NULL,
-        evidence_json TEXT CHECK(evidence_json IS NULL OR json_valid(evidence_json)),claim_id TEXT,claim_at_ms INTEGER,outcome TEXT NOT NULL CHECK(outcome IN ('pending','committed','cancelled')),state TEXT NOT NULL CHECK(state IN ('pending_approval','invalidated','ready','consumed'))) STRICT`,
+        evidence_json TEXT CHECK(evidence_json IS NULL OR json_valid(evidence_json)),recovery_generation INTEGER NOT NULL DEFAULT 0,claim_id TEXT,claim_at_ms INTEGER,outcome TEXT NOT NULL CHECK(outcome IN ('pending','committed','cancelled')),state TEXT NOT NULL CHECK(state IN ('pending_approval','invalidated','ready','consumed'))) STRICT`,
         "CREATE INDEX ready_browser_pairings ON browser_handoffs(ordinal) WHERE state='ready'",
       ],
     },
@@ -1273,7 +1344,7 @@ export const userStoreHistory: StoreHistory = {
       statements: [
         "CREATE TABLE insight_contacts(user_id TEXT PRIMARY KEY REFERENCES users(id),portfolio TEXT NOT NULL,bsuid TEXT NOT NULL,endpoint TEXT NOT NULL,observed_ms INTEGER NOT NULL) STRICT",
         "CREATE TABLE category_opportunities(user_id TEXT NOT NULL REFERENCES users(id),kind TEXT NOT NULL CHECK(kind IN ('budget-threshold','new-recurring-series')),source TEXT NOT NULL,offer_id TEXT,next_ms INTEGER,closed_ms INTEGER,PRIMARY KEY(user_id,kind)) STRICT",
-        "CREATE TRIGGER first_budget_offer AFTER INSERT ON budgets BEGIN INSERT OR IGNORE INTO category_opportunities(user_id,kind,source,next_ms) VALUES(NEW.user_id,'budget-threshold',NEW.id,(SELECT NEW.created_at_ms FROM insight_contacts c WHERE c.user_id=NEW.user_id)); END",
+        budgetSchema.firstOffer,
         "INSERT INTO category_opportunities(user_id,kind,source) SELECT user_id,'budget-threshold',id FROM (SELECT user_id,id,row_number() OVER(PARTITION BY user_id ORDER BY created_at_ms,id) AS ordinal FROM budgets) WHERE ordinal=1",
       ],
     },
@@ -1365,23 +1436,178 @@ export const userStoreHistory: StoreHistory = {
     },
     {
       version: 50,
+      id: "retire-canonical-request-leases",
+      statements: [
+        "DROP INDEX canonical_request_lease_expiry",
+        "DROP TABLE canonical_request_leases",
+      ],
+    },
+    {
+      version: 51,
+      id: "bounded-transaction-fact-attestation",
+      statements: ["DROP TRIGGER transaction_fact_attestation", orderedFactAttestation],
+    },
+    {
+      version: 52,
+      id: "bounded-retained-lookups",
+      statements: [
+        "CREATE INDEX source_attestation_transaction ON source_attestations(user_id,transaction_id,kind)",
+        "CREATE INDEX hosted_turn_session ON hosted_turns(session_id)",
+        "CREATE INDEX media_acceptance ON media_submissions(accepted_at_ms,id)",
+        "CREATE INDEX retained_media_content ON media_submissions(expires_at_ms) WHERE capacity_held=1 OR media_id IS NOT NULL OR caption IS NOT NULL",
+        retainedReviewIndex,
+      ],
+    },
+    {
+      version: 53,
+      id: "separate-credential-activity",
+      statements: [
+        "DROP INDEX audit_entries_oauth_activity",
+        "CREATE INDEX audit_entries_oauth_activity ON audit_entries(user_id,oauth_connection_id,occurred_at_ms DESC,id DESC) WHERE record_type='credential_call' AND oauth_connection_id IS NOT NULL",
+        "CREATE INDEX audit_entries_pat_activity ON audit_entries(user_id,pat_id,occurred_at_ms DESC,id DESC) WHERE record_type='credential_call' AND pat_id IS NOT NULL",
+      ],
+    },
+    { version: 54, id: "transaction-field-authority", statements: transactionAuthority },
+    { version: 55, id: "signed-projection-buckets", statements: signedProjectionBuckets },
+    {
+      version: 56,
+      id: "single-file-intake",
+      statements: [
+        "ALTER TABLE statement_documents RENAME TO saved_documents",
+        "CREATE TABLE statement_documents(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),portfolio TEXT,bsuid TEXT,message TEXT,endpoint TEXT,media_id TEXT,occurred_at_ms INTEGER NOT NULL,received_at_ms INTEGER NOT NULL,expires_at_ms INTEGER NOT NULL,object_key TEXT NOT NULL UNIQUE,last_stage_attempt_at_ms INTEGER NOT NULL,unsupported INTEGER NOT NULL DEFAULT 0 CHECK(unsupported IN(0,1)),disposition INTEGER NOT NULL DEFAULT 0 CHECK(disposition BETWEEN 0 AND 2),kind TEXT NOT NULL CHECK(kind IN('statement','photo')),UNIQUE(user_id,portfolio,message),CHECK((message IS NULL)=(portfolio IS NULL) AND (message IS NULL)=(bsuid IS NULL) AND (message IS NULL)=(endpoint IS NULL))) STRICT",
+        "INSERT INTO statement_documents SELECT *,'statement' FROM saved_documents",
+        "DROP TABLE saved_documents",
+        ...photoReviewReasonSchema(),
+        retainedReviewIndex,
+        ...attestationsWithPhotos,
+        ...noticesAdmitting("'PhotoOutcome'"),
+        ...photoReading,
+        "ALTER TABLE statement_submissions ADD COLUMN used_free_statement INTEGER NOT NULL DEFAULT 0 CHECK(used_free_statement IN(0,1))",
+      ],
+    },
+    {
+      version: 57,
+      id: "card-void-rechecks",
+      statements: [
+        "CREATE TABLE card_void_rechecks(request_id TEXT PRIMARY KEY,refund_id TEXT NOT NULL REFERENCES refund_attempts(id),operator_id TEXT NOT NULL,claimed_at_ms INTEGER NOT NULL) STRICT",
+        "CREATE INDEX card_void_rechecks_latest ON card_void_rechecks(refund_id,claimed_at_ms)",
+      ],
+    },
+    {
+      version: 58,
+      id: "recoverable-object-markers",
+      statements: [
+        "ALTER TABLE original_writers ADD COLUMN started_ms INTEGER",
+        "ALTER TABLE ingest_sample_reservations ADD COLUMN started_ms INTEGER",
+        "ALTER TABLE original_writers ADD COLUMN upload_id TEXT",
+        "ALTER TABLE original_writers ADD COLUMN replacement INTEGER NOT NULL DEFAULT 0 CHECK(replacement IN(0,1))",
+        "ALTER TABLE ingest_sample_reservations ADD COLUMN upload_id TEXT",
+        "ALTER TABLE statement_documents ADD COLUMN cleanup_after_ms INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE forwarded_email_receipts ADD COLUMN cleanup_after_ms INTEGER NOT NULL DEFAULT 0",
+        "CREATE INDEX original_writer_target ON original_writers(bucket,object_key,checked_ms)",
+      ],
+    },
+    {
+      version: 59,
+      id: "cancelled-signups",
+      statements: ["CREATE TABLE cancelled_signups(exchange TEXT PRIMARY KEY NOT NULL) STRICT"],
+    },
+    {
+      version: 60,
+      id: "waiting-whatsapp-messages",
+      statements: [
+        "CREATE TABLE hosted_whatsapp_waiting(user_id TEXT NOT NULL REFERENCES users(id),portfolio TEXT NOT NULL,message TEXT NOT NULL,bsuid TEXT NOT NULL,endpoint TEXT NOT NULL,occurred_ms INTEGER NOT NULL,kept_ms INTEGER NOT NULL,reply_to TEXT,sandbox_phone TEXT,text TEXT NOT NULL,turn_id TEXT REFERENCES hosted_turns(id) ON DELETE CASCADE,PRIMARY KEY(user_id,portfolio,message)) STRICT",
+        "CREATE INDEX hosted_whatsapp_waiting_turn ON hosted_whatsapp_waiting(turn_id,occurred_ms)",
+      ],
+    },
+    {
+      version: 61,
+      id: "budget-currency-by-month",
+      statements: [
+        "CREATE TABLE saved_budgets AS SELECT * FROM budgets",
+        "CREATE TABLE saved_budget_plans AS SELECT * FROM budget_month_plan_records",
+        "DROP TABLE budget_month_plan_records",
+        "DROP TABLE budgets",
+        `CREATE TABLE budgets (
+          id TEXT PRIMARY KEY NOT NULL,
+          user_id TEXT NOT NULL REFERENCES users(id),
+          category_id TEXT NOT NULL REFERENCES categories(id),
+          category_revision TEXT NOT NULL,
+          currency TEXT NOT NULL,cap TEXT NOT NULL,created_at_ms INTEGER NOT NULL,updated_at_ms INTEGER NOT NULL,
+          group_name TEXT NOT NULL,starts_month TEXT,
+          UNIQUE(user_id,id)
+        ) STRICT`,
+        `CREATE TABLE budget_month_plan_records (
+          kind TEXT NOT NULL CHECK(kind IN ('cap','plan','currency')),
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          month TEXT NOT NULL,budget_id TEXT,cap TEXT,currency TEXT,
+          FOREIGN KEY(user_id,budget_id) REFERENCES budgets(user_id,id) ON DELETE CASCADE,
+          CHECK((kind='plan')=(budget_id IS NULL) AND (kind='cap')=(cap IS NOT NULL) AND (kind='currency')=(currency IS NOT NULL))
+        ) STRICT`,
+        "CREATE UNIQUE INDEX budget_month_cap_identity ON budget_month_plan_records(user_id,budget_id,month) WHERE kind='cap'",
+        "CREATE UNIQUE INDEX budget_month_currency_identity ON budget_month_plan_records(user_id,budget_id,month) WHERE kind='currency'",
+        "CREATE UNIQUE INDEX budget_month_plan_identity ON budget_month_plan_records(user_id,month) WHERE kind='plan'",
+        `INSERT INTO budgets(id,user_id,category_id,category_revision,currency,cap,created_at_ms,updated_at_ms,group_name,starts_month)
+          SELECT id,user_id,category_id,category_revision,currency,cap,created_at_ms,updated_at_ms,COALESCE(group_name,CASE
+            WHEN category_id IN ('10000000-0000-4000-8000-000000000005','10000000-0000-4000-8000-000000000006') THEN 'Hogar'
+            WHEN category_id IN ('10000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000002','10000000-0000-4000-8000-000000000003') THEN 'Alimentación'
+            WHEN category_id IN ('10000000-0000-4000-8000-000000000004','10000000-0000-4000-8000-000000000011') THEN 'Movilidad'
+            WHEN category_id IN ('10000000-0000-4000-8000-000000000007','10000000-0000-4000-8000-000000000008') THEN 'Bienestar'
+            ELSE 'Otros gastos' END),starts_month FROM saved_budgets`,
+        `INSERT INTO budget_month_plan_records(kind,user_id,month,budget_id,cap,currency)
+          SELECT p.kind,p.user_id,p.month,COALESCE(p.budget_id,b.id),p.cap,p.currency FROM saved_budget_plans p
+          LEFT JOIN saved_budgets b ON p.kind='currency' AND b.user_id=p.user_id AND b.group_name=p.group_name
+          WHERE p.kind<>'currency' OR b.id IS NOT NULL`,
+        "DROP TABLE saved_budgets",
+        "DROP TABLE saved_budget_plans",
+        ...budgetSchema.budgets,
+        budgetSchema.firstOffer,
+      ],
+    },
+    {
+      version: 62,
+      id: "reviewed-email-interpretation",
+      statements: ["ALTER TABLE ingestion_review_items ADD COLUMN interpretation_json TEXT"],
+    },
+    {
+      version: 63,
+      id: "waiting-whatsapp-statements",
+      statements: ["ALTER TABLE hosted_whatsapp_waiting ADD COLUMN media_id TEXT"],
+    },
+    {
+      version: 64,
+      id: "daily-turns-spent-notice",
+      statements: noticesAdmitting("'PhotoOutcome','DailyTurnsSpent'"),
+    },
+    {
+      version: 65,
+      id: "hourly-photos-spent-notice",
+      statements: noticesAdmitting("'PhotoOutcome','DailyTurnsSpent','HourlyPhotosSpent'"),
+    },
+    {
+      version: 66,
+      id: "hosted-turn-cards",
+      statements: ["ALTER TABLE hosted_turns ADD COLUMN cards_json TEXT NOT NULL DEFAULT '[]'"],
+    },
+    {
+      version: 67,
       id: "notices",
       statements: noticeSchema(),
     },
     {
-      version: 51,
+      version: 68,
       id: "forwarding-verification-standing",
       statements: [
         "ALTER TABLE forwarding_addresses ADD COLUMN verification_confirmed_at_ms INTEGER",
       ],
     },
     {
-      version: 52,
+      version: 69,
       id: "forwarding-announced-filter-revision",
       statements: ["ALTER TABLE forwarding_addresses ADD COLUMN announced_filter_revision TEXT"],
     },
     {
-      version: 53,
+      version: 70,
       id: "oauth-approval-generation",
       statements: [
         "ALTER TABLE oauth_connections ADD COLUMN code_generation INTEGER NOT NULL DEFAULT 0",

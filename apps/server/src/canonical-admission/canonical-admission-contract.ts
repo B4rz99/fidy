@@ -11,9 +11,9 @@ import {
 import type { StoreAlarm } from "~/runtime/sqlite/sqlite-contract";
 import { installedOrigins } from "~/browser-transport/declarations";
 
-export const CurrentSuggestionCaller = Context.Reference<
+export const CurrentCaller = Context.Reference<
   Readonly<{ accessCaller: OperationAccessCaller; tier: AccessTier }>
->("@fidy/cloudflare/CurrentSuggestionCaller", {
+>("@fidy/cloudflare/CurrentCaller", {
   defaultValue: () => ({
     accessCaller: OperationAccessCaller.PAT({ capabilities: [] }),
     tier: "free",
@@ -106,7 +106,7 @@ const rejectionGuard = Schema.TaggedStruct("CanonicalRejection", {
   audit: rejectionAuditGuard,
   code: ErrorCode,
   wireMessage: Schema.Option(Schema.String),
-  fields: Schema.Option(Schema.Array(FieldIssue)),
+  fields: FieldIssue.pipe(Schema.Array, Schema.Option),
   detail: Schema.Option(rejectionDetailGuard),
   next: nextGuard,
   batchChild: Schema.Option(Schema.Struct({ index: Schema.Int, operation: Schema.String })),
@@ -349,8 +349,6 @@ export type CanonicalAdmissionFailure = CanonicalAdmissionUnavailable | Canonica
 export const canonicalRequestProtection = {
   intervalMs: 100,
   burst: 10,
-  concurrency: 2,
-  leaseMs: 90000,
   retryAfterSeconds: 1,
 } as const;
 

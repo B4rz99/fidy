@@ -1,201 +1,260 @@
-import { expect, it } from "@effect/vitest";
-import { Effect, Predicate, Schema } from "effect";
-import { HttpClient, HttpClientResponse, UrlParams } from "effect/http";
-import { discoverOperations, runOperationCommand } from "../../src/canonical/operations";
-import { makeCanonicalFixture } from "./canonical.test-fixture";
-import { canonicalClientFactory } from "../../src/canonical/runtime";
+import { describe, expect, it } from "@effect/vitest";
+import { Effect, Result, Schema, SchemaTransformation } from "effect";
+import { type FlagPlan, assembleFlags, deriveFlags } from "../../src/canonical/internal/flags";
 
-const fixture = makeCanonicalFixture(canonicalClientFactory);
+const planOf = (schema: Schema.Top): FlagPlan =>
+  schema.pipe(Schema.toJsonSchemaDocument, deriveFlags);
 
-const encode = Schema.encodeSync(Schema.fromJsonString(Schema.Json));
+const namesOf = (schema: Schema.Top): ReadonlyArray<string> =>
+  planOf(schema).flags.map((flag) => flag.name);
 
-const transaction = {
-  id: "01900000-0000-4000-8000-000000000001",
-  money: { amount: "9007199254740993.15", currency: "USD" },
-  direction: "outflow",
-  categoryId: "01900000-0000-4000-8000-000000000002",
-  occurredAt: "2026-01-01T00:00:00.000Z",
-  createdAt: "2026-01-02T00:00:00.000Z",
-  revision: 0,
-} as const;
+const Id = Schema.String.check(Schema.isUUID()).annotate({ identifier: "SharedId" });
 
-const mutationFlags = [
-  "--amount",
-  "9007199254740993.15",
-  "--currency",
-  "USD",
-  "--direction",
-  "outflow",
-  "--category-id",
-  transaction.categoryId,
-  "--occurred-at",
-  transaction.occurredAt,
-];
+const id = "20000000-0000-4000-8000-000000000001";
 
-const facts = {
-  money: transaction.money,
-  direction: transaction.direction,
-  categoryId: transaction.categoryId,
-  occurredAt: transaction.occurredAt,
-};
+const otherId = "20000000-0000-4000-8000-000000000002";
 
-const capturingBodies = (bodies: Array<string>): HttpClient.HttpClient =>
-  HttpClient.make((request) =>
-    Effect.sync(() => {
-      if (Predicate.isTagged(request.body, "Uint8Array")) {
-        bodies.push(new TextDecoder().decode(request.body.body));
-      }
-
-      return HttpClientResponse.fromWeb(
-        request,
-        new Response(encode({ data: transaction, next: [] }), {
-          status: 201,
-          headers: { "content-type": "application/json" },
-        })
-      );
-    })
+const scalars = (count: number): Schema.Top =>
+  Schema.Struct(
+    Object.fromEntries(Array.from({ length: count }, (_, index) => [`field${index}`, Schema.Int]))
   );
 
-const capturingQueries = (queries: Array<string>): HttpClient.HttpClient =>
-  HttpClient.make((request) =>
-    Effect.sync(() => {
-      queries.push(UrlParams.toString(request.urlParams));
+const nested = (levels: number): Schema.Top =>
+  levels === 0 ? Schema.Int : Schema.Struct({ inner: nested(levels - 1) });
 
-      return HttpClientResponse.fromWeb(
-        request,
-        new Response('{"data":[],"next":[]}', {
-          headers: { "content-type": "application/json" },
-        })
-      );
-    })
-  );
+describe("flag names", () => {
+  it("prefixes colliding fields with their nearest parent and refuses the bare alias", () => {
+    const Side = Schema.Struct({ categoryId: Id });
 
-it.effect(
-  "flag and JSON invocations send the same exact Money request and return the same canonical result",
-  () =>
-    Effect.gen(function* () {
-      const bodies: string[] = [];
-      const outputs: string[] = [];
-
-      yield* Effect.forEach(
-        [mutationFlags, ["--input", "-"]],
-        Effect.fnUntraced(function* (args) {
-          const test = fixture(undefined, ["write"]);
-          yield* runOperationCommand(["transactions", "createTransaction", ...args], {
-            ...test.dependencies,
-            readInput: () => Effect.succeed(encode({ payload: facts })),
-            httpClient: capturingBodies(bodies),
-          });
-          outputs.push(test.stdout.join(""));
-        }),
-        { discard: true }
-      );
-
-      expect(bodies).toEqual([encode(facts), encode(facts)]);
-      expect(outputs).toEqual([
-        encode({ data: transaction, next: [] }) + "\n",
-        encode({ data: transaction, next: [] }) + "\n",
-      ]);
-    })
-);
-
-it.effect("query flags and JSON keep the same canonical filter representation", () =>
-  Effect.gen(function* () {
-    const queries: string[] = [];
-
-    yield* Effect.forEach(
-      [
-        ["--currency", "COP", "--direction", "outflow"],
-        ["--input", "-"],
-      ],
-      Effect.fnUntraced(function* (args) {
-        const test = fixture();
-        yield* runOperationCommand(["transactions", "listTransactions", ...args], {
-          ...test.dependencies,
-          readInput: () => Effect.succeed('{"query":{"currency":"COP","direction":"outflow"}}'),
-          httpClient: capturingQueries(queries),
-        });
-        expect(test.stdout).toEqual(['{"data":[],"next":[]}\n']);
-      }),
-      { discard: true }
+    const plan = planOf(
+      Schema.Struct({ payload: Schema.Struct({ left: Side, right: Side, accountURLValue: Id }) })
     );
 
-    expect(queries).toEqual(["direction=outflow&currency=COP", "direction=outflow&currency=COP"]);
-  })
-);
-
-it.effect(
-  "rejects mixed, duplicate, unknown, nested, free-text and malformed flags before any request or file read",
-  () =>
-    Effect.gen(function* () {
-      const invalid = [
-        [...mutationFlags, "--input", "-"],
-        [...mutationFlags, "--input", "request.json"],
-        [...mutationFlags, "--amount", "1"],
-        [...mutationFlags, "--payload.money.amount", "1"],
-        [...mutationFlags, "--notes", "secret-prose"],
-        [...mutationFlags, "--unknown", "secret-prose"],
-        ["--currency=COP"],
-        ["--currency"],
-        mutationFlags.map((value) => (value === "9007199254740993.15" ? "1.001" : value)),
-        mutationFlags.map((value) => (value === "9007199254740993.15" ? "1e3" : value)),
-        mutationFlags.map((value) => (value === "9007199254740993.15" ? "0" : value)),
-        mutationFlags.map((value) => (value === transaction.categoryId ? "bad-id" : value)),
-        mutationFlags.map((value) => (value === transaction.occurredAt ? "bad-date" : value)),
-        mutationFlags.map((value) => (value === "outflow" ? "invalid" : value)),
-        ["--amount", "1", "--currency", "COP", "--direction", "outflow"],
-      ];
-
-      yield* Effect.forEach(
-        invalid,
-        Effect.fnUntraced(function* (args) {
-          const test = fixture(undefined, ["write"]);
-          let reads = 0;
-
-          const result = yield* Effect.result(
-            runOperationCommand(["transactions", "createTransaction", ...args], {
-              ...test.dependencies,
-              readInput: () =>
-                Effect.sync(() => {
-                  reads += 1;
-
-                  return "{}";
-                }),
-            })
-          );
-
-          expect(result).toMatchObject({ failure: { reason: "InvalidInput" } });
-          expect(test.requests).toEqual([]);
-          expect(test.stdout).toEqual([]);
-          expect(test.stderr).toEqual([]);
-          expect(reads).toBe(0);
-        }),
-        { discard: true }
-      );
-    })
-);
-
-it.effect("does not make private account-security work available through friendly flags", () =>
-  Effect.gen(function* () {
-    const test = fixture(undefined, ["read", "write", "dashboard"]);
+    expect(plan.flags.map((flag) => flag.name)).toEqual([
+      "left-category-id",
+      "right-category-id",
+      "account-url-value",
+    ]);
     expect(
-      yield* Effect.result(
-        runOperationCommand(
-          ["pats", "approvePATPairing", "--device-code", "secret"],
-          test.dependencies
-        )
-      )
-    ).toMatchObject({ failure: { reason: "OperationUnavailable" } });
-    expect(test.requests).toEqual([]);
+      assembleFlags({
+        args: ["--right-category-id", otherId, "--account-url-value", id, "--left-category-id", id],
+        plan,
+      })
+    ).toEqual({
+      payload: { left: { categoryId: id }, right: { categoryId: otherId }, accountURLValue: id },
+    });
+    expect(() => assembleFlags({ args: ["--category-id", id], plan })).toThrow();
+  });
 
-    const batch = discoverOperations(["write"]).find(
-      (command) => command.id === "operations.executeAtomicBatch"
+  it("prefixes reserved names and fields shared by two containers with their container", () => {
+    expect(
+      namesOf(
+        Schema.Struct({
+          params: Schema.Struct({ revision: Schema.Int }),
+          query: Schema.Struct({ id: Id }),
+          payload: Schema.Struct({
+            input: Schema.Int,
+            json: Schema.Boolean,
+            help: Schema.Boolean,
+            id: Id,
+          }),
+          headers: Schema.Struct({ version: Schema.Int }),
+        })
+      )
+    ).toEqual([
+      "revision",
+      "query-id",
+      "payload-input",
+      "payload-json",
+      "payload-help",
+      "payload-id",
+      "version",
+    ]);
+  });
+
+  it("offers at most 24 flags and 8 levels, and structured input beyond either", () => {
+    expect(namesOf(scalars(24))).toHaveLength(24);
+    expect(planOf(scalars(25))).toEqual({
+      flags: [],
+      structured: [{ path: [], required: true }],
+      containers: [],
+    });
+    expect(namesOf(nested(8))).toEqual(["inner"]);
+    expect(planOf(nested(9)).flags).toEqual([]);
+    expect(planOf(nested(9)).structured).toEqual([
+      { path: Array.from({ length: 9 }, () => "inner"), required: true },
+    ]);
+  });
+});
+
+const Defaults = Schema.Struct({
+  payload: Schema.Struct({
+    enabled: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(true))),
+    offset: Schema.Int.pipe(Schema.withDecodingDefaultKey(Effect.succeed(7))),
+    view: Schema.Literals(["", "all"]).pipe(
+      Schema.withDecodingDefaultKey(Effect.succeed("all" as const))
+    ),
+    limit: Schema.Int.check(Schema.isBetween({ minimum: 2, maximum: 5 })),
+    note: Schema.optionalKey(Id),
+    range: Schema.optionalKey(Schema.Struct({ upTo: Schema.Int })),
+  }),
+});
+
+describe("flag values", () => {
+  it("requires only plain fields whose parents are required", () => {
+    expect(planOf(Defaults).flags.map(({ name, required }) => [name, required])).toEqual([
+      ["enabled", false],
+      ["offset", false],
+      ["view", false],
+      ["limit", true],
+      ["note", false],
+      ["up-to", false],
+    ]);
+  });
+
+  it.effect("applies schema defaults to omitted fields and keeps explicit empty values", () =>
+    Effect.gen(function* () {
+      const plan = planOf(Defaults);
+
+      const decode = (args: ReadonlyArray<string>): Effect.Effect<unknown, Schema.SchemaError> =>
+        Schema.decodeUnknownEffect(Defaults)(assembleFlags({ args, plan }));
+
+      expect(yield* decode(["--limit", "2"])).toStrictEqual({
+        payload: { enabled: true, offset: 7, view: "all", limit: 2 },
+      });
+      expect(
+        yield* decode([
+          "--limit",
+          "5",
+          "--enabled",
+          "false",
+          "--offset",
+          "0",
+          "--view",
+          "",
+          "--up-to",
+          "0",
+        ])
+      ).toStrictEqual({
+        payload: { enabled: false, offset: 0, view: "", limit: 5, range: { upTo: 0 } },
+      });
+
+      const accepted = [["--limit", "1"], ["--limit", "6"], []].map((args) =>
+        Result.isSuccess(Schema.decodeUnknownResult(Defaults)(assembleFlags({ args, plan })))
+      );
+
+      expect(accepted).toEqual([false, false, false]);
+    })
+  );
+
+  it("publishes the tightest numeric bounds, also when they come from combined constraints", () => {
+    expect(planOf(Defaults).flags.find((flag) => flag.name === "limit")?.constraints).toEqual({
+      type: "integer",
+      minimum: 2,
+      maximum: 5,
+    });
+
+    const combined = deriveFlags({
+      dialect: "draft-2020-12",
+      definitions: {},
+      schema: {
+        type: "object",
+        properties: {
+          amount: {
+            type: "number",
+            minimum: 1,
+            maximum: 9,
+            allOf: [{ minimum: 3 }, { minimum: 2, maximum: 6 }, { maximum: 8 }],
+          },
+        },
+      },
+    });
+
+    expect(combined.flags[0]?.constraints).toMatchObject({ minimum: 3, maximum: 6 });
+  });
+
+  it("keeps text as given and refuses values that are not of the flag's type", () => {
+    const plan = planOf(
+      Schema.Struct({
+        params: Schema.Struct({ code: Schema.String.check(Schema.isPattern(/^[0-9]{4}$/u)) }),
+        payload: Schema.Struct({ count: Schema.optionalKey(Schema.Int) }),
+      })
     );
 
-    expect(batch).toMatchObject({
-      flags: [],
-      structured: [{ path: ["payload", "calls"], required: true }],
+    expect(assembleFlags({ args: ["--code", "0012"], plan })).toStrictEqual({
+      params: { code: "0012" },
+      payload: {},
     });
-    expect(batch?.flagHelp).toContain("--input");
-  })
-);
+    expect(() => assembleFlags({ args: ["--code", "0012", "--count", "many"], plan })).toThrow();
+    expect(() => assembleFlags({ args: ["--code", "0012", "--count"], plan })).toThrow();
+    expect(() => assembleFlags({ args: ["--code", "0012", "--code", "0012"], plan })).toThrow();
+  });
+});
+
+describe("structured input", () => {
+  const Trimmed = Schema.String.pipe(
+    Schema.decodeTo(Schema.NonEmptyString, SchemaTransformation.trim())
+  );
+
+  const Payloads = Schema.Struct({
+    payload: Schema.Struct({
+      items: Id.pipe(Schema.Array, Schema.optionalKey),
+      choice: Schema.optionalKey(
+        Schema.Union([Schema.Struct({ left: Schema.Int }), Schema.Struct({ right: Schema.Int })])
+      ),
+      either: Schema.Union([Schema.Int, Schema.Boolean, Schema.Null]).pipe(Schema.optionalKey),
+      word: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^\S+$/u))),
+      phrase: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-z\s]+$/u))),
+      reviewedAt: Schema.optionalKey(Schema.String.annotate({ format: "date-time" })),
+      note: Schema.optionalKey(Trimmed),
+      label: Schema.optionalKey(Schema.String.check(Schema.isTrimmed())),
+      clearable: Schema.String.pipe(Schema.NullOr, Schema.optionalKey),
+      status: Schema.NullOr(Schema.Literals(["open", "closed"])),
+    }),
+  });
+
+  it("lists arrays, unions and free text by path instead of offering them as flags", () => {
+    const plan = planOf(Payloads);
+
+    expect(plan.flags.map(({ name, type }) => [name, type])).toEqual([
+      ["reviewed-at", "string"],
+      ["status", "string"],
+    ]);
+    expect(plan.structured).toEqual(
+      ["items", "choice", "either", "word", "phrase", "note", "label", "clearable"].map(
+        (field) => ({
+          path: ["payload", field],
+          required: false,
+        })
+      )
+    );
+    expect(assembleFlags({ args: ["--status", "open"], plan })).toEqual({
+      payload: { status: "open" },
+    });
+  });
+
+  it("cannot assemble an operation whose structured field is required", () => {
+    const plan = planOf(
+      Schema.Struct({ payload: Schema.Struct({ id: Id, items: Schema.Array(Id) }) })
+    );
+
+    expect(plan.structured).toEqual([{ path: ["payload", "items"], required: true }]);
+    expect(() => assembleFlags({ args: ["--id", id], plan })).toThrow();
+  });
+
+  it("offers a newly added optional field as a flag without any registration", () => {
+    const plan = planOf(
+      Schema.Struct({
+        payload: Schema.Struct({
+          ...Payloads.fields.payload.fields,
+          reviewedOnDay: Schema.optionalKey(Schema.Int),
+        }),
+      })
+    );
+
+    expect(plan.flags.at(-1)).toMatchObject({ name: "reviewed-on-day", required: false });
+    expect(assembleFlags({ args: ["--status", "closed", "--reviewed-on-day", "3"], plan })).toEqual(
+      { payload: { status: "closed", reviewedOnDay: 3 } }
+    );
+  });
+});

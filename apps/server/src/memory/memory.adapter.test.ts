@@ -1,631 +1,453 @@
-import { newId } from "~/secret-material/secret-material";
 import { NodeFileSystem } from "@effect/platform-node";
-import { Clock, Effect, Option, Schema } from "effect";
-import { expect, it } from "vitest";
-import { Memory, MemoryId, maximumAggregateMemoryTokens } from "./model.pure";
-import { ErrorCode } from "~/public-http/declarations";
+import { it } from "@effect/vitest";
+import { Clock, Effect, Schema } from "effect";
+import { afterAll, expect } from "vitest";
 import {
-  alice,
-  bob,
-  nativeTransactionJourney,
-  seed,
+  type NativeSubject,
+  closeSharedNativeRuntimes,
+  makeSharedNativeTransactionJourney,
+  seedNativePAT,
 } from "~/test-support/financial-user-store.test-fixture";
-import {
-  native as fromTestPromise,
-  nativeBrowserPlatform,
-} from "~/test-support/user-store.test-fixture";
+import { recording } from "~/test-support/recording.test-fixture";
+import { native, nativeBrowserPlatform } from "~/test-support/user-store.test-fixture";
 
-const users = [alice.user, bob.user] as const,
-  sessions = [alice.session, bob.session] as const;
+afterAll(closeSharedNativeRuntimes);
 
-const clock = (): number => Effect.runSync(Clock.currentTimeMillis);
+const logs = recording<string>();
 
-const tick = Effect.sleep("5 millis");
+const closesCategoryRequest = (lines: ReadonlyArray<string>): boolean => {
+  const operation = lines.findIndex((line) => line.includes("'categories.listCategories'"));
 
-const compareText = (left: string, right: string): number => left.localeCompare(right);
-
-const compareCount = (left: number, right: number): number => left - right;
-
-const cookie = (index: number): string =>
-  "__Host-fidy_session=" + (index === 0 ? alice.bearer : bob.bearer);
-
-type Db = Effect.Success<typeof nativeTransactionJourney>;
-
-type Send = Readonly<{ path: string; method: "GET" | "POST" | "PUT" | "DELETE" }> &
-  Partial<
-    Readonly<{
-      payload: object;
-      body: string;
-      contentType: string;
-      session: string;
-      bearer: string;
-      origin: string;
-    }>
-  >;
-
-const forwardedHeaders = (input: Send): Headers => {
-  const headers = new Headers({ origin: input.origin ?? "https://app.fidyapp.com" });
-
-  if (input.body !== undefined) headers.set("content-type", input.contentType ?? "text/plain");
-
-  if (input.payload !== undefined) headers.set("content-type", "application/json");
-
-  if (input.session !== undefined) {
-    headers.set("cookie", input.session);
-    headers.set("Fidy-Session-Binding", sessions[input.session === cookie(0) ? 0 : 1]);
-  }
-
-  if (input.bearer !== undefined) headers.set("authorization", `Bearer ${input.bearer}`);
-
-  return headers;
+  return lines.some(
+    (line, index) => operation !== -1 && index > operation && line.includes("'worker.public.fetch'")
+  );
 };
 
-const forwardedBody = (input: Send): Option.Option<string> =>
-  Option.orElse(Option.fromUndefinedOr(input.body), () =>
-    Option.map(Option.fromUndefinedOr(input.payload), (payload) => JSON.stringify(payload))
+const loggedPlatform: typeof nativeBrowserPlatform = nativeBrowserPlatform.pipe(
+  Effect.map((create) => (ceiling, _logs, deployment) => create(ceiling, logs, deployment))
+);
+
+type Call = readonly [method: string, path: string, body?: string];
+
+type Answer = Readonly<{ status: number; text: string; body: unknown; cache: string }>;
+
+const memoryId = (position: number): string => `38200000-0000-4000-8000-00000000000${position}`;
+
+const prose = (text: string): string => JSON.stringify({ text });
+
+const remember = (text: string): Call => ["POST", "/memories", prose(text)];
+
+const revise = (id: string, text: string): Call => ["PUT", `/memories/${id}`, prose(text)];
+
+const forget = (id: string): Call => ["DELETE", `/memories/${id}`];
+
+const recall: Call = ["GET", "/memories"];
+
+const batch = (...calls: ReadonlyArray<readonly [operation: string, input: unknown]>): Call => [
+  "POST",
+  "/operations/atomic-batch",
+  JSON.stringify({
+    calls: calls.map(([operation, input], index) => ({
+      callId: memoryId(index),
+      operation,
+      input,
+    })),
+  }),
+];
+
+const MemoryAnswer = Schema.Struct({
+  data: Schema.Struct({
+    id: Schema.String,
+    text: Schema.String,
+    createdAt: Schema.String,
+    updatedAt: Schema.String,
+  }),
+});
+
+const memoryOf = (answer: Answer): Effect.Effect<(typeof MemoryAnswer.Type)["data"]> =>
+  Schema.decodeUnknownEffect(MemoryAnswer)(answer.body).pipe(
+    Effect.map(({ data }) => data),
+    Effect.orDie
   );
 
-const send = (db: Db, input: Send): Promise<Response> =>
-  db.send(
-    new Request("https://api.fidyapp.com" + input.path, {
-      method: input.method,
-      headers: forwardedHeaders(input),
-      body: Option.getOrUndefined(forwardedBody(input)),
+type Refusal = Readonly<{ status: number; body: { error: { code: string } } }>;
+
+const refusal = (status: number, code: string): Refusal => ({
+  status,
+  body: { error: { code } },
+});
+
+const journey = Effect.gen(function* () {
+  const db = yield* makeSharedNativeTransactionJourney(loggedPlatform);
+  const [alice, bob] = db.subjects;
+
+  const send = (
+    user: NativeSubject,
+    headers: Record<string, string>,
+    [method, path, body]: Call
+  ): Effect.Effect<Answer> =>
+    Effect.gen(function* () {
+      const response = yield* native(() =>
+        db.send(
+          new Request(`https://api.fidyapp.com${path}`, {
+            method,
+            headers: { "content-type": "application/json", ...headers },
+            body: body ?? null,
+          })
+        )
+      );
+
+      yield* native(() => db.refillRequestBurst(user.user));
+      const text = yield* native(() => response.text());
+
+      return {
+        status: response.status,
+        text,
+        body: yield* Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown))(text).pipe(
+          Effect.orDie
+        ),
+        cache: response.headers.get("cache-control") ?? "",
+      };
+    });
+
+  const as =
+    (user: NativeSubject) =>
+    (call: Call): Effect.Effect<Answer> =>
+      send(
+        user,
+        {
+          origin: "https://app.fidyapp.com",
+          cookie: `__Host-fidy_session=${user.bearer}`,
+          "Fidy-Session-Binding": user.session,
+        },
+        call
+      );
+
+  const query = (
+    user: NativeSubject,
+    sql: string,
+    ...params: ReadonlyArray<string | number>
+  ): Effect.Effect<Awaited<ReturnType<typeof db.exec>>> =>
+    native(() => db.owner(user.user).exec(sql, ...params));
+
+  return {
+    db,
+    alice,
+    bob,
+    send,
+    query,
+    asAlice: as(alice),
+    asBob: as(bob),
+    store: (
+      user: NativeSubject,
+      rows: ReadonlyArray<readonly [id: string, text: string, createdAtMs: number]>
+    ): Effect.Effect<ReadonlyArray<unknown>> =>
+      query(
+        user,
+        "INSERT INTO memories SELECT value->>0,?,value->>1,value->>2,value->>2 FROM json_each(?)",
+        user.user,
+        JSON.stringify(rows)
+      ),
+    texts: (user: NativeSubject): Effect.Effect<ReadonlyArray<unknown>> =>
+      query(user, "SELECT text FROM memories ORDER BY created_at_ms,id").pipe(
+        Effect.map((rows) => rows.map((row) => row.text))
+      ),
+    audit: (user: NativeSubject): Effect.Effect<ReadonlyArray<unknown>> =>
+      query(
+        user,
+        "SELECT operation||' '||outcome||coalesce(' '||refusal_reason,'') AS entry FROM audit_entries WHERE user_id=? AND session_id=? ORDER BY rowid",
+        user.user,
+        user.session
+      ).pipe(Effect.map((rows) => rows.map((row) => row.entry))),
+  };
+});
+
+it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
+  test.effect("keeps one User's Memories in creation order through revision and forgetting", () =>
+    Effect.gen(function* () {
+      const { alice, bob, asAlice, asBob, store, texts, audit } = yield* journey;
+      const created = yield* asAlice(remember("  cuarta\r\nprosa\r "));
+      const newest = yield* memoryOf(created);
+      expect(created).toMatchObject({ status: 201, body: { data: newest, next: [] } });
+      expect(newest).toMatchObject({ text: "cuarta\nprosa", updatedAt: newest.createdAt });
+      yield* store(alice, [
+        [memoryId(9), "primera", 1000],
+        [memoryId(2), "tercera", 2000],
+        [memoryId(1), "segunda", 2000],
+      ]);
+      const revised = yield* asAlice(revise(memoryId(9), " primera\rnueva "));
+      const oldest = yield* memoryOf(revised);
+      expect(revised).toMatchObject({ status: 200, body: { data: oldest, next: [] } });
+      expect(oldest).toMatchObject({
+        id: memoryId(9),
+        text: "primera\nnueva",
+        createdAt: "1970-01-01T00:00:01.000Z",
+      });
+      expect(oldest.updatedAt >= newest.createdAt).toBe(true);
+
+      const unchanged = (
+        position: number,
+        text: string
+      ): Partial<(typeof MemoryAnswer.Type)["data"]> => ({
+        id: memoryId(position),
+        text,
+        createdAt: "1970-01-01T00:00:02.000Z",
+        updatedAt: "1970-01-01T00:00:02.000Z",
+      });
+
+      const recalled = yield* asAlice(recall);
+      expect(recalled).toMatchObject({ status: 200, cache: "no-store" });
+      expect(recalled.body).toEqual({
+        data: [oldest, unchanged(1, "segunda"), unchanged(2, "tercera"), newest],
+        next: [],
+      });
+      expect(yield* asBob(revise(newest.id, "ajena"))).toMatchObject(refusal(404, "not_found"));
+      expect(yield* asBob(forget(newest.id))).toMatchObject(refusal(404, "not_found"));
+      expect((yield* asBob(recall)).body).toEqual({ data: [], next: [] });
+      expect(yield* asAlice(forget(memoryId(1)))).toMatchObject({
+        status: 200,
+        body: { data: memoryId(1), next: [] },
+      });
+      expect(yield* asAlice(forget(memoryId(1)))).toMatchObject(refusal(404, "not_found"));
+      expect(yield* asAlice(revise(memoryId(1), "vuelve"))).toMatchObject(
+        refusal(404, "not_found")
+      );
+      expect(yield* texts(alice)).toEqual(["primera\nnueva", "tercera", "cuarta\nprosa"]);
+      expect(yield* texts(bob)).toEqual([]);
+      expect(yield* audit(alice)).toEqual([
+        "memory.remember success",
+        "memory.revise success",
+        "memory.recall success",
+        "memory.forget success",
+        "memory.forget not_found",
+        "memory.revise not_found",
+      ]);
+      expect(yield* audit(bob)).toEqual([
+        "memory.revise not_found",
+        "memory.forget not_found",
+        "memory.recall success",
+      ]);
     })
   );
 
-const Cell = Schema.toCodecJson(Memory);
-
-const Single = Schema.Struct({ data: Cell, next: Schema.Array(Schema.Unknown) });
-
-const Listed = Schema.Struct({ data: Schema.Array(Cell), next: Schema.Array(Schema.Unknown) });
-
-const Forgotten = Schema.Struct({
-  data: Schema.toCodecJson(MemoryId),
-  next: Schema.Array(Schema.Unknown),
-});
-
-const Failure = Schema.Struct({
-  error: Schema.Struct({ code: ErrorCode, message: Schema.String }),
-  next: Schema.Array(Schema.Unknown),
-});
-
-const serialized = (value: unknown): string =>
-  Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))(value);
-
-const retainedAggregateBytes = (memories: ReadonlyArray<Memory>): number =>
-  new TextEncoder().encode(
-    memories.map(({ id, text }) => `{"id":"${id}","text":"${text}"}`).join("\n")
-  ).length;
-
-const decode = <A>(schema: Schema.Codec<A, unknown>, response: Response): Effect.Effect<A> =>
-  Effect.gen(function* () {
-    const body = yield* fromTestPromise(() => response.json());
-
-    return yield* Schema.decodeUnknownEffect(schema)(body).pipe(Effect.orDie);
-  });
-
-const remembered = (db: Db, text: string, session: string): Promise<Response> =>
-  send(db, { path: "/memories", method: "POST", session, payload: { text } });
-
-const recalled = (db: Db, session: string): Promise<Response> =>
-  send(db, { path: "/memories", method: "GET", session });
-
-const memoryTextRows = (db: Db, user: string): ReturnType<Db["exec"]> =>
-  db.owner(user).exec("SELECT text FROM memories WHERE user_id=? ORDER BY created_at_ms,id", user);
-
-const auditRows = (db: Db, user: string): ReturnType<Db["exec"]> =>
-  db
-    .owner(user)
-    .exec(
-      "SELECT operation,coalesce(refusal_reason,outcome) AS outcome FROM audit_entries WHERE user_id=? AND record_type='session_call' AND operation GLOB 'memory.*' ORDER BY occurred_at_ms,rowid",
-      user
-    );
-
-it("normalizes formatting, retains current prose, and recalls it in stable creation order", () =>
-  Effect.runPromise(
+  test.effect("refuses invalid and excessive prose without storing, echoing or logging it", () =>
     Effect.gen(function* () {
-      const db = yield* nativeTransactionJourney;
-
-      const created = yield* fromTestPromise(() =>
-        remembered(db, "  primera\r\nmemoria  ", cookie(0))
+      const { alice, asAlice, store, texts, audit } = yield* journey;
+      const retained = `prosa-${"é".repeat(997)}`;
+      const seven = Array.from({ length: 7 }, () => retained);
+      const fitting = `prosa-${"é".repeat(272)}"a`;
+      yield* store(
+        alice,
+        seven.map((text, index) => [memoryId(index + 1), text, index])
       );
 
-      expect(created.status).toBe(201);
-      const first = yield* decode(Single, created);
-      expect(first.data.text).toBe("primera\nmemoria");
-      expect(first.next).toEqual([]);
-      yield* tick;
-
-      const second = yield* decode(
-        Single,
-        yield* fromTestPromise(() => remembered(db, "segunda memoria", cookie(0)))
-      );
-
-      const list = yield* decode(Listed, yield* fromTestPromise(() => recalled(db, cookie(0))));
-      expect(list.data.map(({ text }) => text)).toEqual(["primera\nmemoria", "segunda memoria"]);
-      expect(list.data.map(({ id }) => id)).toEqual([first.data.id, second.data.id]);
-      expect(list.next).toEqual([]);
-      expect(yield* fromTestPromise(() => memoryTextRows(db, users[0]))).toEqual([
-        { text: "primera\nmemoria" },
-        { text: "segunda memoria" },
-      ]);
-      const noStore = yield* fromTestPromise(() => recalled(db, cookie(0)));
-      expect(noStore.headers.get("cache-control")).toBe("no-store");
-      const audits = yield* fromTestPromise(() => auditRows(db, users[0]));
-      expect(
-        audits
-          .map(({ operation }) => Schema.decodeUnknownSync(Schema.String)(operation))
-          .toSorted(compareText)
-      ).toEqual(
-        ["memory.recall", "memory.recall", "memory.remember", "memory.remember"].toSorted(
-          compareText
-        )
-      );
-      expect(audits.every(({ outcome }) => outcome === "success")).toBe(true);
-    }).pipe(Effect.scoped, Effect.provide(NodeFileSystem.layer))
-  ));
-
-it("replaces stale prose in place and physically removes a forgotten Memory", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const db = yield* nativeTransactionJourney;
-
-      const first = yield* decode(
-        Single,
-        yield* fromTestPromise(() => remembered(db, "texto anterior", cookie(0)))
-      );
-
-      yield* tick;
-
-      const second = yield* decode(
-        Single,
-        yield* fromTestPromise(() => remembered(db, "memoria posterior", cookie(0)))
-      );
-
-      const revised = yield* decode(
-        Single,
-        yield* fromTestPromise(() =>
-          send(db, {
-            path: `/memories/${first.data.id}`,
-            method: "PUT",
-            session: cookie(0),
-            payload: { text: "texto reemplazado" },
-          })
-        )
-      );
-
-      expect(revised.data.id).toBe(first.data.id);
-      expect(revised.data.text).toBe("texto reemplazado");
-      expect(revised.data.createdAt).toStrictEqual(first.data.createdAt);
-      const list = yield* decode(Listed, yield* fromTestPromise(() => recalled(db, cookie(0))));
-      expect(list.data.map(({ id, text }) => ({ id, text }))).toEqual([
-        { id: first.data.id, text: "texto reemplazado" },
-        { id: second.data.id, text: "memoria posterior" },
-      ]);
-
-      const forgotten = yield* decode(
-        Forgotten,
-        yield* fromTestPromise(() =>
-          send(db, { path: `/memories/${first.data.id}`, method: "DELETE", session: cookie(0) })
-        )
-      );
-
-      expect(forgotten.data).toBe(first.data.id);
-      expect(yield* fromTestPromise(() => memoryTextRows(db, users[0]))).toEqual([
-        { text: "memoria posterior" },
-      ]);
-
-      const remaining = yield* decode(
-        Listed,
-        yield* fromTestPromise(() => recalled(db, cookie(0)))
-      );
-
-      expect(remaining.data.map(({ text }) => text)).toEqual(["memoria posterior"]);
-
-      expect(
-        (yield* fromTestPromise(() =>
-          send(db, {
-            path: `/memories/${first.data.id}`,
-            method: "PUT",
-            session: cookie(0),
-            payload: { text: "no revive" },
-          })
-        )).status
-      ).toBe(404);
-      expect(
-        (yield* fromTestPromise(() =>
-          send(db, { path: `/memories/${first.data.id}`, method: "DELETE", session: cookie(0) })
-        )).status
-      ).toBe(404);
-      expect(yield* fromTestPromise(() => memoryTextRows(db, users[0]))).toEqual([
-        { text: "memoria posterior" },
-      ]);
-      const audits = yield* fromTestPromise(() => auditRows(db, users[0]));
-      expect(audits.filter((row) => row.outcome === "not_found")).toEqual([
-        expect.objectContaining({ operation: "memory.revise", outcome: "not_found" }),
-        expect.objectContaining({ operation: "memory.forget", outcome: "not_found" }),
-      ]);
-      expect(audits.filter((row) => row.outcome === "success")).toHaveLength(6);
-    }).pipe(Effect.scoped, Effect.provide(NodeFileSystem.layer))
-  ));
-
-it("refuses malformed, empty, and oversized prose without changing Memory state", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const db = yield* nativeTransactionJourney;
-      const targetText = "estado intacto";
-      yield* decode(Single, yield* fromTestPromise(() => remembered(db, targetText, cookie(0))));
-      const malformedId = "not-a-memory-id";
-
-      const refusals = yield* Effect.forEach(
+      const invalid = yield* Effect.forEach(
         [
-          (): Promise<Response> => remembered(db, "   \r\n ", cookie(0)),
-          (): Promise<Response> => remembered(db, "x".repeat(2_001), cookie(0)),
-          (): Promise<Response> => remembered(db, "x".repeat(20_000), cookie(0)),
-          (): Promise<Response> =>
-            send(db, {
-              path: "/memories",
-              method: "POST",
-              session: cookie(0),
-              body: "prosa sin JSON",
-              contentType: "text/plain",
-            }),
-          (): Promise<Response> =>
-            send(db, {
-              path: `/memories/${malformedId}`,
-              method: "PUT",
-              session: cookie(0),
-              payload: { text: "texto nuevo" },
-            }),
-          (): Promise<Response> =>
-            send(db, {
-              path: `/memories/${malformedId}`,
-              method: "DELETE",
-              session: cookie(0),
-            }),
-        ],
-        (run) => fromTestPromise(run),
-        { concurrency: 2 }
+          remember(" \r\n "),
+          remember(`prosa-${"a".repeat(1995)}`),
+          remember(`prosa-${"a".repeat(1_200_000)}`),
+          ["POST", "/memories", '{"text":"prosa-'],
+          revise("prosa-1", "prosa-nueva"),
+          forget("prosa-1"),
+        ] satisfies ReadonlyArray<Call>,
+        asAlice
       );
 
-      expect(refusals.map(({ status }) => status)).toEqual([400, 400, 400, 400, 400, 400]);
-      const list = yield* decode(Listed, yield* fromTestPromise(() => recalled(db, cookie(0))));
-      expect(list.data.map(({ text }) => text)).toEqual([targetText]);
-      expect(yield* fromTestPromise(() => memoryTextRows(db, users[0]))).toEqual([
-        { text: targetText },
-      ]);
-      const audits = yield* fromTestPromise(() => auditRows(db, users[0]));
-      expect(audits.filter((row) => row.outcome === "validation_failed")).toHaveLength(6);
-      expect(audits.filter((row) => row.outcome === "success")).toHaveLength(2);
+      expect(invalid).toMatchObject(invalid.map(() => refusal(400, "validation_failed")));
 
-      const malformed = yield* decode(
-        Failure,
-        yield* fromTestPromise(() =>
-          send(db, {
-            path: `/memories/${malformedId}`,
-            method: "PUT",
-            session: cookie(0),
-            payload: { text: "texto nuevo" },
-          })
+      const refusedBatch = yield* asAlice(
+        batch(
+          ["memory.remember", { payload: { text: "prosa-uno" } }],
+          ["memory.remember", { payload: { text: fitting } }]
         )
       );
 
-      expect(malformed.error.code).toBe("validation_failed");
-      expect(serialized(malformed)).not.toContain(targetText);
-      expect(malformed.next).toEqual([]);
-    }).pipe(Effect.scoped, Effect.provide(NodeFileSystem.layer))
-  ));
-
-it("rejects aggregate capacity overflow without dropping Memories or echoing prose", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const db = yield* nativeTransactionJourney;
-
-      yield* Effect.forEach(
-        Array.from({ length: 7 }, (_, index) => index),
-        Effect.fnUntraced(function* (index) {
-          yield* Effect.sleep("125 millis");
-
-          const response = yield* fromTestPromise(() =>
-            remembered(db, `${index}${"x".repeat(1_999)}`, cookie(0))
-          );
-
-          expect(response.status).toBe(201);
-        }),
-        { discard: true }
-      );
-
-      const small = yield* decode(
-        Single,
-        yield* fromTestPromise(() => remembered(db, "pequeña", cookie(0)))
-      );
-
-      const canary = `private-capacity-canary-${"y".repeat(1_976)}`;
-      const overflowResponse = yield* fromTestPromise(() => remembered(db, canary, cookie(0)));
-      const overflow = yield* decode(Failure, overflowResponse);
-      expect(overflowResponse.status).toBe(409);
-      expect(overflow.error.code).toBe("quota_exhausted");
-      expect(serialized(overflow)).not.toContain("private-capacity-canary");
-      expect(overflow.next).toEqual([]);
-
-      const revisionCanary = `private-revision-canary-${"z".repeat(1_976)}`;
-
-      const revised = yield* fromTestPromise(() =>
-        send(db, {
-          path: `/memories/${small.data.id}`,
-          method: "PUT",
-          session: cookie(0),
-          payload: { text: revisionCanary },
-        })
-      );
-
-      expect(revised.status).toBe(409);
-      expect(serialized(yield* decode(Failure, revised))).not.toContain("private-revision-canary");
-
-      const list = yield* decode(Listed, yield* fromTestPromise(() => recalled(db, cookie(0))));
-      expect(list.data).toHaveLength(8);
-      expect(list.data.some(({ text }) => text === "pequeña")).toBe(true);
-      expect(list.data.some(({ text }) => text.includes("canary"))).toBe(false);
-      const aggregate = retainedAggregateBytes(list.data);
-      expect(aggregate).toBeLessThanOrEqual(maximumAggregateMemoryTokens);
-      expect(yield* fromTestPromise(() => auditRows(db, users[0]))).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({ operation: "memory.remember", outcome: "resource_limit" }),
-          expect.objectContaining({ operation: "memory.revise", outcome: "resource_limit" }),
-        ])
-      );
-    }).pipe(Effect.scoped, Effect.provide(NodeFileSystem.layer))
-  ));
-
-it("rolls back an earlier batch child when a later Memory write exceeds capacity", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const db = yield* nativeTransactionJourney;
-      const text = "x".repeat(2_000);
-
-      yield* Effect.forEach(
-        Array.from({ length: 6 }, (_, index) => index),
-        () => fromTestPromise(() => remembered(db, text, cookie(0))),
-        { discard: true }
-      );
-
-      const batch = yield* fromTestPromise(() =>
-        send(db, {
-          path: "/operations/atomic-batch",
-          method: "POST",
-          session: cookie(0),
-          payload: {
-            calls: [newId(), newId()].map((callId) => ({
-              callId,
-              operation: "memory.remember",
-              input: { payload: { text } },
-            })),
-          },
-        })
-      );
-
-      expect(batch.status).toBe(400);
-      expect(
-        (yield* decode(
-          Schema.Struct({
-            error: Schema.Struct({
-              code: ErrorCode,
-              failedCallIndex: Schema.Int,
-              operation: Schema.String,
-            }),
-          }),
-          batch
-        )).error
-      ).toMatchObject({
-        code: "quota_exhausted",
-        failedCallIndex: 1,
-        operation: "memory.remember",
+      expect(refusedBatch).toMatchObject({
+        status: 400,
+        body: {
+          error: { code: "quota_exhausted", failedCallIndex: 1, operation: "memory.remember" },
+        },
       });
-      expect(yield* fromTestPromise(() => memoryTextRows(db, users[0]))).toHaveLength(6);
+      const tooLarge = yield* asAlice(remember(`${fitting}a`));
+      expect(tooLarge).toMatchObject(refusal(409, "quota_exhausted"));
+      expect(yield* texts(alice)).toEqual(seven);
 
-      const audits = yield* fromTestPromise(() => auditRows(db, users[0]));
+      const rivals = yield* Effect.all([asAlice(remember(fitting)), asAlice(remember(fitting))], {
+        concurrency: 2,
+      });
 
-      expect(audits.filter((row) => row.outcome === "success")).toHaveLength(6);
-      expect(audits).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({ operation: "memory.remember", outcome: "resource_limit" }),
-        ])
-      );
-    }).pipe(Effect.scoped, Effect.provide(NodeFileSystem.layer))
-  ));
-
-it("bounds concurrent remember calls so one User's aggregate is never oversubscribed", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const db = yield* nativeTransactionJourney;
-
-      yield* Effect.forEach(
-        Array.from({ length: 6 }, (_, index) => index),
-        Effect.fnUntraced(function* (index) {
-          expect(
-            (yield* fromTestPromise(() =>
-              remembered(db, `${index}${"x".repeat(1_999)}`, cookie(0))
-            )).status
-          ).toBe(201);
-        }),
-        { discard: true }
-      );
-
-      const outcomes = yield* Effect.forEach(
-        ["a", "b"],
-        (prefix) =>
-          fromTestPromise(() =>
-            send(db, {
-              path: "/memories",
-              method: "POST",
-              session: cookie(0),
-              payload: { text: `${prefix}${"z".repeat(1_999)}` },
-            })
-          ),
-        { concurrency: "unbounded" }
-      );
-
-      expect(outcomes.map(({ status }) => status).toSorted(compareCount)).toEqual([201, 409]);
-      const list = yield* decode(Listed, yield* fromTestPromise(() => recalled(db, cookie(0))));
-      expect(list.data).toHaveLength(7);
-      const aggregate = retainedAggregateBytes(list.data);
-      expect(aggregate).toBeLessThanOrEqual(maximumAggregateMemoryTokens);
+      const [accepted, late] = rivals.toSorted((left, right) => left.status - right.status);
+      expect(accepted?.status).toBe(201);
+      expect(late).toMatchObject(refusal(409, "quota_exhausted"));
+      const oversized = yield* asAlice(revise(memoryId(1), `${retained}a`));
+      expect(oversized).toMatchObject(refusal(409, "quota_exhausted"));
+      expect(yield* texts(alice)).toEqual([...seven, fitting]);
+      const exact = `prosa+${retained.slice(6)}`;
+      expect((yield* asAlice(revise(memoryId(1), exact))).status).toBe(200);
+      expect(yield* texts(alice)).toEqual([exact, ...seven.slice(1), fitting]);
       expect(
-        (yield* fromTestPromise(() => auditRows(db, users[0]))).filter(
-          (row) => row.operation === "memory.remember" && row.outcome === "resource_limit"
+        [...invalid, refusedBatch, tooLarge, late, oversized].filter((answer) =>
+          answer?.text.includes("prosa")
         )
-      ).toHaveLength(1);
-    }).pipe(Effect.scoped, Effect.provide(NodeFileSystem.layer))
-  ));
-
-it("enforces the private data API's two-User Memory boundary without partial writes", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const db = yield* nativeTransactionJourney;
-
-      const owned = yield* decode(
-        Single,
-        yield* fromTestPromise(() => remembered(db, "memoria privada", cookie(0)))
-      );
-
-      expect(
-        (yield* decode(Listed, yield* fromTestPromise(() => recalled(db, cookie(1))))).data
       ).toEqual([]);
-      expect(
-        (yield* fromTestPromise(() =>
-          send(db, {
-            path: `/memories/${owned.data.id}`,
-            method: "PUT",
-            session: cookie(1),
-            payload: { text: "secuestrada" },
-          })
-        )).status
-      ).toBe(404);
-      expect(
-        (yield* fromTestPromise(() =>
-          send(db, { path: `/memories/${owned.data.id}`, method: "DELETE", session: cookie(1) })
-        )).status
-      ).toBe(404);
-      expect(
-        (yield* decode(Listed, yield* fromTestPromise(() => recalled(db, cookie(0))))).data
-      ).toEqual([expect.objectContaining({ text: "memoria privada" })]);
-      expect(yield* fromTestPromise(() => memoryTextRows(db, users[0]))).toEqual([
-        { text: "memoria privada" },
+      expect(yield* audit(alice)).toEqual([
+        "memory.remember validation_failed",
+        "memory.remember validation_failed",
+        "memory.remember validation_failed",
+        "memory.remember validation_failed",
+        "memory.revise validation_failed",
+        "memory.forget validation_failed",
+        "memory.remember validation_failed resource_limit",
+        "operations.executeAtomicBatch validation_failed",
+        "memory.remember validation_failed resource_limit",
+        "memory.remember success",
+        "memory.remember validation_failed resource_limit",
+        "memory.revise validation_failed resource_limit",
+        "memory.revise success",
       ]);
-      expect(yield* fromTestPromise(() => memoryTextRows(db, users[1]))).toEqual([]);
-      expect(yield* fromTestPromise(() => auditRows(db, users[1]))).toEqual([
-        expect.objectContaining({ operation: "memory.recall", outcome: "success" }),
-        expect.objectContaining({ operation: "memory.revise", outcome: "not_found" }),
-        expect.objectContaining({ operation: "memory.forget", outcome: "not_found" }),
-      ]);
-      expect(yield* fromTestPromise(() => auditRows(db, users[0]))).toEqual([
-        expect.objectContaining({ operation: "memory.remember", outcome: "success" }),
-        expect.objectContaining({ operation: "memory.recall", outcome: "success" }),
-      ]);
-    }).pipe(Effect.scoped, Effect.provide(NodeFileSystem.layer))
-  ));
+      yield* asAlice(["GET", "/categories"]);
+      yield* native(() => logs.until(closesCategoryRequest));
+      expect(logs.items.some((line) => line.includes("'memory.remember'"))).toBe(true);
+      expect(logs.items.filter((line) => line.includes("prosa"))).toEqual([]);
+    })
+  );
 
-it("stops a revoked WebSession and a withdrawn Consent from reading or writing Memories", () =>
-  Effect.runPromise(
+  test.effect("bars a User whose session or Consent has ended and keeps the Memories", () =>
     Effect.gen(function* () {
-      const db = yield* nativeTransactionJourney;
-      yield* fromTestPromise(() => remembered(db, "memoria viva", cookie(0)));
-      yield* fromTestPromise(() =>
-        db.exec("UPDATE web_sessions SET revoked_at_ms = ? WHERE id = ?", clock(), sessions[0])
-      );
-      expect((yield* fromTestPromise(() => recalled(db, cookie(0)))).status).toBe(401);
-      expect(
-        (yield* fromTestPromise(() => remembered(db, "después de revocar", cookie(0)))).status
-      ).toBe(401);
-      expect(
-        (yield* fromTestPromise(() =>
-          send(db, {
-            path: `/memories/${newId()}`,
-            method: "DELETE",
-            session: cookie(0),
-          })
-        )).status
-      ).toBe(401);
-      expect(yield* fromTestPromise(() => memoryTextRows(db, users[0]))).toEqual([
-        { text: "memoria viva" },
-      ]);
-      expect(yield* fromTestPromise(() => auditRows(db, users[0]))).toEqual([
-        expect.objectContaining({ operation: "memory.remember", outcome: "success" }),
-      ]);
+      const { alice, bob, asAlice, asBob, query, store, texts, audit } = yield* journey;
+      const unauthenticated = refusal(401, "unauthenticated");
 
-      yield* fromTestPromise(() => remembered(db, "memoria dos", cookie(1)));
-      const grantId = "e0000000-0000-4000-8000-000000000063";
-      yield* fromTestPromise(() =>
-        db
-          .owner(bob.user)
-          .exec(
-            "INSERT INTO consent_history(record_type,id,user_id,occurred_at_ms) VALUES('processing_grant',?,?,?)",
-            grantId,
-            bob.user,
-            clock()
-          )
-      );
-      yield* fromTestPromise(() =>
-        db
-          .owner(bob.user)
-          .exec(
-            "INSERT INTO consent_history(record_type,id,user_id,grant_record_id,session_id,occurred_at_ms) VALUES('processing_withdrawal',?,?,?,?,?)",
-            newId(),
-            bob.user,
-            grantId,
-            bob.session,
-            clock()
-          )
-      );
-      expect((yield* fromTestPromise(() => recalled(db, cookie(1)))).status).toBe(401);
-      expect(yield* fromTestPromise(() => memoryTextRows(db, users[1]))).toEqual([
-        { text: "memoria dos" },
-      ]);
-    }).pipe(Effect.scoped, Effect.provide(NodeFileSystem.layer))
-  ));
+      const attempts = Effect.forEach([recall, remember("tardía"), forget(memoryId(1))], asAlice);
 
-it("keeps Memory prose out of emitted telemetry and failed validation responses", () =>
-  Effect.runPromise(
+      yield* store(alice, [[memoryId(1), "conservada", 1000]]);
+      expect((yield* asAlice(recall)).status).toBe(200);
+      yield* query(alice, "UPDATE web_sessions SET revoked_at_ms=created_at_ms");
+      expect(yield* attempts).toMatchObject([unauthenticated, unauthenticated, unauthenticated]);
+      yield* query(
+        alice,
+        "UPDATE web_sessions SET revoked_at_ms=NULL,created_at_ms=unixepoch()*1000-3600000,fresh_until_ms=unixepoch()*1000-3000000,idle_expires_at_ms=unixepoch()*1000-3000000,hard_expires_at_ms=unixepoch()*1000+7772400000"
+      );
+      expect(yield* attempts).toMatchObject([unauthenticated, unauthenticated, unauthenticated]);
+      expect(yield* texts(alice)).toEqual(["conservada"]);
+      expect(yield* audit(alice)).toEqual(["memory.recall success"]);
+      expect((yield* asBob(recall)).status).toBe(200);
+      yield* query(
+        bob,
+        "INSERT INTO consent_history(user_id,record_type,occurred_at_ms) VALUES(?,'processing_withdrawal',1)",
+        bob.user
+      );
+      expect(yield* asBob(recall)).toMatchObject(unauthenticated);
+      expect(yield* audit(bob)).toEqual(["memory.recall success"]);
+    })
+  );
+
+  test.effect("replays a PAT retry for 24 hours and holds each PAT to its scope and life", () =>
     Effect.gen(function* () {
-      const logs: string[] = [],
-        runtime = yield* (yield* nativeBrowserPlatform)(undefined, logs);
+      const { db, alice, send, query, texts } = yield* journey;
+      const current = yield* Clock.currentTimeMillis;
 
-      yield* seed(runtime, alice);
-      const canary = "private-memory-" + newId();
+      const pat = Effect.fnUntraced(function* (scope: "read" | "write") {
+        const token = `fin_${scope.padEnd(8, "x")}_${"p".repeat(43)}`;
+        yield* seedNativePAT({ db, userId: alice.user, token, scopes: [scope], current });
 
-      const call = (text: string): ReturnType<typeof runtime.dispatchFetch> =>
-        runtime.dispatchFetch("https://api.fidyapp.com/memories", {
-          method: "POST",
-          headers: {
-            origin: "https://app.fidyapp.com",
-            cookie: cookie(0),
-            "Fidy-Session-Binding": alice.session,
-            "content-type": "application/json",
-          },
-          body: JSON.stringify({ text }),
-        });
+        return (call: Call, headers: Record<string, string> = {}): Effect.Effect<Answer> =>
+          send(alice, { authorization: `Bearer ${token}`, ...headers }, call);
+      });
 
-      expect((yield* fromTestPromise(() => call(canary))).status).toBe(201);
-      const denied = yield* fromTestPromise(() => call(canary.repeat(100)));
-      expect(denied.status).toBe(400);
-      expect(yield* fromTestPromise(() => denied.text())).not.toContain(canary);
-      expect(logs.some((line) => line.includes("worker.core.fetch"))).toBe(true);
-      expect(logs.join("\n")).not.toContain(canary);
-    }).pipe(Effect.scoped, Effect.provide(NodeFileSystem.layer))
-  ));
+      const reader = yield* pat("read");
+      const writer = yield* pat("write");
+      const retryKey = { "Fidy-Retry-Key": "pago" };
+      const attempt = writer(remember(" pago\r\nel lunes "), retryKey);
+      const charges = query(alice, "SELECT count(*) AS n FROM commercial_allowance_consumptions");
 
-it("rechecks the bound WebSession deadline for Memory recall", () =>
-  Effect.runPromise(
+      const age = (milliseconds: number): Effect.Effect<ReadonlyArray<unknown>> =>
+        query(
+          alice,
+          "UPDATE canonical_request_receipts SET accepted_at_ms=accepted_at_ms-?",
+          milliseconds
+        );
+
+      const usedPats = query(
+        alice,
+        "SELECT short_id FROM pats WHERE last_used_at_ms IS NOT NULL ORDER BY short_id"
+      );
+
+      const first = yield* attempt;
+      expect(first.status).toBe(201);
+      expect(yield* attempt).toMatchObject({ status: 201, text: first.text });
+      expect(yield* writer(remember("otro"), retryKey)).toMatchObject(
+        refusal(400, "validation_failed")
+      );
+      yield* age(86_340_000);
+      expect(yield* attempt).toMatchObject({ status: 201, text: first.text });
+      expect(yield* texts(alice)).toEqual(["pago\nel lunes"]);
+      expect(yield* charges).toEqual([{ n: 1 }]);
+      yield* age(60_000);
+      const renewed = yield* attempt;
+      expect(renewed.status).toBe(201);
+      expect((yield* memoryOf(renewed)).id).not.toBe((yield* memoryOf(first)).id);
+      expect(yield* charges).toEqual([{ n: 2 }]);
+      const scopeMissing = refusal(403, "scope_missing");
+      expect(yield* writer(recall)).toMatchObject(scopeMissing);
+      expect(yield* reader(remember("prohibida"))).toMatchObject(scopeMissing);
+      expect(yield* reader(forget((yield* memoryOf(first)).id))).toMatchObject(scopeMissing);
+      expect(yield* usedPats).toEqual([{ short_id: "writexxx" }]);
+      expect(yield* reader(recall)).toMatchObject({
+        status: 200,
+        body: { data: [yield* memoryOf(first), yield* memoryOf(renewed)] },
+      });
+      expect(yield* usedPats).toEqual([{ short_id: "readxxxx" }, { short_id: "writexxx" }]);
+      expect(
+        yield* query(
+          alice,
+          "SELECT short_id||' '||operation||' '||outcome AS entry,count(*) AS n FROM audit_entries JOIN pats ON pats.id=pat_id WHERE record_type='credential_call' GROUP BY entry ORDER BY entry"
+        )
+      ).toEqual([
+        { entry: "readxxxx memory.forget rejected", n: 1 },
+        { entry: "readxxxx memory.recall accepted", n: 1 },
+        { entry: "readxxxx memory.remember rejected", n: 1 },
+        { entry: "writexxx memory.recall rejected", n: 1 },
+        { entry: "writexxx memory.remember accepted", n: 4 },
+        { entry: "writexxx memory.remember rejected", n: 1 },
+      ]);
+      yield* query(
+        alice,
+        "UPDATE pats SET created_at_ms=1,issued_at_ms=1,expires_at_ms=2 WHERE short_id='readxxxx'"
+      );
+      expect(yield* reader(recall)).toMatchObject(refusal(401, "unauthenticated"));
+      yield* query(
+        alice,
+        "INSERT INTO consent_history(user_id,record_type,occurred_at_ms) VALUES(?,'processing_withdrawal',1)",
+        alice.user
+      );
+      expect(yield* writer(remember("retirada"))).toMatchObject(
+        refusal(403, "user_action_required")
+      );
+      yield* query(alice, "UPDATE pats SET revoked_at_ms=1 WHERE short_id='writexxx'");
+      expect(yield* attempt).toMatchObject(refusal(401, "unauthenticated"));
+      expect(yield* texts(alice)).toEqual(["pago\nel lunes", "pago\nel lunes"]);
+    })
+  );
+
+  test.effect("stores a normalized Memory in one batch with another owner's operation", () =>
     Effect.gen(function* () {
-      const db = yield* nativeTransactionJourney;
-      expect((yield* fromTestPromise(() => recalled(db, cookie(0)))).status).toBe(200);
-      yield* fromTestPromise(() =>
-        db.exec(
-          "UPDATE web_sessions SET idle_expires_at_ms=created_at_ms+1 WHERE id=?",
-          alice.session
+      const { alice, asAlice, query, texts } = yield* journey;
+
+      const answer = yield* asAlice(
+        batch(
+          ["memory.remember", { payload: { text: "  dos\r\nlíneas " } }],
+          ["dashboard.initializeDashboard", {}]
         )
       );
-      expect((yield* fromTestPromise(() => recalled(db, cookie(0)))).status).toBe(401);
-    }).pipe(Effect.scoped, Effect.provide(NodeFileSystem.layer))
-  ));
+
+      expect(answer).toMatchObject({
+        status: 200,
+        body: { data: { results: [{ output: { data: { text: "dos\nlíneas" } } }, {}] } },
+      });
+      expect(yield* texts(alice)).toEqual(["dos\nlíneas"]);
+      expect(yield* query(alice, "SELECT kind FROM user_documents")).toEqual([
+        { kind: "dashboard" },
+      ]);
+    })
+  );
+});

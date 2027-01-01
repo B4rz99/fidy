@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-08-12
-- **Amended:** 2026-10-08
+- **Amended:** 2026-12-25
 - **Related:** [ADR 0020 Provider authentication and recovery](./0020-mandatory-verified-email-authentication-and-recovery.md)
 
 [ADR 0041](0041-per-user-durable-object-storage-direction.md#one-shared-lookup-object)
@@ -39,8 +39,11 @@ approval operation:
 
 - Provider Authentication verifies the established ProviderCredential and approves the pairing for
   its stable User; no email code or WhatsApp association is required for returning provider login.
-- WhatsApp approval is a canonical mutation whose caller input is only the public code; resolved
-  WhatsAppIdentity supplies the stable UserId and exact hosted confirmation is required.
+- WhatsApp approval takes two messages. Sending the public code only asks Fidy for a confirmation:
+  Fidy answers with three two-digit numbers as reply buttons, in an order drawn at random for each
+  request, and only the starting browser or app shows which one matches. Tapping the matching number
+  approves the pairing for the UserId of the resolved WhatsAppIdentity; tapping another number ends
+  the pairing.
 - Email authentication verifies a short-lived purpose-bound proof for the existing
   VerifiedEmailCredential and the live pairing private verifier before approval.
 - Support recovery verifies the digest-only BackupRecoveryCode through an authenticated operator CLI
@@ -67,6 +70,11 @@ surviving a total Kapso, Meta, or Resend compromise remains out of scope.
   session issuance, revocation, and freshness semantics.
 - **A newly supplied email or phone during recovery:** rejected because it proves no relationship to
   the existing User.
+- **Approving from the WhatsApp message alone, or from one «Confirmar» button:** rejected because a
+  person tricked into sending the prefilled message, or into tapping without reading, would sign in
+  whoever started the pairing. Only the screen that started it shows which number matches. A guess
+  still succeeds one time in three, and whoever started the pairing knows the number at once, so
+  they can tell the person which one to tap.
 - **Mandatory passkey:** deferred because it adds another enrollment and recovery lifecycle beyond
   the MVP threat model.
 
@@ -74,6 +82,12 @@ The public pairing and redemption endpoints normalize malformed, foreign, and te
 the same closed refusal. Polling cadence is surfaced through Retry-After. A valid proof before
 approval returns a pending response. Successful redemption discloses the bearer through the
 host-only WebSession cookie and carries no bearer or User payload.
+
+One browser loop polls and redeems a pairing. Accepting an email code also clears the pairing's last
+poll time, so that loop redeems as soon as the acceptance answer arrives instead of at its next
+poll. It still waits out a limit the server stated. When the acceptance answer is lost, the next
+ordinary poll finishes the login. The browser learns of a WhatsApp or support approval only by
+polling, so the cadence still applies there.
 
 Session-only checks can establish current credential state for privacy and legal receipt reads
 after Processing Consent withdrawal. They do not establish current Consent. First-document
@@ -83,5 +97,9 @@ sessions even after expiry or revocation.
 
 Browser proof consumption is single-use and atomic with the exact session issuance. Native
 registration precedes the local commit. A lost acknowledgment can follow a successful commit
-and cannot establish that another issuance is safe. Approval ordering uses the owner's strict
-row order. Retired pairing references remain available for erasure alone.
+and cannot establish that another issuance is safe. Repeating the same proof is safe because it can
+never issue again: the browser checks for its new WebSession before it polls on, and the Fidy app,
+whose bearer is disclosed once, polls on with the same pairing and needs a new one only if it is then
+refused. It reports that refusal as unavailable for a provider, whose approval may have created a
+User, and as refused for WhatsApp. Approval ordering uses the owner's strict row order. Retired pairing references remain
+available for erasure alone.

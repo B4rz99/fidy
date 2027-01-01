@@ -68,7 +68,7 @@ export const readLocalNotices = Effect.fn(function* (user: UserId) {
     status: 200,
     outcome: "success" as const,
     body: {
-      data: yield* Schema.encodeEffect(Schema.toCodecJson(Schema.Array(AgentNotice)))(notices),
+      data: yield* AgentNotice.pipe(Schema.Array, Schema.toCodecJson, Schema.encodeEffect)(notices),
       next: [],
     },
   } satisfies LocalMutationResult;

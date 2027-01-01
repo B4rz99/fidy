@@ -1,16 +1,13 @@
-import { Cancel01Icon, Moon02Icon, SparklesIcon, Sun03Icon } from "@hugeicons/core-free-icons";
+import Cancel01Icon from "@hugeicons/core-free-icons/Cancel01Icon";
+import Moon02Icon from "@hugeicons/core-free-icons/Moon02Icon";
+import SparklesIcon from "@hugeicons/core-free-icons/SparklesIcon";
+import Sun03Icon from "@hugeicons/core-free-icons/Sun03Icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type JSX, type ReactNode, type SubmitEvent, useId, useSyncExternalStore } from "react";
 import { Button } from "./button";
 import { useTheme } from "./theme";
 import "./chat.css";
-import {
-  Popover,
-  PopoverContent,
-  PopoverDescription,
-  PopoverTitle,
-  PopoverTrigger,
-} from "./popover";
+import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "./popover";
 
 const compactViewportInset = 8;
 
@@ -81,10 +78,7 @@ const ChatHeader = ({ onClose }: Readonly<{ onClose: () => void }>): JSX.Element
         strokeWidth={1.5}
         aria-hidden="true"
       />
-      <div>
-        <PopoverTitle className="chat-title">Agente Fidy</PopoverTitle>
-        <PopoverDescription className="sr-only">Tu asistente financiero</PopoverDescription>
-      </div>
+      <PopoverTitle className="chat-title">Agente Fidy</PopoverTitle>
       <Button
         type="button"
         variant="outline"

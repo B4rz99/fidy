@@ -4,7 +4,7 @@
 /** @typedef {import("./ast-types.js").RuleContext} RuleContext */
 
 /** @param {Node} node - Statically named property or imported export. */
-const staticName = (node) => {
+export const staticName = (node) => {
   if (node.type === "Identifier") return node.name;
 
   if (node.type === "Literal" && /^["']/u.test(node.raw ?? "")) return String(node.value);
@@ -53,7 +53,7 @@ const loadedModule = (node) => {
  * @param {RuleContext} context - File's scope authority.
  * @param {Node & { type: "Identifier" }} node - Identifier whose binding is resolved.
  */
-const bindingOf = (context, node) => {
+export const bindingOf = (context, node) => {
   /** @type {ReturnType<RuleContext["sourceCode"]["getScope"]> | null} */
   let scope = context.sourceCode.getScope(node);
 
@@ -71,7 +71,7 @@ const bindingOf = (context, node) => {
  * @param {Node} node - Import binding.
  * @returns {ReadonlyArray<string>}
  */
-const importPath = (node) => {
+export const importPath = (node) => {
   const declaration = node.parent;
 
   if (declaration?.type !== "ImportDeclaration") return [];

@@ -14,7 +14,7 @@ import { boundedJsonBody } from "~/http/http";
 import { withStoreCapacity } from "~/runtime/sqlite/sqlite";
 import { newId } from "~/secret-material/secret-material";
 import { readBoundWebSessionProof } from "~/web-session/web-session";
-import { understoodCategory } from "./sqlite-history";
+import { currentHistory, understoodCategory } from "./sqlite-history";
 import { invalid, localHistoryPage, presentPrivacyPage, privacyQuery } from "./transaction-history";
 
 class PrivacyUnavailable extends Data.TaggedError("PrivacyUnavailable") {}
@@ -40,7 +40,8 @@ const materializePage = Effect.fnUntraced(function* (
   reference: string
 ) {
   const sql = yield* SqliteClient;
-  const page = localHistoryPage({ user, query: yield* privacyQuery(body) });
+  const query = yield* currentHistory(user, yield* privacyQuery(body));
+  const page = localHistoryPage({ user, query });
   const rows = yield* sql.unsafe(page.sql, page.bindings);
 
   if (!rows.every(understoodCategory)) return yield* new PrivacyUnavailable();
@@ -49,6 +50,7 @@ const materializePage = Effect.fnUntraced(function* (
   const categories = yield* listCategoriesResponse;
 
   const response = yield* presentPrivacyPage({
+    query,
     rows,
     reference,
     display: {

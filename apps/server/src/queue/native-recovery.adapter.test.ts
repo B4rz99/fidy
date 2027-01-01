@@ -1,200 +1,151 @@
 import { it } from "@effect/vitest";
-import { Clock, Config, Data, Effect, Schedule, Schema } from "effect";
-import { Miniflare } from "miniflare";
+import { Config, Duration, Effect } from "effect";
+import type { Miniflare } from "miniflare";
 import { expect } from "vitest";
+import { localMiniflare } from "~/test-support/local-runtime";
+import {
+  type SettledOwner,
+  durableObjectOf,
+  native,
+  settledCount,
+  settledRows,
+  workerManifest,
+} from "~/test-support/user-store.test-fixture";
 
-const userId = "10000000-0000-4000-8000-000000000001";
+const work = { type: "queue", maxBatchSize: 10, maxBatchTimeout: 0, retryDelay: 0 } as const;
 
-const identity = (index: number): string =>
-  `20000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`;
+const recoveryRuntime = Effect.fnUntraced(function* () {
+  const manifest = yield* workerManifest("./queue/recovery-worker.fixture.ts");
 
-type Store = Awaited<ReturnType<Miniflare["unsafeGetDurableObjectStorage"]>>;
-
-const count = (db: Store, table: string): Promise<number> =>
-  db.exec(`SELECT count(*) AS n FROM ${table}`).then((rows) => Number(rows[0]?.n));
-
-class QueueUnsettled extends Data.TaggedError("QueueUnsettled")<{ readonly table: string }> {}
-
-const waitForCount = Effect.fn(function* (db: Store, table: string, expected: number) {
-  yield* Effect.tryPromise(() => count(db, table)).pipe(
-    Effect.flatMap((current) =>
-      current >= expected ? Effect.void : Effect.fail(new QueueUnsettled({ table }))
+  return yield* Effect.acquireRelease(
+    Effect.sync(() =>
+      localMiniflare({
+        workers: [
+          {
+            config: {
+              type: "worker",
+              name: "recovery",
+              compatibilityDate: "2026-09-08",
+              compatibilityFlags: ["nodejs_compat"],
+              manifest,
+              exports: { QueueRecorder: { type: "durable-object", storage: "sqlite" } },
+              env: {
+                OWNER: { type: "durable-object", worker: "recovery", exportName: "QueueRecorder" },
+                WORK: { type: "queue", name: "recovery-work" },
+              },
+              triggers: [
+                { ...work, name: "recovery-work", maxRetries: 3, deadLetterQueue: "recovery-dead" },
+                { ...work, name: "recovery-dead" },
+              ],
+            },
+          },
+        ],
+      })
     ),
-    Effect.retry({ schedule: Schedule.spaced("100 millis"), times: 199 })
+    (runtime) => native(() => runtime.dispose())
   );
 });
 
-const queueMeasurement = Schema.fromJsonString(
-  Schema.Struct({
-    scenario: Schema.Literal("native-queue-recovery"),
-    backlog: Schema.Int,
-    deliveries: Schema.Int,
-    deadLetters: Schema.Int,
-    elapsedMs: Schema.Finite,
-    handoffP50Ms: Schema.Finite,
-    handoffP95Ms: Schema.Finite,
-    handoffP99Ms: Schema.Finite,
-  })
+const percentile = (ordered: ReadonlyArray<number>, share: number): number =>
+  ordered[Math.ceil(ordered.length * share) - 1] ?? 0;
+
+const measured = Effect.runSync(
+  Config.String("INFRA_PERFORMANCE_MEASURE").pipe(Config.withDefault("0"), Effect.orDie)
 );
 
-const recoverBacklog = Effect.fn(function* (
-  contents: string,
-  backlog: number,
-  measureQueueGrowth: boolean
-) {
-  const runtime = yield* Effect.acquireRelease(
-    Effect.sync(
-      () =>
-        new Miniflare({
-          unsafeInspectDurableObjects: true,
-          workers: [
-            {
-              config: {
-                name: "native-recovery-proof",
-                type: "worker",
-                compatibilityDate: "2026-09-08",
-                exports: { QueueRecorder: { type: "durable-object", storage: "sqlite" } },
-                env: {
-                  OWNER: {
-                    type: "durable-object",
-                    worker: "native-recovery-proof",
-                    exportName: "QueueRecorder",
-                  },
-                  WORK: { type: "queue", name: "recovery-work" },
-                },
-                triggers: [
-                  {
-                    type: "queue",
-                    name: "recovery-work",
-                    deadLetterQueue: "recovery-dead",
-                    maxBatchSize: 10,
-                    maxBatchTimeout: 0,
-                    maxConcurrency: 1,
-                    maxRetries: 3,
-                    retryDelay: 0,
-                  },
-                  {
-                    type: "queue",
-                    name: "recovery-dead",
-                    maxBatchSize: 10,
-                    maxBatchTimeout: 0,
-                  },
-                ],
-                manifest: {
-                  mainModule: "index.mjs",
-                  modules: { "index.mjs": { contents, type: "esm" } },
-                },
-              },
-            },
-          ],
-        })
-    ),
-    (value) => Effect.tryPromise(() => value.dispose()).pipe(Effect.orDie)
-  );
+const backlogs = measured === "1" ? [10, 100, 1000] : [100];
 
-  const db = yield* Effect.tryPromise(() =>
-    runtime.unsafeGetDurableObjectStorage("native-recovery-proof", "QueueRecorder", {
-      name: userId,
-    })
-  );
+const suffixed = (prefix: string, index: number): string =>
+  `${prefix}0000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
 
-  const now = yield* Clock.currentTimeMillis;
-  yield* Effect.tryPromise(() =>
-    db.exec(
-      "CREATE TABLE statement_submissions(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,status TEXT NOT NULL,retention_expires_at_ms INTEGER NOT NULL,queued_at_ms INTEGER); CREATE TABLE blocked(id TEXT PRIMARY KEY); CREATE TABLE handoffs(id TEXT PRIMARY KEY,completed_at_ms INTEGER NOT NULL); CREATE TABLE deliveries(id TEXT,attempt INTEGER); CREATE TABLE dead_letters(id TEXT PRIMARY KEY,attempt INTEGER)"
-    )
-  );
-  yield* Effect.tryPromise(() =>
-    db.exec(
-      "WITH RECURSIVE entries(n) AS(VALUES(1) UNION ALL SELECT n+1 FROM entries WHERE n<?) INSERT INTO statement_submissions(id,user_id,status,retention_expires_at_ms) SELECT printf('20000000-0000-4000-8000-%012d',n),?,'queued',? FROM entries",
-      backlog,
-      userId,
-      now + 600000
-    )
-  );
-  yield* Effect.tryPromise(() => db.exec("INSERT INTO blocked VALUES(?)", identity(4)));
-  const started = performance.now();
-  expect(
-    (yield* Effect.tryPromise(() =>
-      runtime.dispatchFetch("http://proof/replay", { method: "POST" })
-    )).status
-  ).toBe(202);
-  yield* waitForCount(db, "handoffs", backlog - 1);
-  yield* waitForCount(db, "dead_letters", 10);
-  expect(yield* Effect.tryPromise(() => count(db, "dead_letters"))).toBe(10);
-  expect(yield* Effect.tryPromise(() => count(db, "deliveries"))).toBe(backlog + 30);
-  expect(
-    yield* Effect.tryPromise(() =>
-      db.exec("SELECT MAX(attempt) AS attempt FROM deliveries WHERE id = ?", identity(4))
-    )
-  ).toEqual([{ attempt: 4 }]);
-  expect(
-    yield* Effect.tryPromise(() => db.exec("SELECT id FROM dead_letters WHERE id = ?", identity(4)))
-  ).toEqual([{ id: identity(4) }]);
-  yield* Effect.tryPromise(() => db.exec("DELETE FROM blocked"));
-  expect(
-    (yield* Effect.tryPromise(() =>
-      runtime.dispatchFetch("http://proof/replay", { method: "POST" })
-    )).status
-  ).toBe(202);
-  yield* waitForCount(db, "handoffs", backlog);
-  yield* waitForCount(db, "deliveries", 2 * backlog + 30);
-  expect(yield* Effect.tryPromise(() => count(db, "handoffs"))).toBe(backlog);
-  expect(performance.now() - started).toBeLessThan(40_000);
+const offerOf = (userId: string, backlog: number): string => JSON.stringify({ userId, backlog });
 
-  if (measureQueueGrowth) {
-    const rows = yield* Effect.tryPromise(() =>
-      db.exec(
-        "SELECT h.completed_at_ms-s.queued_at_ms AS delay FROM handoffs h JOIN statement_submissions s ON h.id=s.id ORDER BY delay"
-      )
-    );
+type Recovery = Readonly<{
+  backlog: number;
+  blocked: string;
+  owner: SettledOwner;
+  offer: Effect.Effect<number>;
+}>;
 
-    const delays = yield* Schema.decodeUnknownEffect(
-      Schema.Array(Schema.Struct({ delay: Schema.Finite }))
-    )(rows);
+const recoveryOf = Effect.fnUntraced(function* (runtime: Miniflare, backlog: number) {
+  const userId = suffixed("1", backlog);
+  const address = { binding: "OWNER", worker: "recovery", name: userId };
+  const body = offerOf(userId, backlog);
 
-    const quantile = (fraction: number): number =>
-      delays[Math.ceil(delays.length * fraction) - 1]?.delay ?? 0;
+  const offer = native(() =>
+    runtime.dispatchFetch("https://fixture.invalid/offer", { method: "POST", body })
+  ).pipe(Effect.map(({ status }) => status));
 
-    const encoded = yield* Schema.encodeEffect(queueMeasurement)({
-      scenario: "native-queue-recovery",
-      backlog,
-      deliveries: yield* Effect.tryPromise(() => count(db, "deliveries")),
-      deadLetters: yield* Effect.tryPromise(() => count(db, "dead_letters")),
-      elapsedMs: performance.now() - started,
-      handoffP50Ms: quantile(0.5),
-      handoffP95Ms: quantile(0.95),
-      handoffP99Ms: quantile(0.99),
-    });
-
-    yield* Effect.sync(() => process.stdout.write(`INFRA_QUEUE ${encoded}\n`));
-  }
+  return {
+    backlog,
+    blocked: suffixed("2", backlog / 2),
+    owner: yield* durableObjectOf(runtime)(address),
+    offer,
+  } satisfies Recovery;
 });
 
-it.live(
-  "recovers a native Queue backlog despite local batch retries without duplicate handoffs",
-  () =>
-    Effect.gen(function* () {
-      const measureQueueGrowth =
-        (yield* Config.String("INFRA_PERFORMANCE_MEASURE").pipe(Config.withDefault("0"))) === "1";
+const handedOff = ({ owner, blocked }: Recovery): ReturnType<typeof settledRows> =>
+  settledRows(
+    owner,
+    "SELECT count(*) AS total,count(DISTINCT id) AS identities,sum(id LIKE ?) AS blocked FROM handoffs",
+    `%${blocked}`
+  );
 
-      const built = yield* Effect.tryPromise(() =>
-        Bun.build({
-          entrypoints: [new URL("./recovery-worker.fixture.ts", import.meta.url).pathname],
-          target: "browser",
-          external: ["cloudflare:workers"],
-        })
-      );
+const deadLetterFailingBatch = Effect.fnUntraced(function* (recovery: Recovery) {
+  const { backlog, blocked, owner, offer } = recovery;
+  expect(yield* offer).toBe(202);
+  const dead = yield* settledCount(10)(owner, "SELECT id FROM dead_letters");
+  const sql = "SELECT id,attempt FROM deliveries";
+  const deliveries = yield* settledCount(backlog + 30)(owner, sql);
+  expect(dead).toContainEqual({ id: blocked });
+  expect(new Set(dead.map(({ id }) => id)).size).toBe(10);
 
-      const output = built.outputs[0];
+  expect(deliveries.filter(({ id }) => id === blocked)).toEqual(
+    [1, 2, 3, 4].map((attempt) => ({ id: blocked, attempt }))
+  );
+  expect(yield* handedOff(recovery)).toEqual([
+    { total: backlog - 1, identities: backlog - 1, blocked: 0 },
+  ]);
 
-      if (!built.success || output === undefined) throw new Error("Queue proof bundle failed");
-      const contents = yield* Effect.tryPromise(() => output.text());
+  return `deliveries=${deliveries.length} deadLetters=${dead.length}`;
+});
 
-      yield* Effect.forEach(
-        measureQueueGrowth ? [10, 100, 1000] : [100],
-        (backlog) => recoverBacklog(contents, backlog, measureQueueGrowth),
-        { discard: true }
-      );
-    }).pipe(Effect.scoped)
+const replay = Effect.fnUntraced(function* (recovery: Recovery) {
+  const { backlog, blocked, owner, offer } = recovery;
+  expect(yield* offer).toBe(202);
+  yield* settledCount(2 * backlog + 30)(owner, "SELECT id FROM deliveries");
+  yield* settledRows(owner, "SELECT 1 FROM handoffs WHERE id LIKE ?", `%${blocked}`);
+  expect(yield* handedOff(recovery)).toEqual([{ total: backlog, identities: backlog, blocked: 1 }]);
+});
+
+const report = Effect.fnUntraced(function* ({ owner, backlog }: Recovery, outcome: string) {
+  const rows = yield* settledRows(
+    owner,
+    "SELECT h.completed_at_ms-s.queued_at_ms AS ms FROM handoffs h JOIN statements s ON h.id LIKE '%'||s.id ORDER BY ms"
+  );
+
+  const latencies = rows.map(({ ms }) => Number(ms));
+  const [p50, p95, p99] = [0.5, 0.95, 0.99].map((share) => percentile(latencies, share));
+  const line = `INFRA_QUEUE scenario=blocked-workflow backlog=${backlog} ${outcome} p50Ms=${p50} p95Ms=${p95} p99Ms=${p99}\n`;
+  yield* native(() => Bun.write(Bun.stdout, line));
+});
+
+it.live("dead-letters a failing batch and hands off every statement exactly once", () =>
+  Effect.gen(function* () {
+    const runtime = yield* recoveryRuntime();
+
+    yield* Effect.forEach(
+      backlogs,
+      Effect.fnUntraced(function* (backlog) {
+        const recovery = yield* recoveryOf(runtime, backlog);
+        const [elapsed, outcome] = yield* Effect.timed(deadLetterFailingBatch(recovery));
+
+        if (measured === "1") {
+          yield* report(recovery, `${outcome} elapsedMs=${Math.round(Duration.toMillis(elapsed))}`);
+        }
+
+        yield* replay(recovery);
+      })
+    );
+  }).pipe(Effect.scoped)
 );

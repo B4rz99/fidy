@@ -1,6 +1,6 @@
 import { forwardFreshQuery, freshQuery } from "@/transport/fresh-query";
 import { Data, DateTime, Effect, Option, Predicate } from "effect";
-import { AsyncResult, Atom } from "effect/reactivity";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import type { CanonicalSuccess, FidyClient } from "@/transport/client";
 import { type CanonicalQueryFailure, presentCanonicalQuery } from "@/transport/canonical-query";
 import { destinationMonth, transactionDestinationQuery } from "./destination-query";
@@ -92,7 +92,13 @@ const generationSources = (
             return yield* api.transactions.listTransactions({
               query: { from: selected.from, to: selected.to, limit: 25 },
             });
-          }),
+          }).pipe(
+            Effect.ensuring(
+              Effect.map(AtomRegistry.AtomRegistry, (registry) =>
+                registry.refresh(transactionFirstPage({ client, period: selected }))
+              )
+            )
+          ),
           decorate: Atom.setIdleTTL(workspaceQueryRetention.timeToLive),
         })
   );
@@ -328,7 +334,7 @@ const routeActions = ({
 const queryFailure = Data.taggedEnum<CanonicalQueryFailure<unknown>>();
 
 const shouldRetryLookup = (result: AsyncResult.AsyncResult<Page, unknown>): boolean =>
-  Predicate.isTagged(presentCanonicalQuery(result), "Failure");
+  result.pipe(presentCanonicalQuery, Predicate.isTagged("Failure"));
 
 const retainHistoryDisplay = (
   current: RouteHistoryState,

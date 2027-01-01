@@ -1,4 +1,13 @@
-import { Context, Effect, Layer, Option, type Redacted, Schema, Stream } from "effect";
+import {
+  Context,
+  type Duration,
+  Effect,
+  Layer,
+  Option,
+  type Redacted,
+  Schema,
+  Stream,
+} from "effect";
 import {
   FetchHttpClient,
   Headers,
@@ -8,7 +17,7 @@ import {
   HttpClientResponse,
 } from "effect/http";
 
-const requestDeadline = "15 seconds";
+export const requestDeadline = "15 seconds";
 
 const maximumResponseBytes = 1_048_576;
 
@@ -114,12 +123,19 @@ const boundedBody = Effect.fnUntraced(function* (
     );
   }
 
-  if (Option.exists(declaredLength(response), (length) => length > maximumResponseBytes)) {
+  if (
+    response.pipe(
+      declaredLength,
+      Option.exists((length) => length > maximumResponseBytes)
+    )
+  ) {
     return yield* refused(request, "response body too large");
   }
 
-  const streams = Option.isSome(
-    Option.flatMapNullishOr(HttpClientResponse.toWeb(response), (source) => source.body)
+  const streams = response.pipe(
+    HttpClientResponse.toWeb,
+    Option.flatMapNullishOr((source) => source.body),
+    Option.isSome
   );
 
   const body = yield* streams ? streamedBytes(request, response) : bufferedText(request, response);
@@ -130,16 +146,28 @@ const boundedBody = Effect.fnUntraced(function* (
   );
 });
 
+export const RequestDeadline = Context.Reference<Duration.Input>(
+  "@fidy/mobile/transport/http/RequestDeadline",
+  { defaultValue: () => requestDeadline }
+);
+
 const bounded = (client: HttpClient.HttpClient): HttpClient.HttpClient =>
   HttpClient.transform(client, (response, request) =>
-    response.pipe(
-      Effect.flatMap((received) => boundedBody(request, received)),
-      Effect.timeoutOrElse({
-        duration: requestDeadline,
-        orElse: () => Effect.fail(refused(request, "request deadline exceeded")),
-      })
+    Effect.flatMap(RequestDeadline, (duration) =>
+      response.pipe(
+        Effect.flatMap((received) => boundedBody(request, received)),
+        Effect.timeoutOrElse({
+          duration,
+          orElse: () => Effect.fail(refused(request, "request deadline exceeded")),
+        })
+      )
     )
   );
+
+export const RetryKey = Context.Reference<Option.Option<string>>(
+  "@fidy/mobile/transport/http/RetryKey",
+  { defaultValue: Option.none }
+);
 
 export class BearerTransport extends Context.Service<
   BearerTransport,
@@ -158,13 +186,27 @@ export class BearerTransport extends Context.Service<
       Effect.flatMap(source.read, (stored) =>
         Option.match(stored, {
           onNone: () => Effect.fail(BearerMissing.make({})),
-          onSome: (bearer) => Effect.succeed(HttpClientRequest.bearerToken(request, bearer)),
+          onSome: (bearer) => request.pipe(HttpClientRequest.bearerToken(bearer), Effect.succeed),
+        })
+      );
+
+    const identify = (
+      request: HttpClientRequest.HttpClientRequest
+    ): Effect.Effect<HttpClientRequest.HttpClientRequest> =>
+      Effect.map(
+        RetryKey,
+        Option.match({
+          onNone: () => request,
+          onSome: (key) => HttpClientRequest.setHeader(request, "Fidy-Retry-Key", key),
         })
       );
 
     return BearerTransport.of({
       anonymous,
-      client: HttpClient.mapRequestEffect(anonymous, authorize),
+      client: anonymous.pipe(
+        HttpClient.mapRequestEffect(authorize),
+        HttpClient.mapRequestEffect(identify)
+      ),
     });
   });
 

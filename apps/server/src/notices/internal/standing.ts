@@ -1,10 +1,21 @@
 import { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
 import { Effect, Schema } from "effect";
 import type { UserId } from "~/identity/model.pure";
-import { NoticeOutcome } from "~/notices/model.pure";
+import { type Notice, NoticeOutcome } from "~/notices/model.pure";
 
 const ForwardingAddressRow = Schema.Struct({
   outcome: Schema.NullOr(NoticeOutcome),
+});
+
+type NoticeKey = Readonly<{ user: UserId; kind: Notice["_tag"]; naturalKey: string }>;
+
+export const noticeWasStaged = Effect.fn(function* ({ user, kind, naturalKey }: NoticeKey) {
+  const sql = yield* SqliteClient;
+
+  const staged =
+    yield* sql`SELECT 1 FROM notices WHERE user_id=${user} AND kind=${kind} AND natural_key=${naturalKey}`;
+
+  return staged.length > 0;
 });
 
 export type ForwardingAddressStanding = Readonly<{

@@ -57,7 +57,7 @@ const oauthEmailPlatform: typeof nativeOAuthEmailPlatform = Effect.map(
   (create) =>
     (
       ceiling = "1000000000",
-      logs: Array<string> = [],
+      logs: Readonly<{ push(line: string): void | number }> = [],
       deployment: Readonly<Record<string, string>> = {}
     ) =>
       create(ceiling, logs, {

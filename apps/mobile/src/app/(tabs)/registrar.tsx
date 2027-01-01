@@ -1,6 +1,7 @@
 import type { JSX } from "react";
-import { Placeholder } from "../../ui/placeholder";
+import { QuickRecordFeature } from "@/features/quick-record/feature";
+import { UploadButtonFeature } from "@/features/upload/feature";
 
 export default function RegistrarRoute(): JSX.Element {
-  return <Placeholder title="Registrar" detail="Pronto podrás registrar gastos e ingresos aquí." />;
+  return <QuickRecordFeature action={<UploadButtonFeature />} />;
 }

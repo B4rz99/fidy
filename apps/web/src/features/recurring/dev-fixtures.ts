@@ -276,7 +276,7 @@ const remainingFor = (
     : {
         remaining: moneyFor(
           plan.currency,
-          BigDecimal.format(BigDecimal.subtract(plan.money.amount, completed.amount))
+          plan.money.amount.pipe(BigDecimal.subtract(completed.amount), BigDecimal.format)
         ),
       };
 
@@ -432,6 +432,7 @@ export const fixtureWorkspace = ({
     summary: summaryFor(occurrences),
     matches: [],
     matchesComplete: dataset !== "stale",
+    monthMatchesComplete: dataset !== "stale",
     linkedTransactions: [],
     invalidFulfillmentIds: [],
     document: {

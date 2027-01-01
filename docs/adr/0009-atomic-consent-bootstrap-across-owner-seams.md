@@ -44,8 +44,37 @@ validates representation. Correlation binds the callback to delivery evidence wi
 provider ids or tokens reusable User authority.
 
 Processing Consent withdrawal and exact reacceptance append to the current same-User basis.
-Operational cleanup removes expired undecided offers, while accepted or rejected legal
-evidence stays retained. Original queued work can finish only with its exact unexpired admitted
+Accepted disclosures and subsequent withdrawals retain their evidence.
+Operational cleanup removes expired undecided offers.
+
+Initial signup refusal creates no User, processing grant or refusal receipt. WhatsApp removes
+the pending signup and its delivery records even if the acknowledgement cannot be sent.
+That acknowledgement is best effort and has no stored replay key. A repeated refusal without
+a pending offer does nothing. Starting again requires a fresh disclosure and acceptance.
+A refusal can also follow an «Acepto» whose User was never created. The reserved User object then
+records the cancelled exchange id and nothing about the caller, so a late creation refuses, and the
+Directory releases the route and the offer.
+Web signup requires an affirmative choice before starting provider authorization. Leaving the
+checkbox unchecked produces no refusal event.
+
+Refusing a WhatsApp connection removes the offer, its delivery records and the code that carried the
+caller, and stores no replay key either. The web User sees that the connection was declined.
+After either refusal Fidy keeps the caller's WhatsApp identifier only in the anti-abuse send limit,
+for up to 24 hours after the last send, without a message, decision or disclosure.
+
+## Refusal by an existing User
+
+When a WhatsApp message from an existing User says only «No acepto» or «No autorizo», Fidy withdraws
+Processing Consent and confirms once by WhatsApp how to renew it or erase the account. The withdrawal
+keeps the provider message as evidence. It has no AuditLogEntry, like the WhatsApp grant, because no
+session or credential made a call. The confirmation is best effort and is not sent again.
+
+A bare «no» or «rechazo» stays an ordinary message, because either can answer something else. So does an
+unquoted refusal while a sensitive confirmation or a proactivity offer awaits an answer, and a refusal
+that quotes any message except an accepted disclosure. A refusal older than the latest acceptance or
+renewal does not withdraw. Renewal is available only on the web.
+
+Original queued work can finish only with its exact unexpired admitted
 identity and the owner's remaining guards. Category-specific authority and physical erasure
 remain separate. Consent rechecks immediately before egress under User coordination, without
 holding a storage transaction open across provider work.

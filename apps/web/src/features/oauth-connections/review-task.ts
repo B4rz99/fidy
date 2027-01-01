@@ -137,14 +137,14 @@ const withReviewingChoice = (
   rendered: ReviewTaskState,
   consume: (selection: Selection, choice: OAuthReviewChoice) => void
 ): void =>
-  Option.match(
-    Option.flatMap(reviewing(owner, rendered), (selection) =>
+  reviewing(owner, rendered).pipe(
+    Option.flatMap((selection) =>
       Option.map(choiceFromSelection(selection), (choice) => ({ selection, choice }))
     ),
-    {
+    Option.match({
       onNone: () => undefined,
       onSome: ({ selection, choice }) => consume(selection, choice),
-    }
+    })
   );
 
 const connect = (owner: Owner, rendered: ReviewTaskState, dispatch: Dispatch): void =>

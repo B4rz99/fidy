@@ -1,137 +1,180 @@
-import { NodeFileSystem } from "@effect/platform-node";
 import { it } from "@effect/vitest";
-import { Clock, Data, Effect, Schema } from "effect";
+import { Data, Effect, Schema } from "effect";
 import { expect } from "vitest";
-import {
-  alice,
-  makeNativeTransactionJourney,
-} from "~/test-support/financial-user-store.test-fixture";
-import { native } from "~/test-support/user-store.test-fixture";
-import { type ReviewCommand } from "./model.pure";
+import { newId } from "~/secret-material/secret-material";
+import { type InProcessUser, others, startJourney } from "./in-process-user.test-fixture";
 
-const ReviewWire = Data.taggedEnum<typeof ReviewCommand.Encoded>();
+const path = "/ingestion/review-workspace";
 
-it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
-  test.effect("reads fresh Needs Review counts and bounded pages from the authenticated User", () =>
-    Effect.gen(function* () {
-      const journey = yield* makeNativeTransactionJourney();
-      const page = yield* native(() => journey.browser(0, "/ingestion/review-workspace?limit=0"));
-      expect(page.status).toBe(200);
-      expect(yield* native(() => page.json())).toMatchObject({
-        data: { pendingCount: 0, total: 0, items: [] },
-      });
-      expect(
-        yield* native(() =>
-          journey.exec(
-            "SELECT count(*) AS n FROM audit_entries WHERE user_id=? AND operation='ingestion.getReviewWorkspace'",
-            alice.user
-          )
-        )
-      ).toEqual([{ n: 1 }]);
-    })
-  );
-  test.effect("settles a revision-bound review once and keeps foreign material private", () =>
-    Effect.gen(function* () {
-      const journey = yield* makeNativeTransactionJourney();
-      const id = "20000000-0000-4000-8000-000000000001";
-      const now = yield* Clock.currentTimeMillis;
-      yield* native(() =>
-        journey.exec(
-          "INSERT INTO forwarded_email_receipts(id,user_id,received_at_ms,expires_at_ms) VALUES (?,?,?,?)",
-          id,
-          alice.user,
-          now,
-          now + 60000
-        )
-      );
-      yield* native(() =>
-        journey.exec(
-          "INSERT INTO ingestion_review_items(id,user_id,source_kind,email_receipt_id,reason,created_at_ms,evidence_expires_at_ms,service_market,locale,time_zone) VALUES (?,?,'email',?,'unknown-format',?,?,'CO','es-CO','America/Bogota')",
-          id,
-          alice.user,
-          id,
-          now,
-          now + 60000
-        )
-      );
+const unclear = "fecha,valor,moneda,contraparte\n2026-01-15,incierto,COP,Tienda\n";
 
-      const edit = (payload: unknown): Effect.Effect<Response> =>
-        native(() =>
-          journey.send(
-            new Request("https://api.fidyapp.com/ingestion/review-workspace/edits", {
-              method: "POST",
-              headers: {
-                origin: "https://app.fidyapp.com",
-                cookie: "__Host-fidy_session=" + alice.bearer,
-                "Fidy-Session-Binding": alice.session,
-                "content-type": "application/json",
-              },
-              body: JSON.stringify(payload),
-            })
-          )
-        );
+type Answer = Readonly<{ status: number; body: unknown }>;
 
-      expect(
-        (yield* native(() => journey.browser(1, "/ingestion/review-workspace/" + id))).status
-      ).toBe(404);
-      const skip = ReviewWire.Skip({ items: [{ id, revision: 0 }] });
-      const skipped = yield* edit(skip);
-      expect(skipped.status).toBe(200);
-      expect(yield* native(() => skipped.json())).toMatchObject({
-        data: [{ item: { id, status: "skipped" }, revision: 1 }],
-      });
-      expect((yield* edit(skip)).status).toBe(400);
+const call = (user: InProcessUser, to: string, body?: Command): Effect.Effect<Answer> =>
+  Effect.gen(function* () {
+    user.rows("DELETE FROM canonical_request_buckets");
+    const response = yield* user.app(to, body === undefined ? {} : { body });
+    const received: unknown = yield* Effect.orDie(Effect.tryPromise(() => response.json()));
 
-      const history = yield* native(() =>
-        journey.browser(0, "/ingestion/review-workspace?status=history&limit=1")
-      );
+    return { status: response.status, body: received };
+  });
 
-      expect(yield* native(() => history.json())).toMatchObject({
-        data: { pendingCount: 0, total: 1, selectedDetail: { revision: 1 } },
-      });
-      expect((yield* edit(ReviewWire.Restore({ items: [{ id, revision: 1 }] }))).status).toBe(200);
+const edit = (user: InProcessUser, command: Command): Effect.Effect<Answer> =>
+  call(user, `${path}/edits`, command);
 
-      const command = ReviewWire.Create({
-        id,
-        revision: 2,
-        extraction: {
-          money: { amount: "8.50", currency: "USD" },
-          occurredAt: "2025-11-01T18:00:00.000Z",
-          direction: "outflow",
-        },
-      });
+type Reference = Readonly<{ id: string; revision: number }>;
 
-      const created = yield* edit(command);
-      expect(created.status).toBe(200);
-      expect(yield* native(() => created.json())).toMatchObject({
-        data: [{ item: { status: "created" }, revision: 3 }],
-      });
-      expect((yield* edit(command)).status).toBe(400);
-      const detail = yield* native(() => journey.browser(0, "/ingestion/review-workspace/" + id));
+type Items = Readonly<{ items: ReadonlyArray<Reference> }>;
 
-      const recovered = yield* Schema.decodeUnknownEffect(
-        Schema.Struct({
-          data: Schema.Struct({ item: Schema.Struct({ transactionId: Schema.String }) }),
-        })
-      )(yield* native(() => detail.json()));
+const extraction = {
+  money: { amount: "45000.5", currency: "COP" },
+  direction: "outflow",
+  counterparty: "Tienda",
+  occurredAt: "2026-01-15T17:30:00.000Z",
+};
 
-      const transaction = yield* native(() =>
-        journey.browser(0, "/transactions/" + recovered.data.item.transactionId)
-      );
+type Capture = Readonly<{ extraction: typeof extraction; categoryId: string }>;
 
-      expect(yield* native(() => transaction.json())).toMatchObject({
-        data: { money: { amount: "8.5", currency: "USD" } },
-      });
-      expect(
-        yield* native(() =>
-          journey.exec(
-            "SELECT kind,interpretation_revision,review_item_id FROM source_attestations WHERE user_id=?",
-            alice.user
-          )
-        )
-      ).toEqual([
-        { kind: "manual", interpretation_revision: "user-reviewed-v1", review_item_id: id },
-      ]);
-    })
-  );
+type Command = Data.TaggedEnum<{ Skip: Items; Restore: Items; Create: Reference & Capture }>;
+
+const Edit = Data.taggedEnum<Command>();
+
+const Rows = Schema.Tuple([Schema.Struct({ id: Schema.String })]);
+
+const stale: Answer = {
+  status: 400,
+  body: {
+    error: {
+      code: "validation_failed",
+      message: "Actualiza la revisión antes de continuar.",
+      fields: [],
+    },
+    next: [],
+  },
+};
+
+const Created = Schema.Struct({
+  data: Schema.Tuple([Schema.Struct({ item: Schema.Struct({ transactionId: Schema.String }) })]),
 });
+
+it.live("answers an empty workspace and audits the read", () =>
+  Effect.gen(function* () {
+    const user = yield* startJourney().join();
+    expect(yield* call(user, path)).toEqual({
+      status: 200,
+      body: { data: { pendingCount: 0, total: 0, items: [] }, next: [] },
+    });
+    expect(user.rows("SELECT record_type,session_id,operation,outcome FROM audit_entries")).toEqual(
+      [
+        {
+          record_type: "session_call",
+          session_id: user.session,
+          operation: "ingestion.getReviewWorkspace",
+          outcome: "success",
+        },
+      ]
+    );
+  })
+);
+
+it.live("takes an item from pending to skipped, back, and into one Transaction", () =>
+  Effect.gen(function* () {
+    const journey = startJourney();
+    const [user, other] = [yield* journey.join(), yield* journey.join()];
+    const sent = yield* user.app(`/ingestion/files/${newId()}`, { method: "PUT", body: unclear });
+    expect(sent.status).toBe(202);
+    yield* journey.settle;
+
+    const [{ id }] = yield* Schema.decodeUnknownEffect(Rows)(
+      user.rows("SELECT id FROM ingestion_review_items")
+    );
+
+    const item = `${path}/${id}`;
+
+    expect(yield* call(user, item)).toMatchObject({
+      status: 200,
+      body: { data: { item: { id, source: "statement", status: "pending" }, revision: 0 } },
+    });
+    expect(yield* call(other, item)).toMatchObject({
+      status: 404,
+      body: { error: { code: "not_found", message: "Elemento no disponible." } },
+    });
+
+    const skip = Edit.Skip({ items: [{ id, revision: 0 }] });
+    expect(yield* edit(user, skip)).toMatchObject({
+      status: 200,
+      body: { data: [{ item: { id, status: "skipped", revision: 1 }, revision: 1 }] },
+    });
+    expect(yield* edit(user, skip)).toEqual(stale);
+    expect(yield* edit(user, Edit.Skip({ items: [{ id, revision: 1 }] }))).toEqual(stale);
+    expect(yield* call(user, path)).toMatchObject({
+      body: { data: { pendingCount: 0, total: 0, items: [] } },
+    });
+    expect(yield* call(user, `${path}?status=history`)).toMatchObject({
+      status: 200,
+      body: {
+        data: {
+          pendingCount: 0,
+          total: 1,
+          items: [{ id, status: "skipped" }],
+          selectedDetail: { item: { id, status: "skipped" }, revision: 1 },
+        },
+      },
+    });
+
+    expect(yield* edit(user, Edit.Restore({ items: [{ id, revision: 1 }] }))).toMatchObject({
+      status: 200,
+      body: { data: [{ item: { id, status: "pending" }, revision: 2 }] },
+    });
+    expect(yield* call(user, path)).toMatchObject({
+      body: { data: { pendingCount: 1, total: 1, items: [{ id, status: "pending" }] } },
+    });
+    expect(yield* call(user, `${path}?status=history`)).toMatchObject({
+      body: { data: { pendingCount: 1, total: 0, items: [] } },
+    });
+
+    const create = Edit.Create({ id, revision: 2, extraction, categoryId: others });
+
+    const created = yield* edit(user, create);
+    expect(created).toMatchObject({
+      status: 200,
+      body: { data: [{ item: { id, status: "created", revision: 3 }, revision: 3 }] },
+    });
+    expect(
+      user.rows("SELECT consumed_at_ms IS NOT NULL AS consumed FROM statement_backfill")
+    ).toEqual([{ consumed: 1 }]);
+    expect(yield* edit(user, create)).toEqual(stale);
+    expect(yield* edit(user, Edit.Create({ ...create, revision: 3 }))).toEqual(stale);
+
+    const [{ item: recorded }] = (yield* Schema.decodeUnknownEffect(Created)(created.body)).data;
+    const { transactionId } = recorded;
+    expect(yield* call(user, item)).toMatchObject({
+      body: { data: { item: { status: "created", transactionId }, revision: 3 } },
+    });
+    expect(yield* call(user, `${path}?status=created`)).toMatchObject({
+      body: { data: { pendingCount: 0, total: 1, items: [{ id, transactionId }] } },
+    });
+
+    const listed = yield* call(user, "/transactions");
+    expect(listed).toMatchObject({
+      status: 200,
+      body: { data: [{ id: transactionId, categoryId: others, ...extraction }] },
+    });
+    expect(listed).toHaveProperty("body.data.length", 1);
+    expect(
+      user.rows(
+        "SELECT kind,interpretation_revision,review_item_id,transaction_id,service_market,locale,time_zone FROM source_attestations"
+      )
+    ).toEqual([
+      {
+        kind: "manual",
+        interpretation_revision: "user-reviewed-v1",
+        review_item_id: id,
+        transaction_id: transactionId,
+        service_market: "CO",
+        locale: "es-CO",
+        time_zone: "America/Bogota",
+      },
+    ]);
+  })
+);

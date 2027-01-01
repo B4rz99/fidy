@@ -1,6 +1,6 @@
 import { OutboundHttpRequest } from "~/outbound-http/declarations";
 import { Digest } from "effect/crypto";
-import { Data, DateTime, Effect, Option, Redacted, Schema } from "effect";
+import { Data, DateTime, Effect, Option, Predicate, Redacted, Schema } from "effect";
 import { maximumStatementBytes } from "~/ingestion/model.pure";
 import type { WhatsAppBusinessPhoneNumberId, WhatsAppMediaId } from "~/whatsapp/declarations";
 import type { OutboundHttpService } from "~/outbound-http/operations";
@@ -8,18 +8,12 @@ import { UnknownJsonString } from "~/schema-codecs/declarations";
 import { Hex } from "effect/encoding";
 import { StatementContentDigest } from "~/ingestion/declarations";
 
-const Mime = Schema.Literals([
-  "text/csv",
-  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-]);
-
 const Metadata = Schema.Struct({
   id: Schema.String,
-  mime_type: Mime,
   sha256: StatementContentDigest,
   file_size: Schema.Union([Schema.Finite, Schema.FiniteFromString]).check(
     Schema.isInt(),
-    Schema.isBetween({ minimum: 1, maximum: maximumStatementBytes })
+    Schema.isGreaterThan(0)
   ),
   download_url: Schema.String,
   download_url_expires_at: Schema.String,
@@ -28,7 +22,6 @@ const Metadata = Schema.Struct({
 const Media = Schema.Struct({
   bytes: Schema.Uint8Array,
   sha256: StatementContentDigest,
-  mimeType: Mime,
 });
 
 const maximumSignedMediaTokenLength = 8192;
@@ -37,13 +30,15 @@ const signedToken = Schema.NonEmptyString.check(Schema.isMaxLength(maximumSigned
 
 const httpOK = 200;
 
-class StatementMediaUnavailable extends Data.TaggedError("StatementMediaUnavailable")<{
+class WhatsAppMediaUnavailable extends Data.TaggedError("WhatsAppMediaUnavailable")<{
   readonly cause: unknown;
 }> {}
 
+class WhatsAppMediaTooLarge extends Data.TaggedError("WhatsAppMediaTooLarge") {}
+
 const readSignedToken = (
   value: string
-): Effect.Effect<Redacted.Redacted<string>, StatementMediaUnavailable> =>
+): Effect.Effect<Redacted.Redacted<string>, WhatsAppMediaUnavailable> =>
   Effect.gen(function* () {
     const url = yield* Effect.try(() => new URL(value));
 
@@ -54,19 +49,25 @@ const readSignedToken = (
       url.hash !== "" ||
       url.pathname !== "/meta/whatsapp/media_download"
     ) {
-      return yield* new StatementMediaUnavailable({ cause: undefined });
+      return yield* new WhatsAppMediaUnavailable({ cause: undefined });
     }
 
     const token = Schema.decodeUnknownOption(signedToken)(url.searchParams.get("token"));
 
     if ([...url.searchParams.keys()].length !== 1 || Option.isNone(token)) {
-      return yield* new StatementMediaUnavailable({ cause: undefined });
+      return yield* new WhatsAppMediaUnavailable({ cause: undefined });
     }
 
     return Redacted.make(token.value);
-  }).pipe(Effect.mapError((cause) => new StatementMediaUnavailable({ cause })));
+  }).pipe(Effect.mapError((cause) => new WhatsAppMediaUnavailable({ cause })));
 
-export const readWhatsAppStatementMedia = ({
+const liveDownload = (metadata: typeof Metadata.Type, current: number): boolean =>
+  Option.exists(
+    DateTime.make(metadata.download_url_expires_at),
+    (expiry) => DateTime.toEpochMillis(expiry) > current
+  );
+
+export const readWhatsAppMedia = ({
   outbound,
   mediaId,
   businessPhoneNumberId,
@@ -76,14 +77,18 @@ export const readWhatsAppStatementMedia = ({
   mediaId: WhatsAppMediaId;
   businessPhoneNumberId: WhatsAppBusinessPhoneNumberId;
   current: number;
-}>): Effect.Effect<typeof Media.Type, StatementMediaUnavailable, Digest.Digest> =>
+}>): Effect.Effect<
+  typeof Media.Type,
+  WhatsAppMediaTooLarge | WhatsAppMediaUnavailable,
+  Digest.Digest
+> =>
   Effect.gen(function* () {
     const response = yield* outbound.execute(
       OutboundHttpRequest.KapsoMediaMetadata({ mediaId, businessPhoneNumberId })
     );
 
     if (response.status !== httpOK) {
-      return yield* new StatementMediaUnavailable({ cause: undefined });
+      return yield* new WhatsAppMediaUnavailable({ cause: undefined });
     }
 
     const json = yield* Schema.decodeEffect(UnknownJsonString)(
@@ -91,21 +96,18 @@ export const readWhatsAppStatementMedia = ({
     );
 
     const metadata = yield* Schema.decodeUnknownEffect(Metadata)(json);
-    const expiry = DateTime.make(metadata.download_url_expires_at);
 
-    if (
-      metadata.id !== mediaId ||
-      Option.isNone(expiry) ||
-      DateTime.toEpochMillis(expiry.value) <= current
-    ) {
-      return yield* new StatementMediaUnavailable({ cause: undefined });
+    if (metadata.id !== mediaId || !liveDownload(metadata, current)) {
+      return yield* new WhatsAppMediaUnavailable({ cause: undefined });
     }
+
+    if (metadata.file_size > maximumStatementBytes) return yield* new WhatsAppMediaTooLarge();
 
     const token = yield* readSignedToken(metadata.download_url);
     const download = yield* outbound.execute(OutboundHttpRequest.KapsoMediaDownload({ token }));
 
     if (download.status !== httpOK || download.body.length !== metadata.file_size) {
-      return yield* new StatementMediaUnavailable({ cause: undefined });
+      return yield* new WhatsAppMediaUnavailable({ cause: undefined });
     }
 
     const crypto = yield* Digest.Digest;
@@ -113,12 +115,18 @@ export const readWhatsAppStatementMedia = ({
     const digest = yield* crypto
       .digest(Digest.sha256, download.body)
       .pipe(
-        Effect.catchDefect(() => Effect.fail(new StatementMediaUnavailable({ cause: undefined })))
+        Effect.catchDefect(() => Effect.fail(new WhatsAppMediaUnavailable({ cause: undefined })))
       );
 
     if (Hex.encode(digest) !== metadata.sha256) {
-      return yield* new StatementMediaUnavailable({ cause: undefined });
+      return yield* new WhatsAppMediaUnavailable({ cause: undefined });
     }
 
-    return { bytes: download.body, sha256: metadata.sha256, mimeType: metadata.mime_type };
-  }).pipe(Effect.mapError((cause) => new StatementMediaUnavailable({ cause })));
+    return { bytes: download.body, sha256: metadata.sha256 };
+  }).pipe(
+    Effect.mapError((cause) =>
+      Predicate.isTagged(cause, "WhatsAppMediaTooLarge")
+        ? cause
+        : new WhatsAppMediaUnavailable({ cause })
+    )
+  );

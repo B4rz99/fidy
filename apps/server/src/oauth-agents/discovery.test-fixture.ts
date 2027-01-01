@@ -30,6 +30,7 @@ export const readDiscovery: ReadonlyArray<string> = [
   "subscription.getUpgradeUrl",
   "subscription.listSubscriptionOffers",
   "transactions.getTransaction",
+  "transactions.listSourceAttestations",
   "transactions.listTransactions",
   "transactions.searchTransactions",
   "transactions.summarizeTransactions",
@@ -71,10 +72,7 @@ const dashboardDiscovery = ["dashboard.initializeDashboard", "dashboard.applyDas
 
 const batchDiscovery = ["operations.executeAtomicBatch"];
 
-const additionalReadDeclarations = [
-  "identity.getCurrentUser",
-  "transactions.listSourceAttestations",
-];
+const additionalReadDeclarations = ["identity.getCurrentUser"];
 
 const additionalWriteDeclarations = ["identity.updateUserPreferences"];
 
@@ -114,17 +112,4 @@ export const discoveryCases = [
     tools: [...readDiscovery, ...writeDiscovery, ...dashboardDiscovery, ...batchDiscovery],
     additionalDeclarations: [...additionalReadDeclarations, ...additionalWriteDeclarations],
   },
-];
-
-export const excludedAccountSecurityDiscovery = [
-  "browserLogin.approvePairing",
-  "emailAuthentication.completeEmailReplacement",
-  "emailAuthentication.requestEmailReplacement",
-  "pats.approvePATPairing",
-  "pats.createManualPAT",
-  "pats.inspectPATPairing",
-  "pats.listPATs",
-  "pats.revokeAllPATs",
-  "pats.revokePAT",
-  "recovery.rotateBackupRecoveryCode",
 ];

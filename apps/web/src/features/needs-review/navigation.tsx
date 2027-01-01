@@ -8,7 +8,11 @@ import { Badge } from "@/ui/components/badge";
 
 export const ReviewPendingCount = (): JSX.Element => {
   const client = useRouter().options.context.apiClient;
-  const match = useMatch({ from: "/authenticated/app/needs-review", shouldThrow: false });
+
+  const match = useMatch({
+    from: "/application/authenticated/app/needs-review",
+    shouldThrow: false,
+  });
 
   const query = reviewNavigationQuery({
     client,
@@ -22,7 +26,7 @@ export const ReviewPendingCount = (): JSX.Element => {
 
   return (
     <span>
-      {Predicate.isTagged(state, "Ready") ? (
+      {Predicate.isTagged(state, "Ready") && state.value.data.pendingCount > 0 ? (
         <Badge variant="secondary" aria-label={`${state.value.data.pendingCount} pendientes`}>
           {state.value.data.pendingCount}
         </Badge>

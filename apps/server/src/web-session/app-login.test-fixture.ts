@@ -1,14 +1,26 @@
-import { Clock, DateTime, Effect, Option, Record, Redacted, Schedule, Schema } from "effect";
+import { Clock, DateTime, Effect, Option, Record, Redacted, Schema } from "effect";
 import type { Miniflare } from "miniflare";
-import { StartedBrowserLoginPairing } from "~/browser-login/model.pure";
+import {
+  ConfirmationNumberChallenge,
+  StartedBrowserLoginPairing,
+} from "~/browser-login/model.pure";
 import { categoryIds } from "~/categories/model.pure";
 import type { Direction } from "~/transactions/model.pure";
-import { AuthenticatedAppPairing } from "~/browser-login/declarations";
+import { AuthenticatedAppPairing, browserLoginApprovalMessage } from "~/browser-login/declarations";
+import { DisclosureSnapshot } from "~/consent/declarations";
+import { whatsappSignupDisclosure } from "~/consent/operations";
 import { ownerCheckUrl } from "~/maintenance/maintenance-contract";
 import { productionTopology } from "~/runtime/runtime-contract";
 import { storeReadinessUrl } from "~/runtime/sqlite/sqlite-contract";
-import { chatWith } from "~/test-support/signed-whatsapp.test-fixture";
+import { chatWith, inboundWith } from "~/test-support/signed-whatsapp.test-fixture";
 import { native } from "~/test-support/user-store.test-fixture";
+import { fixtureProviderIssuers } from "~/directory/oidc-issuers.test-fixture";
+
+const consent = Schema.encodeSync(Schema.fromJsonString(DisclosureSnapshot))(
+  whatsappSignupDisclosure()
+);
+
+export const fixtureGrantId = "24000000-0000-4000-8000-000000000601";
 
 const secondMs = 1000;
 
@@ -16,11 +28,17 @@ const trialLengthMs = 604800000;
 
 export type FixtureUser = Readonly<{ userId: string; caller: string }>;
 
+export type AppFixtureUser = FixtureUser & Readonly<{ subject: string }>;
+
 export const appFixtureNames = ["alice", "bob"] as const;
 
-export const appFixtureUsers: Readonly<Record<(typeof appFixtureNames)[number], FixtureUser>> = {
-  alice: { userId: "24000000-0000-4000-8000-000000000501", caller: "CO.Alice" },
-  bob: { userId: "24000000-0000-4000-8000-000000000502", caller: "CO.Bob" },
+export const appFixtureUsers: Readonly<Record<(typeof appFixtureNames)[number], AppFixtureUser>> = {
+  alice: {
+    userId: "24000000-0000-4000-8000-000000000501",
+    caller: "CO.Alice",
+    subject: "fixture-alice",
+  },
+  bob: { userId: "24000000-0000-4000-8000-000000000502", caller: "CO.Bob", subject: "fixture-bob" },
 };
 
 export const prepareFixtureUser = Effect.fn(function* (
@@ -56,9 +74,11 @@ export const prepareFixtureUser = Effect.fn(function* (
   );
   yield* native(() =>
     owner.exec(
-      "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms) VALUES('fixture-grant',?,'processing_grant',?)",
+      "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms,disclosure_json) VALUES(?,?,'processing_grant',?,?)",
+      fixtureGrantId,
       userId,
-      now
+      now,
+      consent
     )
   );
   yield* native(() =>
@@ -70,15 +90,157 @@ export const prepareFixtureUser = Effect.fn(function* (
   );
 });
 
+export const linkFixtureProviders = Effect.fn(function* (
+  runtime: Miniflare,
+  { userId, subject }: AppFixtureUser
+) {
+  const user = yield* native(() => runtime.getDurableObjectNamespace("USER_STORE", "core"));
+
+  const owner = yield* native(() =>
+    runtime.unsafeGetDurableObjectStorage("core", "UserStore", { name: userId })
+  );
+
+  const routes = yield* native(() =>
+    runtime.unsafeGetDurableObjectStorage("core", "Directory", { name: "directory-v1" })
+  );
+
+  const now = yield* Clock.currentTimeMillis;
+  yield* Effect.forEach(
+    Object.values(fixtureProviderIssuers),
+    (issuer) =>
+      Effect.andThen(
+        native(() =>
+          owner.exec(
+            "INSERT INTO provider_credentials(issuer,subject,user_id,established_at_ms) VALUES(?,?,?,?)",
+            issuer,
+            subject,
+            userId,
+            now
+          )
+        ),
+        native(() =>
+          routes.exec(
+            "INSERT INTO provider_routes(issuer,subject,user_id,creation_attempt,established) VALUES(?,?,?,'dev-fixture',1)",
+            issuer,
+            subject,
+            userId
+          )
+        )
+      ),
+    { discard: true }
+  );
+
+  const registered = yield* native(() =>
+    user.getByName(userId).fetch(ownerCheckUrl, { method: "POST" })
+  );
+
+  if (!registered.ok) return yield* Effect.die("The fixture User lifetime was not registered");
+});
+
+const StoredChallenge = Schema.Tuple([
+  Schema.Struct({
+    confirmation_number_challenge: Schema.fromJsonString(ConfirmationNumberChallenge),
+  }),
+]);
+
+const SentButton = Schema.Struct({ id: Schema.String, title: Schema.String });
+
+export type SentButton = typeof SentButton.Type;
+
+const SentMessages = Schema.Struct({
+  text: Schema.optionalKey(Schema.Struct({ body: Schema.String })),
+  interactive: Schema.optionalKey(
+    Schema.Struct({
+      body: Schema.Struct({ text: Schema.String }),
+      action: Schema.Struct({ buttons: Schema.Array(Schema.Struct({ reply: SentButton })) }),
+    })
+  ),
+}).pipe(Schema.fromJsonString, Schema.Array);
+
+export const sentWhatsAppMessages = Effect.fn(function* (runtime: Miniflare) {
+  const { FIXTURE_PROVIDER } = yield* native(() =>
+    runtime.getBindings<{
+      FIXTURE_PROVIDER: Readonly<{ fetch: (url: string) => Promise<Response> }>;
+    }>("core")
+  );
+
+  const reply = yield* native(() => FIXTURE_PROVIDER.fetch("https://kapso.fixture.invalid/sent"));
+
+  const messages = yield* Schema.decodeUnknownEffect(SentMessages)(
+    yield* native(() => reply.json())
+  );
+
+  return messages.map(({ text, interactive }) => ({
+    body: interactive?.body.text ?? text?.body,
+    buttons: (interactive?.action.buttons ?? []).map(({ reply: button }) => button),
+  }));
+});
+
+export const tapButton = Effect.fn(function* (
+  runtime: Miniflare,
+  button: SentButton,
+  options: Omit<Parameters<typeof inboundWith>[1], "content">
+) {
+  return yield* inboundWith(runtime, {
+    ...options,
+    content: {
+      type: "interactive",
+      interactive: { type: "button_reply", button_reply: button },
+    },
+  });
+});
+
+export const numberAnswers = ["matching", "other"] as const;
+
+export type NumberAnswer = (typeof numberAnswers)[number];
+
+export const answerPairingAs = Effect.fn(function* (
+  runtime: Miniflare,
+  caller: string,
+  { publicCode, answer }: Readonly<{ publicCode: string; answer: NumberAnswer }>
+) {
+  const asked = yield* chatWith(runtime, {
+    text: browserLoginApprovalMessage(publicCode),
+    caller,
+  });
+
+  if (!asked.ok) return asked;
+  yield* native(() => asked.arrayBuffer());
+
+  const directory = yield* native(() =>
+    runtime.unsafeGetDurableObjectStorage("core", "Directory", { name: "directory-v1" })
+  );
+
+  const [{ confirmation_number_challenge: challenge }] = yield* Schema.decodeUnknownEffect(
+    StoredChallenge
+  )(
+    yield* native(() =>
+      directory.exec(
+        "SELECT confirmation_number_challenge FROM browser_pairings WHERE public_code=?",
+        publicCode
+      )
+    )
+  );
+
+  const prompt = (yield* sentWhatsAppMessages(runtime)).findLast(
+    ({ body, buttons }) => buttons.length > 0 && body?.includes(publicCode)
+  );
+
+  const button = prompt?.buttons.find(
+    ({ title }) => (title === String(challenge.matching)) === (answer === "matching")
+  );
+
+  if (button === undefined) return yield* Effect.die("WhatsApp was not sent the login numbers");
+
+  return yield* tapButton(runtime, button, { caller });
+});
+
 export const approvePairingAs = Effect.fn(function* (
   runtime: Miniflare,
   caller: string,
   publicCode: string
 ) {
-  return yield* chatWith(runtime, {
-    text: "Aprueba el código de inicio de sesión " + publicCode,
-    caller,
-  });
+  return yield* answerPairingAs(runtime, caller, { publicCode, answer: "matching" });
 });
 
 const api = `https://${productionTopology.ingress.hostname}`;
@@ -105,7 +267,10 @@ const appCall = (
     return runtime.dispatchFetch(api + path, {
       method: "POST",
       headers,
-      body: Option.getOrUndefined(Option.map(body, (value) => JSON.stringify(value))),
+      body: body.pipe(
+        Option.map((value) => JSON.stringify(value)),
+        Option.getOrUndefined
+      ),
     });
   });
 
@@ -144,10 +309,6 @@ export const appBearerAs = Effect.fn(function* (runtime: Miniflare, user: Fixtur
 
   return Redacted.value(session);
 });
-
-const rateLimitedStatus = 429;
-
-const rateLimitRetries = 10;
 
 export const fixtureLedgers = ["full", "worst-case", "history"] as const;
 
@@ -231,53 +392,57 @@ const ledgers: Readonly<
   },
 };
 
+export const signedInFixture = Effect.fn(function* (runtime: Miniflare, user: FixtureUser) {
+  const authorization = Option.some("Bearer " + (yield* appBearerAs(runtime, user)));
+
+  const store = yield* native(() =>
+    runtime.unsafeGetDurableObjectStorage("core", "UserStore", { name: user.userId })
+  );
+
+  const send = Effect.fnUntraced(function* (path: string, body: unknown) {
+    yield* native(() => store.exec("DELETE FROM canonical_request_buckets"));
+
+    const answer = yield* appCall(runtime, path, { authorization, body: Option.some(body) });
+
+    if (!answer.ok) {
+      return yield* Effect.die(
+        `The fixture was refused by ${path}: ${answer.status} ${yield* native(() => answer.text())}`
+      );
+    }
+  });
+
+  const logout = appCall(runtime, "/app/session/logout", { authorization, body: Option.none() });
+
+  return { store, send, logout };
+});
+
 export const seedFixtureLedger = Effect.fn(function* (
   runtime: Miniflare,
   user: FixtureUser,
   ledger: FixtureLedger
 ) {
-  const authorization = Option.some("Bearer " + (yield* appBearerAs(runtime, user)));
+  const { send, logout } = yield* signedInFixture(runtime, user);
   const now = yield* DateTime.now;
   const { entries, restaurantCap } = ledgers[ledger];
 
-  const budget = yield* appCall(runtime, "/budgets", {
-    authorization,
-    body: Option.some({
-      categoryId: categoryIds.restaurantes,
-      cap: { amount: restaurantCap, currency: "COP" },
-    }),
+  yield* send("/budgets", {
+    categoryId: categoryIds.restaurantes,
+    cap: { amount: restaurantCap, currency: "COP" },
+    month: "2020-01",
   });
-
-  if (!budget.ok) return yield* Effect.die("The fixture Budget was not created");
 
   yield* Effect.forEach(
     entries,
-    Effect.fnUntraced(function* (entry, index) {
-      const recorded = yield* appCall(runtime, "/transactions", {
-        authorization,
-        body: Option.some({
-          money: { amount: entry.amount, currency: "COP" },
-          categoryId: categoryIds[entry.category],
-          direction: entry.direction,
-          counterparty: entry.counterparty,
-          occurredAt: DateTime.formatIso(DateTime.subtract(now, { minutes: index })),
-        }),
-      }).pipe(
-        Effect.repeat({
-          while: (response) => response.status === rateLimitedStatus,
-          schedule: Schedule.spaced("1 second"),
-          times: rateLimitRetries,
-        })
-      );
-
-      if (!recorded.ok) {
-        return yield* Effect.die(
-          `The fixture Transaction was not recorded: ${recorded.status} ${yield* native(() => recorded.text())}`
-        );
-      }
-    }),
+    (entry, index) =>
+      send("/transactions", {
+        money: { amount: entry.amount, currency: "COP" },
+        categoryId: categoryIds[entry.category],
+        direction: entry.direction,
+        counterparty: entry.counterparty,
+        occurredAt: now.pipe(DateTime.subtract({ minutes: index }), DateTime.formatIso),
+      }),
     { discard: true }
   );
 
-  yield* appCall(runtime, "/app/session/logout", { authorization, body: Option.none() });
+  yield* logout;
 });

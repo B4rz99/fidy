@@ -19,7 +19,7 @@ export const stageTrialPeriodEnding = Effect.fn(function* (
 
   yield* native(() =>
     store.exec(
-      "INSERT INTO notices(id,user_id,kind,natural_key,notice_json,correlation,staged_ms,not_before_ms,expires_ms,retain_until_ms,due_ms) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+      "INSERT INTO notices(id,user_id,kind,natural_key,notice_json,correlation,staged_ms,not_before_ms,expires_ms,retain_until_ms,due_ms,dependency_kind,dependency_trial_ends_ms) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
       "10000000-0000-4000-8000-0000000000e1",
       user,
       "TrialPeriodEnding",
@@ -30,7 +30,9 @@ export const stageTrialPeriodEnding = Effect.fn(function* (
       trialEndsAt - dayMs,
       trialEndsAt,
       trialEndsAt,
-      trialEndsAt - dayMs
+      trialEndsAt - dayMs,
+      "TrialPeriod",
+      trialEndsAt
     )
   );
 });

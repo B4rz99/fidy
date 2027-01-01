@@ -13,6 +13,16 @@ export type LinkedPair = Extract<
 
 export type CaptureSources = CanonicalSuccess<"transactions.getTransaction">["data"]["sources"];
 
+export type AttestationKind = CaptureSources[number]["kinds"][number];
+
+export const captureLabels: Readonly<Record<AttestationKind, string>> = {
+  manual: "Registro manual",
+  "connection-movement": "Movimiento bancario",
+  "notification-email": "Correo de notificación",
+  "receipt-photo": "Foto de recibo",
+  "statement-line": "Línea de extracto",
+};
+
 export type OriginalTransactions = Pick<LinkedPair, "firstTransaction" | "secondTransaction">;
 
 export type Transaction = CanonicalSuccess<"transactions.listTransactions">["data"][number];
@@ -35,23 +45,25 @@ export const deriveCurrentMonthPeriod = ({
 
   return {
     from: DateTime.toUtc(zonedFrom),
-    to: DateTime.toUtc(DateTime.add(zonedFrom, { months: 1 })),
+    to: zonedFrom.pipe(DateTime.add({ months: 1 }), DateTime.toUtc),
     timeZone,
   };
 };
 
-export type TransactionListRow = Readonly<{
-  id: string;
-  categoryId: string;
-  categoryLabel: string;
-  counterpartyLabel: string;
-  direction: Transaction["direction"];
-  transactionTypeLabel: "Gasto" | "Ingreso";
-  moneyText: string;
-  money: Transaction["money"];
-  dateLabel: string;
-  occurredOnText: string;
-}>;
+export type TransactionListRow<Record extends TransactionPresentationRecord = Transaction> =
+  Readonly<{
+    transaction: Record;
+    id: string;
+    categoryId: string;
+    categoryLabel: string;
+    counterpartyLabel: string;
+    direction: Transaction["direction"];
+    transactionTypeLabel: "Gasto" | "Ingreso";
+    moneyText: string;
+    money: Transaction["money"];
+    dateLabel: string;
+    occurredOnText: string;
+  }>;
 
 const occurrenceFormatter = (locale: string, timeZone: string): Intl.DateTimeFormat =>
   new Intl.DateTimeFormat(locale, {
@@ -100,21 +112,19 @@ export type TransactionPresentationRecord = Readonly<{
   occurredAt: Transaction["occurredAt"];
 }>;
 
-export const presentTransactionRows = <
-  Records extends ReadonlyArray<TransactionPresentationRecord>,
->({
-  categories,
-  counterpartyFallback,
-  locale,
-  timeZone,
-  transactions,
-}: Readonly<{
+type RowPresentation = Readonly<{
   categories: ReadonlyArray<TransactionPresentationCategory>;
   counterpartyFallback: string;
   locale: string;
   timeZone: string;
-  transactions: Records;
-}>): Array.ReadonlyArray.With<Records, TransactionListRow> => {
+}>;
+
+const rowPresenter = <Record extends TransactionPresentationRecord>({
+  categories,
+  counterpartyFallback,
+  locale,
+  timeZone,
+}: RowPresentation): ((transaction: Record) => TransactionListRow<Record>) => {
   const categoryLabels = new Map(categories.map(({ id, label }) => [id, label]));
 
   const dateFormatter = new Intl.DateTimeFormat(locale, {
@@ -126,7 +136,8 @@ export const presentTransactionRows = <
 
   const occurredOnFormatter = occurrenceFormatter(locale, timeZone);
 
-  return Array.map(transactions, (transaction) => ({
+  return (transaction) => ({
+    transaction,
     id: transaction.id,
     categoryId: transaction.categoryId,
     categoryLabel: categoryLabels.get(transaction.categoryId) ?? "Categoría no disponible",
@@ -137,20 +148,44 @@ export const presentTransactionRows = <
     get dateLabel(): string {
       return dateFormatter.format(transaction.occurredAt.epochMilliseconds);
     },
-    get moneyText(): string {
-      return formatMoneyWithCode({
-        locale,
-        money: {
-          currency: transaction.money.currency,
-          amount:
-            transaction.direction === "outflow"
-              ? BigDecimal.negate(transaction.money.amount)
-              : transaction.money.amount,
-        },
-      });
-    },
+    moneyText: formatMoneyWithCode({
+      locale,
+      money: {
+        currency: transaction.money.currency,
+        amount:
+          transaction.direction === "outflow"
+            ? BigDecimal.negate(transaction.money.amount)
+            : transaction.money.amount,
+      },
+    }),
     occurredOnText: occurrenceText(occurredOnFormatter, transaction.occurredAt),
-  }));
+  });
+};
+
+export const presentTransactionRows = <
+  Records extends ReadonlyArray<TransactionPresentationRecord>,
+>({
+  transactions,
+  ...presentation
+}: RowPresentation & Readonly<{ transactions: Records }>): Array.ReadonlyArray.With<
+  Records,
+  TransactionListRow<Records[number]>
+> => Array.map(transactions, rowPresenter<Records[number]>(presentation));
+
+export const retainedTransactionRows = (
+  presentation: RowPresentation
+): ((transactions: ReadonlyArray<Transaction>) => ReadonlyArray<TransactionListRow>) => {
+  const present = rowPresenter<Transaction>(presentation);
+  const retained = new WeakMap<Transaction, TransactionListRow>();
+
+  const rowOf = (transaction: Transaction): TransactionListRow => {
+    const row = retained.get(transaction) ?? present(transaction);
+    retained.set(transaction, row);
+
+    return row;
+  };
+
+  return (transactions) => transactions.map(rowOf);
 };
 
 type PeriodPresentation = Readonly<{

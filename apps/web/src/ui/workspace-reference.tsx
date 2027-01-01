@@ -2,7 +2,8 @@ import { TransactionCandidate } from "@/ui/components/transaction-candidate";
 import { useState } from "react";
 import type { JSX } from "react";
 import { Option } from "effect";
-import { Restaurant01Icon, ShoppingCart01Icon } from "@hugeicons/core-free-icons";
+import Restaurant01Icon from "@hugeicons/core-free-icons/Restaurant01Icon";
+import ShoppingCart01Icon from "@hugeicons/core-free-icons/ShoppingCart01Icon";
 import { Button } from "@/ui/components/button";
 import { CalendarField } from "@/ui/components/calendar-field";
 import { ChoiceDropdown, InlineChoiceDropdown } from "@/ui/components/choice-dropdown";
@@ -74,10 +75,7 @@ export const WorkspaceReference = (): JSX.Element => {
 
   return (
     <section aria-label="Patrones de aplicación" className="overflow-hidden rounded-xl border">
-      <WorkspaceHeader
-        title="Patrones de aplicación"
-        context={<span className="sr-only">Datos de ejemplo</span>}
-      >
+      <WorkspaceHeader title="Patrones de aplicación" context={null}>
         <HeaderSearch
           value={search}
           onChange={setSearch}
@@ -106,20 +104,13 @@ export const WorkspaceReference = (): JSX.Element => {
             locked={false}
             onClose={() => undefined}
             title="Resumen del ejemplo"
-            description="Esta referencia no guarda transacciones."
           >
             <h2 className="text-2xl font-semibold">Resumen</h2>
-            <p className="mt-4 text-muted-foreground">
-              Ejemplos locales. Ningún control cambia tus datos.
-            </p>
           </WorkspacePanel>
         }
       >
         <ChoiceReference />
         <CandidateReference />
-        <p className="mt-4 text-sm text-muted-foreground">
-          La búsqueda y las selecciones permanecen en esta referencia.
-        </p>
       </WorkspaceColumns>
     </section>
   );

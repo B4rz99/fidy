@@ -25,9 +25,9 @@ export const retainedKeywordRulePath = `${keywordRulesPath}/:id`;
 export const keywordRulePath = (path: string): boolean =>
   path === keywordRulesPath || path.startsWith(`${keywordRulesPath}/`);
 
-export const ListCategoriesResponse = OperationResponse(Schema.Array(Category));
+export const ListCategoriesResponse = Category.pipe(Schema.Array, OperationResponse);
 
-export const ListKeywordRulesResponse = OperationResponse(Schema.Array(KeywordRule));
+export const ListKeywordRulesResponse = KeywordRule.pipe(Schema.Array, OperationResponse);
 
 export const KeywordRuleResponse = OperationResponse(KeywordRule);
 
@@ -47,6 +47,13 @@ const unconfirmedWrite = operationPolicy({
   access: userOwnedAgentScoped("write"),
   requiredTier: "free",
   agentConfirmation: "not-required",
+  kind: "mutation",
+});
+
+const hostedConfirmedWrite = operationPolicy({
+  access: userOwnedAgentScoped("write"),
+  requiredTier: "free",
+  agentConfirmation: "hosted-only",
   kind: "mutation",
 });
 
@@ -102,7 +109,7 @@ export const CategoriesGroup = HttpApiGroup.make("categories")
         OpenApi.Description,
         "Replace one of the caller's keyword instructions for future capture. Existing Transaction Categories remain unchanged."
       )
-      .annotateMerge(unconfirmedWrite)
+      .annotateMerge(hostedConfirmedWrite)
   )
   .add(
     HttpApiEndpoint.delete("deleteKeywordRule", retainedKeywordRulePath, {

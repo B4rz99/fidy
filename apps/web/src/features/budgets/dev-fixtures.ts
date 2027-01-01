@@ -104,10 +104,7 @@ const fixtureStatus = ({
 
   const common = {
     period,
-    budget:
-      worst && index === worstRowCount - 1
-        ? budget
-        : { ...budget, groupName: worst && index < 2 ? groupLimitName : `Grupo ${index + 1}` },
+    budget: { ...budget, groupName: worst && index < 2 ? groupLimitName : `Grupo ${index + 1}` },
     spent,
   };
 

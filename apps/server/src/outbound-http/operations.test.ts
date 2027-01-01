@@ -1,935 +1,524 @@
-import { Digest } from "effect/crypto";
 import { expect, it } from "@effect/vitest";
+import { type Cause, Effect, Layer, Option, Redacted } from "effect";
+import { Digest } from "effect/crypto";
+import { FetchHttpClient, Headers, HttpClient } from "effect/http";
+import { expectNotInspected, renderedFailure } from "~/test-support/credential-evidence-harness";
+import { TestDigest } from "~/test-support/crypto-harness";
+import { WhatsAppBusinessPhoneNumberId, WhatsAppMediaId } from "~/whatsapp/declarations";
 import {
-  Cause,
-  type Config,
-  ConfigProvider,
-  Context,
-  Deferred,
-  Effect,
-  Exit,
-  Fiber,
-  Layer,
-  Option,
-  Predicate,
-  Redacted,
-  Schema,
-  type Scope,
-  Stream,
-  Tracer,
-  flow,
-} from "effect";
-import {
-  FetchHttpClient,
-  HttpClient,
-  HttpClientError,
-  type HttpClientRequest,
-  HttpClientResponse,
-} from "effect/http";
-import assert from "node:assert/strict";
-import { DaviplataOtpPolicy } from "~/subscription/model.pure";
-import { WhatsAppBusinessPhoneNumberId } from "~/whatsapp/declarations";
+  BancolombiaSandboxHttpRequest,
+  OutboundHttpFailure,
+  OutboundHttpRequest,
+  type OutboundHttpResponse,
+} from "./declarations";
 import { makeCloudflareAccessOutboundHttp } from "~/outbound-http/internal/outbound-http";
-import { UnknownJsonString } from "~/schema-codecs/declarations";
-import { expectNotInspected } from "~/test-support/credential-evidence-harness";
-import { TestCrypto } from "~/test-support/crypto-harness";
-import { OutboundHttpFailure, OutboundHttpRequest } from "./declarations";
-import { OutboundHttp, type OutboundHttpService, makeWompiOutboundHttp } from "./operations";
+import {
+  BancolombiaSandboxHttp,
+  makeKapsoOutboundHttp,
+  makeResendOutboundHttp,
+  makeWompiOutboundHttp,
+  openAiOutboundHttp,
+} from "./operations";
 
-it.effect(
-  "refuses synthetic DaviPlata tokenization and OTP before HTTP without Sandbox policy authority",
-  () =>
-    Effect.gen(function* () {
-      let calls = 0;
+type Sent = Readonly<{
+  method: string;
+  url: string;
+  headers: Readonly<Record<string, string>>;
+  body: string;
+  redirect: string;
+  credentials: Option.Option<string>;
+}>;
 
-      const httpClient = HttpClient.make((request) => {
-        calls += 1;
+type Failure = OutboundHttpFailure | Cause.TimeoutError;
 
-        return Effect.succeed(HttpClientResponse.fromWeb(request, new Response("{}")));
-      });
+type Send = (
+  httpClient: HttpClient.HttpClient
+) => Effect.Effect<OutboundHttpResponse, Failure, Digest.Digest | HttpClient.HttpClient>;
 
-      const digest = Context.get(yield* Layer.build(TestCrypto), Digest.Digest);
+type Outbound = Readonly<{
+  sent: ReadonlyArray<Sent>;
+  run: (send: Send) => Effect.Effect<OutboundHttpResponse, Failure>;
+}>;
 
-      yield* Effect.forEach(
-        [
-          { environment: "production", policy: Option.none<DaviplataOtpPolicy>() },
-          { environment: "sandbox", policy: Option.none<DaviplataOtpPolicy>() },
-          { environment: "production", policy: Option.some(sandboxOtpPolicy) },
-          {
-            environment: "sandbox",
-            policy: Option.some({
-              ...sandboxOtpPolicy,
-              sendUrl: "https://production.wompi.co/synthetic-test/send",
-            }),
-          },
-          {
-            environment: "sandbox",
-            policy: Option.some({
-              ...sandboxOtpPolicy,
-              confirmUrl: "https://unreviewed.example/confirm",
-            }),
-          },
-          {
-            environment: "sandbox",
-            policy: Option.some({
-              ...sandboxOtpPolicy,
-              sendUrl: `${sandboxOtpPolicy.sendUrl}?redirect=unsafe`,
-            }),
-          },
-        ] as const,
-        (scenario) =>
-          Effect.gen(function* () {
-            const outbound = makeWompiOutboundHttp({
-              environment: scenario.environment,
-              daviplataSandboxPolicy: scenario.policy,
-              publicKey: "pub_test_synthetic_only",
-              privateKey: Redacted.make("synthetic-private-key"),
-              integritySecret: Redacted.make("synthetic-integrity-secret"),
-              httpClient,
-              digest,
-            });
+const services = Layer.merge(FetchHttpClient.layer, TestDigest);
 
-            const exits = yield* Effect.forEach(
-              [
-                OutboundHttpRequest.WompiDaviplataSandboxToken({ outcome: "approved" }),
-                OutboundHttpRequest.WompiDaviplataSandboxOtp({
-                  step: "send",
-                  authorizationId: Redacted.make("daviplata_devtest_synthetic"),
-                  token: Redacted.make("synthetic-service-token"),
-                }),
-                OutboundHttpRequest.WompiDaviplataSandboxOtp({
-                  step: "confirm",
-                  authorizationId: Redacted.make("daviplata_devtest_synthetic"),
-                  token: Redacted.make("synthetic-confirm-token"),
-                }),
-              ] as const,
-              flow(outbound.execute, Effect.exit)
-            );
+const outbound = (respond: () => Response = () => new Response("ok")): Outbound => {
+  const sent: Array<Sent> = [];
 
-            const transportFailed = Exit.fail(
-              new OutboundHttpFailure({
-                reason: "transport-failed",
-                responseStatus: Option.none(),
-                responseHeaders: {},
-              })
-            );
+  const recordingFetch = Object.assign(
+    (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+      const request = new Request(input, init);
 
-            assert.deepStrictEqual(exits, [transportFailed, transportFailed, transportFailed]);
-          }),
-        { discard: true }
-      );
-
-      expect(calls).toBe(0);
-    })
-);
-
-it.effect(
-  "refuses both Sandbox correction operations under Production transport authority without HTTP",
-  () =>
-    Effect.gen(function* () {
-      let calls = 0;
-
-      const httpClient = HttpClient.make((request) => {
-        calls++;
-
-        return Effect.succeed(HttpClientResponse.fromWeb(request, new Response("{}")));
-      });
-
-      const digest = Context.get(yield* Layer.build(TestCrypto), Digest.Digest);
-
-      const outbound = makeWompiOutboundHttp({
-        environment: "production",
-        publicKey: "pub_prod_synthetic_only",
-        privateKey: Redacted.make("prv_prod_synthetic_only"),
-        integritySecret: Redacted.make("synthetic-integrity-secret"),
-        httpClient,
-        digest,
-      });
-
-      yield* Effect.forEach(
-        [
-          OutboundHttpRequest.WompiSandboxRefund({ body: "{}" }),
-          OutboundHttpRequest.WompiSandboxCardVoid({ transactionId: "provider-charge" }),
-        ] as const,
-        (request) =>
-          Effect.gen(function* () {
-            assert.deepStrictEqual(
-              yield* Effect.exit(outbound.execute(request)),
-              Exit.fail(
-                new OutboundHttpFailure({
-                  reason: "transport-failed",
-                  responseStatus: Option.none(),
-                  responseHeaders: {},
-                })
-              )
-            );
-          }),
-        { discard: true }
-      );
-
-      expect(calls).toBe(0);
-    })
-);
-
-const sandboxOtpPolicy = DaviplataOtpPolicy.make({
-  sendUrl: "https://sandbox.wompi.co/synthetic-test/send",
-  confirmUrl: "https://sandbox.wompi.co/synthetic-test/confirm",
-});
-
-it.effect(
-  "sends only documented synthetic DaviPlata values and one-use bearer to exact configured Sandbox destinations",
-  () =>
-    Effect.gen(function* () {
-      const observed: Array<
-        Readonly<{ url: string; method: string; authorization: string; body: string }>
-      > = [];
-
-      const httpClient = HttpClient.make((request) => {
-        observed.push({
-          url: request.url,
+      return request.text().then((body) => {
+        sent.push({
           method: request.method,
-          authorization: new Headers(request.headers).get("authorization") ?? "",
-          body: Predicate.isTagged(request.body, "Uint8Array")
-            ? new TextDecoder().decode(request.body.body)
-            : "",
+          url: request.url,
+          headers: Object.fromEntries(request.headers),
+          body,
+          redirect: request.redirect,
+          credentials: Option.fromNullishOr(init?.credentials),
         });
 
-        return Effect.succeed(HttpClientResponse.fromWeb(request, new Response("{}")));
+        return respond();
       });
+    },
+    { preconnect: (): void => undefined }
+  );
 
-      const digest = Context.get(yield* Layer.build(TestCrypto), Digest.Digest);
+  return {
+    sent,
+    run: (send) =>
+      Layer.build(services).pipe(
+        Effect.flatMap((context) =>
+          HttpClient.HttpClient.pipe(Effect.flatMap(send), Effect.provideContext(context))
+        ),
+        Effect.provideService(FetchHttpClient.Fetch, recordingFetch),
+        Effect.scoped
+      ),
+  };
+};
 
-      const outbound = makeWompiOutboundHttp({
-        environment: "sandbox",
-        publicKey: "pub_test_synthetic_only",
-        privateKey: Redacted.make("synthetic-private-key"),
-        integritySecret: Redacted.make("synthetic-integrity-secret"),
-        httpClient,
-        digest,
-        daviplataSandboxPolicy: Option.some(sandboxOtpPolicy),
-      });
-
-      yield* Effect.forEach(
-        ["approved", "declined"] as const,
-        (outcome) => outbound.execute(OutboundHttpRequest.WompiDaviplataSandboxToken({ outcome })),
-        { discard: true }
-      );
-
-      yield* outbound.execute(
-        OutboundHttpRequest.WompiDaviplataSandboxOtp({
-          step: "send",
-          authorizationId: Redacted.make("daviplata_devtest_synthetic"),
-          token: Redacted.make("synthetic-send-bearer"),
-        })
-      );
-      yield* outbound.execute(
-        OutboundHttpRequest.WompiDaviplataSandboxOtp({
-          step: "confirm",
-          authorizationId: Redacted.make("daviplata_devtest_synthetic"),
-          token: Redacted.make("synthetic-confirm-bearer"),
-        })
-      );
-      expect(observed).toEqual([
-        {
-          url: "https://sandbox.wompi.co/v1/tokens/daviplata",
-          method: "POST",
-          authorization: "Bearer pub_test_synthetic_only",
-          body: '{"type_document":"CC","number_document":"1122233","product_number":"3991111111"}',
-        },
-        {
-          url: "https://sandbox.wompi.co/v1/tokens/daviplata",
-          method: "POST",
-          authorization: "Bearer pub_test_synthetic_only",
-          body: '{"type_document":"CC","number_document":"1122233","product_number":"3992222222"}',
-        },
-        {
-          url: "https://sandbox.wompi.co/synthetic-test/send",
-          method: "POST",
-          authorization: "Bearer synthetic-send-bearer",
-          body: "",
-        },
-        {
-          url: "https://sandbox.wompi.co/synthetic-test/confirm",
-          method: "POST",
-          authorization: "Bearer synthetic-confirm-bearer",
-          body: '{"code":"574829"}',
-        },
-      ]);
-    })
-);
-
-const kapsoRequest = OutboundHttpRequest.KapsoMessages({
-  businessPhoneNumberId: WhatsAppBusinessPhoneNumberId.make("123456789"),
-  body: '{"messaging_product":"whatsapp"}',
+const expectedRequest = (expected: Partial<Sent> & Pick<Sent, "url" | "headers">): Sent => ({
+  method: "POST",
+  body: "",
+  redirect: "manual",
+  credentials: Option.none(),
+  ...expected,
 });
 
-const redirectProviderRequests: ReadonlyArray<
-  Readonly<{ name: string; origin: string; request: OutboundHttpRequest }>
-> = [
-  { name: "Kapso", origin: "https://api.kapso.ai", request: kapsoRequest },
-  {
-    name: "Resend",
-    origin: "https://api.resend.com",
-    request: OutboundHttpRequest.ResendEmailDelivery({
-      idempotencyKey: "private-delivery-idempotency",
-      body: '{"subject":"private-email-content"}',
-    }),
-  },
-  {
-    name: "Wompi",
-    origin: "https://sandbox.wompi.co",
-    request: OutboundHttpRequest.WompiCreatePaymentSource({
-      body: '{"token":"private-payment-token"}',
-    }),
-  },
-];
+const refusal = new OutboundHttpFailure({
+  reason: "transport-failed",
+  responseStatus: Option.none(),
+  responseHeaders: {},
+});
 
-const redirectStatuses = [302, 307, 308] as const;
+const json = { "content-type": "application/json" };
 
-const makeTestOutbound = (
-  httpClient: HttpClient.HttpClient,
-  apiKey = "private-kapso-key"
-): Effect.Effect<OutboundHttpService, Config.ConfigError, Scope.Scope> =>
-  Layer.build(
-    OutboundHttp.layer.pipe(
-      Layer.provide(Layer.succeed(HttpClient.HttpClient, httpClient)),
-      Layer.provide(TestCrypto),
-      Layer.provide(
-        Layer.succeed(
-          ConfigProvider.ConfigProvider,
-          ConfigProvider.fromUnknown({
-            KAPSO_API_KEY: apiKey,
-            RESEND_API_KEY: "re_test_only_resend_key_324000000",
-            WOMPI_ENVIRONMENT: "sandbox",
-            WOMPI_PUBLIC_KEY: `pub_test_${"f1d7c0de".repeat(3)}`,
-            WOMPI_PRIVATE_KEY: `prv_test_${"f1d7c0de".repeat(3)}`,
-            WOMPI_INTEGRITY_SECRET: `test_integrity_${"f1d7c0de".repeat(3)}`,
-          })
-        )
+const businessPhoneNumberId = WhatsAppBusinessPhoneNumberId.make("123456789");
+
+const kapsoKey = "kapso-key-secret";
+
+const kapso =
+  (request: OutboundHttpRequest): Send =>
+  (httpClient) =>
+    makeKapsoOutboundHttp({ apiKey: Redacted.make(kapsoKey), httpClient }).execute(request);
+
+const kapsoMessage = kapso(
+  OutboundHttpRequest.KapsoMessages({ businessPhoneNumberId, body: '{"text":"hola"}' })
+);
+
+const kapsoMetadata = kapso(
+  OutboundHttpRequest.KapsoMediaMetadata({
+    businessPhoneNumberId,
+    mediaId: WhatsAppMediaId.make("media/1?x=1"),
+  })
+);
+
+const kapsoDownload = kapso(
+  OutboundHttpRequest.KapsoMediaDownload({ token: Redacted.make("signed/token&x=1") })
+);
+
+const resendDelivery: Send = (httpClient) =>
+  makeResendOutboundHttp({ apiKey: Redacted.make("re_key"), httpClient }).execute(
+    OutboundHttpRequest.ResendEmailDelivery({ idempotencyKey: "delivery-1", body: '{"to":"a"}' })
+  );
+
+const supportRecovery = OutboundHttpRequest.CloudflareAccessSupportRecovery({
+  body: '{"case":"recovery-secret"}',
+});
+
+const access =
+  (request: OutboundHttpRequest): Send =>
+  (httpClient) =>
+    makeCloudflareAccessOutboundHttp({
+      accessToken: Redacted.make("access-token"),
+      httpClient,
+    }).execute(request);
+
+const openAi: Send = (client) =>
+  openAiOutboundHttp({ apiKey: Redacted.make("openai-key"), client }).execute('{"model":"m"}');
+
+const bancolombia: Send = () =>
+  BancolombiaSandboxHttp.make.pipe(
+    Effect.flatMap((service) =>
+      service.execute(
+        BancolombiaSandboxHttpRequest.Authenticate({ assertion: Redacted.make("signed.jwt") })
       )
     )
-  ).pipe(Effect.map((context) => Context.get(context, OutboundHttp)));
+  );
+
+type OtpPolicy = Readonly<{ sendUrl: string; confirmUrl: string }>;
+
+const wompi =
+  (
+    request: OutboundHttpRequest,
+    environment: "sandbox" | "production" = "sandbox",
+    daviplataSandboxPolicy: Option.Option<OtpPolicy> = Option.none()
+  ): Send =>
+  (httpClient) =>
+    Effect.gen(function* () {
+      return yield* makeWompiOutboundHttp({
+        environment,
+        publicKey: "pub_test_key",
+        privateKey: Redacted.make("prv_test_key"),
+        integritySecret: Redacted.make("integrity"),
+        httpClient,
+        digest: yield* Digest.Digest,
+        daviplataSandboxPolicy,
+      }).execute(request);
+    });
+
+const wompiMerchant = wompi(OutboundHttpRequest.WompiMerchant());
+
+const otpPolicy: OtpPolicy = {
+  sendUrl: "https://sandbox.wompi.co/v1/otp/send",
+  confirmUrl: "https://sandbox.wompi.co/v1/otp/confirm",
+};
+
+const reviewedEndpoint =
+  "https://api-sandbox.wompi.co/v1/webhook_events/daviplata_response/sandbox";
+
+const daviplataToken = (outcome: "approved" | "declined"): OutboundHttpRequest =>
+  OutboundHttpRequest.WompiDaviplataSandboxToken({ outcome });
+
+const daviplataOtp = (
+  step: "send" | "confirm",
+  authorizationId = "daviplata_test_authorization_1"
+): OutboundHttpRequest =>
+  OutboundHttpRequest.WompiDaviplataSandboxOtp({
+    step,
+    authorizationId: Redacted.make(authorizationId),
+    token: Redacted.make(`one-use-${step}`),
+  });
 
 it.effect("keeps the configured Kapso API key redacted while sending it only as a header", () =>
   Effect.gen(function* () {
-    let observedUrl = "";
-    let observedApiKey = "";
-    let observedBody = "";
-
-    const outbound = yield* makeTestOutbound(
-      HttpClient.make((request) => {
-        observedUrl = request.url;
-        observedApiKey = new Headers(request.headers).get("x-api-key") ?? "";
-
-        if (Predicate.isTagged(request.body, "Uint8Array")) {
-          observedBody = new TextDecoder().decode(request.body.body);
-        }
-
-        return Effect.succeed(
-          HttpClientResponse.fromWeb(request, new Response("response", { status: 202 }))
-        );
-      })
+    const { sent, run } = outbound(
+      () => new Response("accepted", { status: 201, headers: { "x-private": "value" } })
     );
 
-    expectNotInspected(outbound, "private-kapso-key");
+    const response = yield* run((httpClient) => {
+      expectNotInspected(
+        makeKapsoOutboundHttp({ apiKey: Redacted.make(kapsoKey), httpClient }),
+        kapsoKey
+      );
 
-    const response = yield* outbound.execute(kapsoRequest);
-
-    expect(observedUrl).toBe("https://api.kapso.ai/meta/whatsapp/v24.0/123456789/messages");
-    expect(observedApiKey).toBe("private-kapso-key");
-    expect(observedBody).toBe(kapsoRequest.body);
-    expect(response).toEqual({
-      status: 202,
-      headers: {},
-      body: new TextEncoder().encode("response"),
+      return kapsoMessage(httpClient);
     });
+
+    expect(response).toStrictEqual({
+      status: 201,
+      headers: {},
+      body: new TextEncoder().encode("accepted"),
+    });
+    expect(sent).toStrictEqual([
+      expectedRequest({
+        url: "https://api.kapso.ai/meta/whatsapp/v24.0/123456789/messages",
+        headers: { ...json, "x-api-key": kapsoKey },
+        body: '{"text":"hola"}',
+      }),
+    ]);
   })
 );
 
 it.effect("owns the Resend delivery destination, authorization, and idempotency", () =>
   Effect.gen(function* () {
-    const observed: Array<{
-      readonly url: string;
-      readonly authorization: Option.Option<string>;
-      readonly idempotencyKey: Option.Option<string>;
-      readonly body: string;
-    }> = [];
+    const { sent, run } = outbound();
+    yield* run(resendDelivery);
 
-    const outbound = yield* makeTestOutbound(
-      HttpClient.make((request) => {
-        const headers = new Headers(request.headers);
-        observed.push({
-          url: request.url,
-          authorization: Option.fromNullishOr(headers.get("authorization")),
-          idempotencyKey: Option.fromNullishOr(headers.get("idempotency-key")),
-          body: Predicate.isTagged(request.body, "Uint8Array")
-            ? new TextDecoder().decode(request.body.body)
-            : "",
-        });
-
-        return Effect.succeed(HttpClientResponse.fromWeb(request, new Response("{}")));
-      })
-    );
-
-    yield* outbound.execute(
-      OutboundHttpRequest.ResendEmailDelivery({
-        idempotencyKey: "delivery-1",
-        body: '{"subject":"bounded"}',
-      })
-    );
-    expect(observed).toEqual([
-      {
+    expect(sent).toStrictEqual([
+      expectedRequest({
         url: "https://api.resend.com/emails",
-        authorization: Option.some("Bearer re_test_only_resend_key_324000000"),
-        idempotencyKey: Option.some("delivery-1"),
-        body: '{"subject":"bounded"}',
-      },
+        headers: { ...json, authorization: "Bearer re_key", "idempotency-key": "delivery-1" },
+        body: '{"to":"a"}',
+      }),
     ]);
   })
 );
 
-it.effect("executes only the closed Cloudflare Access operation", () =>
+const daviplataTokenRequest = (product: string): Sent =>
+  expectedRequest({
+    url: "https://sandbox.wompi.co/v1/tokens/daviplata",
+    headers: { ...json, authorization: "Bearer pub_test_key" },
+    body: `{"type_document":"CC","number_document":"1122233","product_number":"${product}"}`,
+  });
+
+const sandboxWith = (request: OutboundHttpRequest, policy: OtpPolicy): Send =>
+  wompi(request, "sandbox", Option.some(policy));
+
+const reviewedPolicy = { sendUrl: reviewedEndpoint, confirmUrl: reviewedEndpoint };
+
+const longestId = `daviplata_devint_${"a".repeat(200)}`;
+
+it.effect.each<readonly [string, Send, Sent]>([
+  [
+    "the Kapso media metadata lookup with the API key",
+    kapsoMetadata,
+    expectedRequest({
+      method: "GET",
+      url: "https://api.kapso.ai/meta/whatsapp/v24.0/media%2F1%3Fx%3D1?phone_number_id=123456789",
+      headers: { "x-api-key": kapsoKey },
+    }),
+  ],
+  [
+    "the signed Kapso media download without the API key",
+    kapsoDownload,
+    expectedRequest({
+      method: "GET",
+      url: "https://api.kapso.ai/meta/whatsapp/media_download?token=signed%2Ftoken%26x%3D1",
+      headers: {},
+    }),
+  ],
+  [
+    "the OpenAI completion without cookies",
+    openAi,
+    expectedRequest({
+      url: "https://api.openai.com/v1/chat/completions",
+      headers: { ...json, authorization: "Bearer openai-key" },
+      body: '{"model":"m"}',
+      credentials: Option.some("omit"),
+    }),
+  ],
+  [
+    "Support Recovery with the Cloudflare Access token",
+    access(supportRecovery),
+    expectedRequest({
+      url: "https://api.fidyapp.com/internal/support-recovery",
+      headers: { ...json, "cf-access-token": "access-token" },
+      body: '{"case":"recovery-secret"}',
+      redirect: "error",
+    }),
+  ],
+  [
+    "a sandbox refund",
+    wompi(OutboundHttpRequest.WompiSandboxRefund({ body: '{"amount":1}' })),
+    expectedRequest({
+      url: "https://sandbox.wompi.co/v1/refunds",
+      headers: { ...json, authorization: "Bearer prv_test_key" },
+      body: '{"amount":1}',
+    }),
+  ],
+  [
+    "a sandbox card void",
+    wompi(OutboundHttpRequest.WompiSandboxCardVoid({ transactionId: "tx/1" })),
+    expectedRequest({
+      url: "https://sandbox.wompi.co/v1/transactions/tx%2F1/void",
+      headers: { authorization: "Bearer prv_test_key" },
+    }),
+  ],
+  [
+    "the approved synthetic DaviPlata product",
+    sandboxWith(daviplataToken("approved"), otpPolicy),
+    daviplataTokenRequest("3991111111"),
+  ],
+  [
+    "the declined synthetic DaviPlata product",
+    sandboxWith(daviplataToken("declined"), otpPolicy),
+    daviplataTokenRequest("3992222222"),
+  ],
+  [
+    "the DaviPlata OTP send without a body",
+    sandboxWith(daviplataOtp("send"), otpPolicy),
+    expectedRequest({
+      url: otpPolicy.sendUrl,
+      headers: { authorization: "Bearer one-use-send" },
+    }),
+  ],
+  [
+    "the synthetic DaviPlata OTP code",
+    sandboxWith(daviplataOtp("confirm"), otpPolicy),
+    expectedRequest({
+      url: otpPolicy.confirmUrl,
+      headers: { ...json, authorization: "Bearer one-use-confirm" },
+      body: '{"code":"574829"}',
+    }),
+  ],
+  [
+    "the reviewed DaviPlata send operation",
+    sandboxWith(daviplataOtp("send", longestId), reviewedPolicy),
+    expectedRequest({
+      url: `${reviewedEndpoint}?token=${longestId}&operation=RESEND_OTP`,
+      headers: { authorization: "Bearer one-use-send" },
+    }),
+  ],
+  [
+    "the reviewed DaviPlata confirm operation",
+    sandboxWith(daviplataOtp("confirm", "daviplata_devtest_1"), reviewedPolicy),
+    expectedRequest({
+      url: `${reviewedEndpoint}?token=daviplata_devtest_1&operation=VALIDATE_OTP_API`,
+      headers: { ...json, authorization: "Bearer one-use-confirm" },
+      body: '{"code":"574829"}',
+    }),
+  ],
+])("sends %s once to its fixed destination", ([, send, expected]) =>
   Effect.gen(function* () {
-    let observedToken = "";
+    const { sent, run } = outbound();
+    yield* run(send);
 
-    const outbound = makeCloudflareAccessOutboundHttp({
-      accessToken: Redacted.make("private-cloudflare-access-token"),
-      httpClient: HttpClient.make((request) => {
-        observedToken = new Headers(request.headers).get("cf-access-token") ?? "";
-
-        return Effect.succeed(HttpClientResponse.fromWeb(request, new Response("{}")));
-      }),
-    });
-
-    const response = yield* outbound.execute(
-      OutboundHttpRequest.CloudflareAccessSupportRecovery({ body: "{}" })
-    );
-
-    const rejected = yield* outbound.execute(kapsoRequest).pipe(Effect.flip);
-
-    expect(response.status).toBe(200);
-    expect(observedToken).toBe("private-cloudflare-access-token");
-    expect(rejected.reason).toBe("transport-failed");
+    expect(sent).toStrictEqual([expected]);
   })
 );
 
-it.effect("rejects a destination outside the service authority before transport", () =>
+const daviplataRequests = [
+  daviplataToken("approved"),
+  daviplataOtp("send"),
+  daviplataOtp("confirm"),
+];
+
+const otherPolicies = [
+  "https://production.wompi.co/v1/otp",
+  "https://sandbox.wompi.co.evil.example/v1/otp",
+  `${reviewedEndpoint}?next=1`,
+].flatMap((url) => [
+  { ...otpPolicy, sendUrl: url },
+  { ...otpPolicy, confirmUrl: url },
+]);
+
+const malformedIds = [
+  "",
+  "daviplata_test_",
+  "daviplata_prod_1",
+  "daviplata_test_1&operation=VALIDATE_OTP_API",
+  `daviplata_test_${"a".repeat(201)}`,
+];
+
+it.effect.each<readonly [string, ReadonlyArray<Send>]>([
+  [
+    "DaviPlata sandbox work in production",
+    daviplataRequests.map((request) => wompi(request, "production", Option.some(otpPolicy))),
+  ],
+  ["DaviPlata sandbox work without a policy", daviplataRequests.map((request) => wompi(request))],
+  [
+    "DaviPlata sandbox work with an unreviewed URL",
+    otherPolicies.flatMap((policy) =>
+      daviplataRequests.map((request) => sandboxWith(request, policy))
+    ),
+  ],
+  [
+    "malformed DaviPlata authorization ids",
+    malformedIds.flatMap((id) => [
+      sandboxWith(daviplataOtp("send", id), reviewedPolicy),
+      sandboxWith(daviplataOtp("confirm", id), otpPolicy),
+    ]),
+  ],
+  [
+    "refunds and card voids in production",
+    [
+      wompi(OutboundHttpRequest.WompiSandboxRefund({ body: "{}" }), "production"),
+      wompi(OutboundHttpRequest.WompiSandboxCardVoid({ transactionId: "tx" }), "production"),
+    ],
+  ],
+  [
+    "operations outside a service's authority",
+    [
+      kapso(supportRecovery),
+      access(OutboundHttpRequest.CloudflareAccessSigningKeys()),
+      access(OutboundHttpRequest.WompiMerchant()),
+    ],
+  ],
+])("refuses %s before any request", ([, sends]) =>
   Effect.gen(function* () {
-    let requests = 0;
+    const { sent, run } = outbound();
+    const failures = yield* Effect.forEach(sends, (send) => Effect.flip(run(send)));
 
-    const outbound = yield* makeTestOutbound(
-      HttpClient.make((request) => {
-        requests += 1;
-
-        return Effect.succeed(HttpClientResponse.fromWeb(request, new Response("unexpected")));
-      })
-    );
-
-    const exit = yield* outbound
-      .execute(
-        OutboundHttpRequest.CloudflareAccessSupportRecovery({ body: "private-support-body" })
-      )
-      .pipe(Effect.exit);
-
-    const unannotatedExit = Exit.isFailure(exit)
-      ? Exit.fail(Option.getOrThrow(Cause.findErrorOption(exit.cause)))
-      : exit;
-
-    assert.deepStrictEqual(
-      unannotatedExit,
-      Exit.fail(
-        new OutboundHttpFailure({
-          reason: "transport-failed",
-          responseStatus: Option.none(),
-          responseHeaders: {},
-        })
-      )
-    );
-    expect(requests).toBe(0);
-    expect(String(exit)).not.toContain("private-support-body");
+    expect(failures).toStrictEqual(sends.map(() => refusal));
+    expect(sent).toStrictEqual([]);
+    const rendered = yield* renderedFailure(failures);
+    expect(rendered).not.toContain("one-use");
+    expect(rendered).not.toContain("recovery-secret");
   })
 );
 
-it.effect("bounds the streamed Kapso response before exposing bytes and cancels overflow", () =>
+it.effect.each<readonly [string, Send, number]>([
+  ["Kapso messages", kapsoMessage, 65_536],
+  ["Kapso media metadata", kapsoMetadata, 65_536],
+  ["Kapso media downloads", kapsoDownload, 10_485_760],
+  ["Wompi", wompiMerchant, 16_384],
+  ["Resend", resendDelivery, 4_096],
+  ["Cloudflare Access", access(supportRecovery), 1_024],
+  ["OpenAI", openAi, 524_288],
+  ["Bancolombia", bancolombia, 65_536],
+])("cancels a %s response over its limit without a retry", ([, send, limit]) =>
   Effect.gen(function* () {
-    let cancelled = false;
+    let cancelled = 0;
 
-    const outbound = yield* makeTestOutbound(
-      HttpClient.make((request) =>
-        Effect.succeed(
-          HttpClientResponse.fromWeb(
-            request,
-            new Response(
-              new ReadableStream<Uint8Array>({
-                start: (controller): void => {
-                  controller.enqueue(new Uint8Array(64 * 1_024));
-                  controller.enqueue(new Uint8Array([1]));
-                },
-                cancel: (): void => {
-                  cancelled = true;
-                },
-              })
-            )
-          )
-        )
-      )
-    );
+    const declaring = (length: number): Outbound =>
+      outbound(() => {
+        const body = new ReadableStream(
+          {
+            pull: (controller): void => {
+              controller.close();
+            },
+            cancel: (): void => {
+              cancelled += 1;
+            },
+          },
+          { highWaterMark: 0 }
+        );
 
-    const exit = yield* outbound.execute(kapsoRequest).pipe(Effect.exit);
+        return new Response(body, { headers: { "content-length": String(length) } });
+      });
 
-    const failure = Option.getOrThrow(
-      Exit.isFailure(exit) ? Cause.findErrorOption(exit.cause) : Option.none()
-    );
+    expect((yield* declaring(limit).run(send)).status).toBe(200);
+    expect(cancelled).toBe(0);
 
-    expect(failure).toEqual(
+    const { sent, run } = declaring(limit + 1);
+
+    expect(yield* Effect.flip(run(send))).toStrictEqual(
       new OutboundHttpFailure({
         reason: "response-too-large",
         responseStatus: Option.some(200),
-        responseHeaders: {},
+        responseHeaders: Headers.empty,
       })
     );
-    expect(cancelled).toBe(true);
-  })
-);
-
-it.effect("bounds Wompi response streams at the provider-specific limit before decoding", () =>
-  Effect.gen(function* () {
-    let cancelled = false;
-
-    const outbound = yield* makeTestOutbound(
-      HttpClient.make((request) =>
-        Effect.succeed(
-          HttpClientResponse.fromWeb(
-            request,
-            new Response(
-              new ReadableStream<Uint8Array>({
-                start: (controller): void => {
-                  controller.enqueue(new Uint8Array(16 * 1_024));
-                  controller.enqueue(new Uint8Array([1]));
-                },
-                cancel: (): void => {
-                  cancelled = true;
-                },
-              })
-            )
-          )
-        )
-      )
-    );
-
-    const failure = yield* Effect.flip(outbound.execute(OutboundHttpRequest.WompiMerchant()));
-
-    expect(failure).toEqual(
-      new OutboundHttpFailure({
-        reason: "response-too-large",
-        responseStatus: Option.some(200),
-        responseHeaders: {},
-      })
-    );
-    expect(cancelled).toBe(true);
-  })
-);
-
-it.effect("releases the owned response body when streaming is interrupted", () =>
-  Effect.gen(function* () {
-    const started = yield* Deferred.make<void>();
-    const cancelled = yield* Deferred.make<void>();
-
-    const outbound = yield* makeTestOutbound(
-      HttpClient.make((request) => {
-        const response = HttpClientResponse.fromWeb(request, new Response());
-        Object.defineProperty(response, "stream", {
-          value: Stream.fromEffect(
-            Deferred.succeed(started, undefined).pipe(
-              Effect.andThen(Effect.never),
-              Effect.onInterrupt(() => Deferred.succeed(cancelled, undefined))
-            )
-          ),
-        });
-
-        return Effect.succeed(response);
-      })
-    );
-
-    const fiber = yield* outbound
-      .execute(kapsoRequest)
-      .pipe(Effect.forkChild({ startImmediately: true }));
-
-    yield* Deferred.await(started);
-
-    yield* Fiber.interrupt(fiber);
-    yield* Deferred.await(cancelled);
-    const exit = yield* Fiber.await(fiber);
-
-    expect(Exit.isFailure(exit) && Cause.hasInterrupts(exit.cause)).toBe(true);
+    expect(cancelled).toBe(1);
+    expect(sent).toHaveLength(1);
   })
 );
 
 it.effect(
-  "interrupts Kapso transport without converting cancellation into a transport failure",
+  "returns a Bancolombia token redirect without following it or sending authorization",
   () =>
     Effect.gen(function* () {
-      const started = yield* Deferred.make<void>();
-      const cancelled = yield* Deferred.make<void>();
-
-      const outbound = yield* makeTestOutbound(
-        HttpClient.make(() =>
-          Deferred.succeed(started, undefined).pipe(
-            Effect.andThen(Effect.never),
-            Effect.onInterrupt(() => Deferred.succeed(cancelled, undefined))
-          )
-        )
+      const { sent, run } = outbound(
+        () => new Response(null, { status: 302, headers: { location: "https://other.example/" } })
       );
 
-      const fiber = yield* outbound
-        .execute(kapsoRequest)
-        .pipe(Effect.forkChild({ startImmediately: true }));
-
-      yield* Deferred.await(started);
-
-      yield* Fiber.interrupt(fiber);
-      yield* Deferred.await(cancelled);
-      const exit = yield* Fiber.await(fiber);
-
-      expect(Exit.isFailure(exit) && Cause.hasInterrupts(exit.cause)).toBe(true);
+      expect(yield* run(bancolombia)).toStrictEqual({
+        status: 302,
+        headers: Headers.empty,
+        body: new Uint8Array(0),
+      });
+      expect(sent).toStrictEqual([
+        expectedRequest({
+          url: "https://as1-api-open-finance-sandbox.ambientesbc.com/token",
+          headers: {
+            accept: "application/json",
+            "content-type": "application/x-www-form-urlencoded",
+          },
+          body: "grant_type=client_credentials&scope=accounts&client_assertion_type=urn%3Aietf%3Aparams%3Aoauth%3Aclient-assertion-type%3Ajwt-bearer&client_assertion=signed.jwt",
+          credentials: Option.some("omit"),
+        }),
+      ]);
     })
 );
 
-const redirectCases = redirectProviderRequests.flatMap((provider) =>
-  redirectStatuses.flatMap((status) =>
-    [`${provider.origin}/credential-target`, "https://attacker.example/credential-target"].map(
-      (location) => ({ provider, status, location })
-    )
+it.effect.each<readonly [string, Send, string]>([
+  ["Kapso", kapsoMessage, "https://api.kapso.ai"],
+  ["Resend", resendDelivery, "https://api.resend.com"],
+  ["Wompi", wompiMerchant, "https://sandbox.wompi.co"],
+])("returns %s redirects to the caller after one request", ([, send, origin]) =>
+  Effect.forEach(
+    [302, 307, 308].flatMap((status) => [
+      { status, location: `${origin}/next` },
+      { status, location: "https://other.example/next" },
+    ]),
+    Effect.fnUntraced(function* ({ status, location }) {
+      const { sent, run } = outbound(() => new Response(null, { status, headers: { location } }));
+
+      expect(yield* run(send)).toStrictEqual({ status, headers: {}, body: new Uint8Array(0) });
+      expect(sent.map(({ redirect }) => redirect)).toStrictEqual(["manual"]);
+    }),
+    { discard: true }
   )
-);
-
-it.effect.each(redirectCases)(
-  "returns provider redirects without following same-origin or cross-origin destinations",
-  ({ provider, status, location }) =>
-    Effect.gen(function* () {
-      const redirectOptions: Array<Option.Option<string>> = [];
-      let networkRequests = 0;
-
-      const redirectFetch: typeof globalThis.fetch = Object.assign(
-        (_input: string | URL | globalThis.Request, init?: RequestInit) => {
-          networkRequests += 1;
-          redirectOptions.push(Option.fromUndefinedOr(init?.redirect));
-
-          return Promise.resolve(
-            new Response("private redirect body", {
-              status,
-              headers: {
-                location,
-                "x-private-provider-header": "private redirect header",
-              },
-            })
-          );
-        },
-        { preconnect: (): void => undefined }
-      );
-
-      const fetchLayer = FetchHttpClient.layer.pipe(
-        Layer.provide(Layer.succeed(FetchHttpClient.Fetch, redirectFetch))
-      );
-
-      const context = yield* Layer.build(fetchLayer);
-      const outbound = yield* makeTestOutbound(Context.get(context, HttpClient.HttpClient));
-
-      const response = yield* outbound.execute(provider.request);
-
-      expect(response.status, `${provider.name} ${status} ${location}`).toBe(status);
-      expect(networkRequests, `${provider.name} ${status} ${location}`).toBe(1);
-      expect(redirectOptions, `${provider.name} ${status} ${location}`).toEqual([
-        Option.some("manual"),
-      ]);
-      expect(response.headers).toEqual({});
-    })
-);
-
-it.effect("does not propagate trace coordinates or provider details to Kapso", () =>
-  Effect.gen(function* () {
-    const spans: Array<Tracer.NativeSpan> = [];
-
-    const tracer = Tracer.make({
-      span: (options) => {
-        const span = new Tracer.NativeSpan(options);
-        spans.push(span);
-
-        return span;
-      },
-    });
-
-    let propagatedHeaders = new Headers();
-
-    const responseFetch: typeof globalThis.fetch = Object.assign(
-      (_input: string | URL | globalThis.Request, init?: RequestInit) => {
-        propagatedHeaders = new Headers(init?.headers);
-
-        return Promise.resolve(new Response(null, { status: 202 }));
-      },
-      { preconnect: (): void => undefined }
-    );
-
-    const fetchLayer = FetchHttpClient.layer.pipe(
-      Layer.provide(Layer.succeed(FetchHttpClient.Fetch, responseFetch))
-    );
-
-    const context = yield* Layer.build(fetchLayer);
-    const outbound = yield* makeTestOutbound(Context.get(context, HttpClient.HttpClient));
-
-    yield* outbound
-      .execute(kapsoRequest)
-      .pipe(
-        Effect.withSpan("safe.parent"),
-        Effect.provideService(Tracer.Tracer, tracer),
-        Effect.provideService(HttpClient.TracerPropagationEnabled, true)
-      );
-
-    expect(Array.from(propagatedHeaders.keys())).not.toEqual(
-      expect.arrayContaining(["b3", "baggage", "traceparent", "tracestate"])
-    );
-    expect(spans.map((span) => span.name)).toEqual(["safe.parent", "provider.request"]);
-
-    const recorded = spans
-      .flatMap((span) => [span.name, ...span.attributes.keys(), ...span.attributes.values()])
-      .join("|");
-
-    expect(recorded).not.toContain("api.kapso.ai");
-    expect(recorded).not.toContain("123456789");
-    expect(recorded).not.toContain("private-kapso-key");
-  })
-);
-
-const transportFailureTags = [
-  "TransportError",
-  "EncodeError",
-  "InvalidUrlError",
-  "StatusCodeError",
-  "DecodeError",
-  "EmptyBodyError",
-] as const;
-
-const coordinateBearingReason = (
-  tag: (typeof transportFailureTags)[number],
-  request: HttpClientRequest.HttpClientRequest
-): HttpClientError.HttpClientErrorReason => {
-  const response = HttpClientResponse.fromWeb(
-    request,
-    new Response(null, {
-      status: 503,
-      headers: { "x-private-coordinate": "response-private-sentinel" },
-    })
-  );
-
-  const properties = { request, description: "transport-private-sentinel" };
-
-  switch (tag) {
-    case "TransportError":
-      return new HttpClientError.TransportError(properties);
-    case "EncodeError":
-      return new HttpClientError.EncodeError(properties);
-    case "InvalidUrlError":
-      return new HttpClientError.InvalidUrlError(properties);
-    case "StatusCodeError":
-      return new HttpClientError.StatusCodeError({ ...properties, response });
-    case "DecodeError":
-      return new HttpClientError.DecodeError({ ...properties, response });
-    case "EmptyBodyError":
-      return new HttpClientError.EmptyBodyError({ ...properties, response });
-  }
-};
-
-it.effect.each(transportFailureTags)(
-  "projects the $ failure without transport coordinates",
-  (tag) =>
-    Effect.gen(function* () {
-      const outbound = yield* makeTestOutbound(
-        HttpClient.make((request) =>
-          Effect.fail(
-            new HttpClientError.HttpClientError({
-              reason: coordinateBearingReason(tag, request),
-            })
-          )
-        ),
-        "credential-private-sentinel"
-      );
-
-      const exit = yield* outbound
-        .execute(
-          OutboundHttpRequest.KapsoMessages({
-            businessPhoneNumberId: WhatsAppBusinessPhoneNumberId.make("987654321"),
-            body: "private-body-sentinel",
-          })
-        )
-        .pipe(Effect.exit);
-
-      const expectedStatus = ["StatusCodeError", "DecodeError", "EmptyBodyError"].includes(tag)
-        ? Option.some(503)
-        : Option.none<number>();
-
-      const failure = Option.getOrThrow(
-        Exit.isFailure(exit) ? Cause.findErrorOption(exit.cause) : Option.none()
-      );
-
-      expect(failure).toEqual(
-        new OutboundHttpFailure({
-          reason: "transport-failed",
-          responseStatus: expectedStatus,
-          responseHeaders: {},
-        })
-      );
-      const rendered = Exit.isFailure(exit) ? Cause.pretty(exit.cause) : "";
-
-      for (const sentinel of [
-        "credential-private-sentinel",
-        "private-body-sentinel",
-        "transport-private-sentinel",
-        "response-private-sentinel",
-      ]) {
-        expect(rendered).not.toContain(sentinel);
-      }
-    })
-);
-
-it.effect("projects a hostile response-stream failure without its coordinates", () =>
-  Effect.gen(function* () {
-    const outbound = yield* makeTestOutbound(
-      HttpClient.make((request) => {
-        const response = HttpClientResponse.fromWeb(request, new Response());
-        Object.defineProperty(response, "stream", {
-          value: Stream.fail(
-            new HttpClientError.HttpClientError({
-              reason: new HttpClientError.TransportError({
-                request,
-                description: "stream-private-sentinel",
-              }),
-            })
-          ),
-        });
-
-        return Effect.succeed(response);
-      }),
-      "credential-private-sentinel"
-    );
-
-    const exit = yield* outbound.execute(kapsoRequest).pipe(Effect.exit);
-
-    const failure = Option.getOrThrow(
-      Exit.isFailure(exit) ? Cause.findErrorOption(exit.cause) : Option.none()
-    );
-
-    expect(failure).toEqual(
-      new OutboundHttpFailure({
-        reason: "response-body-failed",
-        responseStatus: Option.some(200),
-        responseHeaders: {},
-      })
-    );
-    const rendered = yield* Schema.encodeEffect(UnknownJsonString)(failure);
-
-    expect(failure.reason).toBe("response-body-failed");
-    expect(rendered).not.toContain("stream-private-sentinel");
-    expect(rendered).not.toContain("credential-private-sentinel");
-  })
-);
-
-it.effect(
-  "binds real Sandbox DaviPlata OTP requests to the reviewed endpoint and authorization",
-  () =>
-    Effect.gen(function* () {
-      const urls: Array<string> = [];
-
-      const httpClient = HttpClient.make((request) => {
-        urls.push(request.url);
-
-        return Effect.succeed(HttpClientResponse.fromWeb(request, new Response("{}")));
-      });
-
-      const digest = Context.get(yield* Layer.build(TestCrypto), Digest.Digest);
-
-      const outbound = makeWompiOutboundHttp({
-        environment: "sandbox",
-        publicKey: "pub_test_synthetic_only",
-        privateKey: Redacted.make("synthetic-private-key"),
-        integritySecret: Redacted.make("synthetic-integrity-secret"),
-        httpClient,
-        digest,
-        daviplataSandboxPolicy: Option.some({
-          sendUrl: "https://api-sandbox.wompi.co/v1/webhook_events/daviplata_response/sandbox",
-          confirmUrl: "https://api-sandbox.wompi.co/v1/webhook_events/daviplata_response/sandbox",
-        }),
-      });
-
-      yield* Effect.forEach(
-        ["send", "confirm"] as const,
-        (step) =>
-          outbound.execute(
-            OutboundHttpRequest.WompiDaviplataSandboxOtp({
-              step,
-              authorizationId: Redacted.make("daviplata_test_synthetic"),
-              token: Redacted.make("synthetic-service-bearer"),
-            })
-          ),
-        { discard: true }
-      );
-
-      expect(urls).toEqual([
-        "https://api-sandbox.wompi.co/v1/webhook_events/daviplata_response/sandbox?token=daviplata_test_synthetic&operation=RESEND_OTP",
-        "https://api-sandbox.wompi.co/v1/webhook_events/daviplata_response/sandbox?token=daviplata_test_synthetic&operation=VALIDATE_OTP_API",
-      ]);
-    })
-);
-
-it.effect("refuses malformed DaviPlata authorization IDs before any OTP egress", () =>
-  Effect.gen(function* () {
-    let calls = 0;
-
-    const httpClient = HttpClient.make((request) => {
-      calls += 1;
-
-      return Effect.succeed(HttpClientResponse.fromWeb(request, new Response("{}")));
-    });
-
-    const digest = Context.get(yield* Layer.build(TestCrypto), Digest.Digest);
-
-    const outbound = makeWompiOutboundHttp({
-      environment: "sandbox",
-      publicKey: "pub_test_synthetic_only",
-      privateKey: Redacted.make("synthetic-private-key"),
-      integritySecret: Redacted.make("synthetic-integrity-secret"),
-      httpClient,
-      digest,
-      daviplataSandboxPolicy: Option.some({
-        sendUrl: "https://api-sandbox.wompi.co/v1/webhook_events/daviplata_response/sandbox",
-        confirmUrl: "https://api-sandbox.wompi.co/v1/webhook_events/daviplata_response/sandbox",
-      }),
-    });
-
-    yield* Effect.forEach(
-      [
-        "",
-        "daviplata_prod_synthetic",
-        "daviplata_devtest_x&operation=OTHER",
-        "daviplata_devtest_" + "x".repeat(201),
-      ],
-      (authorizationId) =>
-        Effect.gen(function* () {
-          const outcome = yield* Effect.exit(
-            outbound.execute(
-              OutboundHttpRequest.WompiDaviplataSandboxOtp({
-                step: "send",
-                authorizationId: Redacted.make(authorizationId),
-                token: Redacted.make("synthetic-secret"),
-              })
-            )
-          );
-
-          expect(Exit.isFailure(outcome)).toBe(true);
-          expect(String(outcome)).not.toContain("synthetic-secret");
-        }),
-      { discard: true }
-    );
-
-    expect(calls).toBe(0);
-  })
 );

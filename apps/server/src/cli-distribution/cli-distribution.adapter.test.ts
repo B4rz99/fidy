@@ -1,211 +1,189 @@
-import { afterEach, expect, vi } from "vitest";
 import { it } from "@effect/vitest";
-import { Deferred, Effect, Exit, Fiber, Option } from "effect";
+import { type Cause, Deferred, Effect, Exit, Fiber } from "effect";
+import { expect, vi } from "vitest";
 import publicWorker from "~/workers/public-worker";
 
-const environment: Parameters<typeof publicWorker.fetch>[1] = {
-  BROWSER_ORIGIN: "https://app.fidyapp.com",
-  LOCAL_CANONICAL_READ_BEARER: "",
-  PAT_ADMISSION_KEY: "test-only-admission-key-with-32-bytes",
-  RELEASE_GIT_SHA: "0123456789abcdef0123456789abcdef01234567",
-  CORE: { fetch: () => Promise.reject(new Error("Manifest must not access Core")) },
+const manifest = "https://github.com/B4rz99/fidy/releases/latest/download/latest.txt";
+
+const tagged = "https://github.com/B4rz99/fidy/releases/download/cli-v1.2.3/latest.txt";
+
+const asset =
+  "https://release-assets.githubusercontent.com/github-production-release-asset/1?token=signed";
+
+type ReleaseHost = (url: string, init: RequestInit) => Promise<Response>;
+
+const stubReleaseHost = (answer: ReleaseHost): ReturnType<typeof vi.fn<ReleaseHost>> => {
+  const host = vi.fn(answer);
+  vi.stubGlobal("fetch", (input: string | URL, init: RequestInit = {}) =>
+    host(String(input), init)
+  );
+
+  return host;
 };
 
-afterEach(() => vi.unstubAllGlobals());
+const requestLatest = (init: RequestInit = {}): Effect.Effect<Response, Cause.UnknownError> =>
+  Effect.tryPromise(() =>
+    publicWorker.fetch(new Request("https://api.fidyapp.com/cli/latest.txt?version=9.9.9", init), {
+      BROWSER_ORIGIN: "https://app.fidyapp.com",
+      LOCAL_CANONICAL_READ_BEARER: "",
+      PAT_ADMISSION_KEY: "",
+      RELEASE_GIT_SHA: "c".repeat(40),
+      CORE: { fetch: () => Promise.reject(new Error("Core must not be reached")) },
+    })
+  );
 
-it.effect("publishes the latest released CLI version anonymously as plain text", () =>
+const received = Effect.fn(function* (init: RequestInit = {}) {
+  const response = yield* requestLatest(init);
+
+  return { status: response.status, body: yield* Effect.tryPromise(() => response.text()) };
+});
+
+const unavailable = { status: 503, body: "CLI release unavailable.\n" };
+
+const redirect = (location: string): Response =>
+  new Response(null, { status: 302, headers: { location } });
+
+const makeAbortController = (): AbortController => new AbortController();
+
+const longestVersion = `1.2.${"3".repeat(60)}`;
+
+it.effect("publishes the latest version without passing the caller's request on", () =>
   Effect.gen(function* () {
-    vi.stubGlobal("fetch", () => Promise.resolve(new Response("0.1.2\n")));
+    const host = stubReleaseHost(() => Promise.resolve(new Response("1.2.3")));
 
-    const response = yield* Effect.tryPromise(() =>
-      publicWorker.fetch(new Request("https://api.fidyapp.com/cli/latest.txt"), environment)
-    );
+    const response = yield* requestLatest({
+      headers: { authorization: "Bearer private", cookie: "private=1" },
+    });
 
     expect(response.status).toBe(200);
-    expect(response.headers.get("content-type")).toContain("text/plain");
-    expect(yield* Effect.tryPromise(() => response.text())).toBe("0.1.2\n");
+    expect(response.headers.get("content-type")).toMatch(/^text\/plain\b/u);
+    expect(yield* Effect.tryPromise(() => response.text())).toBe("1.2.3\n");
+    expect(host).toHaveBeenCalledOnce();
+    const [url, init] = host.mock.lastCall ?? [];
+    const headers = new Headers(init?.headers);
+    expect(url).toBe(manifest);
+    expect(init).toMatchObject({ credentials: "omit", redirect: "manual" });
+    expect([headers.get("authorization"), headers.get("cookie")]).toEqual([null, null]);
   })
 );
 
 it.effect.each([
-  { name: "missing release", status: 404, body: "not found" },
-  { name: "upstream failure", status: 500, body: "0.1.2\n" },
-  { name: "malformed version", status: 200, body: "<html>application</html>" },
-  { name: "oversized version", status: 200, body: "1".repeat(65) },
-  { name: "provider body overflow", status: 200, body: "1".repeat(4097) },
-])("rejects $name without publishing a default version", ({ status, body }) =>
+  { release: "a version with its own newline", body: "1.2.3\n", expected: "1.2.3\n" },
+  { release: "a 64-byte version", body: longestVersion, expected: `${longestVersion}\n` },
+  { release: "a missing release", body: "1.2.3", status: 404 },
+  { release: "a failing host", body: "1.2.3", status: 500 },
+  { release: "a prefixed version", body: "v1.2.3" },
+  { release: "an incomplete version", body: "1.2" },
+  { release: "a version with a suffix", body: "1.2.3-rc.1" },
+  { release: "a 65-byte version", body: `${longestVersion}3` },
+])("answers $release with a version line or 503", ({ body, status = 200, expected }) =>
   Effect.gen(function* () {
-    vi.stubGlobal("fetch", () => Promise.resolve(new Response(body, { status })));
+    stubReleaseHost(() => Promise.resolve(new Response(body, { status })));
 
-    const response = yield* Effect.tryPromise(() =>
-      publicWorker.fetch(new Request("https://api.fidyapp.com/cli/latest.txt"), environment)
+    expect(yield* received()).toEqual(
+      expected === undefined ? unavailable : { status: 200, body: expected }
     );
-
-    expect(response.status).toBe(503);
-    expect(yield* Effect.tryPromise(() => response.text())).toBe("CLI release unavailable.\n");
   })
 );
 
-it.effect("rejects a write to the release pointer without contacting the upstream", () =>
+it.effect("stops reading a release body past 4,096 bytes", () =>
   Effect.gen(function* () {
-    const fetch = vi.fn(() => Promise.resolve(new Response("0.1.2\n")));
-    vi.stubGlobal("fetch", fetch);
+    const cancelled = vi.fn();
+    let chunks = 0;
 
-    const response = yield* Effect.tryPromise(() =>
-      publicWorker.fetch(
-        new Request("https://api.fidyapp.com/cli/latest.txt", { method: "POST" }),
-        environment
+    stubReleaseHost(() =>
+      Promise.resolve(
+        new Response(
+          new ReadableStream<Uint8Array>(
+            {
+              pull: (controller): void => {
+                chunks += 1;
+                controller.enqueue(new Uint8Array(1024).fill(49));
+
+                if (chunks === 8) controller.close();
+              },
+              cancel: cancelled,
+            },
+            { highWaterMark: 0 }
+          )
+        )
       )
     );
 
-    expect(response.status).toBe(405);
-    expect(fetch).not.toHaveBeenCalled();
+    expect(yield* received()).toEqual(unavailable);
+    expect(chunks).toBe(5);
+    expect(cancelled).toHaveBeenCalledOnce();
   })
 );
 
-const holdManifest = (signal: AbortSignal): Promise<Response> =>
-  Effect.runPromise(Effect.never, { signal });
+it.effect("refuses another method without contacting the release host", () =>
+  Effect.gen(function* () {
+    const host = stubReleaseHost(() => Promise.resolve(new Response("1.2.3")));
 
-it.effect("cancels the upstream manifest read when the public request is cancelled", () => {
-  const controller = new AbortController();
+    expect((yield* received({ method: "POST" })).status).toBe(405);
+    expect(host).not.toHaveBeenCalled();
+  })
+);
 
-  return Effect.gen(function* () {
-    const ready = yield* Deferred.make<void>();
-    let upstreamSignal = Option.none<AbortSignal>();
-    vi.stubGlobal("fetch", (_url: string, init: RequestInit) => {
-      upstreamSignal = Option.fromNullishOr(init.signal);
-      Deferred.doneUnsafe(ready, Effect.void);
+it.effect("aborts the release request when the public request is cancelled", () =>
+  Effect.gen(function* () {
+    const controller = makeAbortController();
+    const contacted = yield* Deferred.make<AbortSignal>();
 
-      return holdManifest(Option.getOrThrow(upstreamSignal));
+    stubReleaseHost((_url, { signal }) => {
+      const pending = Promise.withResolvers<Response>();
+
+      if (signal !== null && signal !== undefined) {
+        signal.addEventListener("abort", () => pending.reject(new Error("aborted")));
+        Deferred.doneUnsafe(contacted, Effect.succeed(signal));
+      }
+
+      return pending.promise;
     });
 
-    const request = new Request("https://api.fidyapp.com/cli/latest.txt", {
-      signal: controller.signal,
-    });
-
-    const fiber = yield* Effect.tryPromise(() => publicWorker.fetch(request, environment)).pipe(
+    const caller = yield* requestLatest({ signal: controller.signal }).pipe(
       Effect.exit,
       Effect.forkScoped
     );
 
-    yield* Deferred.await(ready);
+    const signal = yield* Deferred.await(contacted);
+    expect(signal.aborted).toBe(false);
     controller.abort();
-    expect(Exit.isFailure(yield* Fiber.join(fiber))).toBe(true);
-    expect(Option.getOrThrow(upstreamSignal).aborted).toBe(true);
-  }).pipe(Effect.scoped);
-});
-
-it.effect("does not forward caller credentials or destinations to the release host", () =>
-  Effect.gen(function* () {
-    const fetch = vi.fn((_url: string | URL | Request, _init?: RequestInit) =>
-      Promise.resolve(new Response("0.1.2\n"))
-    );
-
-    vi.stubGlobal("fetch", fetch);
-
-    const response = yield* Effect.tryPromise(() =>
-      publicWorker.fetch(
-        new Request("https://api.fidyapp.com/cli/latest.txt?url=https://attacker.invalid", {
-          headers: {
-            authorization: "Bearer private-caller-proof",
-            cookie: "private-session-proof",
-          },
-        }),
-        environment
-      )
-    );
-
-    expect(response.status).toBe(200);
-    expect(fetch).toHaveBeenCalledOnce();
-    const call = fetch.mock.calls.at(0);
-    expect(call).toBeDefined();
-    expect(call?.[0]).toEqual(
-      new URL("https://github.com/B4rz99/fidy-ai/releases/latest/download/latest.txt")
-    );
-    expect(call?.[1]?.redirect).toBe("manual");
-    const headers = new Headers(call?.[1]?.headers);
-    expect(headers.get("authorization")).toBeNull();
-    expect(headers.get("cookie")).toBeNull();
-    expect(call?.[1]?.credentials).toBe("omit");
+    expect(Exit.isFailure(yield* Fiber.join(caller))).toBe(true);
+    expect(signal.aborted).toBe(true);
   })
 );
 
-it.effect("follows only the bounded GitHub release asset redirect chain", () =>
+it.effect.each([
+  {
+    route: "follows two redirects to the release asset",
+    locations: [tagged, asset],
+    requested: [manifest, tagged, asset],
+    answer: { status: 200, body: "1.2.3\n" },
+  },
+  {
+    route: "refuses a redirect to another host",
+    locations: ["https://assets.example/github-production-release-asset/1"],
+    requested: [manifest],
+    answer: unavailable,
+  },
+  {
+    route: "gives up on a redirect loop after three requests",
+    locations: [tagged, tagged, tagged, tagged],
+    requested: [manifest, tagged, tagged],
+    answer: unavailable,
+  },
+])("$route", ({ locations, requested, answer }) =>
   Effect.gen(function* () {
-    const asset =
-      "https://release-assets.githubusercontent.com/github-production-release-asset/1/latest.txt?signature=private";
+    const remaining = [...locations];
 
-    const fetch = vi.fn((_url: string | URL | Request, _init?: RequestInit) =>
-      Promise.resolve(new Response(null, { status: 302, headers: { location: asset } }))
-    );
+    const host = stubReleaseHost(() => {
+      const location = remaining.shift();
 
-    fetch.mockImplementationOnce(() =>
-      Promise.resolve(
-        new Response(null, {
-          status: 302,
-          headers: {
-            location: "https://github.com/B4rz99/fidy-ai/releases/download/cli-v0.1.2/latest.txt",
-          },
-        })
-      )
-    );
-    fetch.mockImplementationOnce(() =>
-      Promise.resolve(new Response(null, { status: 302, headers: { location: asset } }))
-    );
-    fetch.mockImplementationOnce(() => Promise.resolve(new Response("0.1.2\n")));
-    vi.stubGlobal("fetch", fetch);
+      return Promise.resolve(location === undefined ? new Response("1.2.3") : redirect(location));
+    });
 
-    const response = yield* Effect.tryPromise(() =>
-      publicWorker.fetch(new Request("https://api.fidyapp.com/cli/latest.txt"), environment)
-    );
-
-    expect(response.status).toBe(200);
-    expect(fetch).toHaveBeenCalledTimes(3);
-  })
-);
-
-it.effect("refuses an upstream redirect to an unowned host", () =>
-  Effect.gen(function* () {
-    const fetch = vi.fn(() =>
-      Promise.resolve(
-        new Response(null, {
-          status: 302,
-          headers: { location: "https://attacker.invalid/latest.txt" },
-        })
-      )
-    );
-
-    vi.stubGlobal("fetch", fetch);
-
-    const response = yield* Effect.tryPromise(() =>
-      publicWorker.fetch(new Request("https://api.fidyapp.com/cli/latest.txt"), environment)
-    );
-
-    expect(response.status).toBe(503);
-    expect(fetch).toHaveBeenCalledOnce();
-  })
-);
-
-it.effect("stops an allowed redirect loop after three upstream requests", () =>
-  Effect.gen(function* () {
-    const fetch = vi.fn(() =>
-      Promise.resolve(
-        new Response(null, {
-          status: 302,
-          headers: {
-            location: "https://github.com/B4rz99/fidy-ai/releases/download/cli-v0.1.2/latest.txt",
-          },
-        })
-      )
-    );
-
-    vi.stubGlobal("fetch", fetch);
-
-    const response = yield* Effect.tryPromise(() =>
-      publicWorker.fetch(new Request("https://api.fidyapp.com/cli/latest.txt"), environment)
-    );
-
-    expect(response.status).toBe(503);
-    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(yield* received()).toEqual(answer);
+    expect(host.mock.calls.map(([url]) => url)).toEqual(requested);
   })
 );

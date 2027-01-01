@@ -28,6 +28,7 @@ import { hostedInferenceInternal } from "./inference";
 import { hostedOutputTokenReserve } from "./limits";
 import { exactTranscriptPromptInternal } from "./prompt";
 import { openAiProviderSchema } from "./provider-schema";
+import { openAiRequestUnits } from "./request-units";
 import generatedToolParameters from "./tool-parameters.generated.json";
 
 type OpenAiInputItem = OpenAiRequest["messages"][number];
@@ -58,7 +59,7 @@ const providerResponseMaximumKibibytes = 512;
 
 const providerResponseMaximumBytes = providerResponseMaximumKibibytes * bytesPerKibibyte;
 
-const hostedContextTokens = 256_000;
+const approvedModelMaximumInputTokens = 922_000;
 
 const HTTP_OK_MINIMUM = 200;
 
@@ -112,8 +113,8 @@ const ProviderResponse = Schema.Struct({
       message: Schema.Struct({
         role: Schema.Literal("assistant"),
         content: Schema.NullOr(Schema.String),
-        refusal: Schema.optionalKey(Schema.NullOr(Schema.String)),
-        tool_calls: Schema.optionalKey(Schema.Array(ProviderFunctionCall)),
+        refusal: Schema.String.pipe(Schema.NullOr, Schema.optionalKey),
+        tool_calls: ProviderFunctionCall.pipe(Schema.Array, Schema.optionalKey),
       }),
       finish_reason: Schema.Literals([
         "stop",
@@ -211,25 +212,36 @@ const projectTool = (message: Prompt.ToolMessageEncoded): ReadonlyArray<OpenAiIn
     return { role: "tool", tool_call_id: part.id, content: JSON.stringify(part.result) };
   });
 
+const projectUser = (message: Prompt.UserMessageEncoded): OpenAiInputItem => {
+  const parts = promptParts(message.content);
+  const [first] = parts;
+
+  if (first?.type === "file" && parts.length === 1 && Predicate.isString(first.data)) {
+    const url = `data:${first.mediaType};base64,${first.data}`;
+
+    return { role: "user", content: [{ type: "image_url", image_url: { url, detail: "high" } }] };
+  }
+
+  return {
+    role: "user",
+    content: parts
+      .map((part) => {
+        if (part.type !== "text") {
+          throw new Error("Hosted context contains unsupported User media");
+        }
+
+        return part.text;
+      })
+      .join("\n"),
+  };
+};
+
 const projectMessage = (message: Prompt.MessageEncoded): ReadonlyArray<OpenAiInputItem> => {
   switch (message.role) {
     case "system":
       return [{ role: "system", content: message.content }];
     case "user":
-      return [
-        {
-          role: "user",
-          content: promptParts(message.content)
-            .map((part) => {
-              if (part.type !== "text") {
-                throw new Error("Hosted context contains unsupported User media");
-              }
-
-              return part.text;
-            })
-            .join("\n"),
-        },
-      ];
+      return [projectUser(message)];
     case "assistant":
       return projectAssistant(message);
     case "tool":
@@ -316,9 +328,9 @@ const makeTextRequest = (
 };
 
 const capacityCheck = (request: OpenAiRequest): Effect.Effect<number, HostedInferenceError> => {
-  const inputTokens = tokenUpperBound(JSON.stringify(request));
+  const inputTokens = openAiRequestUnits(request);
 
-  return inputTokens + hostedOutputTokenReserve > hostedContextTokens
+  return inputTokens > approvedModelMaximumInputTokens
     ? Effect.fail(
         new HostedInferenceError({
           reason: HostedInferenceFailureReason.CapacityExceeded({ inputTokens }),

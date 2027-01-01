@@ -39,11 +39,13 @@ const ManualSourceAttestation = Schema.Struct({
   ...SourceAttestationCommon.fields,
   kind: Schema.Literal("manual"),
   reviewItemId: Schema.OptionFromOptionalKey(Schema.String.check(Schema.isUUID())),
-  userProvidedFields: Schema.OptionFromOptionalKey(
-    Schema.Array(
-      Schema.Literals(["money", "direction", "counterparty", "occurredAt", "categoryId"])
-    )
-  ),
+  userProvidedFields: Schema.Literals([
+    "money",
+    "direction",
+    "counterparty",
+    "occurredAt",
+    "categoryId",
+  ]).pipe(Schema.Array, Schema.OptionFromOptionalKey),
 });
 
 export const StatementLineSourceAttestation = Schema.Struct({
@@ -76,7 +78,13 @@ const ConnectionMovementSource = Schema.Struct({
   kind: Schema.Literal("connection-movement"),
 });
 
+const ReceiptPhotoSource = Schema.Struct({
+  ...SourceAttestationCommon.fields,
+  kind: Schema.Literal("receipt-photo"),
+});
+
 export const SourceAttestation = Schema.Union([
+  ReceiptPhotoSource,
   ConnectionMovementSource,
   ManualSourceAttestation,
   StatementLineSourceAttestation,
@@ -85,7 +93,10 @@ export const SourceAttestation = Schema.Union([
 
 export type SourceAttestation = typeof SourceAttestation.Type;
 
+export const userReviewedInterpretation = "user-reviewed-v1";
+
 export const SourceAttestationKind = Schema.Union([
+  ReceiptPhotoSource.fields.kind,
   ConnectionMovementSource.fields.kind,
   ManualSourceAttestation.fields.kind,
   StatementLineSourceAttestation.fields.kind,

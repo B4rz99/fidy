@@ -1,4 +1,4 @@
-import { BigDecimal, DateTime, Effect, Option, Schema } from "effect";
+import { Array as Arr, BigDecimal, DateTime, Effect, Option, Schema } from "effect";
 import type { ReadonlyMoney } from "~/kernel/money.pure";
 import {
   InvalidRecurringEdit,
@@ -113,7 +113,7 @@ export const projectDates = ({
   for (
     let date = firstWeeklyDate(plan.firstDate, from, step);
     date <= end;
-    date = DateTime.formatIsoDateUtc(DateTime.add(DateTime.makeUnsafe(date), { days: step }))
+    date = DateTime.makeUnsafe(date).pipe(DateTime.add({ days: step }), DateTime.formatIsoDateUtc)
   ) {
     dates.push(date);
   }
@@ -128,8 +128,9 @@ const firstWeeklyDate = (anchor: string, from: string, step: number): string => 
     (DateTime.toEpochMillis(DateTime.makeUnsafe(from)) - DateTime.toEpochMillis(first)) /
     millisecondsPerDay;
 
-  return DateTime.formatIsoDateUtc(
-    DateTime.add(first, { days: Math.max(0, Math.ceil(elapsed / step) * step) })
+  return first.pipe(
+    DateTime.add({ days: Math.max(0, Math.ceil(elapsed / step) * step) }),
+    DateTime.formatIsoDateUtc
   );
 };
 
@@ -306,20 +307,34 @@ const generatedDates = (
   from: string,
   through: string
 ): ReadonlyArray<string> =>
-  plan.revisions.flatMap((revision, index) =>
-    projectDates({
+  plan.revisions.flatMap((revision, index) => {
+    const next = plan.revisions[index + 1];
+
+    if (revision.from > through || (next !== undefined && next.from <= from)) return [];
+
+    return projectDates({
       plan: revision.plan,
       from: revision.from > from ? revision.from : from,
       through,
-    }).filter((date) => {
-      const next = plan.revisions[index + 1];
-
-      return (next === undefined || date < next.from) && trackedOn({ plan, date });
-    })
-  );
+    }).filter((date) => (next === undefined || date < next.from) && trackedOn({ plan, date }));
+  });
 
 const occurrenceKey = (entry: Readonly<{ planId: string; date: string }>): string =>
   `${entry.planId}:${entry.date}`;
+
+const todayByTimeZone = (now: DateTime.Utc): ((plan: RecurringPlanInput) => string) => {
+  const dates = new Map<string, string>();
+
+  return ({ timeZone }) => {
+    const known = dates.get(timeZone);
+
+    if (known !== undefined) return known;
+    const today = DateTime.formatIsoDate(DateTime.makeZonedUnsafe(now, { timeZone }));
+    dates.set(timeZone, today);
+
+    return today;
+  };
+};
 
 export const projectRecurringMonth = ({
   document,
@@ -336,18 +351,20 @@ export const projectRecurringMonth = ({
     DateTime.makeUnsafe(from).pipe(DateTime.add({ months: 1 }), DateTime.subtract({ days: 1 }))
   );
 
-  const exceptions = Map.groupBy(document.exceptions, occurrenceKey);
-  const fulfillments = Map.groupBy(document.fulfillments, occurrenceKey);
+  const exceptions = Arr.groupBy(document.exceptions, occurrenceKey);
+  const fulfillments = Arr.groupBy(document.fulfillments, occurrenceKey);
 
-  const retained = Map.groupBy(
+  const retained = Arr.groupBy(
     [...document.exceptions, ...document.fulfillments],
     (entry) => entry.planId
   );
 
+  const today = todayByTimeZone(now);
+
   type SchedulePlan = RecurringSchedule["plans"][number];
 
   const expectedInMonth = (plan: SchedulePlan, date: string): boolean => {
-    const exception = exceptions.get(occurrenceKey({ planId: plan.id, date }))?.[0];
+    const exception = exceptions[occurrenceKey({ planId: plan.id, date })]?.[0];
     const expectedDate = exception?.replacement?.firstDate ?? date;
 
     return expectedDate >= from && expectedDate <= through;
@@ -357,13 +374,12 @@ export const projectRecurringMonth = ({
     occurrenceAt({
       document: {
         ...document,
-        exceptions: exceptions.get(occurrenceKey({ planId: plan.id, date })) ?? [],
-        fulfillments: fulfillments.get(occurrenceKey({ planId: plan.id, date })) ?? [],
+        exceptions: exceptions[occurrenceKey({ planId: plan.id, date })] ?? [],
+        fulfillments: fulfillments[occurrenceKey({ planId: plan.id, date })] ?? [],
       },
       plan,
       date,
-      today: (input) =>
-        DateTime.formatIsoDate(DateTime.makeZonedUnsafe(now, { timeZone: input.timeZone })),
+      today,
     });
 
   const isShown = (plan: SchedulePlan, item: RecurringOccurrence): boolean =>
@@ -373,7 +389,7 @@ export const projectRecurringMonth = ({
     .flatMap((plan) => {
       const dates = new Set([
         ...generatedDates(plan, from, through),
-        ...(retained.get(plan.id) ?? []).map((entry) => entry.date),
+        ...(retained[plan.id] ?? []).map((entry) => entry.date),
       ]);
 
       return [...dates].flatMap((date) => {
@@ -428,17 +444,23 @@ export const validAssociation = ({
   plan,
   fact,
 }: Readonly<{ plan: RecurringPlanInput; fact: RecurringMatchFact }>): boolean =>
-  plan.currency === fact.money.currency &&
-  (plan.kind === "income" ? fact.direction === "inflow" : fact.direction === "outflow");
+  plan.currency === fact.money.currency && fact.direction === expectedDirection(plan);
+
+const expectedDirection = (plan: RecurringPlanInput): RecurringMatchFact["direction"] =>
+  plan.kind === "income" ? "inflow" : "outflow";
+
+const exactAmount = (plan: RecurringPlanInput): Option.Option<ReadonlyMoney["amount"]> =>
+  plan.amountMode === "fixed" && plan.accountId === undefined && plan.counterparty !== undefined
+    ? Option.fromUndefinedOr(plan.money?.amount)
+    : Option.none();
 
 const comparable = (plan: RecurringPlanInput, fact: RecurringMatchFact): boolean => {
-  if (plan.amountMode !== "fixed" || plan.accountId !== undefined) return false;
-
   if (plan.counterparty === undefined || fact.counterparty === undefined) return false;
 
-  if (normalized(plan.counterparty) !== normalized(fact.counterparty)) return false;
-
-  return plan.money !== undefined && BigDecimal.equals(plan.money.amount, fact.money.amount);
+  return (
+    Option.exists(exactAmount(plan), (amount) => BigDecimal.equals(amount, fact.money.amount)) &&
+    normalized(plan.counterparty) === normalized(fact.counterparty)
+  );
 };
 
 export const validRecurringFulfillment = ({
@@ -457,12 +479,21 @@ export const validRecurringFulfillment = ({
   validAssociation({ plan, fact }) &&
   (mark.automatic !== true || comparable(plan, fact));
 
-const qualifies = (item: RecurringOccurrence, fact: RecurringMatchFact): boolean => {
-  if (item.status === "completed" || item.status === "skipped" || item.fulfillments.length > 0) {
-    return false;
-  }
+const awaitsPayment = (item: RecurringOccurrence): boolean =>
+  item.status !== "completed" && item.status !== "skipped" && item.fulfillments.length === 0;
 
-  if (!comparable(item.plan, fact)) return false;
+export const expectedPayments = (
+  items: ReadonlyArray<RecurringOccurrence>
+): ReadonlyArray<Pick<RecurringMatchFact, "money" | "direction">> =>
+  items.filter(awaitsPayment).flatMap(({ plan }) =>
+    Option.toArray(exactAmount(plan)).map((amount) => ({
+      money: { amount, currency: plan.currency },
+      direction: expectedDirection(plan),
+    }))
+  );
+
+const qualifies = (item: RecurringOccurrence, fact: RecurringMatchFact): boolean => {
+  if (!awaitsPayment(item) || !comparable(item.plan, fact)) return false;
 
   const drift =
     Math.abs(
@@ -476,11 +507,11 @@ const qualifies = (item: RecurringOccurrence, fact: RecurringMatchFact): boolean
 export const recurringMatchCandidates = ({
   document,
   items,
-  facts,
+  factsFor,
 }: Readonly<{
   document: RecurringSchedule;
   items: ReadonlyArray<RecurringOccurrence>;
-  facts: ReadonlyArray<RecurringMatchFact>;
+  factsFor: (item: RecurringOccurrence) => ReadonlyArray<RecurringMatchFact>;
 }>): ReadonlyArray<Readonly<{ item: RecurringOccurrence; fact: RecurringMatchFact }>> => {
   const allocated = new Set([
     ...document.excludedTransactionIds,
@@ -490,7 +521,7 @@ export const recurringMatchCandidates = ({
   ]);
 
   const pairs = items.flatMap((item) =>
-    facts
+    factsFor(item)
       .filter((fact) => !allocated.has(fact.id) && qualifies(item, fact))
       .map((fact) => ({ item, fact }))
   );
@@ -516,9 +547,32 @@ export const uniqueRecurringMatches = (
   );
 };
 
-export const proposeRecurringMatches = (
-  input: Parameters<typeof recurringMatchCandidates>[0]
-): ReadonlyArray<RecurringMatch> => uniqueRecurringMatches(recurringMatchCandidates(input));
+export const automaticFulfillments = (
+  matches: ReadonlyArray<
+    Readonly<{ item: Pick<RecurringOccurrence, "planId" | "date">; fact: RecurringMatchFact }>
+  >
+): ReadonlyArray<RecurringFulfillment> =>
+  matches.map(({ item, fact }) => ({
+    id: fact.id,
+    planId: item.planId,
+    date: item.date,
+    actualDate: fact.date,
+    money: fact.money,
+    transactionId: fact.id,
+    settled: true,
+    automatic: true,
+  }));
+
+export const proposeRecurringMatches = ({
+  document,
+  items,
+  facts,
+}: Readonly<{
+  document: RecurringSchedule;
+  items: ReadonlyArray<RecurringOccurrence>;
+  facts: ReadonlyArray<RecurringMatchFact>;
+}>): ReadonlyArray<RecurringMatch> =>
+  uniqueRecurringMatches(recurringMatchCandidates({ document, items, factsFor: () => facts }));
 
 export const filterRecurring = ({
   items,
@@ -859,10 +913,13 @@ const reverse = (
   });
 };
 
-const decide = (
-  document: RecurringDocument,
-  edit: RecurringEdit
-): Option.Option<RecurringDocument> => {
+export const recurringAfter = ({
+  document,
+  edit,
+}: Readonly<{
+  document: RecurringDocument;
+  edit: RecurringEdit;
+}>): Option.Option<RecurringDocument> => {
   switch (edit.kind) {
     case "create":
       return create(document, edit);
@@ -881,6 +938,124 @@ const decide = (
   }
 };
 
+const changesPayment = (
+  edit: RecurringEdit,
+  { planId, date }: Readonly<{ planId: string; date: string }>
+): boolean => {
+  if (edit.kind === "fulfill") return sameKey(edit.fulfillment, { planId, date });
+
+  if (edit.kind !== "edit" || edit.planId !== planId) return false;
+
+  return edit.scope === "once" ? date === edit.date : date >= edit.date;
+};
+
+export const withoutStaleMarks = ({
+  document,
+  invalid,
+  edit,
+}: Readonly<{
+  document: RecurringDocument;
+  invalid: ReadonlyArray<string>;
+  edit: RecurringEdit;
+}>): RecurringDocument => {
+  const isStale = (mark: RecurringDocument["fulfillments"][number]): boolean =>
+    invalid.includes(mark.id) && changesPayment(edit, mark);
+
+  const fulfillments = document.fulfillments.filter((mark) => !isStale(mark));
+
+  if (edit.kind !== "fulfill" || edit.fulfillment.transactionId !== undefined) {
+    return { ...document, fulfillments };
+  }
+
+  const freed = document.fulfillments.flatMap((mark) =>
+    mark.transactionId !== undefined && isStale(mark) ? [mark.transactionId] : []
+  );
+
+  return {
+    ...document,
+    fulfillments,
+    excludedTransactionIds: [...new Set([...document.excludedTransactionIds, ...freed])],
+  };
+};
+
+const replacingOnly = (
+  fulfillments: RecurringDocument["fulfillments"],
+  { fulfillment, replaces }: Extract<RecurringEdit, { kind: "fulfill" }>
+): RecurringEdit =>
+  fulfillments.some(({ id }) => id === replaces)
+    ? { kind: "fulfill", fulfillment, replaces }
+    : { kind: "fulfill", fulfillment };
+
+const fulfillmentOver = (
+  document: RecurringDocument,
+  edit: Extract<RecurringEdit, { kind: "fulfill" }>
+): Option.Option<RecurringEdit> => {
+  const { id, planId, date, settled, transactionId } = edit.fulfillment;
+  const item = readRecurringOccurrence({ document, planId, date });
+
+  if (Option.isNone(item)) return Option.some(edit);
+
+  const { status, fulfillments, remaining } = item.value;
+
+  if (status === "completed") return Option.none();
+
+  const last = fulfillments.at(-1);
+
+  if (last === undefined || !settled || transactionId !== undefined) {
+    return Option.some(replacingOnly(fulfillments, edit));
+  }
+
+  return Option.some(
+    remaining !== undefined && BigDecimal.isPositive(remaining.amount)
+      ? { kind: "fulfill", fulfillment: { ...edit.fulfillment, money: remaining } }
+      : { kind: "fulfill", fulfillment: { ...last, id, settled }, replaces: last.id }
+  );
+};
+
+const isCreated = (
+  { plans, suggestions }: RecurringDocument,
+  edit: Extract<RecurringEdit, { kind: "create" }>
+): boolean =>
+  plans.some(({ id }) => id === edit.id) ||
+  suggestions.some(
+    ({ seriesId, disposition }) => seriesId === edit.seriesId && disposition === "linked"
+  );
+
+const isStopped = (
+  { plans }: RecurringDocument,
+  { action, planId }: Extract<RecurringEdit, { kind: "lifecycle" }>
+): boolean =>
+  action === "stop" && plans.some(({ id, stoppedOn }) => id === planId && stoppedOn !== undefined);
+
+const hasResult = (
+  document: RecurringDocument,
+  edit: Exclude<RecurringEdit, { kind: "fulfill" }>
+): boolean => {
+  switch (edit.kind) {
+    case "create":
+      return isCreated(document, edit);
+    case "suggestion":
+      return (
+        edit.action === "dismiss" &&
+        document.suggestions.some(({ seriesId }) => seriesId === edit.seriesId)
+      );
+    case "lifecycle":
+      return isStopped(document, edit);
+    case "edit":
+    case "skip":
+    case "reverse":
+      return false;
+  }
+};
+
+export const recurringEditOver = ({
+  document,
+  edit,
+}: Readonly<{ document: RecurringDocument; edit: RecurringEdit }>): Option.Option<RecurringEdit> =>
+  edit.kind === "fulfill"
+    ? fulfillmentOver(document, edit)
+    : Option.liftPredicate(edit, () => !hasResult(document, edit));
+
 export const applyRecurringEdit = ({
   document,
   command,
@@ -888,8 +1063,11 @@ export const applyRecurringEdit = ({
   RecurringDocument,
   InvalidRecurringEdit
 > => {
-  if (document.revision !== command.expectedRevision) return Effect.fail(invalid());
-  const next = decide(document, command.edit);
+  if (command.expectedRevision !== "latest" && document.revision !== command.expectedRevision) {
+    return Effect.fail(invalid());
+  }
+
+  const next = recurringAfter({ document, edit: command.edit });
 
   if (Option.isNone(next)) return Effect.fail(invalid());
 

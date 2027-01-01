@@ -28,7 +28,7 @@ import {
 import { useTheme } from "@/ui/components/theme";
 import { MonthlyOverview, RecurringToolbar } from "./controls";
 import { FiltersForm } from "./filters";
-import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
+import ArrowDown01Icon from "@hugeicons/core-free-icons/ArrowDown01Icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { MonthCalendar } from "./month";
 import { OccurrenceList } from "./occurrence-list";
@@ -340,10 +340,6 @@ const PreviousItems = ({
       Pendientes de meses anteriores{view.previous.length > 0 ? ` · ${view.previous.length}` : ""}
     </summary>
     <div className="mt-3 grid min-w-0 gap-3">
-      <p className="text-xs text-muted-foreground">
-        Conservan los totales de su mes original. La ausencia de una transacción no significa que
-        estén vencidos.
-      </p>
       {view.previous.length === 0 ? (
         <p className="text-sm text-muted-foreground">
           Sin pendientes en el mes anterior consultado.
@@ -471,12 +467,12 @@ const useDraftingPanel = (
       Option.match(draft.kept, { onNone: blank, onSome: (initial) => creation(initial, true) }),
     control: {
       track: draft.track,
-      discard: () => {
+      discard: (): void => {
         blank();
         draft.clear();
       },
     },
-    cancel: () => {
+    cancel: (): void => {
       setPanel(Option.none());
 
       if (isCreation(workspace.panel)) draft.clear();
@@ -844,17 +840,15 @@ const EmptyMonth = ({
   filters,
   applyFilters,
 }: Readonly<{ filters: Filters; applyFilters: (filters: Filters) => void }>): JSX.Element => (
-  <div data-recurring-slot="empty" className="min-w-0 [overflow-wrap:anywhere]">
+  <div
+    data-recurring-slot="empty"
+    className="grid min-w-0 justify-items-start gap-3 [overflow-wrap:anywhere]"
+  >
     <h2 className="font-medium">
       {Object.keys(filters).length > 0
         ? "Sin resultados para estos filtros"
         : "Sin recurrentes para este mes"}
     </h2>
-    <p className="mt-2 text-sm text-muted-foreground">
-      {Object.keys(filters).length > 0
-        ? "Prueba otros filtros o límpialos para ver los recurrentes del mes."
-        : "Crea un recurrente, revisa los patrones detectados o consulta otro mes."}
-    </p>
     {Object.keys(filters).length > 0 ? (
       <Button
         contentLayout="wrap"

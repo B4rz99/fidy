@@ -62,9 +62,21 @@ export const hasKeywordRule = ({
   );
 };
 
-export const canCreateKeywordRule = (
-  rules: ReadonlyArray<CategoryRule<string>>
-): Effect.Effect<boolean> => Effect.succeed(rules.length < maximumKeywordRulesPerUser);
+export const canCreateKeywordRule = ({
+  rules,
+  earlierOperations,
+}: Readonly<{
+  readonly rules: ReadonlyArray<CategoryRule<string>>;
+  readonly earlierOperations: ReadonlyArray<string>;
+}>): Effect.Effect<boolean> => {
+  const times = (operation: string): number =>
+    earlierOperations.filter((earlier) => earlier === operation).length;
+
+  const retained =
+    rules.length + times("categories.createKeywordRule") - times("categories.deleteKeywordRule");
+
+  return Effect.succeed(retained < maximumKeywordRulesPerUser);
+};
 
 type KnownCategories<Category extends string> = Readonly<{
   readonly caller: Option.Option<Category>;
@@ -74,4 +86,7 @@ type KnownCategories<Category extends string> = Readonly<{
 export const findKnownCaptureCategory = <Category extends string>(
   choices: KnownCategories<Category>
 ): Effect.Effect<Option.Option<Category>> =>
-  Effect.succeed(Option.orElse(choices.caller, () => choices.keywordRule));
+  choices.caller.pipe(
+    Option.orElse(() => choices.keywordRule),
+    Effect.succeed
+  );

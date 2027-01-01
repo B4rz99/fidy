@@ -1,8 +1,10 @@
+import { settleStatementReview } from "./statement-settlement";
 import { hostedStatements } from "./local-statement-scope";
 import { localClarificationReview } from "./oauth-review";
 import { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
 import { Clock, Effect, Option, Schema } from "effect";
 import { UserContext, type UserId } from "~/identity/model.pure";
+import { StatementLineInterpretation } from "~/ingestion/model.pure";
 import type { TransactionExtraction } from "~/transactions/model.pure";
 import { protectConsentStatement } from "~/consent/operations";
 import { ConsentSubject } from "~/consent/declarations";
@@ -98,8 +100,8 @@ const reviewedLineCapture = Effect.fn(function* (
   { user, current }: DecisionOwner,
   extraction: Option.Option<TransactionExtraction>
 ) {
-  return yield* Effect.transposeOption(
-    Option.map(extraction, (value) =>
+  return yield* extraction.pipe(
+    Option.map((value) =>
       prepareSourcedCapture(
         { ...value, categoryId: Option.none(), notes: Option.none() },
         { userId: user, current },
@@ -112,9 +114,13 @@ const reviewedLineCapture = Effect.fn(function* (
           recordNumber: row.record,
           sha256: row.sha,
           format: row.format,
+          interpretation: Schema.encodeSync(StatementLineInterpretation)({
+            currencyBasis: "reviewed",
+          }),
         }
       )
-    )
+    ),
+    Effect.transposeOption
   );
 });
 
@@ -161,12 +167,7 @@ export const prepareLocalDecision = Effect.fn(function* (
         return yield* new CanonicalAdmissionUnavailable({ cause: "statement_decision" });
       }
 
-      if (tx !== null) {
-        yield* sql`UPDATE statement_backfill SET consumed_at_ms=coalesce(consumed_at_ms,${current}) WHERE user_id=${user} AND submission_id=${row.id}`;
-      }
-
-      yield* sql`UPDATE statement_submissions SET clarification_state='completed',clarification_ended_at_ms=${current} WHERE id=${row.id} AND user_id=${user} AND NOT EXISTS(SELECT 1 FROM ingestion_review_items WHERE statement_submission_id=${row.id} AND coalesce(workspace_state,'pending')='pending')`;
-      yield* sql`DELETE FROM statement_backfill WHERE user_id=${user} AND submission_id=${row.id} AND consumed_at_ms IS NULL AND EXISTS(SELECT 1 FROM statement_submissions WHERE id=${row.id} AND clarification_state='completed')`;
+      yield* settleStatementReview({ user, id: row.id, current, captured: tx !== null });
 
       return Option.isSome(committed)
         ? { ...committed.value, status: 200 }

@@ -17,6 +17,7 @@ import {
   type InsightTemplateSender,
   type InvalidWhatsAppPayload,
   type InvalidWhatsAppSignature,
+  type UnreadableKind,
   type WeeklyQuestionSender,
   type WhatsAppBusinessPhoneNumberId,
   type WhatsAppDelivery,
@@ -122,7 +123,17 @@ export const whatsAppDirectSender = (
     });
 };
 
-export const voiceUnavailableSender = (
+const unreadableTexts: Readonly<Record<typeof UnreadableKind.Type, TranscriptText>> = {
+  voice: TranscriptText.make("No pude procesar la nota de voz. Envíala de nuevo o escríbeme."),
+  edit: TranscriptText.make(
+    "No puedo ver los mensajes editados. Escríbeme el cambio en un mensaje nuevo."
+  ),
+  other: TranscriptText.make(
+    "Por ahora solo leo texto, notas de voz, fotos de recibos y extractos en CSV o Excel."
+  ),
+};
+
+export const unreadableSender = (
   input: Readonly<{
     apiKey: Redacted.Redacted<string>;
     httpClient: HttpClient.HttpClient;
@@ -130,11 +141,12 @@ export const voiceUnavailableSender = (
   }>
 ): ((
   request: Readonly<{
+    kind: typeof UnreadableKind.Type;
     caller: WhatsAppInboundEvent["caller"];
     phoneNumberId: WhatsAppBusinessPhoneNumberId;
   }>
 ) => ReturnType<WhatsAppDelivery["sendText"]>) => {
-  const client = makeWhatsAppDelivery({
+  const client = buildDelivery({
     deliveryMode: "bsuid",
     sandboxPhoneNumberId: input.sandboxPhoneNumberId,
     outboundHttp: makeKapsoOutboundHttp(input),
@@ -142,6 +154,7 @@ export const voiceUnavailableSender = (
 
   return (
     request: Readonly<{
+      kind: typeof UnreadableKind.Type;
       caller: WhatsAppInboundEvent["caller"];
       phoneNumberId: WhatsAppBusinessPhoneNumberId;
     }>
@@ -153,7 +166,7 @@ export const voiceUnavailableSender = (
         recipient: request.caller.businessScopedUserId,
         sandboxPhone: request.caller.phoneNumber,
       },
-      text: TranscriptText.make("No pude procesar la nota de voz. Envíala de nuevo o escríbeme."),
+      text: unreadableTexts[request.kind],
       opaqueCallbackData: Option.none(),
     });
 };

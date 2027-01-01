@@ -1,153 +1,182 @@
-// @vitest-environment node
-
-import { it } from "@effect/vitest";
-import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Option } from "effect";
-import { HttpClient, type HttpClientError, HttpClientResponse } from "effect/http";
+import { expect, it } from "@effect/vitest";
+import { Deferred, Effect, Fiber, Queue } from "effect";
+import { HttpClient, HttpClientResponse } from "effect/http";
 import { TestClock } from "effect/testing";
-import { assert, expect } from "vitest";
 import { checkDependencyUpdates } from "./check-dependency-updates";
 
-const clientLayer = (
-  handler: (request: Parameters<typeof HttpClientResponse.fromWeb>[0]) => Response
-): Layer.Layer<HttpClient.HttpClient> =>
-  Layer.succeed(
-    HttpClient.HttpClient,
-    HttpClient.makeWith<
-      HttpClientError.HttpClientError,
-      never,
-      HttpClientError.HttpClientError,
-      never
-    >(
-      (effect) =>
-        Effect.map(effect, (request) => HttpClientResponse.fromWeb(request, handler(request))),
-      Effect.succeed
-    )
+const byteBudget = 64 * 1024 * 1024;
+
+const overBudget = "CheckFailed: Registry response exceeded its byte budget";
+
+const unreadable = (name: string): string =>
+  `CheckFailed: Could not read ${name} from the npm registry within the request policy`;
+
+const failureAgainst = (
+  respond: (name: string, signal: AbortSignal) => Effect.Effect<Response>
+): Effect.Effect<string, boolean> =>
+  checkDependencyUpdates.pipe(
+    Effect.provideService(
+      HttpClient.HttpClient,
+      HttpClient.make((request, url, signal) =>
+        Effect.map(respond(decodeURIComponent(url.pathname.slice(1)), signal), (response) =>
+          HttpClientResponse.fromWeb(request, response)
+        )
+      )
+    ),
+    Effect.flip,
+    Effect.map(({ _tag, message }) => `${_tag}: ${message}`)
   );
 
-it.effect.each([undefined, "1"])(
-  "refuses actual registry bytes beyond the packument budget despite declared length %s",
-  (declaredLength) =>
-    Effect.gen(function* () {
-      const bytes = new Uint8Array(64 * 1024 * 1024 + 1);
-      let calls = 0;
-      let cancelled = 0;
+type Pull = (controller: ReadableStreamDefaultController<Uint8Array>) => Promise<void>;
 
-      const httpClient = clientLayer(() => {
-        calls += 1;
+const silent: Pull = () => Promise.withResolvers<void>().promise;
 
-        return new Response(
-          new ReadableStream({
-            start(controller): void {
-              controller.enqueue(bytes);
-            },
-            cancel(): void {
-              cancelled += 1;
-            },
-          }),
-          { headers: declaredLength === undefined ? {} : { "content-length": declaredLength } }
-        );
-      });
+const body = (cancel: () => void, pull: Pull): ReadableStream<Uint8Array> =>
+  new ReadableStream({ pull, cancel }, { highWaterMark: 0 });
 
-      const services = yield* Layer.build(httpClient);
+const sendingAfter = (ready: Promise<void>, chunks: ReadonlyArray<Uint8Array>): Pull => {
+  const remaining = chunks.values();
 
-      const exit = yield* checkDependencyUpdates.pipe(
-        Effect.provideService(HttpClient.HttpClient, Context.get(services, HttpClient.HttpClient)),
-        Effect.exit
-      );
+  return (controller) =>
+    ready.then(() => {
+      const next = remaining.next();
 
-      assert(Exit.isFailure(exit));
-      expect(Option.getOrThrow(Cause.findErrorOption(exit.cause))).toMatchObject({
-        message: "Registry response exceeded its byte budget",
-      });
+      if (next.done === true) controller.close();
+      else controller.enqueue(next.value);
+    });
+};
 
-      expect(calls).toBeGreaterThan(0);
-      expect(calls).toBeLessThanOrEqual(8);
-      expect(cancelled).toBe(calls);
-    }).pipe(Effect.scoped)
-);
+const invalidText = new Uint8Array(byteBudget).fill(0xff);
+
+const oneByteMore = [invalidText, new Uint8Array(1)];
 
 it.effect.each([
-  { name: "retryable status", status: 503, headers: new Headers() },
   {
-    name: "declared oversized body",
-    status: 200,
-    headers: new Headers({ "content-length": String(64 * 1024 * 1024 + 1) }),
+    sent: "one byte more without a length",
+    headers: {},
+    chunks: oneByteMore,
+    reason: overBudget,
+    cancelled: 8,
   },
-])("aborts rejected $name responses before another request or return", ({ status, headers }) =>
+  {
+    sent: "one byte more behind a small length",
+    headers: { "content-length": "10" },
+    chunks: oneByteMore,
+    reason: overBudget,
+    cancelled: 8,
+  },
+  {
+    sent: "exactly the budget",
+    headers: { "content-length": String(byteBudget) },
+    chunks: [invalidText],
+    reason: "CheckFailed: Registry response contained invalid text",
+    cancelled: 7,
+  },
+])("bounds a response by the bytes received: $sent", ({ headers, chunks, reason, cancelled }) =>
   Effect.gen(function* () {
-    const previous = new Map<string, AbortSignal>();
-    const signals: AbortSignal[] = [];
+    const eightOpen = Promise.withResolvers<void>();
+    const bodies = { opened: 0, cancelled: 0 };
 
-    const client = HttpClient.make((request, _url, signal) =>
+    const cancel = (): void => {
+      bodies.cancelled += 1;
+    };
+
+    const failure = yield* failureAgainst(() =>
       Effect.sync(() => {
-        const last = previous.get(request.url);
+        bodies.opened += 1;
 
-        if (last !== undefined && !last.aborted) {
-          throw new Error("Previous attempt was not released");
-        }
+        if (bodies.opened === 8) eightOpen.resolve();
 
-        previous.set(request.url, signal);
-        signals.push(signal);
-
-        return HttpClientResponse.fromWeb(
-          request,
-          new Response(new ReadableStream<Uint8Array>(), { status, headers })
-        );
+        return bodies.opened === 1
+          ? new Response(body(cancel, sendingAfter(eightOpen.promise, chunks)), { headers })
+          : new Response(body(cancel, silent));
       })
     );
 
-    const exit = yield* checkDependencyUpdates.pipe(
-      Effect.provideService(HttpClient.HttpClient, client),
-      Effect.exit
-    );
-
-    assert(Exit.isFailure(exit));
-    expect(Cause.hasDies(exit.cause)).toBe(false);
-    expect(signals.length).toBeGreaterThan(0);
-    expect(signals.every((signal) => signal.aborted)).toBe(true);
-  }).pipe(Effect.scoped)
+    expect(failure).toBe(reason);
+    expect(bodies).toStrictEqual({ opened: 8, cancelled });
+  })
 );
 
-it.effect(
-  "bounds every retry including registry body consumption and cancels pending streams",
-  () =>
-    Effect.gen(function* () {
-      const ready = yield* Deferred.make<void>();
-      let calls = 0;
-      let cancelled = 0;
+const ignoreCancel = (): void => undefined;
 
-      const httpClient = clientLayer(() => {
-        calls += 1;
+const stillOpen = (signals: ReadonlyArray<AbortSignal>): ReadonlyArray<AbortSignal> =>
+  signals.filter(({ aborted }) => !aborted);
 
-        return new Response(
-          new ReadableStream({
-            pull(): void {
-              Deferred.doneUnsafe(ready, Effect.void);
-            },
-            cancel(): void {
-              cancelled += 1;
-            },
-          })
-        );
-      });
+it.effect("releases each refused response before the next attempt, and all at the end", () =>
+  Effect.gen(function* () {
+    const rounds = yield* Effect.forEach([429, 500, 503, 200], (status) =>
+      Effect.map(Deferred.make<boolean>(), (complete) => ({ status, complete }))
+    );
 
-      const services = yield* Layer.build(httpClient);
+    const signals: Array<AbortSignal> = [];
+    const openAtOnce: Array<number> = [];
 
-      const fiber = yield* checkDependencyUpdates.pipe(
-        Effect.provideService(HttpClient.HttpClient, Context.get(services, HttpClient.HttpClient)),
-        Effect.exit,
-        Effect.forkScoped
-      );
+    const failure = yield* failureAgainst((_, signal) =>
+      Effect.gen(function* () {
+        const round = rounds[Math.floor(signals.length / 8)];
 
-      yield* Deferred.await(ready);
+        if (round === undefined) return yield* Effect.die("a fifth attempt");
+        signals.push(signal);
+        openAtOnce.push(stillOpen(signals).length);
 
-      yield* Effect.forEach(Array.from({ length: 4 }), () => TestClock.adjust("30 seconds"), {
-        discard: true,
-      });
-      const exit = yield* Fiber.join(fiber);
-      expect(Exit.isFailure(exit)).toBe(true);
-      expect(calls).toBeGreaterThanOrEqual(4);
-      expect(calls).toBeLessThanOrEqual(32);
-      expect(cancelled).toBe(calls);
-    }).pipe(Effect.scoped)
+        if (signals.length % 8 === 0) yield* Deferred.succeed(round.complete, true);
+        yield* Deferred.await(round.complete);
+
+        return new Response(body(ignoreCancel, silent), {
+          status: round.status,
+          headers: { "content-length": String(byteBudget + 1) },
+        });
+      })
+    );
+
+    expect(failure).toBe(overBudget);
+    expect(signals).toHaveLength(32);
+    expect(Math.max(...openAtOnce)).toBe(8);
+    expect(stillOpen(signals)).toStrictEqual([]);
+  })
+);
+
+it.effect("gives a silent body 30 seconds, and each of 8 packages 4 attempts", () =>
+  Effect.gen(function* () {
+    const opened = yield* Queue.unbounded<string>();
+    let cancelled = 0;
+
+    const cancel = (): void => {
+      cancelled += 1;
+    };
+
+    const check = yield* Effect.forkChild(
+      failureAgainst((name) =>
+        Effect.succeed(
+          new Response(
+            body(cancel, (controller) => {
+              Queue.offerUnsafe(opened, name);
+
+              return silent(controller);
+            })
+          )
+        )
+      )
+    );
+
+    const round = Effect.gen(function* () {
+      const names = yield* Queue.takeN(opened, 8);
+      const before = cancelled;
+      yield* TestClock.adjust(29_999);
+      const early = cancelled - before;
+      yield* TestClock.adjust(1);
+
+      return { names: names.toSorted(), early, late: cancelled - before };
+    });
+
+    const first = yield* round;
+    const later = yield* Effect.all([round, round, round]);
+    const failure = yield* Fiber.join(check);
+
+    expect(first).toMatchObject({ early: 0, late: 8 });
+    expect(later).toStrictEqual([first, first, first]);
+    expect(yield* Queue.size(opened)).toBe(0);
+    expect(first.names.map(unreadable)).toContain(failure);
+  })
 );

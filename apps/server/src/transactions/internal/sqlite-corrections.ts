@@ -13,7 +13,7 @@ import {
   type UpdateTransactionInput,
 } from "~/transactions/model.pure";
 import { decideTransactionLink, orderTransactionPair } from "~/transactions/decisions.pure";
-import { TransactionInspection } from "~/transactions/declarations";
+import { PublicSource, TransactionInspection } from "~/transactions/declarations";
 import {
   CanonicalAdmissionUnavailable,
   type CanonicalRejection,
@@ -136,11 +136,25 @@ const refreshCorrectedProjection = Effect.fn(function* (
   id: string,
   member: OwnedMember
 ) {
-  yield* refresh(
-    user,
-    { first: member.reconciliation_first_id ?? id, second: member.reconciliation_second_id ?? id },
-    1
+  const pair = {
+    first: member.reconciliation_first_id ?? id,
+    second: member.reconciliation_second_id ?? id,
+  };
+
+  yield* refresh(user, pair, 1);
+  const sql = yield* SqliteClient;
+
+  const [row] =
+    yield* sql`SELECT * FROM transaction_effective_source WHERE user_id=${user} AND id IN (${pair.first},${pair.second})`;
+
+  const effective = yield* Effect.fromOption(decodeTransactionRow(row), () =>
+    unavailable("effective_transaction")
   );
+
+  return yield* Schema.encodeEffect(TransactionOutput)({
+    ...effective,
+    revision: member.record.revision + 1,
+  });
 });
 
 const correctionTargets = (id: string, member: OwnedMember): ReadonlyArray<string> =>
@@ -214,10 +228,10 @@ export const prepareLocalCorrection = Effect.fn(function* (
         return yield* unavailable("correction_commit");
       }
 
-      yield* refreshCorrectedProjection(user, id, owned.value);
+      const effective = yield* refreshCorrectedProjection(user, id, owned.value);
       yield* (yield* BudgetThresholdEvaluation)(user, current);
 
-      return success(yield* Schema.encodeEffect(TransactionOutput)(updated));
+      return success(effective);
     }),
   });
 });
@@ -316,7 +330,7 @@ const unlinkPair = Effect.fn(function* ({ user, current, first, second, left, ri
     commit: Effect.gen(function* () {
       const members =
         yield* sql`UPDATE transactions SET reconciliation_row_ref=NULL,reconciliation_first_id=NULL,reconciliation_second_id=NULL
-    WHERE user_id=${user} AND reconciliation_first_id=${first} AND reconciliation_second_id=${second} RETURNING id`;
+    WHERE user_id=${user} AND id IN (${first},${second}) AND reconciliation_first_id=${first} AND reconciliation_second_id=${second} RETURNING id`;
 
       const written =
         yield* sql`UPDATE transaction_reconciliation_decisions SET state='keep-separate',visible_transaction_id=NULL,decided_at_ms=${current}
@@ -404,4 +418,38 @@ export const deleteLocalTransaction = Effect.fnUntraced(function* (
   current: number
 ) {
   return yield* prepareLocalDeletion(id, user, current).pipe(Effect.flatMap(commitLocalPlan));
+});
+
+const captureLimit = 100;
+
+export const readTransactionSources = Effect.fn(function* (id: string, user: UserId) {
+  const sql = yield* SqliteClient;
+
+  const rows =
+    yield* sql`SELECT s.id,s.transaction_id AS transactionId,s.kind,s.service_market AS serviceMarket,s.locale,s.time_zone AS timeZone,s.interpretation_revision AS interpretationRevision,strftime('%Y-%m-%dT%H:%M:%fZ',s.created_at_ms/1000.0,'unixepoch') AS createdAt,
+ s.statement_record_number AS statementRecordNumber,s.source_format AS sourceFormat
+ FROM transactions t LEFT JOIN source_attestations s ON s.user_id=t.user_id AND s.transaction_id IN (t.id,t.reconciliation_first_id,t.reconciliation_second_id)
+ WHERE t.user_id=${user} AND t.id=${id} ORDER BY s.transaction_id,s.created_at_ms,s.id LIMIT ${captureLimit + 1}`;
+
+  if (rows.length === 0) return yield* missingLocalTransaction();
+
+  if (rows.length > captureLimit) return yield* unavailable("source_limit");
+
+  const sources = yield* Schema.decodeUnknownEffect(Schema.Array(PublicSource))(
+    rows
+      .filter((row) => row.id !== null)
+      .map(({ sourceFormat, statementRecordNumber, ...row }) =>
+        row.kind === "statement-line"
+          ? Object.fromEntries(
+              Object.entries({ ...row, sourceFormat, statementRecordNumber }).filter(
+                ([, value]) => value !== null
+              )
+            )
+          : row
+      )
+  );
+
+  return success(
+    yield* Schema.encodeEffect(PublicSource.pipe(Schema.Array, Schema.toCodecJson))(sources)
+  );
 });

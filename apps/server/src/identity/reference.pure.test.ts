@@ -1,5 +1,5 @@
 import { expect, it } from "@effect/vitest";
-import { Result, Schema } from "effect";
+import { Schema } from "effect";
 import {
   E164PhoneNumber,
   UserId,
@@ -7,77 +7,52 @@ import {
   WhatsAppParentBusinessScopedUserId,
 } from "./model.pure";
 
-it("rejects an owner id that is not a UUID", () => {
-  const decodeUserId = Schema.decodeUnknownResult(UserId);
+const accepts = (schema: Schema.Top, input: string): boolean => Schema.is(schema)(input);
 
-  expect(Result.isFailure(decodeUserId("el-corral"))).toBe(true);
+it("refuses a UserId that is not a UUID", () => {
+  expect(accepts(UserId, "5d3c1b9e-7f2a-4c8d-9e1f-2a3b4c5d6e7f")).toBe(true);
+  expect(accepts(UserId, "5d3c1b9e-7f2a-4c8d-9e1f-2a3b4c5d6e7")).toBe(false);
 });
 
-it("accepts only normalized E.164 WhatsApp phone numbers", () => {
-  const decodePhoneNumber = Schema.decodeUnknownResult(E164PhoneNumber);
-
-  expect(Result.isSuccess(decodePhoneNumber("+573001234567"))).toBe(true);
-  expect(Result.isFailure(decodePhoneNumber("3001234567"))).toBe(true);
-  expect(Result.isFailure(decodePhoneNumber("+57 300 123 4567"))).toBe(true);
-  expect(Result.isFailure(decodePhoneNumber("+0573001234567"))).toBe(true);
-  expect(Result.isFailure(decodePhoneNumber("x+573001234567"))).toBe(true);
-  expect(Result.isFailure(decodePhoneNumber("+573001234567x"))).toBe(true);
+it.each([
+  ["+12345678", true],
+  ["+987654321098765", true],
+  ["+573001234560", true],
+  ["573001234567", false],
+  ["+57 3001234567", false],
+  ["+0573001234567", false],
+  ["x+573001234567", false],
+  ["+573001234567x", false],
+  ["+57300123456a", false],
+  ["+573001234567\n", false],
+  ["+1234567", false],
+  ["+1234567890123456", false],
+])("accepts only E.164 phone numbers: %j", (input, expected) => {
+  expect(accepts(E164PhoneNumber, input)).toBe(expected);
 });
 
-it("requires complete WhatsApp Business Scoped User ID grammars", () => {
-  const assertGrammar = <A, E>(
-    decode: (value: string) => Result.Result<A, E>,
-    valid: string,
-    invalid: ReadonlyArray<string>
-  ): void => {
-    expect(Result.isSuccess(decode(valid))).toBe(true);
+const suffix128 = "aZ09".repeat(32);
 
-    for (const value of invalid) {
-      expect(Result.isFailure(decode(value))).toBe(true);
-    }
-  };
-
-  assertGrammar(Schema.decodeUnknownResult(WhatsAppBusinessScopedUserId), "CO.ab", [
-    "xCO.ab",
-    "CO.ab!",
-    "C.ab",
-    "1O.ab",
-    "CO.ab-1",
-  ]);
-  assertGrammar(Schema.decodeUnknownResult(WhatsAppParentBusinessScopedUserId), "CO.ENT.ab", [
-    "xCO.ENT.ab",
-    "CO.ENT.ab!",
-    "C.ENT.ab",
-    "1O.ENT.ab",
-    "CO.ENT.ab-1",
-  ]);
+it.each([
+  ["CO.abcXYZ019", true],
+  ["co.a", true],
+  ["Us.Z", true],
+  [`CO.${suffix128}`, true],
+  ["XCO.abc", false],
+  ["C.abc", false],
+  ["C1.abc", false],
+  ["CO-abc", false],
+  ["CO.ab-c", false],
+  ["CO.abç", false],
+  ["CO.", false],
+  [`CO.${suffix128}a`, false],
+])("accepts only business-scoped user ids: %j", (input, expected) => {
+  expect(accepts(WhatsAppBusinessScopedUserId, input)).toBe(expected);
+  expect(accepts(WhatsAppParentBusinessScopedUserId, input.replace(".", ".ENT."))).toBe(expected);
 });
 
-it("enforces E.164 digit bounds and accepts every country-code edge digit", () => {
-  const decode = Schema.decodeUnknownResult(E164PhoneNumber);
-
-  for (const value of ["+10000000", "+99999999", "+123456789012345"]) {
-    expect(Result.isSuccess(decode(value))).toBe(true);
-  }
-
-  for (const value of ["+1234567", "+1234567890123456", "+a2345678", "+1234567a", "+12345678\n"]) {
-    expect(Result.isFailure(decode(value))).toBe(true);
-  }
-});
-
-it("bounds scoped WhatsApp identifiers while retaining case-insensitive alphanumeric identity", () => {
-  for (const prefix of ["CO.", "CO.ENT."]) {
-    const schema =
-      prefix === "CO." ? WhatsAppBusinessScopedUserId : WhatsAppParentBusinessScopedUserId;
-
-    const decode = Schema.decodeUnknownResult(schema);
-
-    for (const suffix of ["a", "Z", "0", "9", "a".repeat(128)]) {
-      expect(Result.isSuccess(decode(prefix.toLowerCase() + suffix))).toBe(true);
-    }
-
-    for (const suffix of ["", "a".repeat(129), "a_b", "a.b", "á"]) {
-      expect(Result.isFailure(decode(prefix + suffix))).toBe(true);
-    }
-  }
+it("requires ENT in a parent business-scoped user id", () => {
+  expect(accepts(WhatsAppParentBusinessScopedUserId, "co.ent.abc")).toBe(true);
+  expect(accepts(WhatsAppParentBusinessScopedUserId, "CO.abc")).toBe(false);
+  expect(accepts(WhatsAppBusinessScopedUserId, "CO.ENT.abc")).toBe(false);
 });

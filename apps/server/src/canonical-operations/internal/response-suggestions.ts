@@ -49,11 +49,7 @@ const isCanonicalSuggestion = (value: Readonly<Record<string, Schema.Json>>): bo
 
 const project = (value: Schema.Json, scope: Scope): Option.Option<Schema.Json> => {
   if (Arr.isArray<Schema.Json>(value)) {
-    return Option.some(
-      value.flatMap((child) =>
-        Option.match(project(child, scope), { onNone: () => [], onSome: (kept) => [kept] })
-      )
-    );
+    return Option.some(value.flatMap((child) => Option.toArray(project(child, scope))));
   }
 
   if (isJsonScalar(value)) return Option.some(value);

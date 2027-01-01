@@ -25,7 +25,7 @@ export const MarkSeenOutcome = Schema.Struct({
 export const NoticesGroup = HttpApiGroup.make("notices")
   .add(
     HttpApiEndpoint.get("listNotices", "/notices", {
-      success: OperationResponse(Schema.Array(AgentNotice)),
+      success: AgentNotice.pipe(Schema.Array, OperationResponse),
       error: Unavailable,
     })
       .annotate(

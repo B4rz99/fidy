@@ -10,16 +10,14 @@ import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { Link, useRouter } from "@tanstack/react-router";
 import { Option, Predicate } from "effect";
 import { HugeiconsIcon } from "@hugeicons/react";
-import {
-  CheckmarkCircle02Icon,
-  Clock01Icon,
-  File01Icon,
-  Image01Icon,
-  InformationCircleIcon,
-  Mail01Icon,
-  PauseCircleIcon,
-  Tick02Icon,
-} from "@hugeicons/core-free-icons";
+import CheckmarkCircle02Icon from "@hugeicons/core-free-icons/CheckmarkCircle02Icon";
+import Clock01Icon from "@hugeicons/core-free-icons/Clock01Icon";
+import File01Icon from "@hugeicons/core-free-icons/File01Icon";
+import Image01Icon from "@hugeicons/core-free-icons/Image01Icon";
+import InformationCircleIcon from "@hugeicons/core-free-icons/InformationCircleIcon";
+import Mail01Icon from "@hugeicons/core-free-icons/Mail01Icon";
+import PauseCircleIcon from "@hugeicons/core-free-icons/PauseCircleIcon";
+import Tick02Icon from "@hugeicons/core-free-icons/Tick02Icon";
 import { Badge } from "@/ui/components/badge";
 import { reviewExpiry, reviewReason, reviewTitle } from "./presentation";
 import { type JSX, type ReactNode, useContext, useState } from "react";
@@ -67,18 +65,14 @@ const ExpiredReviewItem = ({
   item: Item;
 }>): JSX.Element => (
   <section data-review="expired">
-    <ReviewItemHeading item={item} />
+    <ReviewItemHeading item={item} expired />
     <div data-review="history" data-status={item.status}>
       <HugeiconsIcon
         icon={item.status === "created" ? CheckmarkCircle02Icon : Clock01Icon}
         aria-hidden="true"
       />
       <h2>{item.status === "created" ? "Transacción creada" : "Este elemento venció"}</h2>
-      {item.status === "created" ? (
-        <p>Creaste una transacción. El material original venció.</p>
-      ) : (
-        <ReviewResubmission source={item.source} />
-      )}
+      {item.status === "created" ? null : <ReviewResubmission source={item.source} />}
       <CreatedTransactionLink item={item} />
     </div>
   </section>
@@ -198,7 +192,7 @@ const ReviewItemFrame = ({
   children: ReactNode;
 }>): JSX.Element => (
   <section data-review="detail">
-    <ReviewItemHeading item={item} />
+    <ReviewItemHeading item={item} expired={false} />
     {children}
   </section>
 );
@@ -343,11 +337,7 @@ const HistoryDetail = ({
         aria-hidden="true"
       />
       <h2 className="text-xl font-medium">{historyTitles[detail.item.status]}</h2>
-      {detail.item.status === "expired" ? (
-        <ReviewResubmission source={detail.item.source} />
-      ) : (
-        <p className="mt-3 text-sm text-muted-foreground">{historyDescription(detail.item)}</p>
-      )}
+      {detail.item.status === "expired" ? <ReviewResubmission source={detail.item.source} /> : null}
       <CreatedTransactionLink item={detail.item} />
       {detail.item.status === "skipped" ? (
         <Button
@@ -355,7 +345,7 @@ const HistoryDetail = ({
           onClick={() => decisions.bulk(true, [detail.item])}
           disabled={locked}
         >
-          Restaurar
+          Restaurar a Pendientes
         </Button>
       ) : null}
     </div>
@@ -378,8 +368,10 @@ const sourceIcons = { statement: File01Icon, media: Image01Icon, email: Mail01Ic
 
 const ReviewItemHeading = ({
   item,
+  expired,
 }: Readonly<{
   item: Item;
+  expired: boolean;
 }>): JSX.Element => (
   <header data-review="detail-heading">
     <div data-review="item-heading">
@@ -391,19 +383,13 @@ const ReviewItemHeading = ({
         <p>{sources[item.source]}</p>
       </div>
     </div>
-    <Badge variant="secondary" data-review="deadline" title={deadline(item)}>
-      {reviewExpiry(item)}
-    </Badge>
+    {expired ? null : (
+      <Badge variant="secondary" data-review="deadline" title={deadline(item)}>
+        {reviewExpiry(item)}
+      </Badge>
+    )}
   </header>
 );
-
-const historyDescription = (item: Item): string => {
-  if (item.status === "created") {
-    return "Creaste una transacción a partir de este elemento.";
-  }
-
-  return "Restáuralo para devolverlo a Pendientes y volver a editarlo. Su vencimiento original se conserva.";
-};
 
 const ReviewEditorNotice = ({
   feedback,

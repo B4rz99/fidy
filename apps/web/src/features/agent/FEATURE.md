@@ -3,14 +3,14 @@
 Local functional control, 22 October 2026, revision `de6cbc88d194c526975005d5e5733375220cf169`:
 the complete browser project passed 182 checks with three opt-in cost checks skipped under
 reviewed Bun and one worker. This is browser functional evidence, not production availability
-or concurrency capacity. The [incident evidence](https://github.com/B4rz99/fidy-ai/blob/8ddab8fedb4f8e62837017f99f0484ca065bd80a/docs/operations/audit-20261022-schema-mismatch.md)
+or concurrency capacity. The [incident evidence](https://github.com/B4rz99/fidy/blob/8ddab8fedb4f8e62837017f99f0484ca065bd80a/docs/operations/audit-20261022-schema-mismatch.md)
 retains the failed parallel diagnostics and the required live recovery checks.
 
 Latest production audit, 22 October 2026: protected reads became unavailable after release
 `ff37f818fbf86bc766e090dc5cba8ee746cdd80a`. The deployed standing query requires
 `payment_source_context`, which is absent from production D1; read-only preparation reproduces the
 missing-view error. This is confirmed code/schema mismatch evidence, not a renewed quota diagnosis.
-The guarded rollback failed closed. [Incident evidence and deferred checks](https://github.com/B4rz99/fidy-ai/blob/8ddab8fedb4f8e62837017f99f0484ca065bd80a/docs/operations/audit-20261022-schema-mismatch.md)
+The guarded rollback failed closed. [Incident evidence and deferred checks](https://github.com/B4rz99/fidy/blob/8ddab8fedb4f8e62837017f99f0484ca065bd80a/docs/operations/audit-20261022-schema-mismatch.md)
 record the recovery boundary. Earlier successes below remain dated evidence; they do not establish
 availability after this deployment. No further production financial or access mutation was attempted.
 
@@ -24,9 +24,10 @@ reads work after the D1 reset. A minimal greeting returned processing, and an ex
 read recovered exactly one assistant greeting with a successful delivery receipt. This exposes a
 browser gap: known processing stopped at a manual check even when the reply became available.
 A new built-browser regression failed with zero progress reads before the fix and passed afterward.
-The conversation command now observes that same Turn at five-second intervals, at most twelve
-checks; it never resubmits the message. A failed check or exhausted bound retains explicit recovery
-and blocks a new submission. Privacy disposal stops pending checks. All twelve selected chat and
+The conversation command observes that same Turn through progress reads that the server holds until
+it settles; it never resubmits the message. A failed read is repeated within the Turn lifetime. A
+settled refusal or an exhausted lifetime retains explicit recovery and blocks a new submission.
+Privacy disposal stops pending reads. All twelve selected chat and
 Recurring recovery/quiet-read browser checks passed. This change is local until its deployment is
 recorded below.
 
@@ -58,7 +59,7 @@ responses are controlled HTTP evidence; these checks neither execute model-drive
 changes nor establish production recovery during the D1 outage.
 
 Production D1-reset continuation, 20-10-2026 in Bogotá (21-10-2026 UTC):
-[deployment 39525764609](https://github.com/B4rz99/fidy-ai/actions/runs/39525764609)
+[deployment 39525764609](https://github.com/B4rz99/fidy/actions/runs/39525764609)
 passed and API health reported release `da6dc816e10655f8b21fe13d8e61801d0f9d4c1c`. Before promotion, explicitly retrying
 the preserved no-data greeting on the previous release produced one User message and one
 assistant greeting, then unlocked the composer. After promotion, the natural-language request
@@ -86,11 +87,11 @@ Quota-reset retry, 2026-10-12: after the User reported a reset, two explicit pro
 
 This is a capability and verification map for the authenticated floating chat, not a separate specification. Product requirements and fixes remain in GitHub issues.
 
-Production retest, 2026-10-14, release `c9bdf41e721d9d88f93d83ff1f7e9a526d1fd2d5` ([PR #1310](https://github.com/B4rz99/fidy-ai/pull/1310)): greeting and Bogotá today/tomorrow queries each produced one User/assistant pair with no delivery confirmation control. The direct Widget rename still failed, including an explicit retry: both the first and repair provider calls succeeded, but both outputs were rejected before canonical execution. The first-round repair is therefore not a verified resolution of this live failure. A subsequent explicit `dashboard.getDashboard` query succeeded; the next natural-language rename produced the exact host challenge. Confirmation persisted the temporary heading, and a second chat edit restored the original heading and label, verified after reload. No Transaction or Budget changed. A synthetic request with prior Dashboard tool evidence still correctly chose discovery, so it did not reproduce the production rejection. Closed diagnostics now distinguish rejected tool arguments from rejected provider responses; neither records provider content, arguments or chat text. Further direct-request verification remains open.
+Production retest, 2026-10-14, release `c9bdf41e721d9d88f93d83ff1f7e9a526d1fd2d5` ([PR #1310](https://github.com/B4rz99/fidy/pull/1310)): greeting and Bogotá today/tomorrow queries each produced one User/assistant pair with no delivery confirmation control. The direct Widget rename still failed, including an explicit retry: both the first and repair provider calls succeeded, but both outputs were rejected before canonical execution. The first-round repair is therefore not a verified resolution of this live failure. A subsequent explicit `dashboard.getDashboard` query succeeded; the next natural-language rename produced the exact host challenge. Confirmation persisted the temporary heading, and a second chat edit restored the original heading and label, verified after reload. No Transaction or Budget changed. A synthetic request with prior Dashboard tool evidence still correctly chose discovery, so it did not reproduce the production rejection. Closed diagnostics now distinguish rejected tool arguments from rejected provider responses; neither records provider content, arguments or chat text. Further direct-request verification remains open.
 
 ## Behaviour and verification
 
-Post-rebase diagnosis, 2026-10-14: on `6708a0e76cf9e0c82157c0caa5e3fe12b2231dae`, the direct Spanish Widget rename failed again. Closed trace `2a2dd68b9b3c77c38123566ddf59b987` showed an invalid first round, a successful repair, successful read-only `dashboard.getDashboard`, then rejected output in the following model round. The first-round repair was already consumed; no title change occurred. This is also a continuation-output failure, not only an initial discovery failure. [PR #1314](https://github.com/B4rz99/fidy-ai/pull/1314) deployed as `30f585ceb1a811a97c523251ea6bd0bee13fc07f` with separate closed rejection codes and no raw output logging. Its explicit production retry instead failed with `capacity_exceeded` before tool execution (trace `9fe36bda90571227c97c22f08f0c2e33`); the UI retained the draft and displayed the daily-limit explanation. Deployment passed despite that refusal. The new diagnostics do not establish a root-cause fix; classified malformed-output reproduction still requires available inference.
+Post-rebase diagnosis, 2026-10-14: on `6708a0e76cf9e0c82157c0caa5e3fe12b2231dae`, the direct Spanish Widget rename failed again. Closed trace `2a2dd68b9b3c77c38123566ddf59b987` showed an invalid first round, a successful repair, successful read-only `dashboard.getDashboard`, then rejected output in the following model round. The first-round repair was already consumed; no title change occurred. This is also a continuation-output failure, not only an initial discovery failure. [PR #1314](https://github.com/B4rz99/fidy/pull/1314) deployed as `30f585ceb1a811a97c523251ea6bd0bee13fc07f` with separate closed rejection codes and no raw output logging. Its explicit production retry instead failed with `capacity_exceeded` before tool execution (trace `9fe36bda90571227c97c22f08f0c2e33`); the UI retained the draft and displayed the daily-limit explanation. Deployment passed despite that refusal. The new diagnostics do not establish a root-cause fix; classified malformed-output reproduction still requires available inference.
 
 Effect 4.0.2 retest, 2026-10-14, production `6708a0e76cf9e0c82157c0caa5e3fe12b2231dae`: a brief greeting again produced one User message and one assistant reply with no confirmation control. Dashboard reads temporarily returned HTTP 429 with `rate_limited` and the concurrent/recent-request explanation; a later retry loaded the Widgets, while the catalog retained its separate retry state. This refusal is not evidence of Workers AI quota exhaustion. The local observation/telemetry regression passed all 22 checks on Effect 4.0.2. Ordinary-language title editing still needs the classified live diagnosis above.
 
@@ -104,7 +105,7 @@ Effect 4.0.2 retest, 2026-10-14, production `6708a0e76cf9e0c82157c0caa5e3fe12b22
 | Transaction tools  | Hosted inference uses installed canonical operations; Transaction capture, correction, query and deletion retain their authority and Audit checks.                                                                                                                                                           | Core and actual local Worker/D1 tests, with deterministic inference. They do not prove live model decisions.                                                                                                                                                                                                                        |
 | Dates              | A date without a time in Bogotá must resolve to local midnight, represented as 05:00 UTC.                                                                                                                                                                                                                    | Hosted inference conformance rejects UTC midnight for that request. Live date-only capture and correction passed on the deployed React artifact, with reload/detail verification below.                                                                                                                                             |
 | Sensitive mutation | Exact mutation confirmation is separate from automatic reply delivery. Deletion requires a challenge bound to the observed owned Transaction and is consumed once.                                                                                                                                           | Worker/D1 deletion confirmation regression. Live exact deletion and browser read-after-delete passed on 2026-10-12; unnecessary informal confirmation remains an observed model-behaviour gap.                                                                                                                                      |
-| Proposal decline   | A delivered pending confirmation offers an explicit discard. Declining archives the proposal and its outcome into bounded history, resumes the composer, and makes the staged challenge unreachable. Discard is withheld until delivery settles, so a later submission cannot meet an unsettled server Turn. | `conversation-state.test.ts` covers the archive, the withheld discard while a confirmation is in flight or a receipt is unconfirmed, and replies without confirmation.                                                                                                                                                              |
+| Proposal decline   | A delivered pending confirmation offers an explicit discard. Declining archives the proposal and its outcome into bounded history, resumes the composer, and makes the staged challenge unreachable. Discard is withheld until delivery settles, so a later submission cannot meet an unsettled server Turn. | `conversation-state.node.test.ts` covers the archive, the withheld discard while a confirmation is in flight or a receipt is unconfirmed, and replies without confirmation.                                                                                                                                                         |
 | Provider quota     | Recognized daily-allocation refusal returns safe quota-specific copy. The draft is retained, no reset time is promised and no automatic resubmission occurs.                                                                                                                                                 | Production provider request on 2026-10-11 returned HTTP 429 with daily free allocation exhausted. Adapter and Worker/D1 regressions pass. The patch deployed with release `d1a1151efb38776ea3c11b257a9db989e3592d5c`; successful live inference resumed on 2026-10-12. Live quota-refusal UI is not established by those successes. |
 
 ## Owners
@@ -118,7 +119,7 @@ Effect 4.0.2 retest, 2026-10-14, production `6708a0e76cf9e0c82157c0caa5e3fe12b22
 ## Evidence and remaining checks
 
 Production continuation, 20-10-2026: the discovery fix is merged in PR #1389, but deployment
-remains blocked. The protected signed database proof in [run 39455413477](https://github.com/B4rz99/fidy-ai/actions/runs/39455413477)
+remains blocked. The protected signed database proof in [run 39455413477](https://github.com/B4rz99/fidy/actions/runs/39455413477)
 reported daily D1 quota exhaustion; live Workers AI conformance had passed independently.
 A no-data greeting returned HTTP 503 and preserved its exact editable draft without an assistant
 success message, pending submission or automatic retry. Existing conversation entries remained.
@@ -158,12 +159,12 @@ The existing cancellation and telemetry checks also passed (11 checks total). Or
 POST-only methods, cookie forwarding, session binding and no-store responses remain enforced.
 A scoped read-only D1 diagnostic subsequently found the retained Turn `interrupted`, with two
 recorded tool calls and no delivery proposal; it wrote zero rows. This does not establish a
-successful lifecycle change. [PR #1358](https://github.com/B4rz99/fidy-ai/pull/1358) contains the
+successful lifecycle change. [PR #1358](https://github.com/B4rz99/fidy/pull/1358) contains the
 ingress fix. Deployment and recovery of the retained production Turn still need verification;
 the synthetic plan has not yet been claimed as stopped.
 
 The merged ingress fix at `6ebada00c01afa5b33acd06f99657a1dc0487099` passed CI, but both
-attempts of [production run 39054872325](https://github.com/B4rz99/fidy-ai/actions/runs/39054872325)
+attempts of [production run 39054872325](https://github.com/B4rz99/fidy/actions/runs/39054872325)
 failed the stable Worker-pair capture before candidate upload. The live release remained
 `15a3408c229e9e4365da4c6ccba377a6d8865010`. Session binding and consent returned HTTP 503;
 scoped Core telemetry showed platform outcome `ok`, 4–5 ms CPU and no platform exception.
@@ -188,7 +189,7 @@ The deterministic hosted inference suite passed 37 checks, including date-only c
 
 The quota-feedback patch on release base `a2483f5dd1939fc3c3a37887c4e93c8081893666` passed all 27 current rendered chat/application checks. This includes two consecutive messages, delivery recovery, and exact failed-draft retention followed by explicit retry without duplicate messages. The expanded provider adapter suite passed 38 checks, including raw binding and REST quota formats and capacity refusal.
 
-Earlier deployment attempts for [PR #1204](https://github.com/B4rz99/fidy-ai/pull/1204) were blocked by live Workers AI conformance. Earlier runs reported `ProviderUnavailable`; a direct provider diagnostic confirmed exhausted daily free allocation. Quota classification merged in [PR #1213](https://github.com/B4rz99/fidy-ai/pull/1213), and the sanitized preflight diagnostic was corrected in [PR #1218](https://github.com/B4rz99/fidy-ai/pull/1218). The subsequent [production run](https://github.com/B4rz99/fidy-ai/actions/runs/38148906550) at `55f0e03e4afb22f11848f7f2b5bb7d8cc45a77fb` refused deployment with `check=canonical_query category=ProviderQuotaExceeded`. That historical failure was resolved by [PR #1223](https://github.com/B4rz99/fidy-ai/pull/1223): quota exhaustion defers live AI conformance without blocking deployment. Production release `d1a1151efb38776ea3c11b257a9db989e3592d5c` deployed successfully on 2026-10-11. On 2026-10-12, the existing signed-in browser completed a greeting, follow-up and read-only query for `PRUEBA QA CHAT 20261010`. The reply reported COP 3,456, Mercado and 10 October at local midnight in Bogotá, matching the previously observed fixture. Each exchange had exactly one User entry and one assistant reply with no receipt confirmation control. These reads do not establish new capture, correction or deletion behavior.
+Earlier deployment attempts for [PR #1204](https://github.com/B4rz99/fidy/pull/1204) were blocked by live Workers AI conformance. Earlier runs reported `ProviderUnavailable`; a direct provider diagnostic confirmed exhausted daily free allocation. Quota classification merged in [PR #1213](https://github.com/B4rz99/fidy/pull/1213), and the sanitized preflight diagnostic was corrected in [PR #1218](https://github.com/B4rz99/fidy/pull/1218). The subsequent [production run](https://github.com/B4rz99/fidy/actions/runs/38148906550) at `55f0e03e4afb22f11848f7f2b5bb7d8cc45a77fb` refused deployment with `check=canonical_query category=ProviderQuotaExceeded`. That historical failure was resolved by [PR #1223](https://github.com/B4rz99/fidy/pull/1223): quota exhaustion defers live AI conformance without blocking deployment. Production release `d1a1151efb38776ea3c11b257a9db989e3592d5c` deployed successfully on 2026-10-11. On 2026-10-12, the existing signed-in browser completed a greeting, follow-up and read-only query for `PRUEBA QA CHAT 20261010`. The reply reported COP 3,456, Mercado and 10 October at local midnight in Bogotá, matching the previously observed fixture. Each exchange had exactly one User entry and one assistant reply with no receipt confirmation control. These reads do not establish new capture, correction or deletion behavior.
 
 Remaining checks:
 
@@ -202,7 +203,7 @@ Remaining checks:
 
 ```sh
 bun run --cwd apps/web test src/features/agent src/application.test.ts
-bun run --cwd apps/server test:pure src/agent/hosted-agent-session.pure.test.ts --coverage.enabled=false
+bun run --cwd apps/server test:pure src/agent/decisions.pure.test.ts --coverage.enabled=false
 bun run --cwd apps/server test:hosted-inference
 bun run --cwd apps/server test:cloudflare src/agent --maxWorkers=1
 ```

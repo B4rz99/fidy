@@ -31,13 +31,11 @@ import {
   type PreparedEnrollment,
 } from "./enrollment-gateway";
 import { isAwaitingPaymentStatus } from "./payment-status";
-import {
-  Calendar03Icon,
-  CreditCardIcon,
-  SmartPhone01Icon,
-  SquareLock02Icon,
-  UserIcon,
-} from "@hugeicons/core-free-icons";
+import Calendar03Icon from "@hugeicons/core-free-icons/Calendar03Icon";
+import CreditCardIcon from "@hugeicons/core-free-icons/CreditCardIcon";
+import SmartPhone01Icon from "@hugeicons/core-free-icons/SmartPhone01Icon";
+import SquareLock02Icon from "@hugeicons/core-free-icons/SquareLock02Icon";
+import UserIcon from "@hugeicons/core-free-icons/UserIcon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { PaymentFeedback } from "./workspace";
 
@@ -401,7 +399,7 @@ const useCardAuthorizationLifetime = (clear: () => void): CardAuthorizationLifet
 
   return {
     formLifetimeRef,
-    admit: () => {
+    admit: (): Option.Option<AbortSignal> => {
       if (!mounted.current || Option.isSome(authorization.current)) {
         return Option.none();
       }
@@ -429,12 +427,12 @@ const useBillingEmailDraft = (initial: string): BillingEmailDraft => {
     binding: {
       email,
       invalid: attempted && !valid,
-      setEmail: (value) => {
+      setEmail: (value): void => {
         setEmail(value);
         setAttempted(false);
       },
     },
-    validate: () => {
+    validate: (): Option.Option<string> => {
       setAttempted(true);
 
       return valid ? Option.some(normalized) : Option.none();
@@ -486,9 +484,7 @@ const PreparedCardEnrollmentForm = ({
       {enrollment.paymentSourceMode === "create" ? (
         <CardFieldsForm disabled={busy} fields={fields} setFields={setFields} />
       ) : (
-        <p>
-          Usaremos de nuevo tu fuente de pago guardada. No necesitas ingresar los datos de nuevo.
-        </p>
+        <p>Usaremos tu fuente de pago guardada.</p>
       )}
       <BillingEmailField {...billingEmail.binding} disabled={busy} />
       <EnrollmentConsent

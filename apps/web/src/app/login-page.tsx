@@ -2,7 +2,7 @@ import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { useRouter } from "@tanstack/react-router";
 import { Option } from "effect";
 import { AsyncResult } from "effect/reactivity";
-import { type JSX, type ReactNode, useCallback, useState } from "react";
+import { type JSX, type ReactNode, type RefCallback, useCallback, useState } from "react";
 import {
   BrowserLoginPairingFeature,
   type BrowserLoginPresentation,
@@ -16,6 +16,7 @@ import {
   ProviderRecoveryCode,
   ProviderResult,
   type ProviderSignIn,
+  ProviderSignInState,
   useProviderSignIn,
 } from "@/features/provider-sign-in/code";
 import { destinationAfterLogin } from "@/session/login-destination";
@@ -100,14 +101,19 @@ const SignupConsent = ({
           </Button>
         </>
       ),
-      onSuccess: () => <ProviderConsentCheck signIn={signIn} />,
+      onSuccess: ({ waiting }) =>
+        waiting ? (
+          <PendingRead label="Cargando información de Consentimiento" />
+        ) : (
+          <ProviderConsentCheck signIn={signIn} />
+        ),
     })}
   </>
 );
 
 const TokenConfirmation = (): JSX.Element => (
   <>
-    <p>Usa la misma cuenta para volver a crear el token con el formulario que ya completaste.</p>
+    <p>Usa la misma cuenta con la que creabas el token.</p>
     <a href="/settings/access?resume=pat" className="underline">
       Volver al token
     </a>
@@ -122,7 +128,6 @@ const JoinToggle = ({
   switchIntent: () => void;
 }>): JSX.Element => (
   <p data-access-join="">
-    {intent === "login" ? "¿Es tu primera vez? " : "¿Ya tienes cuenta? "}
     <AccessAction kind="link" onClick={switchIntent}>
       {intent === "signup" ? "Iniciar sesión" : "Crea tu cuenta"}
     </AccessAction>
@@ -138,20 +143,46 @@ const gateFor = (
 ): ProviderGate =>
   intent === "signup"
     ? ProviderGate.Consent({
-        disclosure: AsyncResult.isSuccess(disclosure)
-          ? Option.some(disclosure.value)
-          : Option.none(),
+        disclosure:
+          AsyncResult.isSuccess(disclosure) && !disclosure.waiting
+            ? Option.some(disclosure.value)
+            : Option.none(),
       })
     : ProviderGate.Open();
 
-const AccountFeedback = ({ signIn }: Readonly<{ signIn: ProviderSignIn }>): JSX.Element => (
-  <ProviderFeedback
-    signIn={signIn}
-    announcePending={false}
-    purpose="Account"
-    action={Option.none()}
-  />
-);
+const signupRefused = (intent: Intent, { state }: ProviderSignIn): boolean =>
+  intent === "signup" &&
+  ProviderSignInState.$is("Ready")(state) &&
+  Option.contains(state.issue, "refused");
+
+const AccountFeedback = ({
+  intent,
+  signIn,
+  refresh,
+}: Readonly<{ intent: Intent; signIn: ProviderSignIn; refresh: () => void }>): JSX.Element => {
+  const rereadDisclosure = useCallback<RefCallback<HTMLElement>>(
+    (node) => {
+      if (node !== null) refresh();
+    },
+    [refresh]
+  );
+
+  return (
+    <div className="contents" ref={signupRefused(intent, signIn) ? rereadDisclosure : undefined}>
+      <ProviderFeedback
+        signIn={signIn}
+        announcePending={true}
+        purpose="Account"
+        action={Option.none()}
+      />
+      {ProviderSignInState.$is("Pending")(signIn.state) && (
+        <Button variant="outline" onClick={signIn.cancel}>
+          Cancelar
+        </Button>
+      )}
+    </div>
+  );
+};
 
 const PrincipalAccess = ({
   intent,
@@ -192,15 +223,12 @@ const PrincipalAccess = ({
       <AccessHeading>
         {confirmingIdentity ? "Confirma tu identidad" : headingForIntent(intent)}
       </AccessHeading>
-      <p data-access-intro="">
-        {intent === "signup" ? "Elige cómo crear tu cuenta." : "Elige cómo iniciar sesión."}
-      </p>
       {confirmingToken && <TokenConfirmation />}
       {intent === "signup" && (
         <SignupConsent signIn={signIn} disclosure={disclosure} refresh={refresh} />
       )}
-      <AccountFeedback signIn={signIn} />
-      <ProviderChoices signIn={signIn} presentation="full" verb="Continuar con" />
+      <AccountFeedback intent={intent} signIn={signIn} refresh={refresh} />
+      <ProviderChoices signIn={signIn} presentation="compact" />
       {intent === "login" ? children : null}
       {router.state.location.search.resume === undefined && (
         <JoinToggle
@@ -226,7 +254,7 @@ const AccessMethods = ({
 
   const choose = (next: AccessMethod | "principal"): void => {
     pairing.cancel();
-    setMethod(next === "google" || next === "microsoft" ? "principal" : next);
+    setMethod(next === "email" || next === "whatsapp" ? next : "principal");
 
     if (next === "whatsapp") pairing.start();
   };

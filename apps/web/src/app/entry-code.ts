@@ -10,6 +10,7 @@ const loaded = <A>(promise: Promise<A>): Promise<void> => promise.then(() => und
 
 const entryCode = {
   "/login": (): Promise<void> => loaded(import("./login-page")),
+  "/connect/cli": (): Promise<void> => loaded(import("@/features/pats/feature")),
   "/app/transactions": (): Promise<void> =>
     loaded(Promise.all([import("./transactions-page"), preloadTransactionList()])),
   "/app/dashboard": (): Promise<void> =>
@@ -25,7 +26,10 @@ const entryCode = {
   "/upgrade": preloadSubscriptionScreen,
   "/auth/google-return": (): Promise<void> => loaded(import("./provider-return-page")),
   "/auth/microsoft-return": (): Promise<void> => loaded(import("./provider-return-page")),
+  "/auth/apple-return": (): Promise<void> => loaded(import("./provider-return-page")),
 } satisfies Readonly<Record<string, () => Promise<void>>>;
+
+const framelessPaths: ReadonlySet<string> = new Set(["/login", "/connect/cli"]);
 
 const entryCodeByPath = new Map(Object.entries(entryCode));
 
@@ -34,9 +38,17 @@ const preloadEntryCode = (pathname: string): Promise<void> =>
     ? loaded(import("@/features/oauth-connections/feature"))
     : Promise.resolve(entryCodeByPath.get(pathname)?.());
 
-export const preloadWebRouteCode = (pathname: string): Promise<void> =>
-  Promise.allSettled([
-    import("./application-frame"),
-    preloadEntryCode(pathname),
-    preloadAgentCode(pathname),
-  ]).then(() => undefined);
+export const preloadWebRouteCode = ({
+  pathname,
+  applicationCode,
+}: Readonly<{ pathname: string; applicationCode: Promise<unknown> }>): Promise<void> =>
+  Promise.allSettled(
+    framelessPaths.has(pathname)
+      ? [preloadEntryCode(pathname)]
+      : [
+          import("./application-frame"),
+          applicationCode.then(() =>
+            Promise.all([preloadEntryCode(pathname), preloadAgentCode(pathname)])
+          ),
+        ]
+  ).then(() => undefined);

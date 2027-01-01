@@ -1,5 +1,5 @@
 import { PrivateObjectKey } from "~/private-objects/private-objects-contract";
-import type {
+import {
   NotificationEmailInterpretationEvidence,
   NotificationEmailModelEvidence,
 } from "~/ingestion/declarations";
@@ -24,9 +24,12 @@ export const Receipt = Schema.Struct({
 
 export type Receipt = typeof Receipt.Type;
 
-export type EmailEvidence =
-  | NotificationEmailInterpretationEvidence
-  | NotificationEmailModelEvidence;
+export const EmailEvidence = Schema.Union([
+  NotificationEmailInterpretationEvidence,
+  NotificationEmailModelEvidence,
+]);
+
+export type EmailEvidence = typeof EmailEvidence.Type;
 
 export type EmailReading = Data.TaggedEnum<{
   Extracted: {
@@ -49,7 +52,7 @@ export type EmailOutcome = Data.TaggedEnum<{
     readonly extraction: TransactionExtraction;
     readonly transactionId: TransactionId;
   };
-  Uncategorized: { readonly extraction: TransactionExtraction };
+  Uncategorized: { readonly extraction: TransactionExtraction; readonly evidence: EmailEvidence };
   NeedsReview: { readonly reason: EmailReviewReason };
 }>;
 
@@ -71,7 +74,7 @@ export const decideEmailOutcome = ({
         onSome: (transactionId) => EmailOutcome.Duplicate({ extraction, transactionId }),
         onNone: () =>
           Option.match(category, {
-            onNone: () => EmailOutcome.Uncategorized({ extraction }),
+            onNone: () => EmailOutcome.Uncategorized({ extraction, evidence }),
             onSome: (categoryId) => EmailOutcome.Captured({ extraction, evidence, categoryId }),
           }),
       }),
@@ -85,10 +88,9 @@ export const captureFingerprint = (extraction: TransactionExtraction): string =>
     extraction.money.currency,
     encodeMoneyAmount(extraction.money.amount),
     Math.floor(DateTime.toEpochMillis(extraction.occurredAt) / minuteMs),
-    Option.getOrNull(
-      Option.map(extraction.counterparty, (name) =>
-        name.toLowerCase().replaceAll(/\s+/gu, " ").trim()
-      )
+    extraction.counterparty.pipe(
+      Option.map((name) => name.toLowerCase().replaceAll(/\s+/gu, " ").trim()),
+      Option.getOrNull
     ),
   ]);
 

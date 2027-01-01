@@ -1,6 +1,6 @@
 import type { JSX, ReactNode } from "react";
 import { makeCompactDateFormatter } from "@/ui/compact-date";
-import { Calendar03Icon, InformationCircleIcon } from "@hugeicons/core-free-icons";
+import InformationCircleIcon from "@hugeicons/core-free-icons/InformationCircleIcon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { RecurringDigestReport } from "@/transport/client";
 import { formatMoney } from "@/transport/money";
@@ -18,16 +18,10 @@ export const HistoricalReport = ({
     <div className="recurring-report-columns">
       <div className="recurring-report-main">
         <section className="recurring-report-heading" aria-labelledby="historical-patterns">
-          <span className="settings-section-icon" aria-hidden="true">
-            <HugeiconsIcon icon={Calendar03Icon} size={26} />
-          </span>
           <div>
             <h2 id="historical-patterns" className="settings-section-title">
               Patrones históricos
             </h2>
-            <p className="recurring-report-desktop-description">
-              Todos los patrones confirmados en este informe.
-            </p>
             <p className="recurring-report-mobile-date">
               Confirmados el <time dateTime={day.localDate}>{date}</time>
             </p>
@@ -86,8 +80,5 @@ const ReportContext = ({
         </div>
       </dl>
     </div>
-    <p className="recurring-report-footer">
-      El informe conserva los datos registrados cuando se confirmaron estos patrones.
-    </p>
   </aside>
 );

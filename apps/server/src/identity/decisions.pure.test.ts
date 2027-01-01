@@ -1,45 +1,43 @@
-import { expect, it } from "@effect/vitest";
+import { describe, expect, it } from "@effect/vitest";
 import { DateTime, Effect } from "effect";
-import { UserId } from "./model.pure";
 import { isTrialPeriodActive, makeColombianUser, trialPeriodStartingAt } from "./decisions.pure";
+import { UserId } from "./model.pure";
 
-const userId = UserId.make("f1d1a000-0000-4000-8000-000000000001");
+const createdAt = DateTime.makeUnsafe("2026-06-01T12:00:00.000Z");
 
-const createdAt = DateTime.makeUnsafe("2026-07-28T00:00:00Z");
+const trialPeriod = trialPeriodStartingAt(createdAt);
 
-it("creates a Colombian User with explicit independent context", () => {
+it("makes a Colombian User whose TrialPeriod starts at creation", () => {
+  const userId = UserId.make("5d3c1b9e-7f2a-4c8d-9e1f-2a3b4c5d6e7f");
   const user = makeColombianUser({ userId, createdAt });
 
-  expect(user).toMatchObject({
+  expect({
+    ...user,
+    createdAt: DateTime.formatIso(user.createdAt),
+    trialPeriod: DateTime.formatIso(user.trialPeriod.startedAt),
+  }).toStrictEqual({
     id: userId,
     serviceMarket: "CO",
     locale: "es-CO",
     timeZone: "America/Bogota",
-    trialPeriod: {
-      startedAt: createdAt,
-      endsAt: DateTime.makeUnsafe("2026-08-04T00:00:00Z"),
-    },
-    createdAt,
+    trialPeriod: "2026-06-01T12:00:00.000Z",
+    createdAt: "2026-06-01T12:00:00.000Z",
   });
 });
 
-it("starts a TrialPeriod that ends exactly 168 hours after onboarding", () => {
-  expect(trialPeriodStartingAt(createdAt)).toEqual({
-    startedAt: createdAt,
-    endsAt: DateTime.makeUnsafe("2026-08-04T00:00:00Z"),
-  });
+it("ends a TrialPeriod exactly 168 hours after it starts", () => {
+  expect(DateTime.formatIso(trialPeriod.endsAt)).toBe("2026-06-08T12:00:00.000Z");
 });
 
-it.effect("treats TrialPeriod as half-open at both boundaries", () =>
-  Effect.gen(function* () {
-    const user = makeColombianUser({ userId, createdAt });
-    expect(yield* isTrialPeriodActive(user.trialPeriod, createdAt)).toBe(true);
-    expect(
-      yield* isTrialPeriodActive(user.trialPeriod, DateTime.makeUnsafe("2026-08-03T23:59:59.999Z"))
-    ).toBe(true);
-    expect(yield* isTrialPeriodActive(user.trialPeriod, user.trialPeriod.endsAt)).toBe(false);
-    expect(
-      yield* isTrialPeriodActive(user.trialPeriod, DateTime.makeUnsafe("2026-07-27T23:59:59.999Z"))
-    ).toBe(false);
-  })
-);
+describe("TrialPeriod activity", () => {
+  it.effect.each([
+    [DateTime.subtract(createdAt, { milliseconds: 1 }), false],
+    [createdAt, true],
+    [DateTime.subtract(trialPeriod.endsAt, { milliseconds: 1 }), true],
+    [trialPeriod.endsAt, false],
+  ] as const)("is active from start inclusive to end exclusive: %s", ([now, expected]) =>
+    Effect.gen(function* () {
+      expect(yield* isTrialPeriodActive(trialPeriod, now)).toBe(expected);
+    })
+  );
+});

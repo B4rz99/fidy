@@ -15,6 +15,7 @@ import {
   ProviderSignInState,
   useProviderSignIn,
 } from "@/features/provider-sign-in/code";
+import { CurrentBindingContext } from "@/session/current-binding";
 import { SessionContext } from "@/session/session-context";
 import { makeFidyClient, makeWebAuthClient } from "@/transport/client";
 import { makeHostedTurnClient } from "@/transport/hosted-turn-client";
@@ -110,7 +111,11 @@ const hookPage = (): HookPage => {
               createElement(
                 RegistryContext.Provider,
                 { value: registry },
-                jsx(RouterContextProvider, { router, children: createElement(SignInProbe) })
+                createElement(
+                  CurrentBindingContext.Provider,
+                  { value: Option.some({ read: Effect.succeed("none") }) },
+                  jsx(RouterContextProvider, { router, children: createElement(SignInProbe) })
+                )
               )
             )
           )

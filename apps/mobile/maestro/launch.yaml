@@ -2,25 +2,17 @@ appId: ${APP_ID}
 name: Launch the development build
 ---
 - openLink: "fidy://expo-development-client/?url=${DEV_SERVER}&__expo_disable_onboarding=1&__expo_disable_auto_launch=1&__expo_disable_fab=1"
-- tapOn:
-    text: "Open"
-    optional: true
-- tapOn:
-    text: "Continue"
-    optional: true
-- repeat:
-    while:
-      notVisible:
-        id: "inicio"
-    times: 18
+- runFlow:
+    when:
+      platform: iOS
     commands:
       - tapOn:
-          id: "android:id/aerr_wait"
+          text: "Open"
           optional: true
-      - extendedWaitUntil:
-          visible:
-            id: "inicio"
-          timeout: 10000
+      - tapOn:
+          text: "Continue"
           optional: true
-- assertVisible:
-    id: "inicio"
+- extendedWaitUntil:
+    visible:
+      id: "inicio|login"
+    timeout: 180000

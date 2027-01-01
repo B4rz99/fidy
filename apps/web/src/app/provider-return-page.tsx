@@ -1,8 +1,10 @@
 import type { JSX, RefCallback } from "react";
+import { announceProviderReturn } from "@/session/authentication-channel";
 import { AccessAction, AccessHeading, AccessLayout } from "@/ui/components/access";
 
 const closeProviderReturn: RefCallback<HTMLElement> = (node) => {
   if (node === null) return;
+  announceProviderReturn();
   window.close();
 };
 

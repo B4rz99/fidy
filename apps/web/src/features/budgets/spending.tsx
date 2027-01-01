@@ -171,8 +171,9 @@ const SpendingResults = ({
           {formatMoneyWithCode({ locale: user.locale, money: transaction.money })}
         </span>
         <span className="text-muted-foreground">
-          {DateTime.formatIsoDate(
-            DateTime.setZone(transaction.occurredAt, DateTime.zoneMakeNamedUnsafe(timeZone))
+          {transaction.occurredAt.pipe(
+            DateTime.setZone(DateTime.zoneMakeNamedUnsafe(timeZone)),
+            DateTime.formatIsoDate
           )}
         </span>
         {Option.isSome(transaction.notes) ? <p>{transaction.notes.value}</p> : null}
@@ -202,7 +203,7 @@ const SpendingNavigation = ({
           Ver más movimientos
         </Button>
       ) : null}
-      {Option.isSome(cursor) ? (
+      {page.restarted !== true && Option.isSome(cursor) ? (
         <Button variant="ghost" disabled={disabled} onClick={() => next(Option.none())}>
           Volver a los más recientes
         </Button>

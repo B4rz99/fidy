@@ -29,7 +29,12 @@ export {
   resolveOrigin as localHostedStatementOrigin,
 } from "~/ingestion/internal/local-statement-decision";
 
-export { retainDocumentOrigin as retainLocalStatementDocumentOrigin } from "~/ingestion/internal/local-document";
+export {
+  type CapacityRefusal as StatementCapacityRefusal,
+  capacityRefusal as statementCapacityRefusal,
+  holdWaitingDocument as holdWaitingStatementDocument,
+  retainDocumentOrigin as retainLocalStatementDocumentOrigin,
+} from "~/ingestion/internal/local-document";
 
 export {
   localSubmission as readLocalSubmission,

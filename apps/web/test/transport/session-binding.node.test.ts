@@ -1,319 +1,238 @@
-import { Context, Deferred, Effect, Exit, Fiber, Layer } from "effect";
-import {
-  FetchHttpClient,
-  HttpClient,
-  type HttpClientError,
-  type HttpClientRequest,
-  HttpClientResponse,
-} from "effect/http";
-import { expect, it } from "@effect/vitest";
-import { vi } from "vitest";
-import { TestClock } from "effect/testing";
-import { bindBrowserSession, coordinateBrowserRequests } from "@/transport/session-binding";
+import { browserClientLayer } from "@/transport/browser-client-layer";
+import type { BrowserHttpBoundary } from "@/transport/browser-http-policy";
+import "@/transport/browser-http-refusal";
+import { type BrowserSessionLifetime, bindBrowserSession } from "@/transport/session-binding";
 import { loadBrowserSessionBinding } from "@/transport/session-entry";
-import { browserHttpClientLayer } from "@/transport/browser-http-policy";
+import { it } from "@effect/vitest";
+import { Deferred, Effect, Exit, Fiber } from "effect";
+import { FetchHttpClient, HttpClientRequest } from "effect/http";
+import { TestClock } from "effect/testing";
+import { afterEach, beforeEach, expect, vi } from "vitest";
+import { makeTally } from "../support/transitions";
+import {
+  type StandInNetwork,
+  apiOrigin,
+  clientFrom,
+  getFrom,
+  nativeBody,
+  nativeFetch,
+  postTo,
+  resourceRefusal,
+  standInNetwork,
+  tallyingRefusalWaits,
+  transportError,
+} from "./stand-in-http";
 
-const httpClientOf = (context: Context.Context<HttpClient.HttpClient>): HttpClient.HttpClient =>
-  Context.get(context, HttpClient.HttpClient);
+const binding = "10000000-0000-4000-8000-000000000001";
 
-[false, true].forEach((interrupted) => {
-  it.effect(
-    `respects retry pacing and settles after ${interrupted ? "cancellation" : "completion"}`,
-    () => {
-      const lifetime = new AbortController();
+const sessionEnded = Exit.fail(
+  transportError({ description: "browser authentication lifetime ended" })
+);
 
-      return Effect.gen(function* () {
-        let attempts = 0;
-        const started = yield* Deferred.make<void>();
+const forkNow = Effect.forkChild({ startImmediately: true });
 
-        const respond = Effect.fn(function* (request: HttpClientRequest.HttpClientRequest) {
-          attempts += 1;
-          yield* Deferred.succeed(started, undefined);
+type StandInSession = Readonly<{
+  end: () => void;
+  recheck: ReturnType<typeof vi.fn<() => void>>;
+  lifetime: BrowserSessionLifetime;
+}>;
 
-          return HttpClientResponse.fromWeb(
-            request,
-            attempts === 1
-              ? Response.json(
-                  { error: { code: "rate_limited", message: "Retry later." }, next: [] },
-                  { status: 429, headers: { "retry-after": "1" } }
-                )
-              : Response.json({})
-          );
-        });
+const makeSession = (bound = binding): StandInSession => {
+  const controller = new AbortController();
+  const recheck = vi.fn<() => void>();
 
-        const transport = HttpClient.makeWith<
-          HttpClientError.HttpClientError,
-          never,
-          HttpClientError.HttpClientError,
-          never
-        >(Effect.flatMap(respond), Effect.succeed);
+  return {
+    end: () => controller.abort(),
+    recheck,
+    lifetime: { binding: bound, signal: controller.signal, recheck },
+  };
+};
 
-        const services = yield* Layer.build(
-          bindBrowserSession({
-            transport: Layer.succeed(HttpClient.HttpClient, transport).pipe(
-              browserHttpClientLayer("canonical", "https://api.test.fidyapp.com")
-            ),
-            lifetime: { binding: "session-a", signal: lifetime.signal, recheck: vi.fn() },
-          })
-        );
+const sessionClient = ({
+  network,
+  session,
+  boundary = "canonical",
+}: Readonly<{ network: StandInNetwork; session: StandInSession }> &
+  Partial<Readonly<{ boundary: BrowserHttpBoundary }>>): ReturnType<typeof clientFrom> =>
+  clientFrom({
+    layer: browserClientLayer({
+      apiOrigin,
+      boundary,
+      httpClient: network.layer,
+      session: session.lifetime,
+    }),
+  });
 
-        const work = yield* Effect.forkChild(
-          Context.get(services, HttpClient.HttpClient).get(
-            "https://api.test.fidyapp.com/categories"
-          )
-        );
-
-        yield* Deferred.await(started);
-        yield* TestClock.adjust("1 millis");
-        expect(attempts).toBe(1);
-
-        if (interrupted) yield* Fiber.interrupt(work);
-        yield* TestClock.adjust("1 second");
-        const settled = yield* Fiber.await(work);
-        expect(Exit.isSuccess(settled) ? settled.value.status : "interrupted").toBe(
-          interrupted ? "interrupted" : 200
-        );
-        expect(attempts).toBe(interrupted ? 1 : 2);
-      }).pipe(Effect.scoped);
-    }
-  );
+beforeEach(() => {
+  vi.spyOn(console, "info").mockImplementation(() => undefined);
 });
 
-[false, true].forEach((aborted) => {
-  it.effect(
-    `shares request capacity across clients and ${aborted ? "cancels queued work on logout" : "releases queued work"}`,
-    () => {
-      const lifetime = new AbortController();
-
-      return Effect.gen(function* () {
-        const held = yield* Deferred.make<void>();
-        const occupied = yield* Deferred.make<void>();
-        let started = 0;
-
-        const respond = Effect.fn(function* (request: HttpClientRequest.HttpClientRequest) {
-          started++;
-
-          if (started === 2) yield* Deferred.succeed(occupied, undefined);
-          yield* Deferred.await(held);
-
-          return HttpClientResponse.fromWeb(request, Response.json({}));
-        });
-
-        const transport = Layer.succeed(
-          HttpClient.HttpClient,
-          HttpClient.makeWith<
-            HttpClientError.HttpClientError,
-            never,
-            HttpClientError.HttpClientError,
-            never
-          >(Effect.flatMap(respond), Effect.succeed)
-        );
-
-        const clients = yield* Effect.forEach([0, 1], () =>
-          Layer.build(
-            bindBrowserSession({
-              lifetime: { binding: "same-session", signal: lifetime.signal, recheck: vi.fn() },
-              transport: coordinateBrowserRequests({ transport, signal: lifetime.signal }).pipe(
-                browserHttpClientLayer("canonical", "https://api.test.fidyapp.com")
-              ),
-            })
-          ).pipe(Effect.map(httpClientOf))
-        );
-
-        const first = clients[0];
-        const second = clients[1];
-
-        if (first === undefined || second === undefined) throw new Error("Missing test clients");
-
-        const work = yield* Effect.forkChild(
-          Effect.all(
-            [
-              first.get("https://api.test.fidyapp.com/one"),
-              second.get("https://api.test.fidyapp.com/two"),
-              first.get("https://api.test.fidyapp.com/three"),
-            ],
-            { concurrency: "unbounded" }
-          )
-        );
-
-        yield* Deferred.await(occupied);
-        yield* Effect.yieldNow;
-        expect(started).toBe(2);
-
-        if (aborted) lifetime.abort();
-        yield* Deferred.succeed(held, undefined);
-        expect(Exit.isSuccess(yield* Fiber.await(work))).toBe(!aborted);
-        expect(started).toBe(aborted ? 2 : 3);
-      }).pipe(Effect.scoped);
-    }
-  );
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
-it.effect("retires a streamed response and refuses further requests from the old session", () => {
-  const lifetime = new AbortController();
+it.effect.each([
+  [binding, 200, 0],
+  [binding, 401, 1],
+  [binding, 403, 0],
+  ["none", 401, 0],
+] as const)(
+  "binds a request to %s and answers a %d with %d rechecks",
+  ([bound, status, rechecks]) =>
+    Effect.gen(function* () {
+      const session = makeSession(bound);
+      const network = standInNetwork(() => Effect.succeed(Response.json("reply", { status })));
+      const client = yield* sessionClient({ network, session });
 
-  return Effect.gen(function* () {
-    const headersReceived = yield* Deferred.make<void>();
-    const canceled = vi.fn();
-    const requests = vi.fn();
+      const response = yield* postTo("/user").pipe(
+        HttpClientRequest.setHeader("fidy-session-binding", "chosen-by-caller"),
+        client.execute
+      );
 
-    const transport = HttpClient.makeWith<
-      HttpClientError.HttpClientError,
-      never,
-      HttpClientError.HttpClientError,
-      never
-    >(
-      Effect.flatMap((request) =>
-        Effect.gen(function* () {
-          requests();
-          expect(request.headers["fidy-session-binding"]).toBe("session-a");
+      expect([response.status, yield* response.json]).toStrictEqual([status, "reply"]);
+      expect(network.requests.map(({ headers }) => headers["fidy-session-binding"])).toStrictEqual([
+        bound,
+      ]);
+      expect(session.recheck).toHaveBeenCalledTimes(rechecks);
+    })
+);
 
-          const response = HttpClientResponse.fromWeb(
-            request,
-            new Response(new ReadableStream<Uint8Array>({ cancel: canceled }))
-          );
+it.effect("repeats a refused request of a session once, and not after an interruption", () =>
+  Effect.gen(function* () {
+    const waits = yield* makeTally;
 
-          yield* Deferred.succeed(headersReceived, undefined);
-
-          return response;
-        })
-      ),
-      Effect.succeed
+    const network = standInNetwork(({ count }) =>
+      Effect.succeed(count === 2 ? Response.json("read") : resourceRefusal("1"))
     );
 
-    const services = yield* Layer.build(
-      bindBrowserSession({
-        transport: Layer.succeed(HttpClient.HttpClient, transport).pipe(
-          browserHttpClientLayer("canonical", "https://api.test.fidyapp.com")
-        ),
-        lifetime: { binding: "session-a", signal: lifetime.signal, recheck: vi.fn() },
+    const client = yield* sessionClient({ network, session: makeSession() });
+    const read = client.execute(getFrom("/user")).pipe(tallyingRefusalWaits(waits), forkNow);
+    const repeated = yield* read;
+    yield* waits.reaches(1);
+    yield* TestClock.adjust("1 second");
+    expect((yield* Fiber.join(repeated)).status).toBe(200);
+    const interrupted = yield* read;
+    yield* waits.reaches(2);
+    yield* Fiber.interrupt(interrupted);
+    yield* TestClock.adjust("10 seconds");
+    expect(network.requests).toHaveLength(3);
+  })
+);
+
+it.effect("shares two request slots between the clients of a session until it ends", () =>
+  Effect.gen(function* () {
+    const session = makeSession();
+    const firstReply = yield* Deferred.make<Response>();
+    const thirdSent = yield* Deferred.make<void>();
+
+    const network = standInNetwork(({ count }) => {
+      if (count === 1) return Deferred.await(firstReply);
+
+      return count === 3
+        ? Deferred.succeed(thirdSent, undefined).pipe(Effect.andThen(Effect.never))
+        : Effect.never;
+    });
+
+    const canonical = yield* sessionClient({ network, session });
+    const webAuth = yield* sessionClient({ network, session, boundary: "web-auth" });
+    const first = yield* forkNow(canonical.execute(getFrom("/first")));
+    const second = yield* forkNow(webAuth.execute(getFrom("/second")));
+    const third = yield* forkNow(webAuth.execute(getFrom("/third")));
+    const fourth = yield* forkNow(canonical.execute(getFrom("/fourth")));
+    expect(network.requests).toHaveLength(2);
+    yield* Deferred.succeed(firstReply, Response.json("read"));
+    yield* Fiber.join(first);
+    yield* Deferred.await(thirdSent);
+    session.end();
+    expect(yield* Effect.forEach([second, third, fourth], Fiber.await)).toStrictEqual([
+      sessionEnded,
+      sessionEnded,
+      sessionEnded,
+    ]);
+    expect(network.requests.map(({ url }) => url)).toStrictEqual([
+      `${apiOrigin}/first`,
+      `${apiOrigin}/second`,
+      `${apiOrigin}/third`,
+    ]);
+  })
+);
+
+it.effect("leaves both slots to canonical requests while a hosted turn is unanswered", () =>
+  Effect.gen(function* () {
+    const session = makeSession();
+    const network = standInNetwork(() => Effect.never);
+    const hosted = yield* sessionClient({ network, session, boundary: "hosted-turn" });
+    const canonical = yield* sessionClient({ network, session });
+
+    const work = [
+      yield* forkNow(hosted.execute(postTo("/web/hosted-turns"))),
+      yield* forkNow(canonical.execute(getFrom("/user"))),
+      yield* forkNow(canonical.execute(getFrom("/categories"))),
+    ];
+
+    expect(network.requests).toHaveLength(3);
+    yield* Fiber.interruptAll(work);
+  })
+);
+
+it.effect("cancels a body in flight when the session ends and sends nothing afterwards", () =>
+  Effect.gen(function* () {
+    const session = makeSession();
+    const body = nativeBody({ cancel: () => Promise.resolve() });
+    const network = standInNetwork(() => Effect.succeed(body.response));
+    const client = yield* sessionClient({ network, session });
+    const work = yield* forkNow(client.execute(getFrom("/user")));
+    yield* Effect.tryPromise(() => body.reading);
+    session.end();
+    expect(yield* Fiber.await(work)).toStrictEqual(sessionEnded);
+    yield* Effect.tryPromise(() => body.cancelled);
+    expect(body.cancellations()).toBe(1);
+    expect(yield* Effect.exit(client.execute(getFrom("/user")))).toStrictEqual(sessionEnded);
+    expect(network.requests).toHaveLength(1);
+  })
+);
+
+it.effect("refuses a reply that completes in the step in which the session ends", () =>
+  Effect.gen(function* () {
+    const session = makeSession();
+
+    const network = standInNetwork(() =>
+      Effect.sync(() => {
+        session.end();
+
+        return Response.json("late", { status: 401 });
       })
     );
 
-    const client = Context.get(services, HttpClient.HttpClient);
+    const client = yield* clientFrom({
+      layer: bindBrowserSession({ transport: network.layer, lifetime: session.lifetime }),
+    });
 
-    const pending = yield* Effect.forkChild(
-      client.get("https://api.test.fidyapp.com/transactions")
+    expect(yield* Effect.exit(client.execute(getFrom("/user")))).toStrictEqual(sessionEnded);
+    expect(network.requests).toHaveLength(1);
+    expect(session.recheck).not.toHaveBeenCalled();
+  })
+);
+
+it.effect.each([
+  [binding, binding],
+  [null, "none"],
+] as const)("reads the session binding %s with credentials as %s", ([reply, expected]) =>
+  Effect.gen(function* () {
+    const respond = vi.fn((_url: string, _init: RequestInit) =>
+      Promise.resolve(Response.json({ binding: reply }))
     );
 
-    yield* Deferred.await(headersReceived);
-    yield* Effect.yieldNow;
-    lifetime.abort();
-    expect(Exit.isFailure(yield* Fiber.await(pending))).toBe(true);
-    expect(canceled).toHaveBeenCalledOnce();
-    expect(
-      Exit.isFailure(yield* Effect.exit(client.get("https://api.test.fidyapp.com/transactions")))
-    ).toBe(true);
-    expect(requests).toHaveBeenCalledOnce();
-  }).pipe(Effect.scoped);
-});
-
-[
-  { binding: "session-a", status: 200, rechecks: 0 },
-  { binding: "session-a", status: 401, rechecks: 1 },
-  { binding: "none", status: 401, rechecks: 0 },
-].forEach((scenario) => {
-  it.effect(
-    `handles ${scenario.status} for ${scenario.binding} without replaying a mutation or changing request identity`,
-    () => {
-      const lifetime = new AbortController();
-      const recheck = vi.fn();
-      const requests = vi.fn();
-
-      return Effect.gen(function* () {
-        const transport = HttpClient.makeWith<
-          HttpClientError.HttpClientError,
-          never,
-          HttpClientError.HttpClientError,
-          never
-        >(
-          Effect.map((request) => {
-            requests();
-            expect(request.method).toBe("POST");
-            expect(request.headers["fidy-session-binding"]).toBe(scenario.binding);
-
-            return HttpClientResponse.fromWeb(
-              request,
-              new Response(null, { status: scenario.status })
-            );
-          }),
-          Effect.succeed
-        );
-
-        const services = yield* Layer.build(
-          bindBrowserSession({
-            transport: Layer.succeed(HttpClient.HttpClient, transport),
-            lifetime: { binding: scenario.binding, signal: lifetime.signal, recheck },
-          })
-        );
-
-        const reply = yield* Context.get(services, HttpClient.HttpClient).post(
-          "https://api.test.fidyapp.com/transactions",
-          { headers: { "Fidy-Session-Binding": "untrusted-override" } }
-        );
-
-        expect(reply.status).toBe(scenario.status);
-        expect(requests).toHaveBeenCalledOnce();
-        expect(recheck).toHaveBeenCalledTimes(scenario.rechecks);
-      }).pipe(Effect.scoped);
-    }
-  );
-});
-
-it.effect("bootstraps a session identity and signed-out identity through credentialed HTTP", () => {
-  const fetch = vi
-    .fn<typeof globalThis.fetch>()
-    .mockResolvedValueOnce(Response.json({ binding: "20000000-0000-4000-8000-000000000003" }))
-    .mockResolvedValueOnce(Response.json({ binding: null }));
-
-  return Effect.gen(function* () {
-    expect(yield* loadBrowserSessionBinding({ apiOrigin: "https://api.test.fidyapp.com" })).toBe(
-      "20000000-0000-4000-8000-000000000003"
-    );
-    expect(yield* loadBrowserSessionBinding({ apiOrigin: "https://api.test.fidyapp.com" })).toBe(
-      "none"
-    );
-    expect(fetch).toHaveBeenCalledTimes(2);
-    expect(fetch).toHaveBeenCalledWith(
-      new URL("https://api.test.fidyapp.com/web/session/binding"),
-      expect.objectContaining({ credentials: "include" })
-    );
-  }).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
-});
-
-it.effect("rejects a response completed synchronously as its session is retired", () => {
-  const lifetime = new AbortController();
-  const recheck = vi.fn();
-
-  return Effect.gen(function* () {
-    const transport = HttpClient.makeWith<
-      HttpClientError.HttpClientError,
-      never,
-      HttpClientError.HttpClientError,
-      never
-    >(
-      Effect.map((request) => {
-        lifetime.abort();
-
-        return HttpClientResponse.fromWeb(request, new Response(null));
-      }),
-      Effect.succeed
+    const loaded = yield* loadBrowserSessionBinding({ apiOrigin }).pipe(
+      Effect.provideService(FetchHttpClient.Fetch, nativeFetch(respond))
     );
 
-    const services = yield* Layer.build(
-      bindBrowserSession({
-        transport: Layer.succeed(HttpClient.HttpClient, transport),
-        lifetime: { binding: "session-a", signal: lifetime.signal, recheck },
-      })
-    );
-
-    expect(
-      Exit.isFailure(
-        yield* Effect.exit(
-          Context.get(services, HttpClient.HttpClient).get("https://api.test.fidyapp.com/user")
-        )
-      )
-    ).toBe(true);
-    expect(recheck).not.toHaveBeenCalled();
-  }).pipe(Effect.scoped);
-});
+    expect(loaded).toBe(expected);
+    expect(respond.mock.calls).toStrictEqual([
+      [
+        `${apiOrigin}/web/session/binding`,
+        expect.objectContaining({ method: "GET", credentials: "include" }),
+      ],
+    ]);
+  })
+);

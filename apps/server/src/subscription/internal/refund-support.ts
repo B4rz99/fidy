@@ -11,6 +11,8 @@ import {
   RefundRead,
   RefundSupportAdmission,
   type RefundSupportEnvironment,
+  VoidRecheck,
+  VoidRecheckInput,
   maximumRefundOperatorIdLength,
 } from "~/subscription/subscription-contract";
 import { refundFailureResponse } from "./refund-http-response";
@@ -181,6 +183,44 @@ const submit = (
     Effect.orElseSucceed(() => refundFailureResponse("unavailable"))
   );
 
+const verifyVoid = Effect.fnUntraced(function* (
+  request: Request,
+  environment: RefundSupportEnvironment,
+  read: typeof RefundRead.Type
+) {
+  const body = yield* boundedJsonBody({ request, policy: bodyPolicy, schema: VoidRecheckInput });
+
+  if (Option.isNone(body)) {
+    return Response.json(
+      { error: { code: "invalid-request" } },
+      { status: 400, headers: { "cache-control": "no-store" } }
+    );
+  }
+
+  const command = VoidRecheck.make({
+    userId: read.userId,
+    refundAttemptId: read.refundAttemptId,
+    authority: read.authority,
+    requestId: body.value.requestId,
+  });
+
+  const encoded = yield* Schema.encodeEffect(Schema.fromJsonString(VoidRecheck))(command);
+
+  return yield* routeOwner(environment, read.userId, encoded);
+});
+
+const readTarget = (
+  path: string,
+  authority: RefundAuthority
+): Option.Option<typeof RefundRead.Type> => {
+  const userId = path.split("/").at(userPathPosition) ?? "";
+  const refundAttemptId = path.split("/").at(-1) ?? "";
+
+  return Schema.decodeOption(RefundReadTarget)({ userId, refundAttemptId }).pipe(
+    Option.flatMap((target) => RefundRead.makeOption({ authority, ...target }))
+  );
+};
+
 export const handleRefundSupport = (
   input: Readonly<{
     request: Request;
@@ -204,21 +244,21 @@ export const handleRefundSupport = (
       return yield* submit({ ...input, authority: authority.value });
     }
 
-    if (input.request.method !== "GET") {
+    if (input.request.method !== "GET" && input.request.method !== "POST") {
       return Response.json({ error: { code: "method-not-allowed" } }, { status: 405 });
     }
 
-    const userId = path.split("/").at(userPathPosition) ?? "";
-    const refundAttemptId = path.split("/").at(-1) ?? "";
-
-    const read = Schema.decodeOption(RefundReadTarget)({ userId, refundAttemptId }).pipe(
-      Option.flatMap((target) => RefundRead.makeOption({ authority: authority.value, ...target }))
-    );
+    const read = readTarget(path, authority.value);
 
     if (Option.isNone(read)) return refundFailureResponse("charge-unavailable");
+
+    if (input.request.method === "POST") {
+      return yield* verifyVoid(input.request, input.environment, read.value);
+    }
+
     const body = yield* Schema.encodeEffect(Schema.fromJsonString(RefundRead))(read.value);
 
-    return yield* routeOwner(input.environment, userId, body);
+    return yield* routeOwner(input.environment, read.value.userId, body);
   }).pipe(
     Effect.tapError(Effect.logDebug),
     Effect.orElseSucceed(() => refundFailureResponse("unavailable"))

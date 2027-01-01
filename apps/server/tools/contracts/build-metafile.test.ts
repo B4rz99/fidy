@@ -1,14 +1,16 @@
 import { expect, it } from "vitest";
 import { decodeBuildMetafile } from "../../scripts/build-metafile";
 
-it("decodes the input map from a browser-client build metafile", () => {
-  expect(Object.keys(decodeBuildMetafile({ inputs: { "src/client.ts": {} } }).inputs)).toEqual([
-    "src/client.ts",
-  ]);
+const metafile = { inputs: { "src/client.ts": { bytes: 12 } } };
+
+it("decodes a metafile and its JSON text to the inputs", () => {
+  expect(decodeBuildMetafile(metafile)).toEqual(metafile);
+  expect(decodeBuildMetafile(JSON.stringify(metafile))).toEqual(metafile);
 });
 
-it("rejects malformed browser-client build metafiles at the build boundary", () => {
-  for (const malformed of [null, [], { inputs: null }, { inputs: [] }, "{", '{"inputs":[]}']) {
-    expect(() => decodeBuildMetafile(malformed)).toThrow("metafile");
+it.each([null, [], { inputs: null }, { inputs: [] }, '{"inputs":', '{"inputs":[]}'])(
+  "refuses %j as a metafile",
+  (value) => {
+    expect(() => decodeBuildMetafile(value)).toThrow(/metafile/u);
   }
-});
+);

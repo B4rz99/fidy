@@ -163,6 +163,14 @@ export const grantManualPATConsent = (input: ManualPATConsentInput): OwnedStatem
 export const grantPairedPATConsent = (input: PairedPATConsentInput): OwnedStatement =>
   grantPairedPATConsentStatement({ ...input, revision: "pat-pairing-grant-2026-09" });
 
+export const laterProcessingRenewal = ({
+  user,
+  scheduledAtMs,
+}: Readonly<{ user: UserId; scheduledAtMs: number }>): OwnedStatement => ({
+  sql: "SELECT 1 FROM consent_history WHERE user_id=? AND record_type='processing_renewal' AND occurred_at_ms>? LIMIT 1",
+  params: [user, scheduledAtMs],
+});
+
 export const protectConsentStatement = ({
   statement,
   subject,
@@ -209,8 +217,16 @@ export const protectPATRevocationStatement = ({
   };
 };
 
+export const matchesDisclosure = Schema.toEquivalence(DisclosureSnapshot);
+
 export const webSignupDisclosure = (): DisclosureSnapshot =>
   Schema.decodeSync(DisclosureSnapshot)(webDisclosureFacts);
+
+export const webSignupOffer = (): string => {
+  const { contentSha256, policy } = webSignupDisclosure();
+
+  return contentSha256 + policy.contentSha256;
+};
 
 export const whatsappSignupDisclosure = (): DisclosureSnapshot =>
   Schema.decodeSync(DisclosureSnapshot)(whatsappDisclosureFacts);

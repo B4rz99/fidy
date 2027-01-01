@@ -2,201 +2,152 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { boundaryViolations } from "./boundaries.mts";
 
-/** @param {string} from - Caller. @param {string} to - Exact resolved target. */
-const inspect = (from, to) =>
+const inspect = (edges = [["", ""]]) =>
   boundaryViolations(
     {
-      modules: [
-        { source: from, dependencies: [{ resolved: to }] },
-        { source: to, dependencies: [] },
-      ],
+      modules: [...new Set(edges.map(([from = ""]) => from))].map((source) => ({
+        source,
+        dependencies: edges.flatMap(([from, resolved = ""]) =>
+          from === source ? [{ resolved }] : []
+        ),
+      })),
     },
-    "/synthetic/apps/server"
+    "/repo/apps/server"
   );
 
-/** @param {string} from - Caller. @param {string} to - Resolved target. */
-const violations = (from, to) => inspect(from, to).map(({ name }) => name);
+const refused = (name = "", reason = "", edges = [["", ""]]) =>
+  edges.map(([from, to]) => ({ name, from, to, reason }));
 
-await test("privacy rejects another slice's internal file and allows the owning slice", () => {
-  for (const from of [
-    "src/source/runtime.ts",
-    "src/other/operations.ts",
-    "src/client.ts",
-    "src/api.ts",
-    "src/workers/core-worker.ts",
-    "scripts/helper.ts",
-    "tools/helper.mjs",
-  ]) {
-    for (const to of ["src/target/internal/read.ts", "src/target/nested/internal/read.ts"]) {
-      assert.ok(
-        violations(from, to).includes("slice-internal-is-private"),
-        `${from} must reject ${to}`
-      );
-    }
-  }
+await test("keeps every internal directory private to its slice", () => {
+  const store = "src/budgets/internal/store.ts";
 
-  for (const role of ["contract", "operations", "runtime", "read"]) {
-    const from = "src/source/runtime.ts";
-    const to = `src/target/internal/${role}.ts`;
-    assert.ok(violations(from, to).includes("slice-internal-is-private"), role);
-  }
+  const foreign = [
+    ["src/insights/operations.ts", store],
+    ["src/insights/operations.test.ts", store],
+    ["src/insights/runtime.ts", "src/budgets/alerts/internal/latch.ts"],
+    ["src/insights/contract.ts", "src/budgets/internal/contract.ts"],
+    ["src/insights/view.ts", "src/budgets/internal/model.pure.ts"],
+    ["src/insights/schema.ts", "src/budgets/internal/declarations.ts"],
+    ["src/client.ts", store],
+    ["src/api.ts", store],
+    ["src/workers/core-worker.ts", store],
+    ["scripts/report.ts", store],
+    ["tools/contracts/generate.ts", store],
+    ["../../scripts/report.ts", store],
+  ];
 
-  assert.deepEqual(inspect("src/source/runtime.ts", "src/source/internal/read.ts"), []);
+  const own = [
+    ["src/budgets/operations.ts", store],
+    ["src/budgets/operations.test.ts", store],
+    ["src/budgets/operations.ts", "src/budgets/alerts/internal/latch.ts"],
+    ["src/budgets/alerts/internal/latch.ts", store],
+  ];
+
   assert.deepEqual(
-    inspect("src/whatsapp/whatsapp-runtime.ts", "src/whatsapp/internal/adapter.ts"),
-    []
-  );
-  assert.deepEqual(inspect("src/whatsapp/whatsapp-runtime.ts", "src/source/internal/rules.ts"), [
-    {
-      name: "slice-internal-is-private",
-      reason:
-        "A slice's internal directories are importable only from that slice; every other production file in the slice is part of its interface.",
-      from: "src/whatsapp/whatsapp-runtime.ts",
-      to: "src/source/internal/rules.ts",
-    },
-  ]);
-});
-
-await test("privacy allows slice interfaces and runtime filenames carry no rule", () => {
-  const owner = "src/owner";
-  const peer = "src/peer";
-
-  for (const to of [
-    `${owner}/declarations.ts`,
-    `${owner}/operations.ts`,
-    `${owner}/runtime.ts`,
-    `${owner}/rows.ts`,
-    `${owner}/contract.ts`,
-  ]) {
-    assert.deepEqual(inspect(`${peer}/operations.ts`, to), [], `${peer} -> ${to}`);
-  }
-
-  assert.deepEqual(inspect("src/owner/operations.ts", "src/owner/internal/read.ts"), []);
-  assert.deepEqual(inspect("src/source/operations.ts", "src/target/runtime.ts"), []);
-  assert.ok(
-    violations("src/source/internal/runtime.ts", "src/target/internal/runtime.ts").includes(
-      "slice-internal-is-private"
+    inspect([...foreign, ...own]),
+    refused(
+      "slice-internal-is-private",
+      "A slice's internal directories are importable only from that slice; every other production file in the slice is part of its interface.",
+      foreign
     )
   );
 });
 
-await test("purity admits pure files, static JSON data and effect, and rejects other imports", () => {
-  assert.ok(
-    violations("src/example/model.pure.ts", "src/example/example.ts").includes(
-      "pure-imports-only-pure"
-    )
-  );
-  assert.ok(
-    violations("src/example/model.pure.ts", "src/example/declarations.ts").includes(
-      "pure-imports-only-pure"
-    )
-  );
-  assert.ok(
-    violations("src/example/model.pure.ts", "../../node_modules/other/index.js").includes(
-      "pure-imports-only-pure"
-    )
-  );
+await test("opens every other production file of a slice, whatever it is called", () => {
+  const importers = ["src/insights/operations.ts", "tools/contracts/generate.ts", "scripts/run.ts"];
 
-  assert.deepEqual(inspect("src/example/model.pure.ts", "src/example/rules.pure.ts"), []);
-  assert.deepEqual(inspect("src/example/model.pure.ts", "src/example/taxonomy-release.json"), []);
+  const published = ["operations", "runtime", "contract", "anything", "alerts/latch"];
+
   assert.deepEqual(
-    inspect("src/example/model.pure.ts", "../../node_modules/effect/dist/index.js"),
-    []
-  );
-  assert.deepEqual(inspect("src/example/example.ts", "src/example/model.pure.ts"), []);
-});
-
-await test("browser safety allows declarations to import browser-safe targets and rejects others", () => {
-  assert.ok(
-    violations("src/example/declarations.ts", "src/example/example.ts").includes(
-      "declarations-import-outside-browser-safe"
-    )
-  );
-  assert.ok(
-    violations("src/example/declarations.ts", "src/example/internal/secret.ts").includes(
-      "declarations-import-outside-browser-safe"
-    )
-  );
-  assert.ok(
-    violations("src/example/declarations.ts", "cloudflare:workers").includes(
-      "declarations-import-outside-browser-safe"
-    )
-  );
-
-  for (const allowed of [
-    "src/example/model.pure.ts",
-    "src/example/declarations.ts",
-    "src/other/declarations.ts",
-    "src/observability/trace/declarations.ts",
-    "src/api.ts",
-    "src/example/taxonomy-release.json",
-    "../../node_modules/effect/dist/index.js",
-  ]) {
-    assert.deepEqual(inspect("src/example/declarations.ts", allowed), [], allowed);
-  }
-});
-
-await test("hygiene rejects production imports of test code and test support", () => {
-  const recovery = "src/recovery/support-recovery.adapter.test.ts";
-  const runtime = "src/outbound-http/outbound-http-runtime.ts";
-  assert.deepEqual(inspect(recovery, runtime), []);
-  assert.ok(
-    violations("src/workers/core-worker.ts", recovery).includes("production-imports-test-code")
-  );
-  assert.ok(
-    violations(
-      "src/workers/core-worker.ts",
-      "src/onboarding/consent-ingress.adapter.test.ts"
-    ).includes("production-imports-test-code")
-  );
-  assert.ok(
-    violations(
-      "src/workers/core-worker.ts",
-      "src/test-support/connection-worker.test-fixture.ts"
-    ).includes("production-imports-test-code")
-  );
-});
-
-await test("repository tooling can import a slice interface", () => {
-  assert.deepEqual(
-    inspect("tools/email-formats/generate-runtime.ts", "src/ingestion/runtime.ts"),
+    inspect(importers.flatMap((from) => published.map((name) => [from, `src/budgets/${name}.ts`]))),
     []
   );
 });
 
-await test("shared acceptance fixtures remain unavailable to production", () => {
-  for (const { source, fixture } of [
-    {
-      source: "src/agent/native-turn-lifecycle.adapter.test.ts",
-      fixture: "src/ai/openai.test-fixture.ts",
-    },
-  ]) {
-    assert.ok(
-      violations("src/workers/core-worker.ts", fixture).includes("production-imports-test-code")
-    );
-    assert.equal(inspect(source, fixture).length, 0);
-  }
-});
+await test("lets pure files import only pure files, source JSON and effect", () => {
+  const pure = "src/budgets/caps.pure.ts";
 
-await test("all slices share one privacy and direction policy", () => {
-  const owner = "src/future-owner";
-  const peer = "src/another-owner";
+  const impure = [
+    [pure, "src/budgets/operations.ts"],
+    [pure, "src/budgets/declarations.ts"],
+    [pure, "contracts/openapi.json"],
+    [pure, "../../node_modules/jose/dist/index.js"],
+    [pure, "../../node_modules/effect-extras/index.js"],
+    [pure, "node:fs"],
+  ];
 
-  assert.deepEqual(violations(`${peer}/operations.ts`, `${owner}/declarations.ts`), []);
-  assert.deepEqual(violations(`${peer}/operations.ts`, `${owner}/operations.ts`), []);
-  assert.deepEqual(violations(`${peer}/operations.ts`, `${owner}/runtime.ts`), []);
-  assert.deepEqual(violations(`${peer}/operations.ts`, `${owner}/rows.ts`), []);
-  assert.deepEqual(violations(`${owner}/operations.ts`, `${owner}/internal/read.ts`), []);
-  assert.ok(
-    violations(`${owner}/declarations.ts`, `${owner}/operations.ts`).includes(
-      "declarations-import-outside-browser-safe"
+  const allowed = [
+    [pure, "src/kernel/money.pure.ts"],
+    [pure, "src/budgets/seed.json"],
+    [pure, "effect"],
+    [pure, "../../node_modules/effect/dist/Option.js"],
+    ["src/insights/declarations.ts", pure],
+    ["src/insights/operations.ts", pure],
+    ["src/workers/core-worker.ts", pure],
+    ["src/client.ts", pure],
+    ["scripts/report.ts", pure],
+  ];
+
+  assert.deepEqual(
+    inspect([...impure, ...allowed]),
+    refused(
+      "pure-imports-only-pure",
+      "A *.pure.ts file imports only *.pure.ts files, static JSON data under src/ and the pure parts of effect.",
+      impure
     )
   );
-  assert.deepEqual(violations(`${owner}/internal/read.ts`, `${owner}/operations.ts`), []);
-  assert.deepEqual(violations(`${owner}/operations.ts`, `${owner}/runtime.ts`), []);
-  assert.ok(
-    violations(`${peer}/operations.ts`, `${owner}/internal/read.ts`).includes(
-      "slice-internal-is-private"
+});
+
+await test("keeps declarations safe to load in a browser", () => {
+  const declarations = "src/budgets/declarations.ts";
+
+  const unsafe = [
+    [declarations, "src/budgets/operations.ts"],
+    [declarations, "src/budgets/internal/store.ts"],
+    [declarations, "cloudflare:workers"],
+    ["src/budgets/alerts/declarations.ts", "src/kernel/clock.ts"],
+  ];
+
+  const allowed = [
+    [declarations, "src/insights/declarations.ts"],
+    [declarations, "src/insights/weekly/declarations.ts"],
+    [declarations, "src/budgets/caps.pure.ts"],
+    [declarations, "src/api.ts"],
+    [declarations, "src/budgets/seed.json"],
+    [declarations, "../../node_modules/effect/dist/Schema.js"],
+  ];
+
+  assert.deepEqual(
+    inspect([...unsafe, ...allowed]),
+    refused(
+      "declarations-import-outside-browser-safe",
+      "declarations.ts imports only declarations, *.pure.ts files, static JSON data, the API assembly and effect.",
+      unsafe
+    )
+  );
+});
+
+await test("keeps test code out of production", () => {
+  const support = [
+    "src/budgets/operations.test.ts",
+    "src/budgets/store.test-fixture.ts",
+    "src/test-support/harness.ts",
+  ];
+
+  const production = support.map((to) => ["src/budgets/operations.ts", to]);
+
+  const testing = [
+    "src/budgets/caps.test.ts",
+    "src/budgets/other.test-fixture.ts",
+    "src/test-support/clock.ts",
+  ].flatMap((from) => ["src/budgets/runtime.ts", ...support].map((to) => [from, to]));
+
+  assert.deepEqual(
+    inspect([...production, ...testing]),
+    refused(
+      "production-imports-test-code",
+      "Test code and fixtures never become production authority, even through an approved application composition.",
+      production
     )
   );
 });

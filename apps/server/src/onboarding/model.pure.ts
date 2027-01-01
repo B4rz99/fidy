@@ -1,11 +1,7 @@
 import { Data, type Option, Schema } from "effect";
 import type { IanaTimeZone } from "~/kernel/context.pure";
 import type { DeliveryWindow } from "~/kernel/time.pure";
-import type {
-  DisclosureRevision,
-  PendingConsentExchangeId,
-  Sha256Digest,
-} from "~/consent/model.pure";
+import type { PendingConsentExchangeId, Sha256Digest } from "~/consent/model.pure";
 import type { UserId, WhatsAppBusinessPhoneNumberId } from "~/identity/model.pure";
 import type { WhatsAppProviderMessageId } from "~/provider-evidence/model.pure";
 
@@ -34,7 +30,6 @@ export type CallerMessage = Readonly<{
   replyTo: Option.Option<WhatsAppProviderMessageId>;
   endpoint: WhatsAppBusinessPhoneNumberId;
   occurredAt: number;
-  followsDisclosure: boolean;
 }>;
 
 export type ExchangePurpose = Data.TaggedEnum<{
@@ -52,7 +47,7 @@ export type CallerState = Data.TaggedEnum<{
   Invited: {
     readonly exchange: PendingConsentExchangeId;
     readonly purpose: ExchangePurpose;
-    readonly revision: DisclosureRevision;
+    readonly currentDisclosure: boolean;
     readonly endpoint: WhatsAppBusinessPhoneNumberId;
     readonly expiresAt: number;
     readonly invitation: Option.Option<SentInvitation>;
@@ -68,12 +63,7 @@ export type CallerState = Data.TaggedEnum<{
 
 export const CallerState = Data.taggedEnum<CallerState>();
 
-export type DisclosureRevisions = Readonly<{
-  signup: DisclosureRevision;
-  connect: DisclosureRevision;
-}>;
-
-export type CallerContext = Readonly<{ now: number; revisions: DisclosureRevisions }>;
+export type CallerContext = Readonly<{ now: number }>;
 
 export type CallerFacts = CallerContext & Readonly<{ state: CallerState; message: CallerMessage }>;
 
@@ -103,6 +93,7 @@ export type CallerStep = Data.TaggedEnum<{
   AwaitConfirmation: {};
   Accept: { readonly exchange: PendingConsentExchangeId; readonly purpose: ExchangePurpose };
   Resume: { readonly user: UserId; readonly purpose: ExchangePurpose };
+  Cancel: { readonly user: UserId };
 }>;
 
 export const CallerStep = Data.taggedEnum<CallerStep>();

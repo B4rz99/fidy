@@ -7,10 +7,7 @@ import { Context, Effect, Layer, Schema } from "effect";
 import type { Miniflare } from "miniflare";
 import { browserOrigins } from "../apps/server/src/runtime/runtime-contract";
 import { BrowserLoginPublicCode } from "../apps/server/src/browser-login/model.pure";
-import {
-  native,
-  nativeBrowserPlatform,
-} from "../apps/server/src/test-support/user-store.test-fixture";
+import { native, nativeAppPlatform } from "../apps/server/src/test-support/user-store.test-fixture";
 
 const noContent = 204;
 
@@ -75,10 +72,10 @@ export const forward = Effect.fn(function* (
 });
 
 export class BrowserRuntime extends Context.Service<BrowserRuntime, Miniflare>()(
-  "fidy-ai/scripts/dev-browser-api/BrowserRuntime"
+  "fidy/scripts/dev-browser-api/BrowserRuntime"
 ) {
   static readonly make = Effect.gen(function* () {
-    const create = yield* nativeBrowserPlatform;
+    const create = yield* nativeAppPlatform;
     const revision = Bun.spawnSync(["git", "rev-parse", "HEAD"]);
 
     const digest = Bun.spawnSync([
@@ -96,6 +93,9 @@ export class BrowserRuntime extends Context.Service<BrowserRuntime, Miniflare>()
 
     return yield* create(undefined, [], {
       BROWSER_ORIGIN: browserOrigins.acceptance,
+      GOOGLE_REDIRECT_URI: `${origin}/providers/google/callback`,
+      MICROSOFT_REDIRECT_URI: `${origin}/providers/microsoft/callback`,
+      APPLE_REDIRECT_URI: `${origin}/providers/apple/callback`,
       RELEASE_GIT_SHA: revision.stdout.toString().trim(),
       CONTRACT_DIGEST: digest.stdout.toString().trim(),
     });

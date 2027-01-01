@@ -9,6 +9,7 @@ export type BudgetWriteContext = Readonly<{
   groupRecovery: GroupRecovery;
   writeAction: "save" | "delete";
   draft: Option.Option<BudgetDraft>;
+  sentGroupName: Option.Option<string>;
   inlineDraft: Option.Option<BudgetEdit>;
   refreshQueries: () => void;
 }>;
@@ -49,7 +50,7 @@ export const useBudgetWriteLifetime = (context: BudgetWriteContext): BudgetWrite
   return {
     current: () => (owner.version() === version ? latest.current : Option.none()),
     isCurrent: () => owner.version() === version && Option.isSome(latest.current),
-    reset: () => {
+    reset: (): void => {
       owner.advance();
     },
   };

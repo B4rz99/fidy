@@ -6,7 +6,9 @@ import {
 } from "./source-context";
 import { useId } from "react";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { File01Icon, Image01Icon, Mail01Icon } from "@hugeicons/core-free-icons";
+import File01Icon from "@hugeicons/core-free-icons/File01Icon";
+import Image01Icon from "@hugeicons/core-free-icons/Image01Icon";
+import Mail01Icon from "@hugeicons/core-free-icons/Mail01Icon";
 import { Badge } from "@/ui/components/badge";
 import { reviewHasExpired, useReviewExpired } from "./expiry";
 import { Option } from "effect";
@@ -101,9 +103,9 @@ const ReviewRow = ({ item, props }: Readonly<{ item: Item; props: InboxProps }>)
   const excerpt = sourceExcerpt({ item, context });
 
   const evidenceLabel = contextState({
-    expired: originalContextExpired(item, context),
+    itemExpired: expired,
+    originalExpired: originalContextExpired(item, context),
     loading: props.contextLoading,
-    source: item.source,
   });
 
   const actionable = ["pending", "skipped"].includes(item.status);
@@ -137,7 +139,7 @@ const ReviewRow = ({ item, props }: Readonly<{ item: Item; props: InboxProps }>)
             {item.status === "pending" ? "" : ` · ${statuses[item.status]}`}
           </span>
           <span data-review="row-title">{reviewTitle(item)}</span>
-          <span data-review="row-amount">{reviewAmount(item)}</span>
+          {expired ? null : <span data-review="row-amount">{reviewAmount(item)}</span>}
           <RowContext
             description={description}
             position={position}
@@ -159,17 +161,19 @@ const originalContextExpired = (item: Item, context: Option.Option<SourceContext
   Option.exists(context, (entry) => reviewHasExpired({ ...item, expiresAt: entry.expiresAt }));
 
 const contextState = ({
-  expired,
+  itemExpired,
+  originalExpired,
   loading,
-  source,
-}: Readonly<{ expired: boolean; loading: boolean; source: Item["source"] }>): string => {
-  if (expired) return "Original vencido";
+}: Readonly<{
+  itemExpired: boolean;
+  originalExpired: boolean;
+  loading: boolean;
+}>): Option.Option<string> => {
+  if (itemExpired) return Option.none();
 
-  if (loading) return "Cargando contexto…";
+  if (originalExpired) return Option.some("Original vencido");
 
-  return source === "email"
-    ? "Sin fragmento disponible. Abre el correo para buscar en su original."
-    : "Sin fragmento disponible";
+  return loading ? Option.some("Cargando contexto…") : Option.none();
 };
 
 const RowContext = ({
@@ -183,14 +187,18 @@ const RowContext = ({
   position: number;
   item: Item;
   excerpt: Option.Option<string>;
-  evidenceLabel: string;
+  evidenceLabel: Option.Option<string>;
 }>): JSX.Element => (
   <span id={description} data-review="row-context">
     <span className="sr-only">
       Elemento {position}. {reviewTitle(item)}.{" "}
     </span>
     {Option.match(excerpt, {
-      onNone: () => <span data-review="context-state">{evidenceLabel}</span>,
+      onNone: () =>
+        Option.match(evidenceLabel, {
+          onNone: () => null,
+          onSome: (label) => <span data-review="context-state">{label}</span>,
+        }),
       onSome: (text) => (
         <>
           <span data-review="context-state">Original sin confirmar: </span>

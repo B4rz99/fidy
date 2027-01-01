@@ -203,7 +203,7 @@ const revokePAT = HttpApiEndpoint.delete("revokePAT", "/pats/:shortId", {
 })
   .annotate(
     OpenApi.Description,
-    "Revoke one User-owned PAT by safe short id. Unknown and foreign identifiers are indistinguishable; an owned retry is idempotent."
+    "Revoke one User-owned PAT by safe short id. Unknown and foreign identifiers are indistinguishable; an owned retry is idempotent in the browser. In the WhatsApp chat, a PAT that is no longer active answers not_found without asking for a confirmation."
   )
   .annotateMerge(
     browserOperationPolicy({
@@ -216,10 +216,11 @@ const revokePAT = HttpApiEndpoint.delete("revokePAT", "/pats/:shortId", {
 
 const revokeAllPATs = HttpApiEndpoint.delete("revokeAllPATs", "/pats", {
   success: OperationResponse(RevokedPATCount),
+  error: NotFound,
 })
   .annotate(
     OpenApi.Description,
-    "Revoke every active PAT and close approved unclaimed PAT authorization for the User. The count describes active PATs only."
+    "Revoke every active PAT and close approved unclaimed PAT authorization for the User. The count describes active PATs only. In the WhatsApp chat, having nothing to revoke answers not_found without asking for a confirmation."
   )
   .annotateMerge(
     browserOperationPolicy({
@@ -474,7 +475,19 @@ export const PATPairingDirectGroup = HttpApiGroup.make("patPairing")
 
 export class PATPairingApi extends HttpApi.make("patPairingApi")
   .add(PATPairingDirectGroup)
-  .annotate(OpenApi.Title, "fidy-ai PATPairing API") {}
+  .annotate(OpenApi.Title, "fidy PATPairing API") {}
+
+export type PATRevocationAuthority = Data.TaggedEnum<{
+  WebSession: Readonly<{ userId: string; sessionId: string; live: OwnedStatement }>;
+  HostedTurn: Readonly<{
+    userId: string;
+    turnId: string;
+    decisionMessageId: string;
+    live: OwnedStatement;
+  }>;
+}>;
+
+export const PATRevocationAuthority = Data.taggedEnum<PATRevocationAuthority>();
 
 export type PATGrantSelection = Data.TaggedEnum<{
   PATGrants: { readonly statement: OwnedStatement };

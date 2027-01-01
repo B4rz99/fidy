@@ -1,84 +1,73 @@
 import { RegistryContext } from "@effect/atom-react";
-import { Deferred, Effect, Fiber, Layer, Option } from "effect";
+import { it } from "@effect/vitest";
+import { Deferred, Effect, Fiber, Layer } from "effect";
 import { Atom, type AtomRegistry } from "effect/reactivity";
 import { act, createElement, useContext } from "react";
 import { createRoot } from "react-dom/client";
-import { expect, it, vi } from "vitest";
-import { freshQuery, readFreshQuery } from "@/transport/fresh-query";
+import { afterEach, beforeEach, expect, vi } from "vitest";
 import { SessionRegistryProvider } from "@/session/session";
 import { type SessionContextValue, useSession } from "@/session/session-context";
+import { freshQuery, readFreshQuery } from "@/transport/fresh-query";
+import { makeTally } from "../support/transitions";
 
-type Owner = Readonly<{ registry: AtomRegistry.AtomRegistry; session: SessionContextValue }>;
+type Mounted = Readonly<{ session: SessionContextValue; registry: AtomRegistry.AtomRegistry }>;
 
-const SessionProbe = ({
-  attach,
-}: Readonly<{ attach: (owner: Owner) => void }>): React.JSX.Element => {
-  const registry = useContext(RegistryContext);
-  const session = useSession();
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+});
 
-  return createElement("span", { ref: () => attach({ registry, session }) });
-};
+afterEach(() => {
+  vi.runAllTimers();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
-const reactWork = (work: () => void | Promise<void>): Promise<void> => Promise.resolve(act(work));
+it.effect(
+  "ends strict fresh reads of the replaced authentication lifetime and reads in the new one",
+  () =>
+    Effect.gen(function* () {
+      const mounted: Array<Mounted> = [];
 
-it.each([false, true])(
-  "authentication replacement refuses old-registry recovery before delayed disposal (pending: %s)",
-  (pending) =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-        const root = createRoot(window.document.createElement("div"));
-        let owner = Option.none<Owner>();
-        const registries = new Set<AtomRegistry.AtomRegistry>();
-        const held = Deferred.makeUnsafe<void>();
-        let reads = 0;
+      const Probe = (): ReturnType<typeof createElement> => {
+        mounted.push({ session: useSession(), registry: useContext(RegistryContext) });
 
-        const query = freshQuery({
-          runtime: Atom.runtime(Layer.empty),
-          load: Effect.sync(() => {
-            reads += 1;
-          }).pipe(Effect.andThen(Deferred.await(held))),
-        });
+        return createElement("span");
+      };
 
-        try {
-          const element = createElement(
-            SessionRegistryProvider,
-            null,
-            createElement(SessionProbe, {
-              attach: (value) => {
-                owner = Option.some(value);
-                registries.add(value.registry);
-              },
-            })
-          );
+      const current = (): Mounted => {
+        const latest = mounted.at(-1);
 
-          yield* Effect.tryPromise(() => reactWork(() => root.render(element)));
-          const previous = Option.getOrThrow(owner);
+        if (latest === undefined) throw new Error("The provider did not render its children");
 
-          const recovery = yield* (
-            pending ? readFreshQuery({ registry: previous.registry, query }) : Effect.succeed(false)
-          ).pipe(Effect.forkChild);
+        return latest;
+      };
 
-          yield* pending
-            ? Effect.tryPromise(() => vi.waitFor(() => expect(reads).toBe(1)))
-            : Effect.void;
-          yield* Effect.tryPromise(() => reactWork(previous.session.replaceAuthenticationLifetime));
-          yield* Deferred.succeed(held, undefined);
-          expect(yield* Fiber.join(recovery)).toBe(false);
-          expect(yield* readFreshQuery({ registry: previous.registry, query })).toBe(false);
-          const current = Option.getOrThrow(owner);
-          expect(current.registry).not.toBe(previous.registry);
-          expect(yield* readFreshQuery({ registry: current.registry, query })).toBe(true);
-          expect(reads).toBe(pending ? 2 : 1);
-        } finally {
-          yield* Effect.tryPromise(() => reactWork(() => root.unmount()));
+      const loads = yield* makeTally;
+      const reply = Deferred.makeUnsafe<string>();
 
-          for (const registry of registries) {
-            registry.dispose();
-          }
+      const query = freshQuery({
+        runtime: Atom.runtime(Layer.empty),
+        load: Effect.andThen(loads.add, Deferred.await(reply)),
+      });
 
-          vi.unstubAllGlobals();
-        }
-      })
-    )
+      const root = createRoot(document.createElement("div"));
+      act(() => root.render(createElement(SessionRegistryProvider, null, createElement(Probe))));
+      const { registry: replaced, session } = current();
+      const pending = yield* Effect.forkChild(readFreshQuery({ registry: replaced, query }));
+      yield* loads.reaches(1);
+
+      act(() => session.replaceAuthenticationLifetime());
+      const { registry } = current();
+      expect(registry).not.toBe(replaced);
+      expect(yield* Fiber.join(pending)).toBe(false);
+      expect(yield* readFreshQuery({ registry: replaced, query })).toBe(false);
+      expect(loads.current()).toBe(1);
+
+      const renewed = yield* Effect.forkChild(readFreshQuery({ registry, query }));
+      yield* loads.reaches(2);
+      yield* reply.pipe(Deferred.succeed("facts"));
+      expect(yield* Fiber.join(renewed)).toBe(true);
+      act(() => root.unmount());
+    })
 );

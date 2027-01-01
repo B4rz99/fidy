@@ -72,8 +72,10 @@ const browse = ({
   if (pagePending(first)) return result(pendingStatus(first));
 
   for (let index = 1; page.next !== null; index += 1) {
-    if (cursors.has(page.next.id)) return result("failure");
-    cursors.add(page.next.id);
+    const position = page.next.revision + "|" + page.next.id;
+
+    if (cursors.has(position)) return result("failure");
+    cursors.add(position);
 
     if (index >= count) return result("available");
     const next = read(page.next);
@@ -87,6 +89,12 @@ const browse = ({
 
     if (!Predicate.isTagged(next.query, "Ready")) return result("failure");
     page = next.query.value;
+
+    if (page.restarted === true) {
+      data.length = 0;
+      ids.clear();
+    }
+
     appendPage(data, ids, page);
   }
 

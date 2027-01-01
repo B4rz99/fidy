@@ -4,6 +4,7 @@ import { Option } from "effect";
 import { Atom } from "effect/reactivity";
 import { type RefCallback, useCallback, useContext, useState, useSyncExternalStore } from "react";
 import { openProviderPopup } from "./popup";
+import { useSessionIssuance } from "@/session/current-binding";
 import { SessionContext, type SessionContextValue } from "@/session/session-context";
 import type { AuthenticationProvider } from "@/transport/client";
 import {
@@ -46,17 +47,17 @@ const gateRevision = (gate: ProviderGate): Option.Option<string> => {
   return Option.map(gate.disclosure, (shown) => shown.revision);
 };
 
-const gateOpen = (gate: ProviderGate, consentAccepted: boolean): boolean => {
+const gateOpen = (gate: ProviderGate, accepted: Option.Option<string>): boolean => {
   if (ProviderGate.$is("Open")(gate)) return true;
 
-  return Option.isSome(gate.disclosure) && consentAccepted;
+  return Option.exists(gate.disclosure, ({ revision }) => Option.contains(accepted, revision));
 };
 
 const consentFor = (
   input: Readonly<{
     gate: ProviderGate;
-    accepted: boolean;
-    accept: (accepted: boolean) => void;
+    accepted: Option.Option<string>;
+    accept: (accepted: Option.Option<string>) => void;
     disabled: boolean;
   }>
 ): Option.Option<ProviderSignInConsent> => {
@@ -64,10 +65,12 @@ const consentFor = (
     return Option.none();
   }
 
+  const { revision, policyUrl } = input.gate.disclosure.value;
+
   return Option.some({
-    accepted: input.accepted,
-    accept: input.accept,
-    policyUrl: input.gate.disclosure.value.policyUrl,
+    accepted: gateOpen(input.gate, input.accepted),
+    accept: (accepted) => input.accept(accepted ? Option.some(revision) : Option.none()),
+    policyUrl,
     disabled: input.disabled,
   });
 };
@@ -77,7 +80,7 @@ const chooseProvider = (
     owner: ProviderSignInOwner;
     purpose: Option.Option<ProviderPurpose>;
     gate: ProviderGate;
-    consentAccepted: boolean;
+    consentAccepted: Option.Option<string>;
     dispatch: SignInDispatch;
     provider: AuthenticationProvider;
   }>
@@ -120,12 +123,14 @@ const authenticatedWith =
 const useSignInOwner = (onSettled: (result: ProviderResult) => void): OwnerBinding => {
   const router = useRouter();
   const session = useContext(SessionContext);
+  const { sessionIssued } = useSessionIssuance();
 
   const [owner] = useState(() =>
     openProviderSignIn({
       client: router.options.context.webAuthClient,
       onSettled,
       onAuthenticated: authenticatedWith(session),
+      sessionIssued,
     })
   );
 
@@ -177,7 +182,7 @@ export const useProviderSignIn = ({
   const dispatch = useAtomSet(owner.atom);
   const { attached, mounted } = useOwnerLifetime(owner, dispatch);
   const state = useSyncExternalStore(subscribe, owner.state);
-  const [consentAccepted, setConsentAccepted] = useState(false);
+  const [consentAccepted, setConsentAccepted] = useState(Option.none<string>());
 
   const choose = (provider: AuthenticationProvider): void => {
     chooseProvider({ owner, purpose, gate, consentAccepted, dispatch, provider });
@@ -203,7 +208,7 @@ export const useProviderSignIn = ({
       state,
       dispatch,
       choose,
-      resetConsent: () => setConsentAccepted(false),
+      resetConsent: () => setConsentAccepted(Option.none()),
     }),
   };
 };

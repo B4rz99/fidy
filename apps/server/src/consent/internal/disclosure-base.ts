@@ -10,8 +10,8 @@ export const controllerDisclosureFacts: Pick<
   locale: "es-CO",
   policy: {
     publicUrl: "https://app.fidyapp.com/politica",
-    revision: "policy-2026-10-09-browser-agents",
-    contentSha256: "31930717d057070eff00a1ff27af5cb26dbafadaddb7bc1d0aa33db93c9385da",
+    revision: "policy-2026-12-28-openai-receipts",
+    contentSha256: "6424a4d03be7a63476497c11fffd231b3343fe6b2c972536538ca9f18ec8651a",
   },
 };
 

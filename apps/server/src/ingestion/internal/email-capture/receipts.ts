@@ -1,3 +1,4 @@
+import { fail } from "./hops";
 import { TransactionId } from "~/transactions/model.pure";
 import { CreateTransactionResponse } from "~/transactions/declarations";
 import { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
@@ -19,6 +20,7 @@ import { newId } from "~/secret-material/secret-material";
 import { prepareSourcedCapture } from "~/transactions/transactions";
 import { stageManualForwardOutcome } from "./notices";
 import {
+  EmailEvidence,
   EmailOutcome,
   EmailReading,
   Receipt,
@@ -72,7 +74,11 @@ export const activateEmail = Effect.fn(function* (user: UserId, id: string, curr
 
   const period = DateTime.toEpochMillis(allowancePeriod(DateTime.makeUnsafe(current)).startsAt);
   yield* sql`INSERT INTO commercial_allowance_consumptions VALUES(${user},'forwarded_email',${id},${period},${current},${units}) ON CONFLICT DO NOTHING`;
-  yield* sql`UPDATE forwarded_email_receipts SET state='queued',deferred_checked_at_ms=NULL WHERE user_id=${user} AND id=${id}`;
+
+  const queued =
+    yield* sql`UPDATE forwarded_email_receipts SET state='queued',deferred_checked_at_ms=NULL WHERE user_id=${user} AND id=${id} AND expires_at_ms>${current} AND state IN ('storing','queued') AND EXISTS(SELECT 1 FROM commercial_allowance_consumptions WHERE user_id=${user} AND allowance='forwarded_email' AND identity=${id}) RETURNING id`;
+
+  if (queued.length !== 1) return yield* fail();
 });
 
 export const findLiveReceipt = Effect.fn(function* (user: UserId, id: string, current: number) {
@@ -106,7 +112,12 @@ export const findPriorCapture = Effect.fn(function* (user: UserId, reading: Emai
   )(original).pipe(Effect.map(Option.map(({ id }) => id)));
 });
 
-type EmailReview = Readonly<{ reason: EmailReviewReason; suggestion: Option.Option<ReviewDraft> }>;
+const evidenceJson = EmailEvidence.pipe(Schema.toCodecJson, Schema.fromJsonString);
+
+type EmailReview = Readonly<{
+  reason: EmailReviewReason;
+  suggestion: Option.Option<Readonly<{ draft: ReviewDraft; evidence: EmailEvidence }>>;
+}>;
 
 const reviewEmail = Effect.fn(function* (
   { user, receipt, current }: Readonly<{ user: UserId; receipt: Receipt; current: number }>,
@@ -115,12 +126,16 @@ const reviewEmail = Effect.fn(function* (
   const sql = yield* SqliteClient;
   const review = NeedsReviewItemId.make(newId());
 
-  const suggestions = yield* Option.match(suggestion, {
-    onNone: () => Effect.succeed(null),
-    onSome: (draft) => Schema.encodeEffect(reviewDraftJson)(draft),
+  const suggested = yield* Option.match(suggestion, {
+    onNone: () => Effect.succeed({ draft: null, evidence: null }),
+    onSome: ({ draft, evidence }) =>
+      Effect.all({
+        draft: Schema.encodeEffect(reviewDraftJson)(draft),
+        evidence: Schema.encodeEffect(evidenceJson)(evidence),
+      }),
   });
 
-  yield* sql`INSERT INTO ingestion_review_items(id,user_id,source_kind,email_receipt_id,reason,created_at_ms,evidence_expires_at_ms,service_market,locale,time_zone,suggestions_json) VALUES(${review},${user},'email',${receipt.id},${reason},${current},${receipt.expires_at_ms},'CO','es-CO',${receipt.time_zone},${suggestions})`;
+  yield* sql`INSERT INTO ingestion_review_items(id,user_id,source_kind,email_receipt_id,reason,created_at_ms,evidence_expires_at_ms,service_market,locale,time_zone,suggestions_json,interpretation_json) VALUES(${review},${user},'email',${receipt.id},${reason},${current},${receipt.expires_at_ms},'CO','es-CO',${receipt.time_zone},${suggested.draft},${suggested.evidence})`;
   yield* sql`UPDATE forwarded_email_receipts SET outcome='needs-review',outcome_review_id=${review} WHERE id=${receipt.id}`;
 
   return review;
@@ -148,9 +163,7 @@ const captureEmail = Effect.fn(function* (
       receiptId: receipt.id,
       sha256: receipt.delivery_digest,
       format: "notification-email",
-      interpretation: yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(
-        outcome.evidence
-      ),
+      interpretation: yield* Schema.encodeEffect(evidenceJson)(outcome.evidence),
     }
   );
 
@@ -178,10 +191,10 @@ const writeEmailOutcome = Effect.fn(function* (
   return yield* EmailOutcome.$match(outcome, {
     NeedsReview: ({ reason }) =>
       reviewEmail(recorded, { reason, suggestion: Option.none() }).pipe(Effect.asSome),
-    Uncategorized: ({ extraction }) =>
+    Uncategorized: ({ extraction, evidence }) =>
       reviewEmail(recorded, {
         reason: "category-uncertain",
-        suggestion: Option.some(reviewSuggestion(extraction)),
+        suggestion: Option.some({ draft: reviewSuggestion(extraction), evidence }),
       }).pipe(Effect.asSome),
     Duplicate: ({ transactionId }) =>
       sql`UPDATE forwarded_email_receipts SET outcome='duplicate',outcome_transaction_id=${transactionId} WHERE id=${recorded.receipt.id}`.pipe(
@@ -242,11 +255,13 @@ export const settleEmail = Effect.fn(function* (
 
   const reviewItem = yield* writeEmailOutcome({ user, receipt, current }, outcome);
 
-  yield* Effect.forEach(
-    Option.toArray(settlement.sample),
-    (structure) =>
-      sql`INSERT INTO ingest_sample_candidates(id,user_id,receipt_id,source_format,source_provider,parser_revision,anonymization_revision,structure,expires_at_ms,service_market) VALUES(${newId()},${user},${receipt.id},'notification-email','cloudflare-email','cloudflare-mime-v1','structural-tags-v1',${structure},${receipt.expires_at_ms},'CO')`,
-    { discard: true }
+  yield* settlement.sample.pipe(
+    Option.toArray,
+    Effect.forEach(
+      (structure) =>
+        sql`INSERT INTO ingest_sample_candidates(id,user_id,receipt_id,source_format,source_provider,parser_revision,anonymization_revision,structure,expires_at_ms,service_market) VALUES(${newId()},${user},${receipt.id},'notification-email','cloudflare-email','cloudflare-mime-v1','structural-tags-v1',${structure},${receipt.expires_at_ms},'CO')`,
+      { discard: true }
+    )
   );
 
   yield* announceEmailOutcome(owner, outcome, reviewItem);

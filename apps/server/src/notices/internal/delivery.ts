@@ -6,7 +6,7 @@ import { type DeliveryWindow, decideDaytimeDeliveryWindow } from "~/kernel/time.
 import { UserId } from "~/identity/model.pure";
 import { Notice, NoticeDecision, type NoticeOutcome } from "~/notices/model.pure";
 import { decideNotice, noticePolicy, retryNoticeAt } from "~/notices/decisions.pure";
-import { chargeLocalProvider, noticeSendSpend } from "~/resource-admission/resource-admission";
+import type { InsightUnavailable } from "~/insights/insights-contract";
 import {
   StoreAlarm,
   type StoreCapacity,
@@ -135,12 +135,6 @@ const beforeStart = (
       return false;
     }
 
-    if (!(yield* chargeLocalProvider(noticeSendSpend, "user", now))) {
-      yield* logRetry(staged.notice, "user_spend_unavailable");
-
-      return false;
-    }
-
     const sql = yield* SqliteClient;
 
     const started =
@@ -150,7 +144,7 @@ const beforeStart = (
   });
 
 type WiredChannel = NoticeChannel<
-  PlatformError.PlatformError | StoreCapacityUnavailable | Cause.UnknownError,
+  PlatformError.PlatformError | StoreCapacityUnavailable | InsightUnavailable | Cause.UnknownError,
   HostedSender | TemplateSenders | SqlClient.SqlClient | StoreCapacity
 >;
 
@@ -207,7 +201,9 @@ const deliverOne = Effect.fn(function* (row: NoticeRow, channel: WiredChannel) {
     beforeStart: beforeStart(staged),
   });
 
-  if (sent === "withheld" || sent === "unavailable") return;
+  if (sent === "withheld") return;
+
+  if (sent === "unavailable") return yield* logRetry(staged.notice, "channel_unavailable");
 
   if (sent === "refused") {
     yield* withStoreCapacity("required")(settle(staged, "withdrawn"));

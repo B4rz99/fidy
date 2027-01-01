@@ -1,201 +1,223 @@
-import { normalizeSearchText as normalizeCategoryKeyword } from "~/search/decisions.pure";
-import { deepStrictEqual } from "node:assert";
 import { expect, it } from "@effect/vitest";
-import { Effect, Exit, Option, Result, Schema } from "effect";
+import { DateTime, Effect, Option } from "effect";
+import { normalizeSearchText } from "~/search/decisions.pure";
 import {
-  CategoryId,
+  type KeywordRuleChange,
+  categorizeCapture,
+  currentCategoryRelease,
+  listLaunchCategories,
+  validateKeywordRuleChange,
+} from "./decisions.pure";
+import {
   CategoryKeyword,
-  KeywordRule,
+  type KeywordRule,
   KeywordRuleAlreadyExists,
   KeywordRuleId,
   KeywordRuleLimitReached,
   KeywordRuleNotFound,
+  categoryIds,
 } from "./model.pure";
-import {
-  categorizeCapture,
-  listLaunchCategories,
-  validateKeywordRuleChange,
-} from "./decisions.pure";
 
-const domicilios = CategoryId.make("10000000-0000-4000-8000-000000000002");
+const ruleId = (index: number): KeywordRuleId =>
+  KeywordRuleId.make(`30000000-0000-4000-8000-${String(index).padStart(12, "0")}`);
 
-const mercado = CategoryId.make("10000000-0000-4000-8000-000000000003");
-
-const first = KeywordRuleId.make("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
-
-const second = KeywordRuleId.make("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb");
+const at = DateTime.makeUnsafe("2026-07-01T12:00:00Z");
 
 const rule = (
-  id: KeywordRuleId,
+  index: number,
   keyword: string,
-  categoryId: CategoryId = domicilios
-): KeywordRule =>
-  Schema.decodeSync(KeywordRule)({
-    id,
-    keyword,
-    categoryId,
-    createdAt: "2026-09-01T00:00:00.000Z",
-    updatedAt: "2026-09-01T00:00:00.000Z",
-  });
-
-it("normalizes accents without silently trimming surrounding keyword content", () => {
-  expect(normalizeCategoryKeyword("  RÁPPI Ñ  ")).toBe("  rappi n  ");
-  expect(Result.isFailure(Schema.decodeResult(CategoryKeyword)("́"))).toBe(true);
+  categoryId: KeywordRule["categoryId"] = categoryIds.compras
+): KeywordRule => ({
+  id: ruleId(index),
+  keyword: CategoryKeyword.make(keyword),
+  categoryId,
+  createdAt: at,
+  updatedAt: at,
 });
 
-it.effect(
-  "prefers explicit Categories before specific, accent-insensitive keyword instructions",
-  () =>
-    Effect.gen(function* () {
-      const rules = [rule(first, "rappi"), rule(second, "Rappi Turbo", mercado)];
+const create = (index: number, keyword: string): KeywordRuleChange => ({
+  operation: "categories.createKeywordRule",
+  ruleId: ruleId(index),
+  keyword: CategoryKeyword.make(keyword),
+});
 
-      const input = {
-        caller: Option.none<CategoryId>(),
-        counterparty: Option.some("RÁPPI Turbo Bogotá"),
-        direction: "outflow" as const,
-        rules,
-      };
+const update = (index: number, keyword: string): KeywordRuleChange => ({
+  operation: "categories.updateKeywordRule",
+  ruleId: ruleId(index),
+  keyword: CategoryKeyword.make(keyword),
+});
 
-      expect(yield* categorizeCapture(input)).toBe(mercado);
-      expect(yield* categorizeCapture({ ...input, rules: rules.toReversed() })).toBe(mercado);
-      expect(yield* categorizeCapture({ ...input, caller: Option.some(domicilios) })).toBe(
-        domicilios
-      );
-    })
-);
+const remove = (index: number): KeywordRuleChange => ({
+  operation: "categories.deleteKeywordRule",
+  ruleId: ruleId(index),
+});
 
-it.effect(
-  "breaks equal keyword matches by stable rule identity and preserves direction fallbacks",
-  () =>
-    Effect.gen(function* () {
-      const input = {
-        caller: Option.none<CategoryId>(),
-        counterparty: Option.some("ab tienda cd"),
-        direction: "outflow" as const,
-        rules: [rule(second, "cd", mercado), rule(first, "ab")],
-      };
+const exists = (keyword: string): KeywordRuleAlreadyExists =>
+  new KeywordRuleAlreadyExists({ keyword: CategoryKeyword.make(keyword) });
 
-      expect(yield* categorizeCapture(input)).toBe(domicilios);
-      expect(
-        yield* categorizeCapture({ ...input, counterparty: Option.some("sin coincidencia") })
-      ).toBe("10000000-0000-4000-8000-000000000016");
-      expect(
-        yield* categorizeCapture({ ...input, counterparty: Option.none(), direction: "inflow" })
-      ).toBe("10000000-0000-4000-8000-000000000015");
-    })
-);
+const notFound = (index: number): KeywordRuleNotFound =>
+  new KeywordRuleNotFound({ keywordRuleId: ruleId(index) });
 
-it.effect("rejects equivalent keywords while excluding exactly the updated rule", () =>
-  Effect.gen(function* () {
-    const rules = [rule(first, "Éxito"), rule(second, "Rappi")];
-    const keyword = CategoryKeyword.make("exito");
-    deepStrictEqual(
-      yield* Effect.exit(
-        validateKeywordRuleChange({
-          rules,
-          change: { operation: "categories.createKeywordRule", ruleId: second, keyword },
-        })
-      ),
-      Exit.succeed(Option.some(new KeywordRuleAlreadyExists({ keyword })))
-    );
-    expect(
-      yield* validateKeywordRuleChange({
-        rules,
-        change: { operation: "categories.updateKeywordRule", ruleId: first, keyword },
-      })
-    ).toEqual(Option.none());
-    deepStrictEqual(
-      yield* Effect.exit(
-        validateKeywordRuleChange({
-          rules,
-          change: { operation: "categories.updateKeywordRule", ruleId: second, keyword },
-        })
-      ),
-      Exit.succeed(Option.some(new KeywordRuleAlreadyExists({ keyword })))
-    );
-    deepStrictEqual(
-      yield* Effect.exit(
-        validateKeywordRuleChange({
-          rules: [],
-          change: { operation: "categories.deleteKeywordRule", ruleId: first },
-        })
-      ),
-      Exit.succeed(Option.some(new KeywordRuleNotFound({ keywordRuleId: first })))
-    );
-  })
-);
+const manyRules = (count: number): ReadonlyArray<KeywordRule> =>
+  Array.from({ length: count }, (_, index) => rule(index, `regla ${index}`));
 
-it.effect("allows the hundredth keyword instruction and refuses the hundred-and-first", () =>
-  Effect.gen(function* () {
-    const rules = Array.from({ length: 100 }, (_, index) =>
-      rule(
-        KeywordRuleId.make(`30000000-0000-4000-8000-${String(index).padStart(12, "0")}`),
-        `rule-${index}`
-      )
-    );
+it("folds case and accents of a keyword and keeps its surrounding spaces", () => {
+  expect(normalizeSearchText("  RÁPPI Ñ  ")).toBe("  rappi n  ");
+});
 
-    const change = {
-      operation: "categories.createKeywordRule" as const,
-      ruleId: second,
-      keyword: CategoryKeyword.make("new"),
-    };
+const rappi = [rule(1, "rappi", categoryIds.domicilios)];
 
-    expect(yield* validateKeywordRuleChange({ rules: rules.slice(0, -1), change })).toEqual(
-      Option.none()
-    );
-    deepStrictEqual(
-      yield* Effect.exit(validateKeywordRuleChange({ rules, change })),
-      Exit.succeed(Option.some(new KeywordRuleLimitReached({ maximum: 100 })))
-    );
-  })
-);
+const noCounterparty = Option.none<string>();
 
-it("keeps existing keyword rules editable and removable when creation capacity is exhausted", () => {
-  const rules = [
-    rule(first, "original"),
-    ...Array.from({ length: 99 }, (_, index) =>
-      rule(
-        KeywordRuleId.make(`30000000-0000-4000-8000-${String(index).padStart(12, "0")}`),
-        `rule-${index}`
-      )
-    ),
-  ];
+const noCaller = Option.none<(typeof categoryIds)["viajes"]>();
 
-  expect(
-    Effect.runSync(
-      validateKeywordRuleChange({
-        rules,
-        change: {
-          operation: "categories.updateKeywordRule",
-          ruleId: first,
-          keyword: CategoryKeyword.make("renamed"),
-        },
-      })
-    )
-  ).toEqual(Option.none());
-  expect(
-    Effect.runSync(
-      validateKeywordRuleChange({
-        rules,
-        change: { operation: "categories.deleteKeywordRule", ruleId: first },
-      })
-    )
-  ).toEqual(Option.none());
-  deepStrictEqual(
-    Effect.runSyncExit(
-      validateKeywordRuleChange({
-        rules,
-        change: {
-          operation: "categories.updateKeywordRule",
-          ruleId: second,
-          keyword: CategoryKeyword.make("new"),
-        },
-      })
-    ),
-    Exit.succeed(Option.some(new KeywordRuleNotFound({ keywordRuleId: second })))
+const explicit = Option.some(categoryIds.viajes);
+
+it.each([
+  ["the explicit Category", explicit, Option.some("Rappi"), "outflow", categoryIds.viajes],
+  ["the matching rule", noCaller, Option.some("Rappi"), "inflow", categoryIds.domicilios],
+  ["Ingresos for an inflow", noCaller, Option.some("Uber"), "inflow", categoryIds.ingresos],
+  ["Otros for an outflow", noCaller, Option.some("Uber"), "outflow", categoryIds.otros],
+  ["the fallback without Counterparty", noCaller, noCounterparty, "outflow", categoryIds.otros],
+] as const)("categorizes a capture by %s", (...capture) => {
+  const [, caller, counterparty, direction, expected] = capture;
+
+  expect(Effect.runSync(categorizeCapture({ caller, counterparty, direction, rules: rappi }))).toBe(
+    expected
   );
 });
 
-it("publishes the stable Spanish Category identity used by capture and keyword instructions", () => {
-  expect(listLaunchCategories()).toContainEqual({ id: mercado, label: "Mercado" });
+const general = rule(1, "rappi", categoryIds.domicilios);
+
+const specific = rule(9, "RÁPPI Turbo", categoryIds.mercado);
+
+const padded = rule(1, "ééé", categoryIds.salud);
+
+it.each([
+  ["accents and case do not matter", "PAGO ràppi turbo SAS", [specific], categoryIds.mercado],
+  [
+    "the longest keyword wins when it is last",
+    "Rappi Turbo",
+    [general, specific],
+    categoryIds.mercado,
+  ],
+  [
+    "the longest keyword wins when it is first",
+    "Rappi Turbo",
+    [specific, general],
+    categoryIds.mercado,
+  ],
+  ["part of the keyword is not enough", "Rappi", [specific], categoryIds.otros],
+  [
+    "length counts normalized characters",
+    "eee abcd",
+    [rule(1, "ééé", categoryIds.salud), rule(2, "abcd", categoryIds.viajes)],
+    categoryIds.viajes,
+  ],
+  [
+    "the smallest id wins between equal lengths",
+    "uno dos",
+    [rule(3, "dos", categoryIds.viajes), rule(2, "uno", categoryIds.salud), padded],
+    categoryIds.salud,
+  ],
+])("selects the keyword rule of a Counterparty: %s", (...selection) => {
+  const [, counterparty, rules, expected] = selection;
+
+  expect(
+    Effect.runSync(
+      categorizeCapture({
+        caller: Option.none(),
+        counterparty: Option.some(counterparty),
+        direction: "outflow",
+        rules,
+      })
+    )
+  ).toBe(expected);
+});
+
+const pair = [rule(1, "café"), rule(2, "rappi")];
+
+it.each([
+  ["creates a new keyword", pair, create(3, "uber"), Option.none()],
+  ["refuses to create an equivalent", pair, create(3, "RÁPPI"), Option.some(exists("RÁPPI"))],
+  [
+    "refuses an equivalent under its own id",
+    pair,
+    create(2, "Rappi"),
+    Option.some(exists("Rappi")),
+  ],
+  ["updates to an equivalent of itself", pair, update(1, "CAFE"), Option.none()],
+  ["refuses to update to another rule", pair, update(1, "Rappi"), Option.some(exists("Rappi"))],
+  ["refuses to update an unknown rule", pair, update(3, "rappi"), Option.some(notFound(3))],
+  ["refuses to delete an unknown rule", pair, remove(3), Option.some(notFound(3))],
+  ["deletes a rule", pair, remove(2), Option.none()],
+  ["creates the 100th rule", manyRules(99), create(100, "uber"), Option.none()],
+  [
+    "refuses the 101st rule",
+    manyRules(100),
+    create(100, "uber"),
+    Option.some(new KeywordRuleLimitReached({ maximum: 100 })),
+  ],
+  ["updates at 100 rules", manyRules(100), update(99, "uber"), Option.none()],
+  ["deletes at 100 rules", manyRules(100), remove(99), Option.none()],
+])("validates a keyword rule change: %s", (...validation) => {
+  const [, rules, change, expected] = validation;
+
+  expect(
+    Effect.runSync(validateKeywordRuleChange({ rules, change, earlierOperations: [] }))
+  ).toStrictEqual(expected);
+});
+
+const creation = "categories.createKeywordRule";
+
+const deletion = "categories.deleteKeywordRule";
+
+it.each([
+  [100, [deletion], true],
+  [100, [deletion, creation], false],
+  [100, ["categories.updateKeywordRule", "memory.forget"], false],
+  [99, [creation], false],
+  [98, [creation], true],
+])("with %i rules, after %j in the same batch, one more fits: %s", (...batch) => {
+  const [count, earlierOperations, fits] = batch;
+  const rules = manyRules(count);
+  const change = create(200, "uber");
+
+  expect(
+    Option.isNone(Effect.runSync(validateKeywordRuleChange({ rules, change, earlierOperations })))
+  ).toBe(fits);
+});
+
+it("freezes every level of the current taxonomy release", () => {
+  const { revisions } = currentCategoryRelease;
+
+  const levels = [
+    currentCategoryRelease,
+    revisions,
+    ...revisions.flatMap((revision) => [revision, revision.categories, ...revision.categories]),
+  ];
+
+  expect(levels.length).toBeGreaterThanOrEqual(20);
+  expect(levels.filter((level) => !Object.isFrozen(level))).toEqual([]);
+});
+
+it("offers exactly the sixteen launch Categories in presentation order", () => {
+  expect(listLaunchCategories().map(({ id, label }) => `${id.slice(-2)} ${label}`)).toEqual([
+    "01 Restaurantes",
+    "02 Domicilios",
+    "03 Mercado",
+    "04 Transporte",
+    "05 Vivienda",
+    "06 Servicios",
+    "07 Salud",
+    "08 Educación",
+    "09 Compras",
+    "10 Entretenimiento",
+    "11 Viajes",
+    "12 Impuestos",
+    "13 Transferencias",
+    "14 Retiros de efectivo",
+    "15 Ingresos",
+    "16 Otros",
+  ]);
 });

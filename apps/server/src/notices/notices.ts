@@ -11,7 +11,10 @@ import {
   previewNoticeAdmission as previewAdmission,
   stageNotice as stageNoticeOwned,
 } from "~/notices/internal/staging";
-import { forwardingAddressStanding as forwardingStanding } from "~/notices/internal/standing";
+import {
+  forwardingAddressStanding as forwardingStanding,
+  noticeWasStaged as wasStaged,
+} from "~/notices/internal/standing";
 
 export const stageNotice: typeof stageNoticeOwned = (...args) => stageNoticeOwned(...args);
 
@@ -31,3 +34,5 @@ export const unreadNoticesNext: typeof unreadNext = (options) => unreadNext(opti
 
 export const forwardingAddressStanding: typeof forwardingStanding = (...args) =>
   forwardingStanding(...args);
+
+export const noticeWasStaged: typeof wasStaged = (key) => wasStaged(key);

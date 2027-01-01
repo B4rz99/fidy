@@ -1,402 +1,421 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import {
-  copyFileSync,
-  mkdirSync,
-  mkdtempSync,
-  rmSync,
-  symlinkSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { text } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
 import { RuleTester } from "oxlint/plugins-dev";
 import effectGuards from "./effect-guards.js";
-import testGuards from "./test-guards.js";
 import effectRecovery from "./effect-recovery.js";
+import testGuards from "./test-guards.js";
+import testTimeouts from "./test-timeouts.ts";
 
-const routeFile = fileURLToPath(new URL("../../apps/web/src/app/routes.ts", import.meta.url));
+const repository = fileURLToPath(new URL("../../", import.meta.url));
 
-const otherFile = fileURLToPath(new URL("../../apps/web/src/app/other.ts", import.meta.url));
+const routes = join(repository, "apps/web/src/app/routes.ts");
 
-const tester = new RuleTester({ languageOptions: { parserOptions: { lang: "ts" } } });
+const elsewhere = join(repository, "apps/web/src/app/router.ts");
 
-tester.run("effect-recovery/no-catch-succeed-none", effectRecovery.rules["no-catch-succeed-none"], {
+const tester = new RuleTester({
+  languageOptions: { sourceType: "module", parserOptions: { lang: "ts" } },
+});
+
+const reporting = (messageId = "", codes = [""]) =>
+  codes.map((code) => ({ code, errors: [{ messageId }] }));
+
+const inFile = (filename = "", codes = [""]) => codes.map((code) => ({ code, filename }));
+
+const fromEffect = (code = "") => `import { Effect, Option } from "effect"; ${code}`;
+
+tester.run("no-catch-succeed-none", effectRecovery.rules["no-catch-succeed-none"], {
   valid: [
-    'import { Effect, Option } from "effect"; work.pipe(Effect.orElseSucceed(Option.none));',
-    'import { Effect } from "effect"; Effect.catch(() => Effect.succeed(1));',
-    'import { Effect } from "effect"; Effect.catch(() => { observe(); return Effect.succeedNone; });',
-    'import { Effect } from "effect"; Effect.catch((failure) => Effect.succeedNone);',
-    'import { Effect } from "effect"; Effect.catch(async () => Effect.succeedNone);',
-    'import { Effect } from "effect"; Effect.catch(() => other.succeedNone);',
-    'import { Effect } from "effect"; other.catch(() => Effect.succeedNone);',
-    'import { Effect } from "effect"; function inspect(Effect) { Effect.catch(() => Effect.succeedNone); }',
-    'import { Effect } from "effect"; Effect.catch(() => { const Effect = other; return Effect.succeedNone; });',
-    'import { Effect } from "other"; Effect.catch(() => Effect.succeedNone);',
-    "const Effect = other; Effect.catch(() => Effect.succeedNone);",
+    ...[
+      "Effect.orElseSucceed(Option.none);",
+      "Effect.catch(() => Effect.succeed(0));",
+      "Effect.catch(() => { return Effect.succeedNone; });",
+      "Effect.catch((error) => Effect.succeedNone);",
+      "Effect.catch(async () => Effect.succeedNone);",
+      "Other.catch(() => Effect.succeedNone);",
+      "Effect.catch(() => Other.succeedNone);",
+      "const run = (Effect) => Effect.catch(() => Effect.succeedNone);",
+      'const name = "catch"; Effect[name](() => Effect.succeedNone);',
+    ].map(fromEffect),
+    'import { Effect } from "./effect"; Effect.catch(() => Effect.succeedNone);',
     "Effect.catch(() => Effect.succeedNone);",
-    'import { Effect } from "effect"; Effect.catch(() => Effect[method]);',
     'import type { Effect } from "effect"; Effect.catch(() => Effect.succeedNone);',
+    'import { type Effect } from "effect"; Effect.catch(() => Effect.succeedNone);',
   ],
-  invalid: [
-    'import { Effect } from "effect"; work.pipe(Effect.catch(() => Effect.succeedNone));',
-    'import { Effect as Fx } from "effect"; Fx.catch(work, () => Fx.succeedNone);',
+  invalid: reporting("catchSucceedNone", [
+    fromEffect("Effect.catch(() => Effect.succeedNone);"),
+    fromEffect("Effect.catch(task, () => Effect.succeedNone);"),
+    fromEffect('Effect["catch"](() => Effect["succeedNone"]);'),
+    'import { Effect as Fx } from "effect"; Fx.catch(() => Fx.succeedNone);',
     'import * as Fx from "effect/Effect"; Fx.catch(() => Fx.succeedNone);',
-    'import { catch as recover, succeedNone as empty } from "effect/Effect"; recover(() => empty);',
-    'import { Effect } from "effect"; Effect["catch"](() => Effect["succeedNone"]);',
-  ].map((code) => ({ code, errors: [{ messageId: "catchSucceedNone" }] })),
+    'import { catch as recover, succeedNone } from "effect/Effect"; recover(() => succeedNone);',
+  ]),
 });
 
-tester.run("test-guards/no-tsx-tests", testGuards.rules["no-tsx-tests"], {
-  valid: [
-    { code: "export {};", filename: "policy.test.ts" },
-    { code: "export {};", filename: "feature.tsx" },
-    { code: "export {};", filename: "journey.spec.ts" },
-  ],
-  invalid: [
-    { code: "", filename: "feature.test.tsx", errors: [{ messageId: "tsxTest" }] },
-    {
-      code: "export {};",
-      filename: "/workspace/apps/web/src/nested/feature.test.tsx",
-      errors: [{ messageId: "tsxTest" }],
-    },
-  ],
+tester.run("no-tsx-tests", testGuards.rules["no-tsx-tests"], {
+  valid: ["view.test.ts", "view.spec.ts", "view.tsx"].flatMap((name) => inFile(name, ["go();"])),
+  invalid: ["go();", ""].map((code) => ({
+    code,
+    filename: "view.test.tsx",
+    errors: [{ messageId: "tsxTest" }],
+  })),
 });
 
-tester.run("test-guards/no-module-mocks", testGuards.rules["no-module-mocks"], {
+tester.run("no-custom-timeouts", testTimeouts.rules["no-custom-timeouts"], {
   valid: [
-    'import { vi } from "vitest"; vi.fn(); vi.mocked(callback);',
-    'import { vi } from "vitest"; vi.spyOn(globalThis, "fetch");',
+    'import { it } from "vitest"; it("adds", () => {});',
+    'import { it } from "@effect/vitest"; it.effect.prop("adds", { amount }, () => program, { fastCheck: { numRuns: 20 } });',
+    'import { it } from "vitest"; it.each([1000, 2000])("adds %s", () => {});',
+    'import { it } from "vitest"; it("adds", () => { const test = fixture(); test.records.splice(1, 1); });',
+    'import { it } from "vitest"; it("adds", (test) => { spawn("bun", { timeout: 1000 }); });',
+    'import { it } from "vitest"; it.each(days)("adds %s", ({ day }) => { day.slice(0, 7); });',
+    'import { it } from "vitest"; it.each(days)("adds %s", (day) => { day.slice(0, 7); });',
+    'import { it } from "vitest"; it("adds", (test) => { test.task.name.slice(0, 7); });',
+  ],
+  invalid: reporting("customTimeout", [
+    'import { it } from "vitest"; it("adds", () => {}, 30000);',
+    'import { it as scenario } from "vitest"; scenario("adds", () => {}, 30_000);',
+    'import { it } from "@effect/vitest"; it.live("adds", () => program, 30_000);',
+    'import { it } from "@effect/vitest"; it.layer(ledger)((test) => { test.effect("adds", () => program, 30_000); });',
+    'import { layer } from "@effect/vitest"; layer(ledger, { timeout: "30 seconds" })((it) => {});',
+    'import { layer } from "@effect/vitest"; layer(ledger)("ledger", (test) => { test.effect("adds", () => program, 30_000); });',
+    'import { it } from "vitest"; it.each([1, 2])("adds %s", () => {}, 30_000);',
+    'import { describe } from "vitest"; describe("ledger", { timeout }, () => {});',
+    'import { beforeAll } from "vitest"; beforeAll(() => {}, 30_000);',
+  ]),
+});
+
+tester.run("no-module-mocks", testGuards.rules["no-module-mocks"], {
+  valid: [
+    'import { vi } from "vitest"; vi.fn(); vi.mocked(load); vi.spyOn(store, "load");',
     'import { mock } from "bun:test"; mock(() => 1);',
-    'import { vi } from "vitest"; function check(vi) { vi.mock("data"); }',
-    'const vi = { mock() {} }; vi.mock("data");',
-    'import { Layer } from "effect"; Layer.succeed(Service, fixture);',
-    'const cycle = cycle; cycle.mock("data");',
+    'const run = (vi) => vi.mock("./store");',
+    'const vi = { mock: (path) => path }; vi.mock("./store");',
+    'import { vi } from "./vi"; vi.mock("./store");',
+    'import { Layer } from "effect"; Layer.mock(Store, {});',
+    'const vi = vi; vi.mock("./store");',
   ],
-  invalid: [
-    'import { vi } from "vitest"; vi.mock("./owner", () => ({}));',
-    'import { vi as replacement } from "vitest"; replacement.doMock("./owner");',
-    'import * as tests from "vitest"; tests.vi["mock"]("./owner");',
-    'import { vi } from "vitest"; const replacement = vi; replacement.mock("./owner");',
-    'import { vi } from "vitest"; const { mock: replace } = vi; replace("./owner");',
-    'import { vi } from "vitest"; const replace = vi.doMock; replace("./owner");',
-    'import { jest as tests } from "@jest/globals"; tests.mock("./owner");',
-    'import { jest } from "@jest/globals"; jest.unstable_mockModule("./owner", () => ({}));',
-    'import { mock as replacement } from "bun:test"; replacement.module("./owner", () => ({}));',
-    'import { mock } from "node:test"; mock.module("./owner", {});',
-    'const { vi } = require("vitest"); vi.mock("./owner");',
-    'const { vi } = await import("vitest"); vi.mock("./owner");',
-    'vi.mock("./owner");',
-    'jest.doMock("./owner");',
-  ].map((code) => ({ code, errors: [{ messageId: "moduleMock" }] })),
+  invalid: reporting("moduleMock", [
+    'import { vi } from "vitest"; vi.mock("./store");',
+    'import { vi } from "vitest"; vi.doMock("./store");',
+    'import { vitest } from "vitest"; vitest.mock("./store");',
+    'import { vitest } from "vitest"; vitest.doMock("./store");',
+    'import { jest } from "@jest/globals"; jest.mock("./store");',
+    'import { jest } from "@jest/globals"; jest.doMock("./store");',
+    'import { jest } from "@jest/globals"; jest.setMock("./store", {});',
+    'import { jest } from "@jest/globals"; jest.unstable_mockModule("./store", make);',
+    'import { mock } from "bun:test"; mock.module("./store", make);',
+    'import { mock } from "node:test"; mock.module("./store", {});',
+    'import { vi as double } from "vitest"; double.mock("./store");',
+    'import * as runner from "vitest"; runner.vi.mock("./store");',
+    'import { vi } from "vitest"; const double = vi; double.mock("./store");',
+    'import { vi } from "vitest"; const { mock } = vi; mock("./store");',
+    'import { vi } from "vitest"; const { mock: replace } = vi; replace("./store");',
+    'import { vi } from "vitest"; vi["mock"]("./store");',
+    'const { vi } = require("vitest"); vi.mock("./store");',
+    'const { vi } = await import("vitest"); vi.mock("./store");',
+    'vi.mock("./store");',
+    'jest.mock("./store");',
+  ]),
 });
 
-tester.run("test-guards/no-react-test-tools", testGuards.rules["no-react-test-tools"], {
+tester.run("no-react-test-tools", testGuards.rules["no-react-test-tools"], {
   valid: [
-    'import { test } from "@playwright/test";',
-    'import { createRoot } from "react-dom/client";',
-    'import { it } from "@effect/vitest";',
-    'import { RegistryProvider } from "@effect/atom-react";',
-    'import fixture from "./react-test-renderer-fixture";',
-  ],
-  invalid: [
+    "@playwright/test",
+    "react-dom/client",
+    "@effect/vitest",
+    "@effect/atom-react",
+    "./react-test-renderer",
+    "./enzyme",
+    "enzyme-notes",
+  ].map((source) => `import "${source}"; export * from "${source}"; require("${source}");`),
+  invalid: reporting("reactTestTool", [
     'import { render } from "@testing-library/react";',
-    'import "@testing-library/jest-dom/vitest";',
-    'import renderer from "react-test-renderer";',
+    'import "@testing-library/jest-dom";',
+    'import { create } from "react-test-renderer";',
     'import { act } from "react-dom/test-utils";',
+    'import { mount } from "enzyme";',
+    'import { render } from "@vitest/browser-react";',
+    'import { render } from "@vitest/browser-react/pure";',
     'export { render } from "@testing-library/react";',
     'export * from "enzyme";',
-    'const renderer = await import("react-test-renderer/shallow");',
-    'const { render } = require("@testing-library/react");',
-    'import { render } from "@vitest/browser-react";',
-  ].map((code) => ({ code, errors: [{ messageId: "reactTestTool" }] })),
+    'await import("enzyme");',
+    'require("enzyme");',
+  ]),
 });
 
-tester.run("effect-guards/no-ordinary-interface", effectGuards.rules["no-ordinary-interface"], {
-  valid: [
-    { code: "type Status = { readonly current: boolean };", filename: otherFile },
-    {
-      code: 'export {}; declare module "@tanstack/react-router" { interface Register { router: string } }',
-      filename: routeFile,
-    },
-  ],
+const register = 'declare module "@tanstack/react-router" { interface Register { router: 1 } }';
+
+tester.run("no-ordinary-interface", effectGuards.rules["no-ordinary-interface"], {
+  valid: [...inFile(routes, [register]), "type Register = { router: 1 };"],
+  invalid: [
+    ...inFile(routes, [
+      `${register} ${register}`,
+      register.replace("Register", "Registry"),
+      register.replace("react-router", "react-table"),
+      "declare namespace Router { interface Register { router: 1 } }",
+      "interface Register { router: 1 }",
+    ]),
+    ...inFile(elsewhere, [register]),
+  ].map((example) => ({
+    ...example,
+    errors: [{ message: /aliases cannot be reopened by declaration merging/u }],
+  })),
+});
+
+const factory = "export const createWebRouter = () => 1;";
+
+tester.run("require-route-return-type", effectGuards.rules["require-route-return-type"], {
+  valid: inFile(routes, [
+    factory,
+    "const path = (): string => '/'; function home(): string { return '/'; }",
+    "const paths = routes.map((route) => route.path);",
+  ]),
+  invalid: [
+    ...inFile(routes, [
+      `${factory} ${factory}`,
+      "export const createRouter = () => 1;",
+      "export const createRouter = function () { return 1; };",
+      "export function createWebRouter() { return 1; }",
+      "const createWebRouter = () => 1;",
+      "export const outer = (): void => { const createWebRouter = () => 1; };",
+    ]),
+    ...inFile(elsewhere, [factory]),
+  ].map((example) => ({
+    ...example,
+    languageOptions: { parserOptions: { ignoreNonFatalErrors: true } },
+    errors: [{ messageId: "routeReturnType" }],
+  })),
+});
+
+tester.run("no-effect-promise", effectGuards.rules["no-effect-promise"], {
+  valid: [fromEffect("Effect.tryPromise({ try: load, catch: toFailure });")],
   invalid: [
     {
-      code: "interface Status { readonly current: boolean }",
-      filename: otherFile,
-      errors: [{ message: /aliases cannot be reopened by declaration merging/u }],
-    },
-    {
-      code: "interface Status { readonly current: boolean }",
-      filename: routeFile,
-      errors: [{ messageId: "ordinaryInterface" }],
-    },
-    {
-      code: 'export {}; declare module "@tanstack/react-router" { interface Register { router: string } interface Extra { value: string } }',
-      filename: routeFile,
-      errors: [{ messageId: "ordinaryInterface" }],
-    },
-    {
-      code: 'export {}; declare module "@tanstack/react-router" { interface Register { router: string } interface Register { extra: string } }',
-      filename: routeFile,
-      errors: [{ messageId: "ordinaryInterface" }],
-    },
-    {
-      code: 'export {}; declare module "other-router" { interface Register { router: string } }',
-      filename: routeFile,
-      errors: [{ messageId: "ordinaryInterface" }],
-    },
-    {
-      code: "export {}; namespace Router { interface Register { router: string } }",
-      filename: routeFile,
-      errors: [{ messageId: "ordinaryInterface" }],
-    },
-    {
-      code: 'export {}; declare module "@tanstack/react-router" { interface Register { router: string } }',
-      filename: otherFile,
-      errors: [{ messageId: "ordinaryInterface" }],
+      code: fromEffect("Effect.promise(load);"),
+      errors: [{ message: /Effect\.tryPromise\(\{ try, catch \}\).*Cause\.UnknownError/u }],
     },
   ],
 });
 
-tester.run("effect-guards/no-effect-promise", effectGuards.rules["no-effect-promise"], {
-  valid: [],
+tester.run("no-type-cast", effectGuards.rules["no-type-cast"], {
+  valid: ["Schema.decodeUnknownSync(Money)(value);"],
   invalid: [
     {
-      code: 'import { Effect } from "effect"; Effect.promise(() => Promise.resolve(1));',
-      errors: [{ message: /Effect.tryPromise\(\{ try, catch \}\).*Cause.UnknownError/u }],
+      code: "Function.cast(value);",
+      errors: [{ message: /the owning Schema\. A custom guard must actually check/u }],
     },
   ],
 });
 
-tester.run("effect-guards/no-type-cast", effectGuards.rules["no-type-cast"], {
-  valid: [],
+tester.run("no-react-use-effect", effectGuards.rules["no-react-use-effect"], {
+  valid: ['import { useState } from "react"; useState(0);'],
+  invalid: [
+    'import { useEffect } from "react";',
+    'import * as React from "react"; React.useEffect(run);',
+  ].map((code) => ({
+    code,
+    errors: [{ message: /event handlers.*narrow adapter.*explicit file-scoped exception/u }],
+  })),
+});
+
+tester.run("no-nullable-type", effectGuards.rules["no-nullable-type"], {
+  valid: ["type Row = { note: Option.Option<string> };"],
   invalid: [
     {
-      code: "Function.cast<unknown, string>(value);",
-      errors: [{ message: /owning Schema.*custom guard must actually check/u }],
+      code: "type Row = { note?: string };",
+      errors: [{ message: /`Option\.Option<T>`.*discriminated union of valid states/u }],
+    },
+    {
+      code: "type Note = string | null;",
+      errors: [
+        {
+          message: /`Option\.Option<T>`.*`Option\.fromNullable`.*`Schema\.OptionFromNullOr\(S\)`/u,
+        },
+      ],
     },
   ],
 });
 
-tester.run("effect-guards/no-react-use-effect", effectGuards.rules["no-react-use-effect"], {
-  valid: [],
-  invalid: [
-    {
-      code: 'import { useEffect } from "react";',
-      errors: [{ message: /event handlers.*narrow adapter.*file-scoped exception/u }],
-    },
-  ],
-});
+const components = `import { cn } from "@/ui/class-names";
+import { Alert } from "@/ui/components/alert";
+import { Badge } from "@/ui/components/badge";
+import { Button } from "@/ui/components/button";
+import { CardContent } from "@/ui/components/card";
+import { TableRow } from "@/ui/components/table";
+`;
 
-tester.run("effect-guards/no-nullable-type", effectGuards.rules["no-nullable-type"], {
-  valid: [],
-  invalid: [
-    {
-      code: "type Draft = { merged?: boolean };",
-      errors: [{ message: /Option.Option<T>.*discriminated union of valid states/u }],
-    },
-    {
-      code: "type Value = string | null;",
-      errors: [{ message: /Option.fromNullable.*Schema.OptionFromNullOr/u }],
-    },
-  ],
-});
-
-tester.run(
-  "effect-guards/require-route-return-type",
-  effectGuards.rules["require-route-return-type"],
-  {
-    valid: [
-      { code: "export const createWebRouter = () => 1;", filename: routeFile },
-      { code: "const local = (): number => 1;", filename: routeFile },
-      { code: "const values = [1].map((value) => value + 1);", filename: routeFile },
-    ],
-    invalid: [
-      {
-        code: "export const unrelated = () => 1;",
-        filename: routeFile,
-        errors: [{ messageId: "routeReturnType" }],
-      },
-      {
-        code: "const helper = () => 1;",
-        filename: routeFile,
-        errors: [{ messageId: "routeReturnType" }],
-      },
-      {
-        code: "export const createWebRouter = () => 1;",
-        filename: otherFile,
-        errors: [{ messageId: "routeReturnType" }],
-      },
-      {
-        code: "const createWebRouter = () => 1;",
-        filename: routeFile,
-        errors: [{ messageId: "routeReturnType" }],
-      },
-      {
-        code: "export function helper() { return 1; }",
-        filename: routeFile,
-        errors: [{ messageId: "routeReturnType" }],
-      },
-      {
-        code: "const helper = function () { return 1; };",
-        filename: routeFile,
-        errors: [{ messageId: "routeReturnType" }],
-      },
-      {
-        code: "export const createWebRouter = () => 1; { const createWebRouter = () => 2; }",
-        filename: routeFile,
-        errors: [{ messageId: "routeReturnType" }],
-      },
-    ],
-  }
+const view = (elements = [""]) =>
+  `${components}
+export const Probe = ({ tone }: Readonly<{ tone: string }>): React.JSX.Element => (
+  <>
+${elements.join("\n")}
+  </>
 );
+`;
 
-const workspaceRoot = fileURLToPath(new URL("../..", import.meta.url));
-
-const testProbe = join(workspaceRoot, `apps/web/src/.lint-test-probe-${process.pid}.test.tsx`);
-
-try {
-  writeFileSync(
-    testProbe,
-    'import { vi } from "vitest";\nimport { render } from "@testing-library/react";\nimport { Effect } from "effect";\nvi.mock("./owner", () => ({}));\nEffect.catch(() => Effect.succeedNone);\n'
-  );
-
-  const result = spawnSync(
-    "./node_modules/.bin/oxlint",
-    ["--config", ".oxlintrc.json", testProbe],
-    { cwd: workspaceRoot, encoding: "utf8" }
-  );
-
-  const report = `${result.stdout}\n${result.stderr}`;
-
-  for (const rule of ["no-tsx-tests", "no-module-mocks", "no-react-test-tools"]) {
-    assert.ok(report.includes(`test-guards(${rule})`), report);
-  }
-
-  assert.ok(report.includes("effect-recovery(no-catch-succeed-none)"), report);
-  assert.notEqual(result.status, 0);
-} finally {
-  unlinkSync(testProbe);
-}
-
-const probeFile = fileURLToPath(
-  new URL(`../../apps/web/src/app/.lint-interface-probe-${process.pid}.ts`, import.meta.url)
-);
-
-try {
-  writeFileSync(probeFile, "interface Ordinary { readonly value: string }\n");
-
-  const result = spawnSync(
-    "./node_modules/.bin/oxlint",
-    ["--config", ".oxlintrc.json", probeFile],
-    { cwd: workspaceRoot, encoding: "utf8" }
-  );
-
-  assert.match(`${result.stdout}\n${result.stderr}`, /effect-guards\(no-ordinary-interface\)/u);
-  assert.notEqual(result.status, 0);
-} finally {
-  unlinkSync(probeFile);
-}
-
-const designProbe = join(workspaceRoot, "apps/web/src/app/.lint-design-probe.tsx");
-
-const designCases = [
-  { expression: '<Alert className="bg-success-subtle" />', rule: "no-restyle" },
-  { expression: '<Alert variant="success">Guardado</Alert>' },
-  { expression: '<div className="bg-[#88CC20]" />', rule: "no-arbitrary-values" },
-  {
-    expression: '<Button className="active:bg-primary-pressed">Guardar</Button>',
-    rule: "no-restyle",
-  },
-  { expression: '<Button className="disabled:opacity-50">Guardar</Button>', rule: "no-restyle" },
-  { expression: '<div className="bg-success-subtle text-success-foreground" />' },
-  { expression: '<div className="border-control-border text-link" />' },
-  { expression: '<div className="bg-blue-500" />', rule: "no-raw-colors" },
-  { expression: '<div className={cn("text-[#123456]")} />', rule: "no-arbitrary-values" },
-  { expression: '<Button className="bg-secondary">Guardar</Button>', rule: "no-restyle" },
-  { expression: '<Button className="p-4">Guardar</Button>', rule: "no-restyle" },
-  { expression: '<Button className="focus-visible:ring-0">Guardar</Button>', rule: "no-restyle" },
-  { expression: '<Badge className="bg-secondary">Activo</Badge>', rule: "no-restyle" },
-  { expression: '<TableRow className="hover:bg-secondary" />', rule: "no-restyle" },
-  { expression: '<div style={{ color: "red" }} />', rule: "no-inline-styles" },
-  { expression: '<div className="rounded-fidy-typo" />', rule: "no-unknown-classes" },
-  { expression: "<Button className={String(1)}>Guardar</Button>", rule: "require-static-classes" },
-  { expression: '<Badge variant="success">Activo</Badge>' },
-  { expression: '<TableRow interaction="clickable" />' },
-  { expression: '<Button variant="outline" className="w-full">Guardar</Button>' },
-  { expression: '<CardContent className="flex gap-4 px-6">Contenido</CardContent>' },
+const restyled = [
+  '<Alert className="bg-primary" />',
+  '<Alert className="active:bg-primary" />',
+  '<Button className="bg-primary">Guardar</Button>',
+  '<Button className="p-4">Guardar</Button>',
+  '<Button className="disabled:opacity-50">Guardar</Button>',
+  '<Button className="hover:bg-primary">Guardar</Button>',
+  '<Badge className="text-primary">Pro</Badge>',
+  '<Badge className="px-4">Pro</Badge>',
+  '<TableRow className="bg-muted" />',
+  '<TableRow className="focus-visible:bg-muted" />',
 ];
 
-try {
-  for (const { expression, rule } of designCases) {
-    writeFileSync(
-      designProbe,
-      `import type { JSX } from "react";\n` +
-        (expression.includes("Button")
-          ? `import { Button } from "@/ui/components/button";\n`
-          : "") +
-        (expression.includes("Alert") ? `import { Alert } from "@/ui/components/alert";\n` : "") +
-        (expression.includes("Badge") ? `import { Badge } from "@/ui/components/badge";\n` : "") +
-        (expression.includes("TableRow")
-          ? `import { TableRow } from "@/ui/components/table";\n`
-          : "") +
-        (expression.includes("CardContent")
-          ? `import { CardContent } from "@/ui/components/card";\n`
-          : "") +
-        (expression.includes("cn(") ? `import { cn } from "@/ui/class-names";\n` : "") +
-        "\n" +
-        `export const DesignProbe = (): JSX.Element => ${expression};\n`
-    );
+const misdesigned = [
+  ['<div className="bg-[#88CC20]" />', "shadcn(no-arbitrary-values)"],
+  ['<div className={cn("bg-[#88CC20]")} />', "shadcn(no-arbitrary-values)"],
+  ['<div className="bg-blue-500" />', "shadcn(no-raw-colors)"],
+  ['<div style={{ color: "red" }} />', "shadcn(no-inline-styles)"],
+  ['<div className="rounded-fidy-typo" />', "shadcn(no-unknown-classes)"],
+  ["<Button className={tone}>Guardar</Button>", "shadcn(require-static-classes)"],
+];
 
-    const result = spawnSync(
-      "./node_modules/.bin/oxlint",
-      ["--config", ".oxlintrc.json", designProbe],
-      { cwd: workspaceRoot, encoding: "utf8" }
-    );
+const probePath = (name = "") => `apps/web/src/.lint-${process.pid}-${name}`;
 
-    const report = `${result.stdout}\n${result.stderr}`;
+const cleanPath = probePath("clean.tsx");
 
-    if (rule) {
-      assert.ok(report.includes(`shadcn(${rule})`), report);
-      assert.notEqual(result.status, 0);
-    } else {
-      assert.equal(result.status, 0, report);
-    }
-  }
-} finally {
-  unlinkSync(designProbe);
+const probes = [
+  {
+    name: "design.tsx",
+    source: view([...restyled, ...misdesigned.map(([element = ""]) => element)]),
+    expected: [
+      ...restyled.map((element) => `shadcn(no-restyle) ${element}`),
+      ...misdesigned.map(([element, rule]) => `${rule} ${element}`),
+    ],
+  },
+  {
+    name: "guards.test.tsx",
+    source: `import { render } from "@testing-library/react";
+import { Effect } from "effect";
+vi.mock("./store");
+export const recovered = Effect.catch(() => Effect.succeedNone);
+`,
+    expected: [
+      "effect-recovery(no-catch-succeed-none) export const recovered = Effect.catch(() => Effect.succeedNone);",
+      'test-guards(no-module-mocks) vi.mock("./store");',
+      'test-guards(no-react-test-tools) import { render } from "@testing-library/react";',
+      'test-guards(no-tsx-tests) import { render } from "@testing-library/react";',
+    ],
+  },
+  {
+    name: "interface.ts",
+    source: "export interface Probe {\n  readonly id: string;\n}\n",
+    expected: ["effect-guards(no-ordinary-interface) export interface Probe {"],
+  },
+  {
+    name: "clean.tsx",
+    source: view([
+      '<Alert variant="destructive" />',
+      '<Badge variant="success">Pro</Badge>',
+      '<Button variant="outline" size="sm">Guardar</Button>',
+      '<Button className="w-full">Guardar</Button>',
+      '<TableRow interaction="clickable" />',
+      '<div className="rounded-lg bg-card text-muted-foreground" />',
+      '<CardContent className="flex flex-col gap-4">{tone}</CardContent>',
+    ]).replace(/import \{ cn \}.*\n/u, ""),
+    expected: [],
+  },
+].map((probe) => ({ ...probe, path: probePath(probe.name) }));
+
+const run = async (command = "", args = [""]) => {
+  const child = spawn(command, args, { cwd: repository });
+
+  const [stdout, stderr] = await Promise.all([
+    text(child.stdout),
+    text(child.stderr),
+    once(child, "close"),
+  ]);
+
+  return { status: child.exitCode, stdout, stderr };
+};
+
+const guardWorkspace = mkdtempSync(join(tmpdir(), "fidy-lint-guards-"));
+
+const removeFixtures = () => {
+  rmSync(guardWorkspace, { recursive: true, force: true });
+
+  for (const { path } of probes) rmSync(join(repository, path), { force: true });
+};
+
+process.once("exit", removeFixtures);
+
+for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => process.exit(1));
+
+for (const { path, source } of probes) writeFileSync(join(repository, path), source);
+
+const guardScript = "apps/server/scripts/check-lint-guards.ts";
+
+for (const directory of [
+  "apps/server/scripts",
+  "apps/server/src",
+  "apps/web/src",
+  "infra/cloudflare",
+]) {
+  mkdirSync(join(guardWorkspace, directory), { recursive: true });
 }
 
-const isolatedRoot = mkdtempSync(join(tmpdir(), "fidy-symbol-guidance-"));
+cpSync(join(repository, guardScript), join(guardWorkspace, guardScript));
 
-try {
-  symlinkSync(join(workspaceRoot, "node_modules"), join(isolatedRoot, "node_modules"), "dir");
+symlinkSync(join(repository, "node_modules"), join(guardWorkspace, "node_modules"));
 
-  for (const directory of [
-    "apps/server/scripts",
-    "apps/server/src",
-    "apps/web/src",
-    "infra/cloudflare",
-  ]) {
-    mkdirSync(join(isolatedRoot, directory), { recursive: true });
-  }
+writeFileSync(
+  join(guardWorkspace, "apps/web/src/capability.ts"),
+  'export const walk = Symbol.iterator;\n\nexport const key = Symbol("key");\n'
+);
 
-  const guardPath = join(isolatedRoot, "apps/server/scripts/check-lint-guards.ts");
-  const sourcePath = join(isolatedRoot, "apps/web/src/symbol-probe.ts");
-  copyFileSync(
-    fileURLToPath(new URL("../../apps/server/scripts/check-lint-guards.ts", import.meta.url)),
-    guardPath
+const [lint, guard] = await Promise.all([
+  run(join(repository, "node_modules/.bin/oxlint"), [
+    "--config",
+    ".oxlintrc.json",
+    "--format=unix",
+    ...probes.map(({ path }) => path),
+  ]),
+  run("bun", [join(guardWorkspace, guardScript)]),
+]);
+
+const findings = Array.from(
+  lint.stdout.matchAll(/^(\S+):(\d+):\d+: .*? \[(?:Error|Warning)\/([^\]]+)\]$/gmsu),
+  ([, path = "", line = "", rule = ""]) => ({ path, line: Number(line), rule })
+);
+
+const guardPlugins = /^(?:effect-guards|effect-recovery|shadcn|test-guards)\(/u;
+
+assert.equal(lint.status, 1, lint.stderr);
+
+for (const { path, source, expected } of probes) {
+  const lines = source.split("\n");
+
+  assert.deepEqual(
+    findings
+      .flatMap((finding) =>
+        finding.path === path && guardPlugins.test(finding.rule)
+          ? [`${finding.rule} ${lines[finding.line - 1]}`]
+          : []
+      )
+      .sort(),
+    expected.toSorted()
   );
-  writeFileSync(sourcePath, 'export const nominal = Symbol("nominal");\n');
-  const result = spawnSync("bun", [guardPath], { cwd: isolatedRoot, encoding: "utf8" });
-  const report = `${result.stdout}\n${result.stderr}`;
-  assert.notEqual(result.status, 0);
-  assert.match(report, /symbol-probe\.ts:1: handwritten Symbol/u);
-  assert.match(report, /closure-backed behavior.*validate a scalar schema before Schema.brand/u);
-  assert.match(report, /brand alone adds no runtime checks.*Symbol.iterator remain allowed/u);
-} finally {
-  rmSync(isolatedRoot, { recursive: true, force: true });
 }
+
+assert.deepEqual(
+  findings.filter(({ path }) => path === cleanPath),
+  []
+);
+
+assert.equal(guard.status, 1);
+
+assert.match(
+  guard.stderr,
+  /^error: apps\/web\/src\/capability\.ts:3: .*closure-backed behavior.*scalar schema before Schema\.brand.*a brand alone adds no runtime checks.*Symbol\.iterator remain allowed\.$/mu
+);

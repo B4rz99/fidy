@@ -8,6 +8,7 @@ import { Category } from "~/categories/model.pure";
 import { ResourceLimited } from "~/public-http/declarations";
 
 export const PrivacyTransactionCursor = Schema.Struct({
+  revision: Schema.String.check(Schema.isPattern(/^[1-9]\d{0,18}$/u)),
   occurredAt: Transaction.fields.occurredAt,
   createdAt: Transaction.fields.createdAt,
   id: Transaction.fields.id,
@@ -18,6 +19,7 @@ export const PrivacyTransactionRequest = Schema.Struct({
 });
 
 export const PrivacyTransactionPage = Schema.Struct({
+  restarted: Schema.optionalKey(Schema.Literal(true)),
   reference: Schema.String.check(Schema.isUUID()),
   scope: Schema.Literal("transactions"),
   data: Schema.Array(Transaction).check(Schema.isMaxLength(100)),
@@ -46,7 +48,10 @@ export const ProcessingAuthorization = Schema.Struct({
 
 export type ProcessingAuthorization = typeof ProcessingAuthorization.Type;
 
+const decisionReference = Schema.NonEmptyString;
+
 export const GrantedProcessingConsent = Schema.Struct({
+  decisionReference,
   status: Schema.Literal("Granted"),
   withdrawal: Schema.Null,
 });
@@ -72,7 +77,10 @@ export const ProcessingConsentStatus = Schema.Union([
 
 export type ProcessingConsentStatus = typeof ProcessingConsentStatus.Type;
 
-export const ProcessingConsentWithdrawal = Schema.Struct({ confirm: Schema.Literal(true) });
+export const ProcessingConsentWithdrawal = Schema.Struct({
+  confirm: Schema.Literal(true),
+  decisionReference,
+});
 
 export const ProcessingConsentRenewal = Schema.Struct({
   confirm: Schema.Literal(true),

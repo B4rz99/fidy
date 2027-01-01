@@ -1,5 +1,5 @@
 import { Data, Match, Option } from "effect";
-import { dayMs } from "~/kernel/time.pure";
+import { dayMs, hourMs } from "~/kernel/time.pure";
 import { TranscriptText } from "~/agent/model.pure";
 import {
   type CapFacts,
@@ -32,6 +32,10 @@ const unsupportedSenderCap = 3;
 
 const gmailVerificationCap = 5;
 
+const photoOutcomeCap = 64;
+
+const hourlyPhotosCap = 1;
+
 const welcomeText = TranscriptText.make(
   "¡Listo! Ya tienes tu cuenta en Fidy. Cuéntame tus gastos como se los contarías a un amigo y yo los registro.\n\nPrueba: *almuerzo 25 mil*"
 );
@@ -45,6 +49,8 @@ const supportedSendersChangedText = TranscriptText.make(
 );
 
 type Timing = Omit<NoticeSchedule, "naturalKey">;
+
+type Cap = Readonly<{ count: number; withinMs: number }>;
 
 export type NoticeFreshnessDependency = Data.TaggedEnum<{
   Independent: {};
@@ -65,7 +71,8 @@ export type NoticePolicy = Readonly<{
   naturalKey: string;
   timing: (stagedAt: number) => Timing;
   daytime: boolean;
-  dailyCap: Option.Option<number>;
+  cap: Option.Option<Cap>;
+  askedAt: Option.Option<number>;
   agentVisible: boolean;
   wantedWhile: NoticeFreshnessDependency;
 }>;
@@ -87,7 +94,8 @@ const windowText = (text: TranscriptText, naturalKey: string): NoticePolicy => (
   naturalKey,
   timing: retained(dayMs, weekMs),
   daytime: false,
-  dailyCap: Option.none(),
+  cap: Option.none(),
+  askedAt: Option.none(),
   agentVisible: true,
   wantedWhile: independent,
 });
@@ -107,7 +115,8 @@ const expiryWarning = (notice: {
     retainUntil: notice.expiresAt,
   }),
   daytime: true,
-  dailyCap: Option.none(),
+  cap: Option.none(),
+  askedAt: Option.none(),
   agentVisible: true,
   wantedWhile: notice.wantedWhile,
 });
@@ -115,7 +124,7 @@ const expiryWarning = (notice: {
 const unsupportedSender = (text: TranscriptText, digest: string): NoticePolicy => ({
   ...windowText(text, digest),
   timing: retained(dayMs, dayMs),
-  dailyCap: Option.some(unsupportedSenderCap),
+  cap: Option.some({ count: unsupportedSenderCap, withinMs: dayMs }),
 });
 
 const gmailVerification = (digest: string): NoticePolicy => ({
@@ -123,7 +132,8 @@ const gmailVerification = (digest: string): NoticePolicy => ({
   naturalKey: digest,
   timing: retained(weekMs, weekMs),
   daytime: false,
-  dailyCap: Option.some(gmailVerificationCap),
+  cap: Option.some({ count: gmailVerificationCap, withinMs: dayMs }),
+  askedAt: Option.none(),
   agentVisible: true,
   wantedWhile: independent,
 });
@@ -137,7 +147,8 @@ const linkReminder = (trialEndsAt: number): NoticePolicy => ({
     retainUntil: trialEndsAt,
   }),
   daytime: true,
-  dailyCap: Option.none(),
+  cap: Option.none(),
+  askedAt: Option.none(),
   agentVisible: true,
   wantedWhile: NoticeFreshnessDependency.ProviderLink({ trialEndsAt }),
 });
@@ -147,7 +158,8 @@ const sendersChanged = (revision: string): NoticePolicy => ({
   naturalKey: revision,
   timing: retained(weekMs, weekMs),
   daytime: false,
-  dailyCap: Option.none(),
+  cap: Option.none(),
+  askedAt: Option.none(),
   agentVisible: true,
   wantedWhile: independent,
 });
@@ -157,7 +169,8 @@ const captureReview = (item: string): NoticePolicy => ({
   naturalKey: item,
   timing: retained(dayMs, weekMs),
   daytime: false,
-  dailyCap: Option.none(),
+  cap: Option.none(),
+  askedAt: Option.none(),
   agentVisible: true,
   wantedWhile: independent,
 });
@@ -168,6 +181,20 @@ export const noticePolicy = (notice: Notice): NoticePolicy =>
     WhatsAppConnected: () => ({ ...windowText(connectedText, ""), agentVisible: false }),
     ForwardingAddress: ({ address, enablement }) => windowText(address, enablement),
     ManualForwardOutcome: ({ text, receipt }) => windowText(text, receipt),
+    PhotoOutcome: ({ text, message, askedAt }) => ({
+      ...windowText(text, message),
+      cap: Option.some({ count: photoOutcomeCap, withinMs: dayMs }),
+      askedAt: Option.some(askedAt),
+    }),
+    HourlyPhotosSpent: ({ text, message, askedAt }) => ({
+      ...windowText(text, message),
+      cap: Option.some({ count: hourlyPhotosCap, withinMs: hourMs }),
+      askedAt: Option.some(askedAt),
+    }),
+    DailyTurnsSpent: ({ text, resetsAt, limit, askedAt }) => ({
+      ...windowText(text, `${resetsAt}/${limit}`),
+      askedAt: Option.some(askedAt),
+    }),
     UnsupportedSender: ({ text, digest }) => unsupportedSender(text, digest),
     GmailForwardingVerified: ({ digest }) => gmailVerification(digest),
     ProviderLinkReminder: ({ trialEndsAt }) => linkReminder(trialEndsAt),
@@ -201,26 +228,27 @@ export const scheduleNotice = ({ notice, stagedAt }: StagedNotice): NoticeSchedu
 
 export const decideNoticeAdmission = (facts: CapFacts): NoticeAdmission => {
   if (facts.repeated) return "repeated";
-  const today = facts.staged.filter((stagedAt) => stagedAt > facts.now - dayMs).length;
 
-  return Option.match(noticePolicy(facts.notice).dailyCap, {
+  return Option.match(noticePolicy(facts.notice).cap, {
     onNone: (): NoticeAdmission => "staged",
-    onSome: (cap): NoticeAdmission => (today < cap ? "staged" : "limited"),
+    onSome: ({ count, withinMs }): NoticeAdmission =>
+      facts.staged.filter((stagedAt) => stagedAt > facts.now - withinMs).length < count
+        ? "staged"
+        : "limited",
   });
 };
 
 export const retryNoticeAt = ({ now, attempts }: Attempt): number =>
   now + Math.min(firstRetryMs * 2 ** attempts, longestRetryMs);
 
-const sendText = (facts: NoticeFacts, message: NoticeMessage): NoticeDecision => {
-  const windowClosed = Option.match(facts.lastInboundAt, {
-    onNone: () => true,
-    onSome: (lastInboundAt) => lastInboundAt + dayMs <= facts.now,
-  });
+const sendText = (facts: NoticeFacts, { message, askedAt }: NoticePolicy): NoticeDecision => {
+  const windowOpen = [facts.lastInboundAt, askedAt].some(
+    Option.exists((inboundAt) => facts.now < inboundAt + dayMs)
+  );
 
-  return windowClosed
-    ? NoticeDecision.Drop({ outcome: "window_closed" })
-    : NoticeDecision.Send({ message });
+  return windowOpen
+    ? NoticeDecision.Send({ message })
+    : NoticeDecision.Drop({ outcome: "window_closed" });
 };
 
 const sendInHours = (facts: NoticeFacts, policy: NoticePolicy): NoticeDecision => {
@@ -247,7 +275,7 @@ export const decideNotice = (facts: NoticeFacts): NoticeDecision => {
   if (!facts.reachable) return NoticeDecision.Defer({ until: retryNoticeAt(facts) });
 
   return NoticeMessage.$match(policy.message, {
-    Text: (message) => sendText(facts, message),
+    Text: () => sendText(facts, policy),
     Template: () => sendInHours(facts, policy),
   });
 };

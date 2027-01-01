@@ -1,11 +1,9 @@
 import { type JSX } from "react";
-import {
-  Add01Icon,
-  Calendar03Icon,
-  FilterHorizontalIcon,
-  Menu01Icon,
-  Settings01Icon,
-} from "@hugeicons/core-free-icons";
+import Add01Icon from "@hugeicons/core-free-icons/Add01Icon";
+import Calendar03Icon from "@hugeicons/core-free-icons/Calendar03Icon";
+import FilterHorizontalIcon from "@hugeicons/core-free-icons/FilterHorizontalIcon";
+import Menu01Icon from "@hugeicons/core-free-icons/Menu01Icon";
+import Settings01Icon from "@hugeicons/core-free-icons/Settings01Icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Button } from "@/ui/components/button";
 import { WorkspaceHeader as SharedHeader } from "@/ui/components/workspace-layout";
@@ -108,16 +106,11 @@ type MonthProps = Readonly<{
 
 export const MonthlyOverview = (props: MonthProps): JSX.Element => (
   <section
-    aria-label="Resumen mensual"
+    aria-label={props.filtered ? "Resumen mensual filtrado" : "Resumen mensual"}
     data-recurring-slot="monthly-overview"
     className="@container min-w-0"
   >
     <MonthControls {...props} />
-    {props.filtered ? (
-      <p data-recurring-slot="summary-scope" className="text-sm text-muted-foreground">
-        Resumen filtrado: solo incluye los recurrentes que coinciden con los filtros.
-      </p>
-    ) : null}
     <Summary view={props.view} filtered={props.filtered} />
   </section>
 );

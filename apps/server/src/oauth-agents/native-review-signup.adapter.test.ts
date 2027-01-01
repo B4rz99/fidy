@@ -8,7 +8,7 @@ import { type PATScope } from "~/tokens/model.pure";
 import { BackupRecoveryCode } from "~/recovery/model.pure";
 import { ProviderBrowserProof } from "~/provider-authentication/declarations";
 import { defaultOAuthConnectionLifetimeDays } from "./model.pure";
-import { webSignupDisclosure } from "~/consent/operations";
+import { webSignupDisclosure, webSignupOffer } from "~/consent/operations";
 import { browser, loginOnlyBrowser } from "~/test-support/browser-bootstrap.test-fixture";
 import { native, nativeBrowserPlatform } from "~/test-support/user-store.test-fixture";
 import { publicClient, tokenPair } from "~/test-support/native-grant.test-fixture";
@@ -130,7 +130,7 @@ const verifiedProvider = Effect.fn(function* (
   const started = yield* post("/web/providers/google/start", {
     ...proof,
     intent: "oauth",
-    consentRevision: webSignupDisclosure().revision,
+    consentRevision: webSignupOffer(),
     requestId,
   });
 
@@ -267,7 +267,7 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
 
         expect(projected.visitor).toBe("unknown");
         expect(projected.defaultLifetimeDays).toBe(defaultOAuthConnectionLifetimeDays);
-        expect(projected.consentRevision).toBe(webSignupDisclosure().revision);
+        expect(projected.consentRevision).toBe(webSignupOffer());
 
         const begun = yield* browser(runtime).pair;
 
@@ -350,7 +350,7 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
               "SELECT json_extract(disclosure_json,'$.revision') AS revision FROM consent_history WHERE record_type='processing_grant'"
             )
           )
-        ).toEqual([{ revision: projected.consentRevision }]);
+        ).toEqual([{ revision: webSignupDisclosure().revision }]);
         expect(
           yield* native(() =>
             store.exec("SELECT state FROM oauth_review_requests WHERE id=?", requestId)
@@ -628,7 +628,7 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       const started = yield* post("/web/providers/google/start", {
         ...proof,
         intent: "oauth",
-        consentRevision: webSignupDisclosure().revision,
+        consentRevision: webSignupOffer(),
         requestId,
       });
 

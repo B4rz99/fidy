@@ -1,13 +1,11 @@
 import { PendingRead } from "@/ui/components/pending-read";
 
-import { Key01Icon } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
 import { DateTime, Match, Option, Predicate } from "effect";
 import { type JSX, type ReactNode, type RefCallback } from "react";
 import { type ActivePATList, type ActivePATMetadata, patScopeCopy } from "@/transport/client";
 import { Alert, AlertDescription, AlertTitle } from "@/ui/components/alert";
 import { Button } from "@/ui/components/button";
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/ui/components/empty";
+import { Empty, EmptyHeader, EmptyTitle } from "@/ui/components/empty";
 import {
   Table,
   TableBody,
@@ -53,7 +51,7 @@ const patDetails = (
 
 const PATIdentity = ({ pat }: Readonly<{ pat: ActivePATMetadata }>): JSX.Element => (
   <>
-    <span className="block break-words font-semibold">{pat.recipientLabel}</span>
+    <span className="block font-semibold">{pat.recipientLabel}</span>
     <code className="mt-1 block text-xs font-normal text-muted-foreground">{pat.shortId}</code>
   </>
 );
@@ -222,25 +220,15 @@ const locked = (state: PATManagementTask): boolean =>
   !Predicate.isTagged(state, "Ready") && !Predicate.isTagged(state, "Reviewing");
 
 const PATTableHeader = (): JSX.Element => (
-  <>
-    <colgroup>
-      <col />
-      <col />
-      <col />
-      <col />
-      <col />
-      <col className="w-32" />
-    </colgroup>
-    <TableHeader>
-      <TableRow>
-        {["Nombre", "Permisos", "Creado", "Último uso", "Vence", "Acción"].map((label) => (
-          <TableHead key={label} scope="col" density="compact">
-            {label}
-          </TableHead>
-        ))}
-      </TableRow>
-    </TableHeader>
-  </>
+  <TableHeader>
+    <TableRow>
+      {["Nombre", "Permisos", "Creado", "Último uso", "Vence", "Acción"].map((label) => (
+        <TableHead key={label} scope="col" density="compact">
+          {label}
+        </TableHead>
+      ))}
+    </TableRow>
+  </TableHeader>
 );
 
 const ReadyPATs = ({
@@ -272,15 +260,12 @@ const ReadyPATs = ({
         <Empty>
           <EmptyHeader>
             <EmptyTitle>No tienes tokens activos.</EmptyTitle>
-            <EmptyDescription>
-              Crea un token o autoriza a tu agente con su código para darle acceso a Fidy.
-            </EmptyDescription>
           </EmptyHeader>
         </Empty>
       ) : (
         <>
           <div className="settings-table" data-settings-desktop>
-            <Table aria-labelledby="active-pats-title" className="min-w-[42rem]">
+            <Table aria-labelledby="active-pats-title">
               <PATTableHeader />
               <TableBody>
                 {rows.map((props) => (
@@ -354,9 +339,6 @@ const ActivePATHeading = ({
   controller: RevocationController;
 }>): JSX.Element => (
   <div className="settings-access-heading">
-    <span className="settings-section-icon">
-      <HugeiconsIcon icon={Key01Icon} size={28} strokeWidth={1.5} aria-hidden="true" />
-    </span>
     <h2 className="settings-section-title" id="active-pats-title">
       Tokens activos
     </h2>

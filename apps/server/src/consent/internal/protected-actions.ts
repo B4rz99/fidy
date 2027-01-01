@@ -6,6 +6,7 @@ import {
   ConsentSubject,
   type PATRevocationProtection,
 } from "~/consent/declarations";
+import { PATRevocationAuthority } from "~/tokens/declarations";
 
 const subjectExpression = (subject: ConsentSubject): string =>
   ConsentSubject.$is("User")(subject) ? "?" : subject.column;
@@ -45,17 +46,33 @@ export const consentConditions = ({
   };
 };
 
+export const revocationDecision = PATRevocationAuthority.$match({
+  WebSession: ({ sessionId }) => ({ column: "session_id" as const, value: sessionId }),
+  HostedTurn: ({ decisionMessageId }) => ({
+    column: "decision_message_id" as const,
+    value: decisionMessageId,
+  }),
+});
+
 export const revocationEvidence = (evidence: PATRevocationProtection): OwnedStatement =>
   Match.valueTags(evidence, {
-    UserPAT: (pat): OwnedStatement => ({
-      sql: `EXISTS (SELECT 1 FROM (SELECT * FROM consent_history WHERE record_type='pat_revocation') r WHERE r.pat_id = pats.id
-          AND r.session_id = ?${Option.isSome(pat.occurredAtMs) ? " AND r.occurred_at_ms = ?" : ""})`,
-      params: [pat.sessionId, ...Option.toArray(pat.occurredAtMs)],
-    }),
-    UserPairing: (pairing): OwnedStatement => ({
-      sql: `EXISTS (SELECT 1 FROM (SELECT * FROM consent_history WHERE record_type='pat_revocation') r WHERE r.pairing_id = pat_pairings.id AND r.session_id = ?)`,
-      params: [pairing.sessionId],
-    }),
+    UserPAT: (pat): OwnedStatement => {
+      const decision = revocationDecision(pat.authority);
+
+      return {
+        sql: `EXISTS (SELECT 1 FROM (SELECT * FROM consent_history WHERE record_type='pat_revocation') r WHERE r.pat_id = pats.id
+          AND r.${decision.column} = ?${Option.isSome(pat.occurredAtMs) ? " AND r.occurred_at_ms = ?" : ""})`,
+        params: [decision.value, ...Option.toArray(pat.occurredAtMs)],
+      };
+    },
+    UserPairing: (pairing): OwnedStatement => {
+      const decision = revocationDecision(pairing.authority);
+
+      return {
+        sql: `EXISTS (SELECT 1 FROM (SELECT * FROM consent_history WHERE record_type='pat_revocation') r WHERE r.pairing_id = pat_pairings.id AND r.${decision.column} = ?)`,
+        params: [decision.value],
+      };
+    },
     ExpiredPAT: (): OwnedStatement => ({
       sql: `EXISTS (SELECT 1 FROM (SELECT * FROM consent_history WHERE record_type='pat_revocation') r WHERE r.pat_id = pats.id
           AND r.reason = 'pat-fixed-lifetime-expiry')`,

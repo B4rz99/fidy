@@ -25,7 +25,6 @@ const reviewRow = (raw: string, extraIssueBytes: number): NeedsReviewStatementRo
   outcome: "needs-review",
   recordNumber: 1,
   reason: "mapping-unavailable",
-  knownMoney: Option.none(),
   suggestions: Option.none(),
   issues: [
     { path: "", message: `Statement mapping is unavailable.${" ".repeat(extraIssueBytes)}` },

@@ -1,229 +1,231 @@
-import { assert, describe, expect, it } from "vitest";
-import { DateTime, Option, Predicate, Schema } from "effect";
-import { buildWeeklySummary, presentWeeklySummary, summarizeWeek } from "./decisions.pure";
-import { Money } from "~/kernel/money.pure";
+import { BigDecimal, DateTime, Option, Schema } from "effect";
+import { expect, it } from "vitest";
 import { CategoryId, CategoryLabel } from "~/categories/model.pure";
-import type { EffectiveTransactionAggregate } from "~/transactions/model.pure";
-import { weeklyPeriods } from "~/insights/decisions.pure";
-import { UtcTimestamp } from "~/kernel/time.pure";
+import type { WeeklyPeriods } from "~/insights/model.pure";
 import { IanaTimeZone } from "~/kernel/context.pure";
+import { type Currency, Money } from "~/kernel/money.pure";
+import { buildWeeklySummary, presentWeeklySummary, summarizeWeek } from "./decisions.pure";
 import { WeeklySummaryOutcome, WeeklySummaryPayload } from "./model.pure";
 
-const periods = weeklyPeriods({
-  scheduledAt: Schema.decodeSync(UtcTimestamp)("2026-10-12T23:00:00.000Z"),
-  timeZone: IanaTimeZone.make("America/Bogota"),
+type Facts = Parameters<typeof summarizeWeek>[0]["current"];
+
+type Fact = readonly [
+  direction: "inflow" | "outflow",
+  amount: string,
+  currency?: Currency,
+  category?: number,
+];
+
+const category = (id: number): CategoryId =>
+  CategoryId.make(`10000000-0000-4000-8000-00000000000${id}`);
+
+const facts = (...rows: ReadonlyArray<Fact>): Facts =>
+  rows.map(([direction, amount, currency = "COP", id = 1]) => ({
+    direction,
+    categoryId: category(id),
+    sum: Money.make({
+      amount: BigDecimal.fromStringUnsafe(amount),
+      currency,
+    }),
+  }));
+
+const period = (from: string, to: string): WeeklyPeriods["current"] => ({
+  from: DateTime.makeUnsafe(from),
+  toExclusive: DateTime.makeUnsafe(to),
 });
 
-const categoryId = CategoryId.make("00000000-0000-4000-8000-000000000001");
-
-const aggregate = (
-  amount: string,
-  direction: "inflow" | "outflow" = "outflow",
-  options: Readonly<{ currency: "COP" | "USD"; categoryId: CategoryId }> = {
-    currency: "COP",
-    categoryId,
-  }
-): EffectiveTransactionAggregate => {
-  const currency = options.currency;
-  const category = options.categoryId;
-  const money = Schema.decodeSync(Money)({ amount, currency });
-
-  return { categoryId: category, direction, sum: money, maximum: money, count: 1n };
+const periods: WeeklyPeriods = {
+  current: period("2026-10-05T23:00:00Z", "2026-10-12T23:00:00Z"),
+  previous: period("2026-09-28T23:00:00Z", "2026-10-05T23:00:00Z"),
 };
 
-describe("weekly summary", () => {
-  it("presents exact Spanish directional changes and Category labels without hiding unavailable metadata", () => {
-    const result = summarizeWeek({
-      periods,
-      financialRevision: 1,
-      current: [aggregate("20.25")],
-      previous: [aggregate("40.5")],
-    });
+const summarize = (current: Facts, previous: Facts = []): WeeklySummaryOutcome =>
+  summarizeWeek({ periods, financialRevision: 7, current, previous });
 
-    assert(Predicate.isTagged(result, "Summary"));
+const payloadOf = (outcome: WeeklySummaryOutcome): WeeklySummaryPayload =>
+  WeeklySummaryOutcome.$match(outcome, {
+    Summary: ({ payload }) => payload,
+    NoActivity: () => expect.fail("Expected a weekly summary"),
+  });
 
-    const input = {
-      payload: result.payload,
-      timeZone: IanaTimeZone.make("America/Bogota"),
-      categories: [{ id: categoryId, label: CategoryLabel.make("Mercado") }],
-    };
+const persisted = Schema.encodeSync(Schema.toCodecJson(WeeklySummaryPayload));
 
-    const presented = presentWeeklySummary(input);
-    expect(presented._tag).toBe("Some");
+const comparison = (
+  currency: string,
+  [current, previous, change, difference]: readonly [string, string, string, string]
+): Schema.Json => ({
+  current: { amount: current, currency },
+  previous: { amount: previous, currency },
+  change,
+  absoluteDelta: { amount: difference, currency },
+});
 
-    assert(Option.isSome(presented));
-    expect(presented.value.sections).toEqual([
+it("compares exact totals per Currency and direction without netting them", () => {
+  const outcome = summarize(
+    facts(
+      ["outflow", "3", "USD"],
+      ["inflow", "9007199254740993.15"],
+      ["inflow", "0.85", "COP", 2],
+      ["outflow", "5"]
+    ),
+    facts(["outflow", "4", "EUR"], ["outflow", "3", "USD"], ["inflow", "1"], ["outflow", "7.5"])
+  );
+
+  expect(persisted(payloadOf(outcome))).toMatchObject({
+    financialRevision: 7,
+    groups: [
       {
         currency: "COP",
-        text: "Ingresos 0 (sin cambio: 0); salidas 20,25 (disminuyeron: 20,25). Categorías: Mercado 20,25.",
+        inflow: comparison("COP", ["9007199254740994", "1", "Increased", "9007199254740993"]),
+        outflow: comparison("COP", ["5", "7.5", "Decreased", "2.5"]),
       },
-    ]);
-    expect(presentWeeklySummary({ ...input, categories: [] })._tag).toBe("None");
+      {
+        currency: "EUR",
+        inflow: comparison("EUR", ["0", "0", "Unchanged", "0"]),
+        outflow: comparison("EUR", ["0", "4", "Decreased", "4"]),
+        topOutflowCategories: [],
+      },
+      { currency: "USD", outflow: comparison("USD", ["3", "3", "Unchanged", "0"]) },
+    ],
   });
-  it("retains every Currency, including previous-only activity, without netting directions", () => {
-    const result = summarizeWeek({
+});
+
+it("leads with the three largest outflow Categories, then CategoryId", () => {
+  const outcome = summarize(
+    facts(
+      ["outflow", "2", "COP", 5],
+      ["outflow", "3", "COP", 4],
+      ["outflow", "3", "COP", 2],
+      ["outflow", "1.5", "COP", 3],
+      ["outflow", "1.6", "COP", 3],
+      ["inflow", "90", "COP", 6],
+      ["outflow", "80", "USD", 7]
+    )
+  );
+
+  expect(persisted(payloadOf(outcome))).toMatchObject({
+    groups: [
+      {
+        topOutflowCategories: [
+          { categoryId: category(3), outflow: { amount: "3.1", currency: "COP" } },
+          { categoryId: category(2), outflow: { amount: "3", currency: "COP" } },
+          { categoryId: category(4), outflow: { amount: "3", currency: "COP" } },
+        ],
+      },
+      { topOutflowCategories: [{ categoryId: category(7) }] },
+    ],
+  });
+});
+
+it("leaves zero amounts out of the top Categories", () => {
+  const outcome = summarize(facts(["outflow", "0", "COP", 1], ["outflow", "2", "COP", 2]));
+
+  expect(payloadOf(outcome).groups[0].topOutflowCategories.map((top) => top.categoryId)).toEqual([
+    category(2),
+  ]);
+});
+
+it.each([
+  { name: "no facts", current: facts() },
+  { name: "only zero amounts", current: facts(["inflow", "0"], ["outflow", "0", "USD"]) },
+])("gives no summary for a week with $name", ({ current }) => {
+  expect(summarize(current, facts(["outflow", "12"]))).toEqual(WeeklySummaryOutcome.NoActivity());
+});
+
+it("builds a summary only from facts of exactly the captured periods", () => {
+  const { current, previous } = periods;
+
+  const build = (
+    first: WeeklyPeriods["current"],
+    second: WeeklyPeriods["current"]
+  ): WeeklySummaryOutcome =>
+    buildWeeklySummary({
       periods,
-      financialRevision: 1,
-      current: [aggregate("9007199254740993.01"), aggregate("2", "inflow")],
-      previous: [aggregate("3", "outflow", { currency: "USD", categoryId })],
+      facts: {
+        revision: 3,
+        periods: [
+          { period: first, aggregates: facts(["inflow", "2"]) },
+          { period: second, aggregates: facts(["inflow", "5"]) },
+        ],
+      },
     });
 
-    expect(result._tag).toBe("Summary");
-
-    assert(Predicate.isTagged(result, "Summary"));
-    const payload = Schema.encodeSync(WeeklySummaryPayload)(result.payload);
-    expect(payload.groups.map((group) => group.currency)).toEqual(["COP", "USD"]);
-    expect(payload.groups[0].outflow.current.amount).toBe("9007199254740993.01");
-    expect(payload.groups[0].inflow.current.amount).toBe("2");
-    expect(payload.groups[1]?.outflow.absoluteDelta.amount).toBe("3");
-    expect(payload.groups[1]?.outflow.current.amount).toBe("0");
+  expect(persisted(payloadOf(build(current, previous)))).toMatchObject({
+    financialRevision: 3,
+    groups: [{ inflow: comparison("COP", ["2", "5", "Decreased", "3"]) }],
   });
-  it("ranks the three leading outflow Categories by exact amount then stable identity", () => {
-    const ids = [1, 2, 3, 4].map((index) =>
-      CategoryId.make(`00000000-0000-4000-8000-00000000000${index}`)
+
+  const second = { seconds: 1 };
+
+  for (const [first, other] of [
+    [previous, current],
+    [{ ...current, from: DateTime.add(current.from, second) }, previous],
+    [{ ...current, toExclusive: DateTime.add(current.toExclusive, second) }, previous],
+    [current, { ...previous, from: DateTime.subtract(previous.from, second) }],
+    [current, { ...previous, toExclusive: DateTime.subtract(previous.toExclusive, second) }],
+  ] as const) {
+    expect(() => build(first, other)).toThrow(
+      "Weekly aggregate bounds do not match captured report periods"
     );
+  }
+});
 
-    const current = ids
-      .map((id) => aggregate("10", "outflow", { currency: "COP", categoryId: id }))
-      .reverse();
-
-    const result = summarizeWeek({ periods, financialRevision: 1, current, previous: [] });
-
-    assert(Predicate.isTagged(result, "Summary"));
-    expect(
-      result.payload.groups[0].topOutflowCategories.map(
-        (category: Readonly<{ categoryId: CategoryId }>) => category.categoryId
-      )
-    ).toEqual(ids.slice(0, 3));
-  });
-  it("skips genuinely empty current activity even when the comparison week had movements", () => {
-    expect(
-      summarizeWeek({ periods, financialRevision: 1, current: [], previous: [aggregate("10")] })
-    ).toEqual(WeeklySummaryOutcome.NoActivity());
-  });
-  it("binds the complete financial selections to the captured report bounds", () => {
-    const facts = {
-      revision: 8,
-      periods: [
-        { period: periods.current, aggregates: [aggregate("5")] },
-        { period: periods.previous, aggregates: [] },
-      ],
-    } as const;
-
-    expect(buildWeeklySummary({ periods, facts })._tag).toBe("Summary");
-    expect(() =>
-      buildWeeklySummary({
-        periods,
-        facts: { ...facts, periods: [facts.periods[1], facts.periods[0]] },
-      })
-    ).toThrow();
-  });
-  it("compares exact same-Currency directions with unsigned absolute decreases", () => {
-    const result = summarizeWeek({
-      periods,
-      financialRevision: 7,
-      current: [aggregate("20.25"), aggregate("3", "inflow")],
-      previous: [aggregate("40.5")],
-    });
-
-    expect(result._tag).toBe("Summary");
-
-    assert(Predicate.isTagged(result, "Summary"));
-    const payload = Schema.encodeSync(WeeklySummaryPayload)(result.payload);
-    expect(payload.groups[0].outflow).toEqual({
-      current: { amount: "20.25", currency: "COP" },
-      previous: { amount: "40.5", currency: "COP" },
-      change: "Decreased",
-      absoluteDelta: { amount: "20.25", currency: "COP" },
-    });
-    expect(payload.groups[0].inflow.change).toBe("Increased");
-  });
-
-  it("orders Currency groups independently of input order and omits zero-valued leaders", () => {
-    const result = summarizeWeek({
-      periods,
-      financialRevision: 9,
-      current: [
-        aggregate("2", "inflow", { currency: "USD", categoryId }),
-        aggregate("0"),
-        aggregate("1", "inflow"),
-      ],
+it("refuses periods that are not adjacent even without activity", () => {
+  expect(() =>
+    summarizeWeek({
+      periods: { current: periods.current, previous: periods.current },
+      financialRevision: 0,
+      current: [],
       previous: [],
-    });
+    })
+  ).toThrow("Schema validation failed");
+});
 
-    assert(Predicate.isTagged(result, "Summary"));
-    expect(result.payload.groups).toMatchObject([
-      { currency: "COP", topOutflowCategories: [] },
-      { currency: "USD", topOutflowCategories: [] },
-    ]);
-    expect(
-      summarizeWeek({ periods, financialRevision: 9, current: [aggregate("0")], previous: [] })
-    ).toEqual(WeeklySummaryOutcome.NoActivity());
+const present = (
+  payload: WeeklySummaryPayload,
+  labels: ReadonlyArray<string> = ["Mercado", "Salud"]
+): ReturnType<typeof presentWeeklySummary> =>
+  presentWeeklySummary({
+    payload,
+    categories: labels.map((label, index) => ({
+      id: category(index + 1),
+      label: CategoryLabel.make(label),
+    })),
+    timeZone: IanaTimeZone.make("America/Bogota"),
   });
 
-  it("presents the captured local cutoffs and every Currency even without outflow leaders", () => {
-    const result = summarizeWeek({
-      periods,
-      financialRevision: 9,
-      current: [aggregate("2", "inflow", { currency: "USD", categoryId })],
-      previous: [],
-    });
+it("presents every Currency in Spanish with decimal commas and local cutoffs", () => {
+  const payload = payloadOf(
+    summarize(
+      facts(["outflow", "20.25"], ["outflow", "5.5", "USD", 2], ["outflow", "7", "USD"]),
+      facts(["outflow", "40.5"], ["inflow", "3.75", "EUR"])
+    )
+  );
 
-    assert(Predicate.isTagged(result, "Summary"));
-
-    const presented = presentWeeklySummary({
-      payload: result.payload,
-      categories: [],
-      timeZone: IanaTimeZone.make("America/Bogota"),
-    });
-
-    assert(Option.isSome(presented));
-    expect(presented.value).toEqual({
+  expect(present(payload)).toEqual(
+    Option.some({
       period: "Del 5/10/2026 18:00 al 12/10/2026 18:00 (America/Bogota)",
-      currencies: ["USD"],
+      currencies: ["COP", "EUR", "USD"],
       sections: [
         {
+          currency: "COP",
+          text: "Ingresos 0 (sin cambio: 0); salidas 20,25 (disminuyeron: 20,25). Categorías: Mercado 20,25.",
+        },
+        {
+          currency: "EUR",
+          text: "Ingresos 0 (disminuyeron: 3,75); salidas 0 (sin cambio: 0).",
+        },
+        {
           currency: "USD",
-          text: "Ingresos 2 (aumentaron: 2); salidas 0 (sin cambio: 0).",
+          text: "Ingresos 0 (sin cambio: 0); salidas 12,5 (aumentaron: 12,5). Categorías: Mercado 7, Salud 5,5.",
         },
       ],
-    });
-  });
+    })
+  );
+});
 
-  it("refuses each independently mismatched aggregate bound", () => {
-    for (const index of [0, 1] as const) {
-      for (const boundary of ["from", "toExclusive"] as const) {
-        const captured = [periods.current, periods.previous] as const;
+it("gives no presentation when a top Category has no label", () => {
+  const payload = payloadOf(summarize(facts(["outflow", "7"], ["outflow", "5", "COP", 2])));
 
-        const altered = {
-          ...captured[index],
-          [boundary]: DateTime.add(captured[index][boundary], { seconds: 1 }),
-        };
-
-        expect(() =>
-          buildWeeklySummary({
-            periods,
-            facts: {
-              revision: 9,
-              periods: [
-                { period: index === 0 ? altered : periods.current, aggregates: [aggregate("1")] },
-                { period: index === 1 ? altered : periods.previous, aggregates: [] },
-              ],
-            },
-          })
-        ).toThrow("Weekly aggregate bounds do not match captured report periods");
-      }
-    }
-  });
-
-  it("refuses invalid captured report periods before considering financial activity", () => {
-    expect(() =>
-      summarizeWeek({
-        periods: { ...periods, current: { ...periods.current, from: periods.current.toExclusive } },
-        financialRevision: 9,
-        current: [],
-        previous: [],
-      })
-    ).toThrow();
-  });
+  expect(present(payload, ["Mercado"])).toEqual(Option.none());
 });

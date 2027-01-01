@@ -30,7 +30,7 @@ using the loopback test operator:
 curl --fail --request POST 'http://127.0.0.1:4175/approve?code=ABCD-EFGH&recurring=true'
 ```
 
-Replace the example with the displayed code. The local operator submits a signed synthetic WhatsApp callback through Ingress. Directory verifies the association and Core redeems the browser verifier against its User.
+Replace the example with the displayed code. The local operator submits two signed synthetic WhatsApp callbacks through Ingress: the approval message and the tap on the matching number. Directory verifies the association and the number, and Core redeems the browser verifier against its User.
 After sign-in, open <https://127.0.0.1:4173/app/recurring>.
 
 ```sh
@@ -52,4 +52,14 @@ occupied-port refusal against the platform's service manager. It leaves the loca
 
 ```sh
 FIDY_BROWSER_SMOKE=1 bun node_modules/vitest/vitest.mjs run --config scripts/vitest.config.ts scripts/dev-browser.test.ts
+```
+
+The opt-in SourceAttestation check builds the web app and drives it in Chromium against real local Core,
+on desktop and mobile. It does not run in CI. It needs the certificate from `setup` and ports 4173 and
+4174, so stop the local service first. Set `ASSESSMENT_CHROMIUM` to a Chromium executable when
+Playwright's own browser is not installed:
+
+```sh
+bun run dev:browser stop
+bun scripts/check-source-attestations.ts
 ```

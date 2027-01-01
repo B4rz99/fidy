@@ -1,147 +1,142 @@
-import { NodeFileSystem } from "@effect/platform-node";
-import { it } from "@effect/vitest";
-import { Effect, Option, Predicate, Redacted, Schema } from "effect";
-import { HttpClient, HttpClientResponse } from "effect/http";
-import { expect } from "vitest";
-import type { Miniflare } from "miniflare";
+import { BunFileSystem } from "@effect/platform-bun";
+import { expect, layer } from "@effect/vitest";
 import {
-  type Credential,
-  type CredentialStore,
-  apiOrigin,
-} from "../../apps/cli/src/credential/contract";
-import { makePairingClient } from "../../apps/cli/src/direct-client/runtime";
-import type { PublicProgress } from "../../apps/cli/src/login/contract";
-import { runCommand } from "../../apps/cli/src/command/operations";
+  Clock,
+  Deferred,
+  Effect,
+  Fiber,
+  FileSystem,
+  Option,
+  Predicate,
+  Redacted,
+  Schema,
+} from "effect";
+import { TestClock } from "effect/testing";
+import { FetchHttpClient, HttpClient } from "effect/http";
 import { runOperationCommand } from "../../apps/cli/src/canonical/operations";
 import { canonicalClientFactory } from "../../apps/cli/src/canonical/runtime";
-import { alice, seed } from "../../apps/server/src/test-support/financial-user-store.test-fixture";
-import { browserOrigins } from "../../apps/server/src/runtime/runtime-contract";
+import { runCommand } from "../../apps/cli/src/command/operations";
+import type { NativeSecrets } from "../../apps/cli/src/credential/contract";
+import { openCredentialStore } from "../../apps/cli/src/credential/runtime";
+import { makePairingClient } from "../../apps/cli/src/direct-client/runtime";
 import {
-  native,
-  nativeUserPlatform,
-} from "../../apps/server/src/test-support/user-store.test-fixture";
+  alice,
+  nativeBrowserWrite,
+  nativeTransactionJourney,
+} from "../../apps/server/src/test-support/financial-user-store.test-fixture";
+import { closeIdleRuntimes } from "../../apps/server/src/test-support/runtime-pool";
+import { native } from "../../apps/server/src/test-support/user-store.test-fixture";
 
-const transport = (runtime: Miniflare): HttpClient.HttpClient =>
-  HttpClient.make((request, url) => {
-    const body = Predicate.isTagged(request.body, "Uint8Array")
-      ? new TextDecoder().decode(request.body.body)
-      : undefined;
-
-    const headers = { ...request.headers, "cf-connecting-ip": "192.0.2.49" };
-
-    return native(() =>
-      runtime.dispatchFetch(url.href, {
-        method: request.method,
-        headers,
-        body,
-      })
-    ).pipe(
-      Effect.flatMap((response) =>
-        native(() => response.text()).pipe(
-          Effect.map((text) =>
-            HttpClientResponse.fromWeb(
-              request,
-              new Response(text, {
-                status: response.status,
-                headers: Object.fromEntries(response.headers),
-              })
-            )
-          )
-        )
-      )
-    );
-  });
-
-const browserApproval = Effect.fnUntraced(function* (runtime: Miniflare, event: PublicProgress) {
-  if (!Predicate.isTagged(event, "ApprovalRequired")) return;
-
-  const post = (
-    path: string,
-    payload: unknown
-  ): Effect.Effect<Awaited<ReturnType<Miniflare["dispatchFetch"]>>> =>
-    native(() =>
-      runtime.dispatchFetch(apiOrigin + path, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          "cf-connecting-ip": "192.0.2.49",
-          origin: browserOrigins.production,
-          cookie: "__Host-fidy_session=" + alice.bearer,
-          "Fidy-Session-Binding": alice.session,
-        },
-        body: JSON.stringify(payload),
-      })
-    );
-
-  const inspect = yield* post("/pats/pairings/inspect", { publicCode: event.publicCode });
-  expect(inspect.status).toBe(200);
-
-  const { data } = yield* Schema.decodeUnknownEffect(
-    Schema.Struct({ data: Schema.Struct({ pairingId: Schema.String }) })
-  )(yield* native(() => inspect.json())).pipe(Effect.orDie);
-
-  const approved = yield* post("/pats/pairings/approve", data);
-  expect(approved.status).toBe(200);
-  yield* native(() => approved.text());
+const Review = Schema.Struct({
+  data: Schema.Struct({
+    results: Schema.Tuple([
+      Schema.Struct({
+        output: Schema.Struct({ data: Schema.Struct({ pairingId: Schema.String }) }),
+      }),
+    ]),
+  }),
 });
 
-it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
-  test.effect("logs the CLI in against the native Worker and uses its saved read grant", () =>
-    Effect.gen(function* () {
-      const create = yield* nativeUserPlatform,
-        runtime = yield* create();
+const addressOf = (input: string | URL | Request): string =>
+  Predicate.isString(input) || !("url" in input) ? input.toString() : input.url;
 
-      yield* seed(runtime, alice);
+const memorySecrets = (): NativeSecrets => {
+  const secrets = new Map<string, Redacted.Redacted<string>>();
 
-      const httpClient = transport(runtime),
-        pairing = yield* makePairingClient(httpClient);
+  return {
+    get: (name) => Effect.sync(() => Option.fromUndefinedOr(secrets.get(name))),
+    set: (name, value) => Effect.sync(() => secrets.set(name, value)).pipe(Effect.asVoid),
+    delete: (name) => Effect.sync(() => secrets.delete(name)).pipe(Effect.asVoid),
+  };
+};
 
-      const saved: Credential[] = [];
+const approveInBrowser = Effect.fnUntraced(function* (
+  server: Effect.Success<typeof nativeTransactionJourney>,
+  approvalUrl: string
+) {
+  const batch = (operation: string, payload: unknown): Effect.Effect<Response> =>
+    nativeBrowserWrite(server)(alice, {
+      path: "/operations/atomic-batch",
+      method: "POST",
+      body: {
+        calls: [{ callId: "816551ab-a25e-4167-b87c-f7cc68890161", operation, input: { payload } }],
+      },
+    });
 
-      const store: CredentialStore = {
-        load: Effect.sync(() => Option.fromUndefinedOr(saved[0])),
-        clear: Effect.void,
-        save: (credential) =>
-          Effect.sync(() => {
-            saved.push(credential);
-          }),
-      };
+  const publicCode = new URL(approvalUrl).searchParams.get("cliCode");
+  const reviewed = yield* batch("pats.inspectPATPairing", { publicCode });
 
-      yield* runCommand(
-        ["login", "--recipient", "Terminal", "--scopes", "read", "--lifetime", "7", "--no-browser"],
-        {
-          store,
-          pairing,
-          verifyStorage: Effect.void,
-          readLine: () => Effect.die("Unexpected prompt"),
-          emit: (event) =>
-            Predicate.isTagged(event, "ApprovalRequired")
-              ? browserApproval(runtime, event)
-              : Effect.void,
-        }
-      );
-      const [credential] = saved;
-
-      if (credential === undefined) return yield* Effect.die("Missing CLI credential");
-      expect(credential.grant.pat.recipientLabel).toBe("Terminal");
-      const output: string[] = [];
-
-      const failed = yield* runOperationCommand(["categories", "listCategories"], {
-        store,
-        httpClient,
-        clientFactory: canonicalClientFactory,
-        readInput: () => Effect.die("Unexpected file read"),
-        stdout: (text) =>
-          Effect.sync(() => {
-            output.push(text);
-          }),
-        stderr: () => Effect.void,
-        json: true,
-      });
-
-      expect(failed).toBe(false);
-      expect(output.join("")).toContain("Mercado");
-      expect(output.join("")).not.toContain(Redacted.value(credential.bearer));
-    })
+  const { data } = yield* native(() => reviewed.json()).pipe(
+    Effect.flatMap(Schema.decodeUnknownEffect(Review)),
+    Effect.orDie
   );
+
+  const { pairingId } = data.results[0].output.data;
+  expect((yield* batch("pats.approvePATPairing", { pairingId })).status).toBe(200);
+});
+
+const loginJourney = Effect.gen(function* () {
+  yield* TestClock.setTime(yield* TestClock.withLive(Clock.currentTimeMillis));
+  const server = yield* nativeTransactionJourney;
+  const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+  const credentials = yield* openCredentialStore(`${directory}/cli`, memorySecrets());
+  const approved = yield* Deferred.make<void>();
+  const printed: Array<string> = [];
+
+  const print = (text: string): Effect.Effect<void> =>
+    Effect.sync(() => {
+      printed.push(text);
+    });
+
+  const transport = Object.assign(
+    (input: string | URL | Request, init?: RequestInit): Promise<Response> =>
+      server.send(new Request(addressOf(input), init)),
+    { preconnect: fetch.preconnect }
+  );
+
+  yield* Effect.gen(function* () {
+    const httpClient = yield* HttpClient.HttpClient;
+
+    const login = yield* runCommand(
+      ["login", "--recipient", "Mi agente", "--scopes", "read", "--lifetime", "7"],
+      {
+        ...credentials,
+        pairing: yield* makePairingClient(httpClient),
+        readLine: () => Effect.die("The flags answer every question"),
+        emit: (event) => print(Bun.inspect(event, { depth: 20 })),
+      },
+      (url) =>
+        approveInBrowser(server, url).pipe(Effect.andThen(Deferred.succeed(approved, undefined)))
+    ).pipe(Effect.forkChild);
+
+    yield* Effect.raceFirst(Deferred.await(approved), Fiber.join(login));
+    yield* TestClock.adjust("5 seconds");
+    yield* Fiber.join(login);
+
+    const { grant, bearer } = yield* credentials.store.load.pipe(Effect.flatMap(Effect.fromOption));
+    expect([grant.pat.recipientLabel, grant.pat.scopes]).toEqual(["Mi agente", ["read"]]);
+
+    const failed = yield* runOperationCommand(["categories", "listCategories"], {
+      store: credentials.store,
+      httpClient,
+      clientFactory: canonicalClientFactory,
+      readInput: () => Effect.die("The operation takes no input"),
+      stdout: print,
+      stderr: print,
+      json: true,
+    });
+
+    expect(failed).toBe(false);
+    expect(printed.join("\n")).toContain(`"label":"Mercado"`);
+    expect(printed.join("\n")).not.toContain(Redacted.value(bearer));
+  }).pipe(Effect.provideService(FetchHttpClient.Fetch, transport));
+}).pipe(Effect.scoped, Effect.ensuring(closeIdleRuntimes));
+
+layer(BunFileSystem.layer)((it) => {
+  it.layer(FetchHttpClient.layer)((it) => {
+    it.effect(
+      "logs in with a browser-approved read grant and lists the User's categories",
+      () => loginJourney
+    );
+  });
 });

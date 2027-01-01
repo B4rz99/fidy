@@ -291,10 +291,11 @@ const recoverWeekly = Effect.fn(function* (
   storage: DurableObjectStorage
 ) {
   const now = yield* Clock.currentTimeMillis;
-  yield* Effect.scoped(
-    Effect.flatMap(weeklyQuestionSender(environment), (sender) =>
+  yield* weeklyQuestionSender(environment).pipe(
+    Effect.flatMap((sender) =>
       prepareGovernorQuestion(sender, now).pipe(withStoreCapacity("required"))
-    )
+    ),
+    Effect.scoped
   );
   const questions = yield* offerWeeklyQuestions(now, storage, environment);
 
@@ -349,6 +350,15 @@ const offerSenders = (
     offering && environment.WEEKLY_SUMMARY_ENABLED === "enabled",
     weeklyQuestionSender(environment)
   ),
+});
+
+export const proactivityOfferOpen = Effect.gen(function* () {
+  const sql = yield* SqliteClient;
+
+  const open =
+    yield* sql`SELECT 1 FROM reminder_disclosures o WHERE o.state<>'expired' AND o.expires_ms>${yield* Clock.currentTimeMillis} AND NOT EXISTS(SELECT 1 FROM reminder_choices c WHERE c.offer_id=o.id) LIMIT 1`;
+
+  return open.length > 0;
 });
 
 export const observedReminderChoice = Effect.fn(function* (
@@ -426,8 +436,8 @@ export const recoverLocalReminders = Effect.fn(function* (
   const category =
     environment.PROACTIVITY_ENABLED !== "enabled"
       ? empty
-      : yield* Effect.scoped(
-          Effect.flatMap(localSender(environment), (sender) =>
+      : yield* localSender(environment).pipe(
+          Effect.flatMap((sender) =>
             Effect.gen(function* () {
               yield* materializeCategoryOpportunity(sender, storage).pipe(
                 withStoreCapacity("growth")
@@ -443,7 +453,8 @@ export const recoverLocalReminders = Effect.fn(function* (
 
               return { ...recovered, failed: recovered.failed + Number(Result.isFailure(offer)) };
             })
-          )
+          ),
+          Effect.scoped
         );
 
   return {
@@ -488,24 +499,26 @@ const weeklyActivity = Effect.fn(function* (
   storage: DurableObjectStorage
 ) {
   if (work.kind === "weekly-question") {
-    yield* Effect.scoped(
-      Effect.flatMap(weeklyQuestionSender(environment), (sender) =>
+    yield* weeklyQuestionSender(environment).pipe(
+      Effect.flatMap((sender) =>
         dispatchDisclosure(environment, { weekly: sender, id: work.id }, storage)
-      )
+      ),
+      Effect.scoped
     );
 
     return Response.json(ActivityResult.Done());
   }
 
   return Response.json(
-    yield* Effect.scoped(
-      Effect.flatMap(weeklySummarySender(environment), (sender) =>
+    yield* weeklySummarySender(environment).pipe(
+      Effect.flatMap((sender) =>
         deliverReminder(
           environment,
           { userId: work.userId, id: work.insightEventId },
           { weekly: sender }
         )
-      )
+      ),
+      Effect.scoped
     )
   );
 });
@@ -534,10 +547,9 @@ export const nativeReminderActivity = Effect.fn(function* (
   }
 
   return Response.json(
-    yield* Effect.scoped(
-      Effect.flatMap(localSender(environment), (sender) =>
-        deliverReminder(environment, work, { category: sender })
-      )
+    yield* localSender(environment).pipe(
+      Effect.flatMap((sender) => deliverReminder(environment, work, { category: sender })),
+      Effect.scoped
     )
   );
 });

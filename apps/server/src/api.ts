@@ -2,7 +2,6 @@ import { CanonicalTelemetry, ValidationGate } from "~/public-http/declarations";
 import { HttpApi, type HttpApiGroup, OpenApi } from "effect/http-api";
 import { TokenAuthorization } from "~/authorization/declarations";
 import { bindOperationCatalog, makeOperationCatalog } from "~/canonical-catalog/declarations";
-import { BrowserLoginGroup } from "~/browser-login/declarations";
 import { BudgetsGroup } from "~/budgets/declarations";
 import { ConnectionsGroup } from "~/connections/declarations";
 import { CategoriesGroup } from "~/categories/declarations";
@@ -24,7 +23,6 @@ import { NoticesGroup } from "~/notices/declarations";
 import { OnboardingGroup } from "~/onboarding/declarations";
 
 const OrdinaryFidyApi = HttpApi.make("fidy")
-  .add(BrowserLoginGroup)
   .add(IdentityGroup)
   .add(CategoriesGroup)
   .add(BudgetsGroup)
@@ -52,7 +50,7 @@ export class FidyApi extends OrdinaryFidyApi.add(OperationsGroup)
   .middleware(ValidationGate)
   .middleware(TokenAuthorization)
   .middleware(CanonicalTelemetry)
-  .annotate(OpenApi.Title, "fidy-ai canonical API") {}
+  .annotate(OpenApi.Title, "fidy canonical API") {}
 
 export const operationCatalog = makeOperationCatalog(FidyApi);
 

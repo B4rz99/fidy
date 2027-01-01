@@ -4,7 +4,14 @@ import { BunRuntime, BunServices } from "@effect/platform-bun";
 import { Console, Effect, FileSystem, Option, Path, Schema, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
-const bridgeMarkers = ["RemoteBridge.connection", "AppCommand.run", "LoginApproval.approve"];
+const bridgeMarkers = [
+  "RemoteBridge.connection",
+  "AppCommand.run",
+  "LoginApproval.approve",
+  "The fixture provider sheet failed",
+  "The fixture Apple sign-in failed",
+  "The fixture WhatsApp message was not approved",
+];
 
 const containsBridge = (line: string): boolean =>
   bridgeMarkers.some((marker) => line.includes(marker));
@@ -80,7 +87,12 @@ const exportBundle = Effect.fn("exportBundle")(function* (platform: Platform, bu
 }, Effect.scoped);
 
 const checkPlatform = Effect.fn("checkPlatform")(function* (platform: Platform) {
-  if (!(yield* exportBundle(platform, "development"))) {
+  const [development, store] = yield* Effect.all(
+    [exportBundle(platform, "development"), exportBundle(platform, "store")],
+    { concurrency: 2 }
+  );
+
+  if (!development) {
     return yield* StoreBundleViolation.make({
       platform,
       build: "development",
@@ -88,7 +100,7 @@ const checkPlatform = Effect.fn("checkPlatform")(function* (platform: Platform) 
     });
   }
 
-  if (yield* exportBundle(platform, "store")) {
+  if (store) {
     return yield* StoreBundleViolation.make({
       platform,
       build: "store",

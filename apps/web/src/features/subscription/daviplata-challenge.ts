@@ -69,7 +69,7 @@ const consumeOtp = (
   confirm: (owned: Redacted.Redacted<string>) => Promise<DaviplataConfirmation>,
   pending: Set<Redacted.Redacted<string>>
 ): Promise<DaviplataConfirmation> => {
-  const owned = Redacted.make(Redacted.value(otp));
+  const owned = otp.pipe(Redacted.value, Redacted.make);
   Redacted.wipeUnsafe(otp);
   pending.add(owned);
 
@@ -116,7 +116,7 @@ const bindActions = (
           : execute(input.provider.confirm(owned)),
       control.pendingOtp
     ),
-  retrySubmission: () => {
+  retrySubmission: (): Promise<DaviplataConfirmation> => {
     if (control.busy()) return Promise.resolve({ status: "busy" });
 
     return control.retryAllowed()

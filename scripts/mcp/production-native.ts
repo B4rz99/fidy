@@ -164,13 +164,9 @@ const ModelJsonArray = Schema.Array(Schema.Json);
 const HostModelRequest = Schema.Struct({
   tools: Schema.optionalKey(ModelJsonArray),
   input: Schema.optionalKey(ModelJsonArray),
-  messages: Schema.optionalKey(
-    Schema.Array(
-      Schema.Struct({
-        content: Schema.optionalKey(Schema.Union([Schema.String, ModelJsonArray])),
-      })
-    )
-  ),
+  messages: Schema.Struct({
+    content: Schema.optionalKey(Schema.Union([Schema.String, ModelJsonArray])),
+  }).pipe(Schema.Array, Schema.optionalKey),
 });
 
 const ClaudeToolResult = Schema.Struct({
@@ -297,16 +293,19 @@ const safeFailureReason = <E>(cause: Cause.Cause<E>): string => {
     if (known.includes(message)) return message;
   }
 
-  return Option.match(Cause.findErrorOption(cause), {
-    onNone: () => "internal_failure",
-    onSome: (error) => {
-      if (isModelFixtureFailure(error)) return error.reason;
+  return cause.pipe(
+    Cause.findErrorOption,
+    Option.match({
+      onNone: () => "internal_failure",
+      onSome: (error) => {
+        if (isModelFixtureFailure(error)) return error.reason;
 
-      if (isNativeBoundaryFailure(error)) return "native_io_failure";
+        if (isNativeBoundaryFailure(error)) return "native_io_failure";
 
-      return "platform_failure";
-    },
-  });
+        return "platform_failure";
+      },
+    })
+  );
 };
 
 const foreign = <A>(run: () => Promise<A>): Effect.Effect<A, NativeBoundaryFailure> =>
@@ -732,11 +731,17 @@ const transactionCalls = ({
     },
   }));
 
-const plannedBudget = (host: NativeHost): PlannedTool => ({
+const monthLength = 7;
+
+const plannedBudget = ({
+  host,
+  occurredAt,
+}: Pick<ToolPlanInput, "host" | "occurredAt">): PlannedTool => ({
   name: "createBudget",
   args: {
     payload: {
       categoryId: budgetCategories[host],
+      month: occurredAt.slice(0, monthLength),
       cap: {
         amount: "1000",
         currency: "COP",
@@ -799,7 +804,7 @@ const toolPlan = ({
 
   return [
     read,
-    plannedBudget(host),
+    plannedBudget({ host, occurredAt }),
     {
       name: "executeAtomicBatch",
       args: {
@@ -880,7 +885,7 @@ const substituteTransaction = (
 
 const failedOutput = (value: Schema.Json): boolean => {
   if (Predicate.isString(value)) {
-    return Option.match(parseEmbedded(value), { onNone: () => false, onSome: failedOutput });
+    return Option.exists(parseEmbedded(value), failedOutput);
   }
 
   const fields = object(value);
@@ -1829,7 +1834,7 @@ const runToolsPty = (
 
 const refusalCode = (value: Schema.Json): boolean => {
   if (Predicate.isString(value)) {
-    return Option.match(parseEmbedded(value), { onNone: () => false, onSome: refusalCode });
+    return Option.exists(parseEmbedded(value), refusalCode);
   }
 
   const fields = object(value);

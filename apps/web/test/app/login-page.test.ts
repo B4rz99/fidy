@@ -12,6 +12,7 @@ import { type ReactElement, act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { LoginPage } from "@/app/login-page";
+import { CurrentBindingContext } from "@/session/current-binding";
 import { SessionContext, type SessionContextValue } from "@/session/session-context";
 import { makeFidyClient, makeWebAuthClient } from "@/transport/client";
 
@@ -20,6 +21,8 @@ const apiOrigin = "https://api.test.fidyapp.com";
 const recoveryCode = "ABCDE-FGHJK-LMNPQ-RSTUV-WXY23";
 
 const disclosureRevision = "web-2026-01-01";
+
+const replacedRevision = "web-2025-12-01";
 
 type Reply = Readonly<{ status: number; body: unknown }>;
 
@@ -39,16 +42,25 @@ const providerReplies = (
     complete: Reply;
     redeem: Reply;
     verification: ReadonlyArray<Verification>;
+    policyChanged: boolean;
     now: DateTime.Utc;
   }>
-): ReadonlyMap<string, () => Reply> =>
-  new Map<string, () => Reply>([
+): ReadonlyMap<string, () => Reply> => {
+  const revisions = input.policyChanged
+    ? [replacedRevision, disclosureRevision]
+    : [disclosureRevision];
+
+  const starts: Array<Reply> = input.policyChanged
+    ? [{ status: 400, body: { status: "invalid" } }]
+    : [];
+
+  return new Map<string, () => Reply>([
     [
       "/web/providers/disclosure",
       () => ({
         status: 200,
         body: {
-          revision: disclosureRevision,
+          revision: revisions.length > 1 ? revisions.shift() : revisions[0],
           text: "Tratamiento de datos",
           policy: { publicUrl: "https://fidyapp.com/privacidad" },
         },
@@ -62,14 +74,15 @@ const providerReplies = (
           pairingId: "30000000-0000-4000-8000-000000000001",
           privateVerifier: "v".repeat(43),
           publicCode: "BCDF-GHJK",
-          expiresAt: DateTime.formatIso(DateTime.add(input.now, { minutes: 10 })),
+          confirmationNumber: 47,
+          expiresAt: input.now.pipe(DateTime.add({ minutes: 10 }), DateTime.formatIso),
           pollingIntervalSeconds: 5,
         },
       }),
     ],
     [
       "/web/providers/google/start",
-      () => ({ status: 200, body: { authorizationUrl: "about:blank#authorize" } }),
+      () => starts.shift() ?? { status: 200, body: { authorizationUrl: "about:blank#authorize" } },
     ],
     ["/web/providers/google/status", statusReplies(input.verification)],
     ["/web/providers/google/complete", () => input.complete],
@@ -81,6 +94,7 @@ const providerReplies = (
     ["/web/providers/microsoft/complete", () => input.complete],
     ["/web/pairings/redeem", () => input.redeem],
   ]);
+};
 
 const approved: Reply = { status: 200, body: { status: "approved" } };
 
@@ -191,6 +205,7 @@ const renderLogin = Effect.fn(function* (
     verification: ReadonlyArray<Verification>;
     redeem: Reply;
     popup: "frame" | "blocked" | "closed";
+    policyChanged?: boolean;
   }> = {
     complete: approved,
     verification: ["verified"],
@@ -206,7 +221,10 @@ const renderLogin = Effect.fn(function* (
   });
   const now = yield* DateTime.now;
   const payloads: Array<Readonly<{ path: string; payload: unknown }>> = [];
-  const httpClient = fakeTransport(providerReplies({ ...input, now }), payloads);
+  const httpClient = fakeTransport(
+    providerReplies({ policyChanged: false, ...input, now }),
+    payloads
+  );
   const apiClient = makeFidyClient({ apiOrigin, httpClient });
   const webAuthClient = makeWebAuthClient({ apiOrigin, httpClient });
 
@@ -247,7 +265,11 @@ const renderLogin = Effect.fn(function* (
       createElement(
         RegistryContext.Provider,
         { value: registry },
-        createElement(RouterProvider, { router })
+        createElement(
+          CurrentBindingContext.Provider,
+          { value: Option.some({ read: Effect.succeed("none") }) },
+          createElement(RouterProvider, { router })
+        )
       )
     );
 
@@ -258,7 +280,7 @@ const renderLogin = Effect.fn(function* (
 });
 
 const scenario = (body: Effect.Effect<void, Cause.UnknownError, Scope.Scope>): Promise<void> =>
-  Effect.runPromise(Effect.scoped(body));
+  body.pipe(Effect.scoped, Effect.runPromise);
 
 it("signs in with Google end to end and completes the login", () =>
   scenario(
@@ -288,7 +310,7 @@ it("signs in with Microsoft end to end and completes the login", () =>
     })
   ));
 
-it("keeps the login form visible with a waiting label on the clicked button", () =>
+it("keeps the login form visible while the clicked provider waits and lets the person cancel", () =>
   scenario(
     Effect.gen(function* () {
       const { container } = yield* renderLogin({
@@ -303,12 +325,13 @@ it("keeps the login form visible with a waiting label on the clicked button", ()
         expect(container.textContent).toContain("Esperando confirmación")
       );
 
-      const google = Array.from(container.querySelectorAll("button")).find((button) =>
-        button.textContent.includes("Esperando confirmación")
-      );
+      const google = container.querySelector('[aria-label="Continuar con Google"]');
 
       expect(google?.getAttribute("aria-busy")).toBe("true");
       expect(container.textContent).toContain("Correo verificado");
+      yield* click(container, "Cancelar");
+      expect(container.textContent).toContain("Acceso cancelado");
+      expect(google?.getAttribute("aria-busy")).toBeNull();
     })
   ));
 
@@ -323,10 +346,56 @@ it("cannot start signup without the Consent revision shown on screen", () =>
       );
 
       const google = Array.from(container.querySelectorAll("button")).find(
-        (button) => button.textContent === "Continuar con Google"
+        (button) => button.getAttribute("aria-label") === "Continuar con Google"
       );
 
       expect(google?.disabled).toBe(true);
+    })
+  ));
+
+const consentCheck = (container: HTMLElement): HTMLElement => {
+  const check = container.querySelector<HTMLElement>(
+    "[data-provider-consent-check] [data-slot='checkbox']"
+  );
+
+  if (check === null) throw new Error("Missing consent check");
+
+  return check;
+};
+
+it("asks for Consent again when the policy changed while signup was open", () =>
+  scenario(
+    Effect.gen(function* () {
+      const { container, payloads } = yield* renderLogin({
+        complete: created,
+        verification: ["verified"],
+        redeem: redeemedReply,
+        popup: "frame",
+        policyChanged: true,
+      });
+
+      yield* click(container, "Crea tu cuenta");
+      yield* reactAssertion(() => expect(consentCheck(container)).toBeDefined());
+      yield* reactWork(() => consentCheck(container).click());
+      expect(consentCheck(container).getAttribute("aria-checked")).toBe("true");
+      yield* click(container, "Continuar con Google");
+      yield* reactAssertion(() =>
+        expect(container.textContent).toContain("No se completó el acceso")
+      );
+      yield* reactAssertion(() =>
+        expect(consentCheck(container).getAttribute("aria-checked")).toBe("false")
+      );
+      expect(
+        container.querySelector<HTMLButtonElement>('[aria-label="Continuar con Google"]')?.disabled
+      ).toBe(true);
+
+      yield* reactWork(() => consentCheck(container).click());
+      yield* click(container, "Continuar con Google");
+      yield* reactAssertion(() => expect(container.textContent).toContain(recoveryCode));
+      expect(payloads.filter(({ path }) => path === "/web/providers/google/start")).toMatchObject([
+        { payload: { consentRevision: replacedRevision } },
+        { payload: { consentRevision: disclosureRevision } },
+      ]);
     })
   ));
 
@@ -344,14 +413,7 @@ it("signs up with the shown Consent revision and discloses the BackupRecoveryCod
       yield* reactAssertion(() =>
         expect(container.textContent).toContain("Acepto el tratamiento de datos")
       );
-      yield* reactWork(() => {
-        const check = container.querySelector<HTMLButtonElement>(
-          "[data-provider-consent-check] [data-slot='checkbox']"
-        );
-
-        if (check === null) throw new Error("Missing consent check");
-        check.click();
-      });
+      yield* reactWork(() => consentCheck(container).click());
       yield* click(container, "Continuar con Google");
 
       yield* reactAssertion(() => expect(container.textContent).toContain(recoveryCode));
@@ -443,7 +505,7 @@ it("warns when the outcome is uncertain after the final request", () =>
       const { container } = yield* renderLogin({
         complete: approved,
         verification: ["verified"],
-        redeem: { status: 500, body: {} },
+        redeem: { status: 200, body: { status: "later" } },
         popup: "frame",
       });
 

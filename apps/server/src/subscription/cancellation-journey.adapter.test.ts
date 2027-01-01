@@ -1,334 +1,269 @@
 import { NodeFileSystem } from "@effect/platform-node";
 import { it } from "@effect/vitest";
-import { Clock, DateTime, Effect, Schedule } from "effect";
+import { Clock, DateTime, Effect } from "effect";
 import { expect } from "vitest";
-import type { Miniflare } from "miniflare";
-import { native, nativeBillingPlatform } from "~/test-support/user-store.test-fixture";
+import {
+  alice,
+  makeNativeTransactionJourney,
+  seedNativePAT,
+} from "~/test-support/financial-user-store.test-fixture";
+import {
+  native,
+  nativeBillingPlatform,
+  settledRows,
+  userStoreOf,
+  workflowReaches,
+} from "~/test-support/user-store.test-fixture";
 
-const user = "22370000-0000-4000-8000-000000000001";
+const paidAttempt = "30000000-0000-4000-8000-000000000001";
 
-const subscription = "22370000-0000-4000-8000-000000000002";
+const wompiSource = 78_001;
 
-const source = "22370000-0000-4000-8000-000000000003";
+const day = 86_400_000;
 
-const attempt = "22370000-0000-4000-8000-000000000004";
+const token = `fin_abcdefgh_${"p".repeat(43)}`;
 
-const paidUser = Effect.fnUntraced(function* (runtime: Miniflare) {
-  const owner = yield* native(() =>
-    runtime.getDurableObjectNamespace("USER_STORE", "core").then((ns) => ns.getByName(user))
-  );
-
-  const check = (): Effect.Effect<Awaited<ReturnType<typeof owner.fetch>>> =>
-    native(() => owner.fetch("https://owner.internal/work/check", { method: "POST" }));
-
-  expect((yield* check()).status).toBe(204);
-
-  const store = yield* native(() =>
-    runtime.unsafeGetDurableObjectStorage("core", "UserStore", { name: user })
-  );
-
-  const exec = (
-    ...args: Parameters<typeof store.exec>
-  ): Effect.Effect<Awaited<ReturnType<typeof store.exec>>> => native(() => store.exec(...args));
-
-  const now = yield* Clock.currentTimeMillis;
+const openJourney = Effect.gen(function* () {
+  const db = yield* makeNativeTransactionJourney(undefined, nativeBillingPlatform);
+  const { runtime } = db;
 
   const provider = yield* native(() =>
     runtime.unsafeGetDurableObjectStorage("wompi-fixture", "ProviderState", { name: "provider" })
   );
 
-  yield* native(() => provider.exec("CREATE TABLE received_voids(source INTEGER NOT NULL)"));
-  yield* exec(
-    "INSERT INTO users(id,service_market,locale,time_zone,created_at_ms) VALUES (?,'CO','es-CO','America/Bogota',0)",
-    user
-  );
-  yield* exec("INSERT INTO subscriptions(id,user_id) VALUES (?,?)", subscription, user);
-  yield* exec(
-    "INSERT INTO payment_sources(id,subscription_id,method,wompi_environment,wompi_source_id) VALUES (?,?,'daviplata','sandbox',78001)",
-    source,
-    subscription
-  );
-  yield* exec(
-    "INSERT INTO billing_attempts(id,subscription_id,payment_source_id,paid_starts_at_ms,paid_ends_at_ms,wompi_environment) VALUES (?,?,?,1,?,'sandbox')",
-    attempt,
-    subscription,
-    source,
-    now + 3600000
-  );
-  yield* exec(
-    "UPDATE subscriptions SET current_paid_attempt_id=? WHERE id=?",
-    attempt,
-    subscription
-  );
+  yield* native(() => provider.exec("CREATE TABLE received_voids(source INTEGER)"));
 
-  return { exec, check, provider, now };
+  return {
+    ...db,
+    voids: native(() => provider.exec("SELECT source FROM received_voids")),
+    now: yield* Clock.currentTimeMillis,
+  };
 });
 
-const verified = Effect.fnUntraced(function* (paid: Effect.Success<ReturnType<typeof paidUser>>) {
-  const { exec } = paid;
+type Journey = Effect.Success<typeof openJourney>;
 
-  const settled = Effect.gen(function* () {
-    const state = yield* exec(
-      "SELECT source_cancellation_state FROM subscription_cancellations WHERE paid_attempt_id=?",
-      attempt
-    );
-
-    return state[0]?.["source_cancellation_state"] === "voided";
+const seedPaid = Effect.fn(function* (journey: Journey, user: string, method: string) {
+  const exec = Effect.fnUntraced(function* (
+    sql: string,
+    ...values: ReadonlyArray<string | number>
+  ) {
+    return yield* native(() => journey.owner(user).exec(sql, ...values));
   });
 
-  yield* settled.pipe(
-    Effect.repeat({
-      until: (confirmed) => confirmed,
-      schedule: Schedule.spaced("50 millis"),
-    }),
-    Effect.timeout("12 seconds")
+  yield* exec("INSERT INTO subscriptions(id,user_id) VALUES('subscription',?)", user);
+  yield* exec(
+    "INSERT INTO payment_sources(id,subscription_id,method,wompi_source_id,wompi_environment) VALUES('source','subscription',NULLIF(?,''),?,'sandbox')",
+    method,
+    wompiSource
   );
+  yield* exec(
+    "INSERT INTO billing_attempts(id,subscription_id,payment_source_id,wompi_environment,status,paid_starts_at_ms,paid_ends_at_ms) VALUES(?,'subscription','source','sandbox','succeeded',?,?)",
+    paidAttempt,
+    journey.now - day,
+    journey.now + day
+  );
+  yield* exec("UPDATE subscriptions SET current_paid_attempt_id=?", paidAttempt);
+
+  return exec;
 });
 
-const routePAT = Effect.fnUntraced(function* (
-  runtime: Miniflare,
-  paid: Effect.Success<ReturnType<typeof paidUser>>
+const seedCancellation = Effect.fn(function* (
+  journey: Journey,
+  exec: Effect.Success<ReturnType<typeof seedPaid>>,
+  offerAt: number
 ) {
-  const id = "22370000-0000-4000-8000-000000000005";
-  const short = "abcdefgh";
-  const bearer = "fin_" + short + "_" + "x".repeat(43);
-
-  const digest = yield* native(() =>
-    crypto.subtle.digest("SHA-256", new TextEncoder().encode(bearer))
+  yield* exec(
+    "INSERT INTO subscription_cancellations(paid_attempt_id,subscription_id,payment_source_id,cancelled_at_ms,paid_through_ms,source_cancellation_state,next_offer_at_ms) VALUES(?,'subscription','source',?,?,'void-pending',?)",
+    paidAttempt,
+    journey.now,
+    journey.now + day,
+    offerAt
   );
-
-  const expires = paid.now + 604800000;
-  yield* paid.exec(
-    "INSERT INTO pats(id,user_id,short_id,bearer_digest,recipient_label,scopes_json,lifetime_days,created_at_ms,issued_at_ms,expires_at_ms,request_id) VALUES (?,?,?,?,'agent',?,7,?,?,?,?)",
-    id,
-    user,
-    short,
-    digest,
-    '["write"]',
-    paid.now,
-    paid.now,
-    expires,
-    id
-  );
-
-  const directory = yield* native(() =>
-    runtime.unsafeGetDurableObjectStorage("core", "Directory", { name: "directory-v1" })
-  );
-
-  yield* native(() =>
-    runtime
-      .getDurableObjectNamespace("DIRECTORY", "core")
-      .then((ns) =>
-        ns.getByName("directory-v1").fetch("https://directory.internal/initialize-fixture")
-      )
-  );
-  yield* native(() =>
-    directory.exec("INSERT INTO pat_routes VALUES (?,?,?,?,?)", short, user, id, id, expires)
-  );
-
-  return (key: string): Effect.Effect<Awaited<ReturnType<Miniflare["dispatchFetch"]>>> =>
-    native(() =>
-      runtime.dispatchFetch("https://api.fidyapp.com/subscription/cancellation", {
-        method: "POST",
-        headers: {
-          authorization: "Bearer " + bearer,
-          "Fidy-Retry-Key": key,
-          "CF-Connecting-IP": "192.0.2.1",
-        },
-      })
-    );
 });
+
+const bodyOf = (response: Response): Effect.Effect<unknown> => native(() => response.json());
+
+const paidThroughOf = (journey: Journey): string =>
+  DateTime.formatIso(DateTime.makeUnsafe(journey.now + day));
+
+const progress =
+  "SELECT source_cancellation_state AS state,void_started_at_ms IS NOT NULL AS started,void_verified_at_ms>=void_started_at_ms AS verified,verification_count AS checks,next_offer_at_ms AS offer FROM subscription_cancellations";
+
+const voided = { state: "voided", started: 1, verified: 1, checks: 1, offer: null };
+
+const cancelWith = (
+  journey: Journey,
+  credential: Readonly<Record<string, string>>
+): Effect.Effect<Response> =>
+  native(() =>
+    journey.send(
+      new Request("https://api.fidyapp.com/subscription/cancellation", {
+        method: "POST",
+        headers: { ...credential, "fidy-retry-key": "cancel-once" },
+      })
+    )
+  );
+
+const grantPAT = Effect.fn(function* (journey: Journey) {
+  yield* seedNativePAT({
+    db: journey,
+    userId: alice.user,
+    token,
+    scopes: ["write"],
+    current: journey.now,
+  });
+});
+
+const cancelAsAgent = (journey: Journey): Effect.Effect<Response> =>
+  cancelWith(journey, { authorization: `Bearer ${token}` });
+
+const cancelFrom = (journey: Journey, { session, bearer }: typeof alice): Effect.Effect<Response> =>
+  cancelWith(journey, {
+    origin: "https://app.fidyapp.com",
+    cookie: `__Host-fidy_session=${bearer}`,
+    "Fidy-Session-Binding": session,
+  });
 
 it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
-  test.effect(
-    "canonical cancellation seals a replayable receipt with its Audit and the User's recoverable intent",
-    () =>
-      Effect.gen(function* () {
-        const start = yield* nativeBillingPlatform;
-        const runtime = yield* start();
-        const paid = yield* paidUser(runtime);
-        const cancel = yield* routePAT(runtime, paid);
-        const key = "22370000-0000-4000-8000-000000000006";
-        yield* paid.exec("UPDATE payment_sources SET method=NULL WHERE id=?", source);
-        expect((yield* cancel(key)).status).toBe(503);
-        yield* paid.exec("UPDATE payment_sources SET method='daviplata' WHERE id=?", source);
-        yield* paid.exec(
-          "CREATE TRIGGER interrupt_receipt BEFORE INSERT ON canonical_request_receipts BEGIN SELECT RAISE(ABORT,'unavailable'); END"
-        );
-        expect((yield* cancel(key)).status).toBe(503);
-        expect(
-          yield* paid.exec("SELECT COUNT(*) AS count FROM subscription_cancellations")
-        ).toEqual([{ count: 0 }]);
-        expect(yield* paid.exec("SELECT COUNT(*) AS count FROM audit_entries")).toEqual([
-          { count: 0 },
-        ]);
-        yield* paid.exec("DROP TRIGGER interrupt_receipt");
-        const response = yield* cancel(key);
-        expect(response.status).toBe(200);
-        const accepted = yield* native(() => response.json());
-        expect(accepted).toMatchObject({ data: { sourceCancellation: "void-pending" } });
-        yield* verified(paid);
-        const replay = yield* cancel(key);
-        expect(replay.status).toBe(200);
-        expect(yield* native(() => replay.json())).toEqual(accepted);
-        expect(
-          yield* paid.exec(
-            "SELECT operation, COUNT(*) AS count FROM canonical_request_receipts GROUP BY operation"
-          )
-        ).toEqual([{ operation: "subscription.cancelSubscription", count: 1 }]);
-        yield* paid.exec("UPDATE pats SET revoked_at_ms=? WHERE short_id='abcdefgh'", paid.now + 1);
-        expect((yield* cancel(key)).status).toBe(401);
-      })
+  test.effect("cancels for a PAT once and voids its DaviPlata source exactly once", () =>
+    Effect.gen(function* () {
+      const journey = yield* openJourney;
+      const exec = yield* seedPaid(journey, alice.user, "daviplata");
+      const user = yield* userStoreOf(journey.runtime)(alice.user);
+      const cancel = cancelAsAgent(journey);
+      yield* grantPAT(journey);
+
+      const first = yield* cancel;
+      expect(first.status).toBe(200);
+      const accepted = yield* bodyOf(first);
+      expect(accepted).toMatchObject({
+        data: { paidThrough: paidThroughOf(journey), sourceCancellation: "void-pending" },
+      });
+      expect(
+        yield* settledRows(user, `${progress} WHERE source_cancellation_state='voided'`)
+      ).toStrictEqual([voided]);
+
+      const replay = yield* cancel;
+      expect(replay.status).toBe(200);
+      expect(yield* bodyOf(replay)).toStrictEqual(accepted);
+      expect(yield* exec("SELECT operation FROM canonical_request_receipts")).toStrictEqual([
+        { operation: "subscription.cancelSubscription" },
+      ]);
+      yield* exec("UPDATE pats SET revoked_at_ms=created_at_ms");
+      expect((yield* cancel).status).toBe(401);
+      expect(yield* journey.voids).toStrictEqual([{ source: wompiSource }]);
+    })
   );
-  test.effect(
-    "a browser cancellation detaches the card and preserves the paid-through instant",
-    () =>
-      Effect.gen(function* () {
-        const start = yield* nativeBillingPlatform;
-        const runtime = yield* start();
-        const paid = yield* paidUser(runtime);
-        yield* paid.exec("UPDATE payment_sources SET method='card' WHERE id=?", source);
-        const bearer = "1".repeat(43);
-        const session = "22370000-0000-4000-8000-000000000007";
 
-        const digest = yield* native(() =>
-          crypto.subtle.digest("SHA-256", new TextEncoder().encode(bearer))
-        );
+  test.effect("stores a cancellation with its receipt and alarm or not at all", () =>
+    Effect.gen(function* () {
+      const journey = yield* openJourney;
+      const exec = yield* seedPaid(journey, alice.user, "");
+      const cancel = cancelAsAgent(journey);
+      const check = native(() => journey.checkWork(alice.user));
+      yield* grantPAT(journey);
 
-        const expires = paid.now + 3600000;
+      const kept = exec(
+        "SELECT (SELECT count(*) FROM subscription_cancellations) AS cancellations,(SELECT count(*) FROM audit_entries) AS audits,(SELECT count(*) FROM canonical_request_receipts) AS receipts"
+      );
 
-        const cancel = (): Effect.Effect<Awaited<ReturnType<Miniflare["dispatchFetch"]>>> =>
-          native(() =>
-            runtime.dispatchFetch("https://api.fidyapp.com/subscription/cancellation", {
-              method: "POST",
-              headers: {
-                origin: "https://app.fidyapp.com",
-                "Fidy-Session-Binding": session,
-                cookie: "__Host-fidy_session=" + bearer,
-              },
-            })
-          );
+      const nothing = [{ cancellations: 0, audits: 0, receipts: 0 }];
+      expect((yield* cancel).status).toBe(503);
+      expect(yield* kept).toStrictEqual(nothing);
+      yield* exec("UPDATE payment_sources SET method='card'");
+      yield* exec(
+        "CREATE TRIGGER refuse_receipt BEFORE INSERT ON canonical_request_receipts BEGIN SELECT RAISE(ABORT,'refused'); END"
+      );
+      expect((yield* cancel).status).toBe(503);
+      expect(yield* kept).toStrictEqual(nothing);
 
-        expect((yield* cancel()).status).toBe(401);
+      yield* check;
+      expect(yield* check).toStrictEqual({ status: 204, repaired: "0" });
+      const later = journey.now + 600_000;
+      yield* exec("UPDATE payment_sources SET method='daviplata'");
+      yield* seedCancellation(journey, exec, later);
+      expect((yield* cancel).status).toBe(503);
+      expect(yield* check).toStrictEqual({ status: 204, repaired: "1" });
+      yield* exec("DROP TRIGGER refuse_receipt");
+      yield* native(() =>
+        journey.runtime.unsafeEvictDurableObject("core", "UserStore", { name: alice.user })
+      );
+      expect(yield* check).toStrictEqual({ status: 204, repaired: "0" });
+      expect(
+        yield* exec("SELECT next_offer_at_ms AS offer FROM subscription_cancellations")
+      ).toStrictEqual([{ offer: later }]);
 
-        const directory = yield* native(() =>
-          runtime.unsafeGetDurableObjectStorage("core", "Directory", { name: "directory-v1" })
-        );
-
-        yield* native(() =>
-          directory.exec(
-            "INSERT INTO session_routes(token_digest,user_id,session_id,reservation_id,hard_expires_at_ms) VALUES (?,?,?,?,?)",
-            digest,
-            user,
-            session,
-            "route-" + session,
-            expires
-          )
-        );
-        yield* paid.exec(
-          "INSERT INTO web_sessions(id,pairing_id,user_id,token_digest,created_at_ms,fresh_until_ms,idle_expires_at_ms,hard_expires_at_ms) VALUES (?,?,?,?,?,?,?,?)",
-          session,
-          session,
-          user,
-          digest,
-          paid.now,
-          paid.now + 600000,
-          expires,
-          paid.now + 7776000000
-        );
-        const response = yield* cancel();
-        expect(response.status).toBe(200);
-        expect(yield* native(() => response.json())).toMatchObject({
-          data: {
-            sourceCancellation: "detached",
-            paidThrough: DateTime.formatIso(DateTime.makeUnsafe(expires)),
-          },
-        });
-      })
+      yield* exec("DELETE FROM subscription_cancellations");
+      yield* exec("UPDATE payment_sources SET method='card'");
+      expect((yield* cancelFrom(journey, { ...alice, bearer: "9".repeat(43) })).status).toBe(401);
+      const detached = yield* cancelFrom(journey, alice);
+      expect(detached.status).toBe(200);
+      expect(yield* bodyOf(detached)).toMatchObject({
+        data: { paidThrough: paidThroughOf(journey), sourceCancellation: "detached" },
+      });
+    })
   );
-  test.effect(
-    "duplicate Queue delivery restarts the failed cancellation Workflow and the User verifies one source void",
-    () =>
-      Effect.gen(function* () {
-        const start = yield* nativeBillingPlatform;
-        const runtime = yield* start();
-        const paid = yield* paidUser(runtime);
-        const { exec, check, provider, now } = paid;
+
+  test.effect("restarts an errored cancellation Workflow and sends a single void", () =>
+    Effect.gen(function* () {
+      const journey = yield* openJourney;
+      const { runtime } = journey;
+      const exec = yield* seedPaid(journey, alice.user, "daviplata");
+      const user = yield* userStoreOf(runtime)(alice.user);
+      yield* seedCancellation(journey, exec, 1);
+      yield* exec(
+        "CREATE TRIGGER refuse_claim BEFORE UPDATE OF void_started_at_ms ON subscription_cancellations BEGIN SELECT RAISE(ABORT,'refused'); END"
+      );
+      expect(yield* native(() => journey.checkWork(alice.user))).toStrictEqual({
+        status: 204,
+        repaired: "1",
+      });
+
+      const workflow = {
+        binding: "BILLING_COLLECTION_WORKFLOW",
+        id: `source-cancel-v3-${alice.user}-${paidAttempt}`,
+      };
+
+      yield* workflowReaches(runtime)({ ...workflow, status: "errored" });
+      expect(
         yield* exec(
-          "INSERT INTO subscription_cancellations(paid_attempt_id,subscription_id,payment_source_id,cancelled_at_ms,paid_through_ms,source_cancellation_state,next_offer_at_ms) VALUES (?,?,?,?,?,'void-pending',?)",
-          attempt,
-          subscription,
-          source,
-          now,
-          now + 3600000,
-          now
-        );
-        yield* exec(
-          "CREATE TRIGGER unavailable_claim BEFORE UPDATE OF verification_count ON subscription_cancellations BEGIN SELECT RAISE(ABORT,'unavailable'); END"
-        );
-        const response = yield* check();
-        expect(response.status).toBe(204);
-        expect(response.headers.get("fidy-alarm-repaired")).toBe("1");
+          "SELECT void_started_at_ms AS started,verification_count AS checks FROM subscription_cancellations"
+        )
+      ).toStrictEqual([{ started: null, checks: 0 }]);
+      expect(yield* journey.voids).toStrictEqual([]);
+      yield* exec("DROP TRIGGER refuse_claim");
 
-        const bindings = yield* native(() =>
-          runtime.getBindings<{
-            BILLING_COLLECTION_WORKFLOW: Workflow;
-            BILLING_COLLECTION_QUEUE: Queue;
-          }>("core")
-        );
+      const work = {
+        version: 3,
+        kind: "source-cancellation",
+        userId: alice.user,
+        paidAttemptId: paidAttempt,
+      };
 
-        const workflowId = "source-cancel-v3-" + user + "-" + attempt;
+      const queue = yield* native(() =>
+        runtime.getQueueProducer("BILLING_COLLECTION_QUEUE", "core")
+      );
 
-        const instance = yield* Effect.tryPromise(() =>
-          bindings.BILLING_COLLECTION_WORKFLOW.get(workflowId)
-        ).pipe(Effect.retry(Schedule.spaced("50 millis")), Effect.timeout("5 seconds"));
+      yield* native(() => queue.sendBatch([{ body: work }, { body: work }]));
+      expect(
+        yield* settledRows(user, `${progress} WHERE source_cancellation_state='voided'`)
+      ).toStrictEqual([voided]);
+      yield* workflowReaches(runtime)({ ...workflow, status: "complete" });
+      yield* native(() =>
+        runtime.unsafeEvictDurableObject("core", "UserStore", { name: alice.user })
+      );
 
-        yield* native(() => instance.status()).pipe(
-          Effect.repeat({
-            until: (state) => state.status === "errored",
-            schedule: Schedule.spaced("50 millis"),
-          }),
-          Effect.timeout("8 seconds")
-        );
-        expect(
-          yield* exec(
-            "SELECT verification_count,void_started_at_ms FROM subscription_cancellations"
-          )
-        ).toEqual([{ verification_count: 0, void_started_at_ms: null }]);
-        yield* exec("DROP TRIGGER unavailable_claim");
+      const repeated = yield* native(() =>
+        user.fetch("https://user-store.internal/work/source-cancellation/observe", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(work),
+        })
+      );
 
-        const offer = {
-          version: 3,
-          kind: "source-cancellation",
-          paidAttemptId: attempt,
-          userId: user,
-        };
-
-        yield* native(() =>
-          bindings.BILLING_COLLECTION_QUEUE.sendBatch([{ body: offer }, { body: offer }])
-        );
-        yield* verified(paid);
-        yield* native(() => instance.status()).pipe(
-          Effect.repeat({
-            until: (state) => state.status === "complete",
-            schedule: Schedule.spaced("50 millis"),
-          }),
-          Effect.timeout("3 seconds")
-        );
-
-        const [evidence] = yield* exec(
-          "SELECT void_started_at_ms,void_verified_at_ms,verification_count,next_offer_at_ms FROM subscription_cancellations"
-        );
-
-        expect(evidence?.["void_started_at_ms"]).toEqual(expect.any(Number));
-        expect(evidence?.["void_verified_at_ms"]).toEqual(expect.any(Number));
-        expect(evidence).toMatchObject({
-          verification_count: 1,
-          next_offer_at_ms: null,
-        });
-        expect(
-          yield* native(() => provider.exec("SELECT COUNT(*) AS total FROM received_voids"))
-        ).toEqual([{ total: 1 }]);
-      })
+      expect(repeated.status).toBe(204);
+      expect(yield* journey.voids).toStrictEqual([{ source: wompiSource }]);
+      expect(yield* exec(progress)).toStrictEqual([voided]);
+    })
   );
 });

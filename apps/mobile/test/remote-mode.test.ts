@@ -1,265 +1,228 @@
-import { BunServices } from "@effect/platform-bun";
-import { expect, it } from "@effect/vitest";
-import { categoryIds } from "@fidy/server/client";
-import { Effect, Exit, Fiber, Layer, Option, Predicate, Schedule, Schema, Tracer } from "effect";
+import { describe, expect, it } from "@effect/vitest";
+import {
+  StartedBrowserLoginPairing,
+  browserLoginApprovalUrl,
+  categoryIds,
+} from "@fidy/server/client";
+import { Effect, Fiber, Layer, Option, Schema } from "effect";
 import { HttpClient } from "effect/http";
-import type { HostFailure } from "../cli/host";
-import { sendRemoteCommand } from "../cli/remote";
-import { Approve, FromAppFrame, Run, ToAppFrame } from "../src/bridge/protocol";
-import { runBridge } from "../src/bridge/remote";
-import { postToFixture } from "../src/commands/login-approval";
+import { Approve, FromAppFrame, Run, ToAppFrame } from "@/bridge/protocol";
+import { runBridge } from "@/bridge/remote";
 import {
   type AppCommand,
   type AppState,
+  ContinueWithWhatsApp,
   Login,
   Logout,
-  Open,
   State,
-} from "../src/commands/catalog";
-import { DashboardSignedOut, OpenCategory, SelectPeriod } from "../src/features/dashboard/contract";
-import { Inicio, Movimientos } from "../src/navigation/routes";
-import { headlessApp, nativeHttpClient } from "../src/runtime";
-import { localServer } from "./local-server";
+} from "@/commands/catalog";
+import { dismissedIdentity } from "@/commands/login-approval.fixture";
+import { OpenedPage } from "@/commands/opened-page.fixture";
+import {
+  Cancel,
+  ProviderSheet,
+  ReopenWhatsApp,
+  SheetDismissed,
+  choosingLogin,
+} from "@/features/authentication/contract";
+import { OpenCategory, SelectPeriod } from "@/features/dashboard/contract";
+import { routeNamed } from "@/navigation/routes";
+import { nativeHttpClient } from "@/runtime";
+import { signedOut } from "@/session/contract";
+import type { HostFailure } from "../cli/host";
+import { sendRemoteCommand } from "../cli/remote";
+import { alice, bob, namesOf, usualMovements } from "./fixtures";
+import { origins } from "./in-process-server";
+import { goTo } from "./moves";
+import { openApp } from "./open-app";
 
-const testBridgePort = 4198;
+const host = "127.0.0.1";
 
-const guardedBridgePort = 4199;
+const approval = "POST /approve";
 
-const upgradeRequired = 426;
+const redeem = "POST /app/pairings/redeem";
 
-const firstEvent = (
-  headers: Readonly<Record<string, string>>
-): Effect.Effect<"message" | "close"> =>
+const state = State.make({});
+
+const openRemoteApp = Effect.fnUntraced(function* (port: number) {
+  const app = yield* openApp({
+    session: "None",
+    transactions: usualMovements,
+    pairingLifetime: "30 days",
+  });
+
+  const target = { fixtureOrigin: origins.fixtures, port };
+
+  yield* runBridge({ host, ...target }).pipe(
+    Effect.provideService(
+      ProviderSheet,
+      ProviderSheet.of({ open: () => Effect.succeed(SheetDismissed.make({})) })
+    ),
+    app.within,
+    Effect.forkScoped
+  );
+
+  return {
+    ...app,
+    page: app.within(Effect.flatMap(OpenedPage, ({ latest }) => latest)),
+    remote: (command: AppCommand): Effect.Effect<AppState, HostFailure> =>
+      sendRemoteCommand(command, target).pipe(
+        Effect.provideService(HttpClient.HttpClient, app.network.client),
+        Effect.scoped
+      ),
+  };
+});
+
+const userOf = ({ session }: Pick<AppState, "session">): string =>
+  "user" in session ? session.user.id : session._tag;
+
+const publicCode = Schema.decodeSync(StartedBrowserLoginPairing.fields.publicCode)("BCDF-GHJK");
+
+const encodeToApp = Schema.encodeSync(ToAppFrame);
+
+const strayApproval = Schema.encodeSync(FromAppFrame)(Approve.make({ publicCode, as: "alice" }));
+
+const connectFrom = (port: number, origin?: string): Effect.Effect<ReadonlyArray<string>> =>
   Effect.callback((resume) => {
-    const socket = new WebSocket(`ws://127.0.0.1:${guardedBridgePort}`, { headers });
+    const received: Array<string> = [];
 
-    socket.addEventListener("message", () => resume(Effect.succeed("message")));
-    socket.addEventListener("close", () => resume(Effect.succeed("close")));
+    const socket = new WebSocket(`ws://${host}:${port}`, {
+      headers: origin === undefined ? {} : { origin },
+    });
+
+    socket.onmessage = ({ data }): void => {
+      received.push(String(data));
+      socket.send(strayApproval);
+    };
+
+    socket.onclose = (): void => resume(Effect.succeed(received));
 
     return Effect.sync(() => socket.close());
   });
 
-const encodeFromApp = Schema.encodeSync(FromAppFrame);
+describe("the command line of a running Fidy", () => {
+  it.effect("drives the app itself, which keeps its place between commands", () =>
+    Effect.gen(function* () {
+      const { remote, observed } = yield* openRemoteApp(4281);
 
-const decodeFromApp = Schema.decodeUnknownOption(FromAppFrame);
+      expect(yield* Effect.result(remote(Login.make({ as: "nobody" })))).toMatchObject({
+        failure: { reason: "ApprovalRefused" },
+      });
 
-const encodeToApp = Schema.encodeSync(ToAppFrame);
+      const loggedIn = yield* remote(Login.make({ as: "alice" }));
 
-const fixturePublicCode = Schema.decodeSync(Approve.fields.publicCode)("BCDF-GHJK");
+      expect(userOf(loggedIn)).toBe(alice);
+      expect(userOf(yield* observed)).toBe(alice);
 
-const abandonedBridgePort = 4197;
+      yield* remote(SelectPeriod.make({ period: "last-month" }));
 
-const endedSpans: Array<Readonly<{ name: string; exit: Exit.Exit<unknown, unknown> }>> = [];
+      const category = yield* remote(OpenCategory.make({ category: categoryIds.transporte }));
 
-const recordingTracer = Tracer.make({
-  span: (options) => {
-    const span = new Tracer.NativeSpan(options);
-    const end = span.end.bind(span);
+      expect(category.route).toStrictEqual(routeNamed("movimientos"));
+      expect(category.historyFilters).toMatchObject({
+        category: Option.some(categoryIds.transporte),
+        period: Option.some("last-month"),
+      });
+      expect(namesOf(category.historyRows)).toStrictEqual(["Cabify"]);
 
-    span.end = (endTime, exit): void => {
-      endedSpans.push({ name: span.name, exit });
-      end(endTime, exit);
-    };
+      yield* remote(goTo("presupuestos"));
 
-    return span;
-  },
-});
+      const stayed = yield* remote(state);
 
-const isLoginSpan = (span: (typeof endedSpans)[number]): boolean =>
-  span.name === "WebSessionOwner.login";
+      expect(stayed.route).toStrictEqual(routeNamed("presupuestos"));
+      expect(stayed.dashboard).toMatchObject({ period: "last-month" });
 
-const endedLogin = Effect.sync(() => endedSpans.find(isLoginSpan));
+      yield* remote(Logout.make({}));
 
-const abandonLoginAtApproval = Effect.acquireRelease(
-  Effect.sync(() => {
-    const started = { sent: false };
-
-    return Bun.serve({
-      hostname: "127.0.0.1",
-      port: abandonedBridgePort,
-      fetch: (request, bun) => (bun.upgrade(request) ? undefined : new Response(null)),
-      websocket: {
-        open: (socket) => {
-          if (started.sent) return socket.close();
-
-          started.sent = true;
-          socket.send(encodeToApp(Run.make({ command: Login.make({ as: "alice" }) })));
-        },
-        message: (socket, data) => {
-          if (Option.exists(decodeFromApp(String(data)), Predicate.isTagged("Approve"))) {
-            socket.close();
-          }
-        },
-      },
-    });
-  }),
-  (server) =>
-    Effect.tryPromise(() => server.stop(true)).pipe(
-      Effect.catch((cause) =>
-        Effect.logWarning("The abandoning client did not stop cleanly", cause)
-      )
-    )
-);
-
-const approvalOutsideLogin: Effect.Effect<"message" | "close"> = Effect.callback((resume) => {
-  const socket = new WebSocket(`ws://127.0.0.1:${guardedBridgePort}`);
-
-  socket.addEventListener("message", () =>
-    socket.send(encodeFromApp(Approve.make({ publicCode: fixturePublicCode, as: "alice" })))
+      expect((yield* observed).session).toStrictEqual(signedOut);
+    })
   );
-  socket.addEventListener("close", () => resume(Effect.succeed("close")));
 
-  return Effect.sync(() => socket.close());
+  it.effect("reopens and cancels a WhatsApp login, and never reports the page", () =>
+    Effect.gen(function* () {
+      const { remote, page } = yield* openRemoteApp(4282);
+      const waiting = yield* remote(ContinueWithWhatsApp.make({ as: dismissedIdentity }));
+
+      expect(waiting.authentication).toMatchObject({
+        publicCode,
+        confirmationNumber: 42,
+      });
+      expect(yield* page).toStrictEqual(Option.none());
+
+      const reopened = yield* remote(ReopenWhatsApp.make({}));
+
+      expect(reopened.authentication).toStrictEqual(waiting.authentication);
+      expect(reopened.openedPage).toStrictEqual(Option.none());
+      expect(yield* page).toStrictEqual(Option.some(browserLoginApprovalUrl(publicCode)));
+      expect((yield* remote(Cancel.make({}))).authentication).toStrictEqual(choosingLogin);
+      expect(userOf(yield* remote(ContinueWithWhatsApp.make({ as: "bob" })))).toBe(bob);
+    })
+  );
+
+  it.effect("interrupts a login whose client leaves before its approval", () =>
+    Effect.gen(function* () {
+      const { remote, network } = yield* openRemoteApp(4283);
+      const { asked, release } = yield* network.hold(approval);
+      const login = yield* Effect.forkChild(remote(Login.make({ as: "alice" })));
+
+      yield* asked;
+      yield* Fiber.interrupt(login);
+      yield* release;
+
+      expect(userOf(yield* remote(state))).toBe("SignedOut");
+      expect(network.sent(redeem)).toBe(0);
+      expect(userOf(yield* remote(Login.make({ as: "bob" })))).toBe(bob);
+    })
+  );
+
+  it.effect("keeps a WhatsApp login waiting when its client leaves", () =>
+    Effect.gen(function* () {
+      const { remote, network } = yield* openRemoteApp(4284);
+      const { asked } = yield* network.hold(approval);
+      const login = yield* Effect.forkChild(remote(ContinueWithWhatsApp.make({ as: "alice" })));
+
+      yield* asked;
+      yield* Fiber.interrupt(login);
+
+      const poll = yield* network.hold(redeem);
+
+      yield* poll.asked;
+
+      const waiting = yield* remote(state);
+
+      expect(waiting.authentication).toMatchObject({ publicCode });
+      expect(waiting.session).toStrictEqual(signedOut);
+    })
+  );
+
+  it.effect("answers only the app, and approves nothing outside a login", () =>
+    Effect.gen(function* () {
+      const port = 4285;
+      const { client, sent } = (yield* openApp()).network;
+
+      yield* sendRemoteCommand(state, { fixtureOrigin: origins.fixtures, port }).pipe(
+        Effect.provideService(HttpClient.HttpClient, client),
+        Effect.scoped,
+        Effect.forkScoped
+      );
+      yield* Effect.yieldNow;
+
+      const plain = yield* HttpClient.get(`http://${host}:${port}`).pipe(
+        Effect.provideContext(yield* Layer.build(nativeHttpClient))
+      );
+
+      expect(plain.status).toBe(426);
+
+      const strangers = yield* Effect.forEach(
+        ["https://fidyapp.com", `http://localhost:${port}`, `http://${host}:80`, "null"],
+        (origin) => connectFrom(port, origin)
+      );
+
+      expect(strangers).toStrictEqual([[], [], [], []]);
+      expect(yield* connectFrom(port, `http://${host}:${port}`)).toStrictEqual([
+        encodeToApp(Run.make({ command: state })),
+      ]);
+      expect(sent(approval)).toBe(0);
+    })
+  );
 });
-
-const restaurantes = categoryIds.restaurantes;
-
-const seedFullLedger = Effect.fn(function* (fixtures: string) {
-  return yield* postToFixture({
-    client: yield* HttpClient.HttpClient,
-    url: new URL("/seed", fixtures),
-    body: { as: "alice", ledger: "full" },
-  }).pipe(Effect.as(true));
-});
-
-const spendingLabels = ({ dashboard }: AppState): ReadonlyArray<string> =>
-  Predicate.isTagged(dashboard, "Ready")
-    ? dashboard.summary.currencies.flatMap((currency) =>
-        currency.bars.map((bar) => bar.category.label)
-      )
-    : [];
-
-const counterparties = ({ feed }: AppState): ReadonlyArray<string> =>
-  Predicate.isTagged(feed, "Ready")
-    ? feed.rows.flatMap((row) => Option.toArray(row.counterparty))
-    : [];
-
-it.layer(Layer.merge(BunServices.layer, nativeHttpClient), { excludeTestServices: true })(
-  "fidy-app --remote against a running app",
-  (it) => {
-    it.effect("drives the app's own runtime through the development bridge", () =>
-      Effect.gen(function* () {
-        const server = yield* localServer;
-
-        const services = yield* Layer.build(
-          headlessApp({ apiOrigin: server.api, fixtureOrigin: server.fixtures })
-        );
-
-        yield* runBridge({ host: "127.0.0.1", port: testBridgePort }).pipe(
-          Effect.provideContext(services),
-          Effect.forkScoped
-        );
-
-        const remote = (
-          command: AppCommand
-        ): Effect.Effect<AppState, HostFailure, HttpClient.HttpClient> =>
-          sendRemoteCommand(command, { fixtureOrigin: server.fixtures, port: testBridgePort });
-
-        expect(yield* remote(State.make({}))).toMatchObject({
-          route: Inicio.make({}),
-          dashboard: DashboardSignedOut.make({}),
-        });
-
-        expect(yield* seedFullLedger(server.fixtures)).toBe(true);
-
-        const signedIn = yield* remote(Login.make({ as: "alice" }));
-
-        expect(signedIn).toMatchObject({
-          session: { user: { id: server.users.alice } },
-          dashboard: { period: "this-month", summary: {} },
-        });
-        expect(spendingLabels(signedIn)).toEqual([
-          "Vivienda",
-          "Mercado",
-          "Restaurantes",
-          "Servicios",
-          "Entretenimiento",
-          "Transporte",
-        ]);
-        expect(counterparties(signedIn)).toEqual([
-          "Acme S.A.",
-          "El Corral",
-          "Crepes & Waffles",
-          "Éxito",
-          "Cabify",
-          "Arriendo",
-          "Claro",
-          "Cine Colombia",
-        ]);
-
-        expect(yield* remote(SelectPeriod.make({ period: "last-month" }))).toMatchObject({
-          dashboard: { period: "last-month", summary: {} },
-        });
-
-        expect(yield* remote(OpenCategory.make({ category: restaurantes }))).toMatchObject({
-          route: Movimientos.make({ category: restaurantes, period: "last-month" }),
-        });
-
-        expect(yield* remote(Open.make({ route: Movimientos.make({}) }))).toMatchObject({
-          route: Movimientos.make({}),
-        });
-
-        expect(yield* remote(Open.make({ route: Inicio.make({}) }))).toMatchObject({
-          route: Inicio.make({}),
-          dashboard: { period: "last-month", summary: {} },
-        });
-
-        expect(yield* remote(Logout.make({}))).toMatchObject({
-          dashboard: DashboardSignedOut.make({}),
-        });
-      })
-    );
-
-    it.effect("interrupts a login waiting on approval when the remote client leaves", () =>
-      Effect.gen(function* () {
-        const server = yield* localServer;
-
-        yield* abandonLoginAtApproval;
-
-        const services = yield* Layer.build(
-          headlessApp({ apiOrigin: server.api, fixtureOrigin: server.fixtures })
-        );
-
-        yield* runBridge({ host: "127.0.0.1", port: abandonedBridgePort }).pipe(
-          Effect.provideContext(services),
-          Effect.provideService(Tracer.Tracer, recordingTracer),
-          Effect.forkScoped
-        );
-
-        yield* endedLogin.pipe(
-          Effect.filterOrFail(Predicate.isNotUndefined),
-          Effect.retry({ times: 200, schedule: Schedule.spaced("50 millis") }),
-          Effect.map(({ exit }) => expect(Exit.hasInterrupts(exit)).toBe(true))
-        );
-      })
-    );
-
-    it.effect("refuses browser pages and approvals outside a login", () =>
-      Effect.gen(function* () {
-        const server = yield* localServer;
-
-        const pending = yield* Effect.forkChild(
-          Effect.scoped(
-            sendRemoteCommand(State.make({}), {
-              fixtureOrigin: server.fixtures,
-              port: guardedBridgePort,
-            })
-          )
-        );
-
-        yield* (yield* HttpClient.HttpClient).get(`http://127.0.0.1:${guardedBridgePort}`).pipe(
-          Effect.filterOrFail((response) => response.status === upgradeRequired),
-          Effect.retry({ times: 100, schedule: Schedule.spaced("50 millis") })
-        );
-
-        expect(yield* firstEvent({ origin: "https://attacker.example" })).toBe("close");
-        expect(yield* firstEvent({ origin: `http://attacker.example:${guardedBridgePort}` })).toBe(
-          "close"
-        );
-        expect(yield* approvalOutsideLogin).toBe("close");
-
-        yield* Fiber.interrupt(pending);
-      })
-    );
-  }
-);

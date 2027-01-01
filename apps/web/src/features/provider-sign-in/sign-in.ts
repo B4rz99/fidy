@@ -1,3 +1,5 @@
+import { type ProviderPairing, pairingProof, whenAdmitted } from "@/browser/pairing-proof";
+import { PairingSettlement, settlePairing } from "@/browser/pairing-redemption";
 import { authenticationEndedEvent } from "@/session/authentication-channel";
 import { Cause, Clock, Data, DateTime, Effect, Option, type Redacted, Schema } from "effect";
 import { HttpClientError } from "effect/http";
@@ -10,18 +12,18 @@ import {
   type OAuthReviewChoice,
   ProviderLinkConflict,
   ProviderLinkStale,
+  ProviderRequestLimited,
   type StartProviderAuthentication,
   type WebAuthClient,
   type WebAuthSuccess,
 } from "@/transport/client";
 import {
   type ProviderEndpoints,
-  type ProviderPairing,
   type ProviderPopup,
   awaitProviderVerification,
   closeProviderPopup,
-  createProviderPoll,
-  pairingProof,
+  makeProviderPoller,
+  linkEndpoints,
   providerEndpoints,
 } from "./popup";
 
@@ -96,6 +98,7 @@ export const providerCatalog: Readonly<
 > = {
   google: { label: "Google" },
   microsoft: { label: "Microsoft" },
+  apple: { label: "Apple" },
 };
 
 const retryableIssues: ReadonlyArray<ProviderIssue> = ["popupBlocked", "cancelled", "refused"];
@@ -139,6 +142,7 @@ type Owner = {
   listeners: Set<() => void>;
   settled: (result: ProviderResult) => void;
   authenticated: () => void;
+  sessionIssued: Effect.Effect<boolean>;
 };
 
 const requireCurrentAttempt = (attempt: Attempt, generation: number): Effect.Effect<void> =>
@@ -185,7 +189,7 @@ type FinishOutcome =
   | Readonly<{ type: "lost" }>;
 
 const lostOutcome = (cause: Cause.Cause<unknown>): Effect.Effect<FinishOutcome, never> =>
-  Effect.as(Effect.logDebug(cause), { type: "lost" });
+  cause.pipe(Effect.logDebug, Effect.as({ type: "lost" }));
 
 const approvalRefusal = (error: unknown): Option.Option<FinishOutcome> => {
   if (HttpClientError.isHttpClientError(error)) return Option.none();
@@ -265,8 +269,10 @@ const finishLink = (
     provider: AuthenticationProvider;
     pairing: ProviderPairing;
   }>
-): Effect.Effect<FinishOutcome, never> =>
-  providerEndpoints({ client: input.api, provider: input.provider })
+): Effect.Effect<FinishOutcome, never> => {
+  if (input.provider === "apple") return Effect.succeed({ type: "issue", issue: "refused" });
+
+  return linkEndpoints({ client: input.api, provider: input.provider })
     .link({ payload: pairingProof(input.pairing) })
     .pipe(
       Effect.map((linked): FinishOutcome => ({
@@ -275,16 +281,24 @@ const finishLink = (
       })),
       Effect.catchCause((cause) => refusalOutcome(cause, linkRefusal))
     );
+};
 
 const redeem = (
-  api: Client,
-  pairing: ProviderPairing
-): Effect.Effect<"authenticated" | "lost", never> =>
-  api.browserLogin.redeemPairing({ payload: pairingProof(pairing) }).pipe(
-    Effect.map((redeemed) => redeemed.status),
-    Effect.tapCause(Effect.logDebug),
-    Effect.catchCause((): Effect.Effect<"authenticated" | "lost", never> => Effect.succeed("lost")),
-    Effect.map((status) => (status === "authenticated" ? status : "lost"))
+  input: Readonly<{
+    api: Client;
+    pairing: ProviderPairing;
+    sessionIssued: Effect.Effect<boolean>;
+  }>
+): Effect.Effect<"authenticated" | "lost"> =>
+  settlePairing({
+    client: input.api,
+    pairing: input.pairing,
+    sessionIssued: input.sessionIssued,
+    approved: Effect.never,
+  }).pipe(
+    Effect.map((settlement) =>
+      PairingSettlement.$is("Authenticated")(settlement) ? "authenticated" : "lost"
+    )
   );
 
 type Completion = WebAuthSuccess<"providerAuthentication", "complete">;
@@ -303,9 +317,14 @@ const accountCompletionOutcome = (
   return Option.none();
 };
 
+const completionDeclined = Schema.is(
+  Schema.Union([Schema.Struct({ status: Schema.Literal("invalid") }), ProviderRequestLimited])
+);
+
 const finishAccount = (
   input: Readonly<{
     api: Client;
+    sessionIssued: Effect.Effect<boolean>;
     provider: AuthenticationProvider;
     pairing: ProviderPairing;
   }>
@@ -314,8 +333,12 @@ const finishAccount = (
     const completion = yield* providerEndpoints({ client: input.api, provider: input.provider })
       .complete({ payload: pairingProof(input.pairing) })
       .pipe(
+        whenAdmitted(input.pairing),
         Effect.tapError(Effect.logDebug),
-        Effect.orElseSucceed(() => "refused" as const),
+        Effect.catchIf(
+          (failure) => completionDeclined(failure),
+          () => Effect.succeed("refused" as const)
+        ),
         Effect.tapCause(Effect.logDebug),
         Effect.catchCause(() => Effect.succeed("lost" as const))
       );
@@ -324,7 +347,7 @@ const finishAccount = (
 
     if (Option.isSome(outcome)) return outcome.value;
 
-    const redeemed = yield* redeem(input.api, input.pairing);
+    const redeemed = yield* redeem(input);
 
     return redeemed === "authenticated"
       ? ({ type: "settled", result: ProviderResult.Authenticated() } as const)
@@ -334,6 +357,7 @@ const finishAccount = (
 const finishAttempt = (
   input: Readonly<{
     api: Client;
+    sessionIssued: Effect.Effect<boolean>;
     purpose: ProviderPurpose;
     provider: AuthenticationProvider;
     pairing: ProviderPairing;
@@ -348,8 +372,7 @@ const finishAttempt = (
         pairing: input.pairing,
       }),
     Link: () => finishLink({ api: input.api, provider: input.provider, pairing: input.pairing }),
-    Account: () =>
-      finishAccount({ api: input.api, provider: input.provider, pairing: input.pairing }),
+    Account: () => finishAccount(input),
   });
 
 const publishOwned = (owner: Owner, state: ProviderSignInState): void => {
@@ -491,7 +514,7 @@ const executeVerification = (
     yield* awaitProviderVerification({
       status: endpoints.status,
       pairing,
-      poll: createProviderPoll(),
+      poll: makeProviderPoller(),
     });
   });
 
@@ -517,6 +540,7 @@ const executeStart = (
 
     const outcome = yield* finishAttempt({
       api,
+      sessionIssued: owner.sessionIssued,
       purpose: command.purpose,
       provider: command.provider,
       pairing,
@@ -543,7 +567,7 @@ const acknowledgeExpired = (owner: Owner, generation: number): void => {
     owner,
     generation,
     ProviderSignInState.Ready({
-      issue: Option.some(lostIssue(owner.attempt.purpose)),
+      issue: owner.attempt.purpose.pipe(lostIssue, Option.some),
       last: Option.some(owner.attempt.provider),
     })
   );
@@ -585,7 +609,7 @@ const executeAcknowledge = (
       return;
     }
 
-    const redeemed = yield* redeem(api, pairing);
+    const redeemed = yield* redeem({ api, pairing, sessionIssued: owner.sessionIssued });
 
     yield* Effect.sync(() => {
       if (publishCurrentAttempt(owner, generation)) {
@@ -621,6 +645,7 @@ export type ProviderSignInOwnerInput = Readonly<{
   client: WebAuthClient;
   onSettled: (result: ProviderResult) => void;
   onAuthenticated: () => void;
+  sessionIssued: Effect.Effect<boolean>;
 }>;
 
 export type ProviderSignInOwner = Readonly<{
@@ -773,6 +798,7 @@ export const openProviderSignIn = ({
   client,
   onSettled,
   onAuthenticated,
+  sessionIssued,
 }: ProviderSignInOwnerInput): ProviderSignInOwner => {
   const owner: Owner = {
     attempt: {
@@ -788,6 +814,7 @@ export const openProviderSignIn = ({
     listeners: new Set(),
     settled: onSettled,
     authenticated: onAuthenticated,
+    sessionIssued,
   };
 
   const attempt = owner.attempt;

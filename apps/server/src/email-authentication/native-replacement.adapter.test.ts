@@ -1,442 +1,354 @@
-import { ownerCheckUrl } from "~/maintenance/maintenance-contract";
-import { NodeFileSystem } from "@effect/platform-node";
 import { it } from "@effect/vitest";
-import { Array as Arr, Clock, Effect, Schedule, Schema } from "effect";
-import { expect } from "vitest";
-import { native, nativeBrowserPlatform } from "~/test-support/user-store.test-fixture";
-import { alice, bob, seed } from "~/test-support/financial-user-store.test-fixture";
-import { EmailVerificationCode } from "./model.pure";
+import { Effect, Option, Schema } from "effect";
+import { expect, vi } from "vitest";
+import { ownerCheckUrl } from "~/maintenance/maintenance-contract";
+import { directoryOf, native } from "~/test-support/user-store.test-fixture";
+import { localIdentityCommitUrl } from "~/directory/directory-contract";
+import {
+  capturedLogs,
+  loginWorld,
+  printed,
+  replacementOf,
+  secondLoginUser,
+  withWrongSecret,
+} from "./native-login.test-fixture";
 
-const setup = Effect.fn(function* (next: string) {
-  const logs: string[] = [];
-  const runtime = yield* (yield* nativeBrowserPlatform)("1000000000", logs);
-  const owner = yield* seed(runtime, alice, false);
-  const other = yield* seed(runtime, bob, false);
-  const prior = "old@example.test";
-  const now = yield* Clock.currentTimeMillis;
+const candidate = "new@example.test";
 
-  yield* Effect.forEach(
-    [
-      [owner, alice, prior],
-      [other, bob, "other@example.test"],
-    ] as const,
-    Effect.fnUntraced(function* ([store, subject, address]) {
-      yield* store.exec(
-        "INSERT INTO verified_email_credentials(user_id,normalized_address,revision,verified_at_ms) VALUES(?,?,1,?)",
-        subject.user,
-        address,
-        now
-      );
-      yield* native(() =>
-        owner.directory.exec(
-          "INSERT INTO verified_email_routes VALUES(?,?,?,1)",
-          address,
-          subject.user,
-          subject.session
-        )
-      );
-    }),
-    { discard: true }
-  );
+const invalid = 400;
 
-  const request = (
-    subject: typeof alice,
-    path: string,
-    body: Schema.Json
-  ): Effect.Effect<Awaited<ReturnType<typeof runtime.dispatchFetch>>> =>
-    native(() =>
-      runtime.dispatchFetch("https://api.fidyapp.com" + path, {
-        method: "POST",
-        headers: {
-          origin: "https://app.fidyapp.com",
-          cookie: "__Host-fidy_session=" + subject.bearer,
-          "Fidy-Session-Binding": subject.session,
-          connection: "close",
-          "content-type": "application/json",
-        },
-        body: JSON.stringify(body),
-      })
-    );
+const stale = 401;
 
-  const start = (): ReturnType<typeof request> =>
-    request(alice, "/email/replacement", { candidateEmail: " " + next.toUpperCase() + " " });
+const loseFreshness =
+  "UPDATE web_sessions SET created_at_ms=created_at_ms-600000,fresh_until_ms=fresh_until_ms-600000,hard_expires_at_ms=hard_expires_at_ms-600000";
 
-  const { FIXTURE_PROVIDER: transport } = yield* native(() =>
-    runtime.getBindings<{ FIXTURE_PROVIDER: Fetcher }>("core")
-  );
+const revokeSession = "UPDATE web_sessions SET revoked_at_ms=1";
 
-  const inbox = (): Effect.Effect<ReadonlyArray<string>, Schema.SchemaError> =>
-    native(() =>
-      transport
-        .fetch("https://mailbox.fixture.invalid/?to=" + encodeURIComponent(next))
-        .then((response) => response.json())
-    ).pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.String))));
+const onProof = (change: string): string =>
+  `CREATE TRIGGER fault AFTER UPDATE ON email_replacements WHEN NEW.state='proven' BEGIN ${change}; END`;
 
-  const delivered = inbox().pipe(
-    Effect.repeat({
-      until: (messages) => messages.length > 0,
-      times: 40,
-      schedule: Schedule.spaced("100 millis"),
-    })
-  );
+const requested = Effect.gen(function* () {
+  const { world, user } = yield* loginWorld;
+  yield* user.ask(candidate);
+  yield* world.runDueAlarms;
+  const [code = ""] = yield* user.codes(candidate);
 
-  const proof = delivered.pipe(
-    Effect.flatMap((messages) =>
-      Schema.decodeUnknownEffect(EmailVerificationCode)(messages[0]?.split("\n\n")[1])
-    )
-  );
+  return { world, user, code };
+});
 
-  const verify = (
-    subject: typeof alice,
-    address: string,
-    code: EmailVerificationCode
-  ): ReturnType<typeof request> =>
-    request(subject, "/web/email/replacement/verify", {
-      candidateEmail: address,
-      combinedCode: code,
+it.live("ID-03 ID-04 ID-05 replaces the mailbox once with the exact candidate and its code", () =>
+  Effect.gen(function* () {
+    const { world, user } = yield* loginWorld;
+    const other = yield* secondLoginUser(world);
+
+    yield* user.checkOwner;
+    yield* other.checkOwner;
+
+    const profiles = Effect.all([
+      user.exec("SELECT * FROM users"),
+      other.exec("SELECT * FROM users"),
+    ]);
+
+    const before = yield* profiles;
+    expect(before).toMatchObject([[{ id: user.subject.user }], [{ id: other.subject.user }]]);
+    const peer = [{ address: other.address, revision: 1 }];
+
+    const unchanged = Effect.gen(function* () {
+      expect(yield* profiles).toStrictEqual(before);
+      expect(yield* other.mailbox).toStrictEqual(peer);
+      expect(yield* other.routes).toStrictEqual(peer);
     });
 
-  return {
-    runtime,
-    owner,
-    other,
-    request,
-    verify,
-    start,
-    inbox,
-    delivered,
-    proof,
-    logs,
-    prior,
-    next,
-    now,
-  };
-});
-
-const scenario = Effect.gen(function* () {
-  const { owner, verify, start, proof, next, prior, inbox } = yield* setup("new+only@example.test");
-  expect((yield* start()).status).toBe(200);
-  expect((yield* start()).status).toBe(200);
-  const code = yield* proof;
-  expect(yield* inbox()).toHaveLength(1);
-  expect((yield* verify(bob, next, code)).status).toBe(400);
-  expect((yield* verify(alice, prior, code)).status).toBe(400);
-  const confirmed = yield* verify(alice, next, code);
-  expect(confirmed.status).toBe(200);
-  expect(yield* native(() => confirmed.json())).toEqual({
-    data: { status: "replaced" },
-    next: [],
-  });
-  expect((yield* verify(alice, next, code)).status).toBe(400);
-  expect(
-    yield* native(() =>
-      owner.directory.exec(
-        "SELECT normalized_address,revision FROM verified_email_routes WHERE user_id=?",
-        alice.user
-      )
-    )
-  ).toEqual([{ normalized_address: next, revision: 2 }]);
-  expect(
-    yield* owner.exec("SELECT normalized_address,revision FROM verified_email_credentials")
-  ).toEqual([{ normalized_address: next, revision: 2 }]);
-});
-
-const completionFailures = [
-  "revision",
-  "commit-revocation",
-  "commit-expiry",
-  "commit-erasure",
-  "commit-freshness",
-  "expiry",
-  "foreign-owner",
-  "revoked",
-  "stale-session",
-  "evidence",
-  "lost-cleanup",
-] as const;
-
-type Failure = (typeof completionFailures)[number];
-
-type Owner = Effect.Success<ReturnType<typeof setup>>["owner"];
-
-const changeAfterProof = Effect.fn(function* (failure: Failure, owner: Owner) {
-  if (failure === "commit-freshness") {
-    yield* owner.exec(
-      "CREATE TRIGGER expire_freshness AFTER UPDATE OF state ON email_replacements WHEN NEW.state='proven' BEGIN UPDATE web_sessions SET created_at_ms=created_at_ms-610000,fresh_until_ms=fresh_until_ms-610000,hard_expires_at_ms=hard_expires_at_ms-610000; END"
+    yield* Effect.forEach(
+      [" New@Example.TEST ", candidate],
+      Effect.fnUntraced(function* (spelling) {
+        const { status, body } = yield* user.ask(spelling);
+        expect(status).toBe(200);
+        expect(body).toEqual({ data: { status: "pending" }, next: [] });
+        yield* world.runDueAlarms;
+      }),
+      { discard: true }
     );
-  }
 
-  if (failure === "commit-erasure") {
-    yield* owner.exec(
-      "CREATE TRIGGER erase_after_proof AFTER UPDATE OF state ON email_replacements WHEN NEW.state='proven' BEGIN INSERT INTO erasure_requests(id,user_id,state) VALUES('erase',NEW.user_id,'pending'); END"
+    const [code = "", ...others] = yield* user.codes(candidate);
+    expect(others).toEqual([]);
+    yield* unchanged;
+    const refused = yield* other.verify(candidate, code);
+    expect(refused.status).toBe(invalid);
+    yield* unchanged;
+    const mismatch = yield* user.verify("another@example.test", code);
+    expect(mismatch.status).toBe(invalid);
+    expect(refused.body).toStrictEqual(mismatch.body);
+    yield* unchanged;
+    expect(yield* user.mailbox).toEqual([{ address: user.address, revision: 1 }]);
+    const { status, body } = yield* user.verify(candidate, code);
+    expect(status).toBe(200);
+    expect(body).toEqual({ data: { status: "replaced" }, next: [] });
+    const reused = yield* user.verify(candidate, code);
+    expect(reused.status).toBe(invalid);
+    expect(reused.body).toStrictEqual(refused.body);
+    yield* unchanged;
+
+    yield* Effect.forEach(
+      [user.mailbox, user.routes],
+      Effect.fnUntraced(function* (observed) {
+        expect(yield* observed).toEqual([{ address: candidate, revision: 2 }]);
+      }),
+      { discard: true }
     );
-  }
+  })
+);
 
-  if (failure === "commit-revocation") {
-    yield* owner.exec(
-      "CREATE TRIGGER revoke_after_proof AFTER UPDATE OF state ON email_replacements WHEN NEW.state='proven' BEGIN UPDATE web_sessions SET revoked_at_ms=1; END"
+it.live.each([
+  { change: "the replacement expired", store: "UPDATE email_replacements SET expires_at_ms=1" },
+  {
+    change: "another User owns the candidate",
+    directory: `INSERT INTO verified_email_routes VALUES('${candidate}','other','other',1)`,
+  },
+  { change: "the session was revoked", store: revokeSession, status: stale },
+  { change: "the session is no longer fresh", store: loseFreshness, status: stale },
+  {
+    change: "the session is revoked after the proof",
+    store: onProof(revokeSession),
+    status: stale,
+  },
+  {
+    change: "the session loses freshness after the proof",
+    store: onProof(loseFreshness),
+    status: stale,
+  },
+  {
+    change: "an erasure request appears after the proof",
+    store: onProof(
+      "INSERT INTO erasure_requests(id,user_id,state) SELECT id,id,'pending' FROM users"
+    ),
+    status: stale,
+  },
+])("keeps the prior mailbox when $change", ({ store, directory, status = invalid }) =>
+  Effect.gen(function* () {
+    const { user, code } = yield* requested;
+    yield* directory === undefined ? user.exec(store) : user.directory(directory);
+    expect((yield* user.verify(candidate, code)).status).toBe(status);
+
+    yield* Effect.forEach(
+      [user.mailbox, user.routes],
+      Effect.fnUntraced(function* (observed) {
+        expect(yield* observed).toEqual([{ address: user.address, revision: 1 }]);
+      }),
+      { discard: true }
     );
-  }
+  })
+);
 
-  if (failure === "commit-expiry") {
-    yield* owner.exec(
-      "CREATE TRIGGER expire_after_proof AFTER UPDATE OF state ON email_replacements WHEN NEW.state='proven' BEGIN UPDATE email_replacements SET expires_at_ms=0 WHERE work_id=NEW.work_id; END"
+it.live("accepts the code only from the session that asked for the replacement", () =>
+  Effect.gen(function* () {
+    const { world, user, code } = yield* requested;
+    const { cookie } = yield* user.redeem(yield* user.approve);
+    const [pair = ""] = Option.getOrThrow(cookie).split(";");
+
+    const { binding } = yield* Schema.decodeUnknownEffect(
+      Schema.Struct({ binding: Schema.String })
+    )((yield* user.binding(pair)).body);
+
+    const second = replacementOf({
+      runtime: world.runtime,
+      subject: {
+        user: user.subject.user,
+        session: binding,
+        bearer: pair.slice(pair.indexOf("=") + 1),
+      },
+    });
+
+    expect((yield* second.verify(candidate, code)).status).toBe(invalid);
+    expect(yield* user.mailbox).toEqual([{ address: user.address, revision: 1 }]);
+    expect((yield* user.verify(candidate, code)).status).toBe(200);
+  })
+);
+
+it.live("counts no attempt against a changed mailbox revision", () =>
+  Effect.gen(function* () {
+    const { user, code } = yield* requested;
+    yield* user.exec("UPDATE verified_email_credentials SET revision=2");
+
+    yield* Effect.forEach(
+      [code, withWrongSecret(code)],
+      Effect.fnUntraced(function* (attempt) {
+        expect((yield* user.verify(candidate, attempt)).status).toBe(invalid);
+      }),
+      { discard: true }
     );
-  }
-});
 
-const changeSessionOrWork = Effect.fn(function* (failure: Failure, owner: Owner, now: number) {
-  if (failure === "revision") {
-    yield* owner.exec("UPDATE verified_email_credentials SET revision=revision+1");
-  }
-
-  if (failure === "expiry") {
-    yield* owner.exec("UPDATE email_replacements SET expires_at_ms=?", now - 1);
-  }
-
-  if (failure === "revoked") yield* owner.exec("UPDATE web_sessions SET revoked_at_ms=?", now);
-
-  if (failure === "stale-session") {
-    yield* owner.exec(
-      "UPDATE web_sessions SET created_at_ms=created_at_ms-610000,fresh_until_ms=fresh_until_ms-610000,hard_expires_at_ms=hard_expires_at_ms-610000"
-    );
-  }
-});
-
-const changeReservationOrAudit = Effect.fn(function* (
-  failure: Failure,
-  owner: Owner,
-  next: string
-) {
-  if (failure === "foreign-owner") {
-    yield* native(() =>
-      owner.directory.exec(
-        "INSERT INTO verified_email_routes VALUES(?,?,?,1)",
-        next,
-        bob.user,
-        bob.session
-      )
-    );
-  }
-
-  if (failure === "evidence") {
-    yield* owner.exec(
-      "CREATE TRIGGER deny_evidence BEFORE INSERT ON audit_entries WHEN NEW.outcome='replaced' BEGIN SELECT RAISE(IGNORE); END"
-    );
-  }
-
-  if (failure === "lost-cleanup") {
-    yield* native(() =>
-      owner.directory.exec(
-        "CREATE TRIGGER lose_retirement BEFORE DELETE ON verified_email_routes BEGIN SELECT RAISE(ABORT,'lost cleanup'); END"
-      )
-    );
-  }
-});
-
-const failedCompletion = Effect.fn(function* (failure: (typeof completionFailures)[number]) {
-  const { owner, start, proof, verify, prior, next, now } = yield* setup("candidate@example.test");
-  expect((yield* start()).status).toBe(200);
-  const code = yield* proof;
-  yield* changeAfterProof(failure, owner);
-  yield* changeSessionOrWork(failure, owner, now);
-  yield* changeReservationOrAudit(failure, owner, next);
-  const response = yield* verify(alice, next, code);
-  const credential = yield* owner.exec("SELECT normalized_address FROM verified_email_credentials");
-  expect(credential).toEqual([{ normalized_address: failure === "lost-cleanup" ? next : prior }]);
-
-  const statuses = {
-    revision: 400,
-    "commit-revocation": 401,
-    "commit-expiry": 400,
-    "commit-erasure": 401,
-    "commit-freshness": 401,
-    expiry: 400,
-    "foreign-owner": 400,
-    revoked: 401,
-    "stale-session": 401,
-    evidence: 503,
-    "lost-cleanup": 503,
-  };
-
-  expect(response.status).toBe(statuses[failure]);
-
-  yield* Effect.gen(function* () {
-    expect(yield* owner.exec("SELECT wrong_attempts FROM email_replacements")).toEqual([
-      { wrong_attempts: 0 },
+    expect(yield* user.exec("SELECT wrong_attempts AS attempts FROM email_replacements")).toEqual([
+      { attempts: 0 },
     ]);
-  }).pipe(Effect.when(Effect.succeed(failure === "revision")));
+    expect(yield* user.mailbox).toEqual([{ address: user.address, revision: 2 }]);
+  })
+);
 
-  yield* Effect.gen(function* () {
-    yield* owner.exec("DROP TRIGGER deny_evidence");
-    expect((yield* verify(alice, next, code)).status).toBe(200);
-  }).pipe(Effect.when(Effect.succeed(failure === "evidence")));
+it.live("keeps the prior mailbox when the replacement expires at the commit", () =>
+  Effect.gen(function* () {
+    const { world, user, code } = yield* requested;
+    const [row] = yield* user.exec("SELECT expires_at_ms AS expiry FROM email_replacements");
+    const store = world.objects.UserStore.getByName(user.subject.user);
+    const fetch = store.fetch.bind(store);
+    let commits = 0;
 
-  yield* Effect.gen(function* () {
-    expect((yield* verify(alice, next, code)).status).toBe(400);
-  }).pipe(Effect.when(Effect.succeed(failure === "lost-cleanup")));
-});
+    vi.spyOn(store, "fetch").mockImplementation((input, init) => {
+      if (input !== localIdentityCommitUrl) return fetch(input, init);
+      commits += 1;
+      const clock = vi.spyOn(Date, "now").mockReturnValue(Number(row?.["expiry"]));
 
-const sendOutcomes = ["accepted", "lost", "limited", "unsettled"] as const;
+      return fetch(input, init).finally(() => clock.mockRestore());
+    });
+    expect((yield* user.verify(candidate, code)).status).toBe(invalid);
+    expect(commits).toBe(1);
 
-const interruptedDelivery = Effect.fn(function* (outcome: (typeof sendOutcomes)[number]) {
-  const { owner, start, proof, verify, inbox, next, logs, runtime } = yield* setup(
-    outcome + "@example.test"
-  );
-
-  if (outcome === "unsettled") {
-    yield* owner.exec(
-      "CREATE TRIGGER lose_settlement BEFORE UPDATE OF state ON email_replacements WHEN NEW.state='awaiting_proof' BEGIN SELECT RAISE(ABORT,'lost settlement'); END"
+    yield* Effect.forEach(
+      [user.mailbox, user.routes],
+      Effect.fnUntraced(function* (observed) {
+        expect(yield* observed).toEqual([{ address: user.address, revision: 1 }]);
+      }),
+      { discard: true }
     );
-  }
+  })
+);
 
-  expect((yield* start()).status).toBe(200);
-  const code = yield* proof;
-  const ns = yield* native(() => runtime.getDurableObjectNamespace("USER_STORE", "core"));
-
-  const inspected = yield* native(() =>
-    ns.getByName(alice.user).fetch(ownerCheckUrl, { method: "POST" })
-  );
-
-  expect(inspected.ok).toBe(true);
-  expect((yield* verify(alice, next, code)).status).toBe(outcome === "accepted" ? 200 : 400);
-  expect(yield* inbox()).toHaveLength(1);
-  expect(logs.join("\n")).not.toContain(code);
-  expect(logs.join("\n")).not.toContain(next);
-});
-
-const refusedDelivery = Effect.fn(function* (failure: "expiry" | "revocation") {
-  const { owner, start, next, inbox, runtime } = yield* setup("expired@example.test");
-
-  if (failure === "revocation") {
-    yield* owner.exec(
-      "CREATE TRIGGER revoke_on_admission AFTER INSERT ON email_replacements BEGIN UPDATE web_sessions SET revoked_at_ms=1 WHERE id=NEW.session_id; END"
+it.live("lets the same code work again after the audit entry could not be written", () =>
+  Effect.gen(function* () {
+    const { user, code } = yield* requested;
+    yield* user.exec(
+      "CREATE TRIGGER fault BEFORE INSERT ON audit_entries WHEN NEW.outcome='replaced' BEGIN SELECT RAISE(IGNORE); END"
     );
-  } else {
-    yield* owner.exec(
-      "CREATE TRIGGER expire_on_admission AFTER INSERT ON email_replacements BEGIN UPDATE email_replacements SET expires_at_ms=0 WHERE work_id=NEW.work_id; END"
+    expect((yield* user.verify(candidate, code)).status).toBe(503);
+    expect(yield* user.mailbox).toEqual([{ address: user.address, revision: 1 }]);
+    yield* user.exec("DROP TRIGGER fault");
+    expect((yield* user.verify(candidate, code)).status).toBe(200);
+    expect(yield* user.mailbox).toEqual([{ address: candidate, revision: 2 }]);
+  })
+);
+
+it.live("reports a replacement as unconfirmed when the old route cannot be retired", () =>
+  Effect.gen(function* () {
+    const { world, user, code } = yield* requested;
+    yield* user.directory(
+      "CREATE TRIGGER fault BEFORE DELETE ON verified_email_routes BEGIN SELECT RAISE(IGNORE); END"
     );
-  }
+    expect((yield* user.verify(candidate, code)).status).toBe(503);
+    expect(yield* user.mailbox).toEqual([{ address: candidate, revision: 2 }]);
+    expect((yield* user.verify(candidate, code)).status).toBe(invalid);
+    yield* user.directory("DROP TRIGGER fault");
+    yield* user.directory("UPDATE identity_replacements SET retry_at_ms=1 WHERE state='reserved'");
+    const directory = yield* directoryOf(world.runtime);
+    yield* native(() => directory.fetch(ownerCheckUrl, { method: "POST" }));
+    yield* world.runDueAlarms;
+    expect(yield* user.routes).toStrictEqual([{ address: candidate, revision: 2 }]);
+    expect(yield* user.mailbox).toStrictEqual([{ address: candidate, revision: 2 }]);
+  })
+);
 
-  expect((yield* start()).status).toBe(200);
-  const directory = yield* native(() => runtime.getDurableObjectNamespace("USER_STORE", "core"));
-  expect(
-    (yield* native(() => directory.getByName(alice.user).fetch(ownerCheckUrl, { method: "POST" })))
-      .ok
-  ).toBe(true);
-  yield* Effect.sleep("100 millis");
-  expect(yield* inbox()).toEqual([]);
-  expect(
-    yield* owner.exec("SELECT normalized_address FROM verified_email_credentials")
-  ).not.toEqual([{ normalized_address: next }]);
-});
+it.live("sends a replacement once after a lost hint and keeps it out of the logs", () =>
+  Effect.gen(function* () {
+    const logs = capturedLogs();
+    const { world, user, forgetAlarm } = yield* loginWorld;
 
-const rediscover = Effect.gen(function* () {
-  const { runtime, owner, now, next, prior, proof, verify, inbox } = yield* setup(
-    "rediscovered@example.test"
-  );
+    yield* Effect.forEach(
+      [
+        ["lost@example.test", invalid],
+        ["limited@example.test", invalid],
+        [
+          "unsettled@example.test",
+          invalid,
+          "CREATE TRIGGER fault BEFORE UPDATE ON email_replacements WHEN NEW.state='awaiting_proof' BEGIN SELECT RAISE(ABORT,'fault'); END",
+        ],
+        [candidate, 200],
+      ] as const,
+      Effect.fnUntraced(function* ([address, status, fault = "SELECT 1"]) {
+        yield* user.exec(fault);
+        yield* user.ask(address);
+        yield* forgetAlarm;
+        yield* world.runDueAlarms;
+        expect(yield* user.codes(address), address).toEqual([]);
 
-  yield* owner.exec(
-    "INSERT INTO email_replacements(user_id,work_id,session_id,prior_key,revision,candidate,created_at_ms,expires_at_ms,state) VALUES(?,?,?,?,1,?,?,?,'awaiting_delivery')",
-    alice.user,
-    alice.user,
-    alice.session,
-    prior,
-    next,
-    now,
-    now + 600000
-  );
-  const ns = yield* native(() => runtime.getDurableObjectNamespace("USER_STORE", "core"));
-  expect(
-    (yield* native(() => ns.getByName(alice.user).fetch(ownerCheckUrl, { method: "POST" }))).ok
-  ).toBe(true);
-  const code = yield* proof;
-  expect((yield* verify(alice, next, code)).status).toBe(200);
-  expect(yield* inbox()).toHaveLength(1);
-});
-
-const attempts = Effect.gen(function* () {
-  const { owner, start, verify, next, inbox } = yield* setup("bounded@example.test");
-
-  yield* Effect.forEach(
-    Arr.range(0, 4),
-    Effect.fnUntraced(function* (index) {
-      expect((yield* start()).status).toBe(200);
-
-      const messages = yield* inbox().pipe(
-        Effect.repeat({
-          until: (values) => values.length > index,
-          times: 40,
-          schedule: Schedule.spaced("50 millis"),
-        })
-      );
-
-      const code = yield* Schema.decodeUnknownEffect(EmailVerificationCode)(
-        messages[index]?.split("\n\n")[1]
-      );
-
-      yield* Effect.gen(function* () {
-        const previous = yield* Schema.decodeUnknownEffect(EmailVerificationCode)(
-          messages[index - 1]?.split("\n\n")[1]
+        yield* Effect.forEach(
+          ["delivers", "repeats"],
+          Effect.fnUntraced(function* (_check) {
+            yield* user.checkOwner;
+            yield* Effect.exit(world.runDueAlarms);
+          }),
+          { discard: true }
         );
 
-        expect((yield* verify(alice, next, previous)).status).toBe(400);
-        expect(yield* owner.exec("SELECT wrong_attempts FROM email_replacements")).toEqual([
-          { wrong_attempts: 0 },
-        ]);
-      }).pipe(Effect.when(Effect.succeed(index > 0)));
+        const [code = "", ...others] = yield* user.codes(address);
+        expect(others, address).toEqual([]);
+        yield* user.exec("DROP TRIGGER IF EXISTS fault");
+        expect((yield* user.verify(address, code)).status, address).toBe(status);
+        const logged = printed(logs);
+        expect(logged).toContain("emailAuthentication.processPairingDelivery");
+        expect(logged).not.toContain(code);
+        expect(logged).not.toContain(address);
 
-      const failed = yield* Schema.decodeEffect(EmailVerificationCode)(
-        code.slice(0, -1) + (code.endsWith("A") ? "B" : "A")
-      );
-
-      expect(
-        yield* Effect.forEach(Arr.range(0, 4), () =>
-          verify(alice, next, failed).pipe(Effect.map(({ status }) => status))
-        )
-      ).toEqual([400, 400, 400, 400, 400]);
-
-      expect((yield* verify(alice, next, code)).status).toBe(400);
-    }),
-    { discard: true }
-  );
-
-  expect((yield* start()).status).toBe(200);
-  yield* Effect.sleep("100 millis");
-  expect(yield* inbox()).toHaveLength(5);
-  expect(yield* owner.exec("SELECT revision FROM verified_email_credentials")).toEqual([
-    { revision: 1 },
-  ]);
-});
-
-it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
-  test.effect(
-    "rediscovers an admitted replacement after its scheduling hint was lost",
-    () => rediscover
-  );
-  test.effect("expires admitted work before the provider claim", () => refusedDelivery("expiry"));
-  test.effect("refuses delivery after revocation of the initiating session", () =>
-    refusedDelivery("revocation")
-  );
-  test.effect(
-    "bounds wrong proof attempts and replacement deliveries in the original User window",
-    () => attempts
-  );
-
-  for (const failure of completionFailures) {
-    test.effect("retains exact mailbox authority after " + failure, () =>
-      failedCompletion(failure)
+        if (status === invalid) yield* user.exec("DELETE FROM email_replacements");
+      }),
+      { discard: true }
     );
-  }
+  })
+);
 
-  for (const outcome of sendOutcomes) {
-    test.effect("does not redispatch the mailbox proof after " + outcome, () =>
-      interruptedDelivery(outcome)
+it.live("sends nothing for a replacement that lapsed before its claim", () =>
+  Effect.gen(function* () {
+    const { world, user } = yield* loginWorld;
+
+    yield* Effect.forEach(
+      ["UPDATE email_replacements SET expires_at_ms=1", revokeSession],
+      Effect.fnUntraced(function* (change) {
+        yield* user.ask(candidate);
+        expect(
+          yield* user.exec(
+            "SELECT 1 AS admitted FROM email_replacements WHERE state='awaiting_delivery'"
+          )
+        ).toHaveLength(1);
+        yield* user.exec(change);
+        yield* world.runDueAlarms;
+        expect(yield* user.codes(candidate), change).toEqual([]);
+        expect(yield* user.mailbox).toEqual([{ address: user.address, revision: 1 }]);
+      }),
+      { discard: true }
     );
-  }
+  })
+);
 
-  test.effect(
-    "replaces only an established mailbox under the initiating fresh session and exact candidate proof",
-    () => scenario
-  );
-});
+it.live("closes a proof after five wrong codes and a User after five deliveries", () =>
+  Effect.gen(function* () {
+    const { world, user, code } = yield* requested;
+
+    yield* Effect.forEach(
+      [...Array.from({ length: 5 }, () => withWrongSecret(code)), code],
+      Effect.fnUntraced(function* (attempt) {
+        expect((yield* user.verify(candidate, attempt)).status).toBe(invalid);
+      }),
+      { discard: true }
+    );
+
+    yield* user.ask(candidate);
+    yield* world.runDueAlarms;
+    expect((yield* user.verify(candidate, code)).status).toBe(invalid);
+    expect(
+      yield* user.exec("SELECT state,wrong_attempts AS attempts FROM email_replacements")
+    ).toEqual([{ state: "awaiting_proof", attempts: 0 }]);
+
+    yield* Effect.forEach(
+      [3, 4, 5, 5],
+      Effect.fnUntraced(function* (mails) {
+        yield* user.exec("UPDATE email_replacements SET state='rejected'");
+        expect((yield* user.ask(candidate)).status).toBe(200);
+        yield* world.runDueAlarms;
+        expect(yield* user.codes(candidate)).toHaveLength(mails);
+      }),
+      { discard: true }
+    );
+
+    const [limit] = yield* user.exec("SELECT reset_at_ms AS reset FROM email_replacement_limits");
+    expect(limit?.["reset"]).toBeCloseTo(user.now + 86_400_000, -5);
+    expect(yield* user.mailbox).toEqual([{ address: user.address, revision: 1 }]);
+  })
+);

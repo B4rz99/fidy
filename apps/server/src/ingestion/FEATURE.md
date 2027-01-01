@@ -1,18 +1,35 @@
 # Statement ingestion
 
-Import bounded CSV/XLSX attachments from an authenticated WhatsApp conversation, capture clear
-Transactions, and clarify uncertain rows in that same conversation. Receipt, audio and forwarded-email
-ingestion are separate capabilities and are not covered by this map.
+Import bounded CSV/XLSX statements and receipt photos from an authenticated WhatsApp conversation or
+an app WebSession, capture clear Transactions, and keep uncertain ones for review. Audio and
+forwarded-email ingestion are separate capabilities and are not covered by this map.
 
-| Functionality                    | Local verification                                                                                                          | Production verification, 2026-10-14                                                                                                                                   |
-| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Retrieve and admit an attachment | Fixed provider endpoints, signed-link expiry, byte/size/digest verification, admission before media I/O                     | Deployed numeric `file_size` fix verified: header-only CSV reaches the parser; review-only XLSX reaches clarification                                                 |
-| Parse CSV/XLSX safely            | UTF-8, quoting, separators, multiple sheets, inert formulas/hidden cells, malformed files and amplification/row/cell limits | Header-only CSV fails safely; XLSX produces two pending review items. Mixed CSV with BOM and leading blank lines captures one clear row and retains three review rows |
-| Stage and publish                | Private R2 ownership, expiry/digest checks, atomic D1 publication, replay and interrupted-publication recovery              | XLSX and mixed CSV publication verified in D1; mixed CSV finishes with exactly one capture and three review rows                                                      |
-| Capture clear rows               | Mapping, exact Money/Currency, source dates, SourceAttestation, durable chunks and recovery without duplicate capture       | Exact mixed-CSV result verified: one accepted row, one Transaction identity, three non-captured review rows                                                           |
-| Review uncertain rows            | Bounded evidence, persisted accounting, same-conversation clarification, resolve/skip/abandon and evidence erasure          | XLSX clarification delivered. Mixed-CSV correction blocked by Workers AI capacity exhaustion (HTTP 429); review actions remain pending                                |
-| Enforce authority and budgets    | User isolation, hosted-only submission, request/spend/outstanding limits, Free backfill reservation and settlement          | Unauthenticated reads/submission return 401; missing submission returns `not_found`; read-only CLI excludes submission                                                |
-| Recover and expire work          | Queue/Workflow replay, terminal failure, staged-object reclamation and preservation of live work                            | Failure reply delivered; XLSX expiry erases both review rows’ evidence; mixed-CSV staged object deleted after extraction; interrupted-work recovery not induced       |
+| Functionality                    | Local verification                                                                                                                                    | Production verification, 2026-10-14                                                                                                                                   |
+| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Retrieve and admit an attachment | Fixed provider endpoints, signed-link expiry, byte/size/digest verification, admission before media I/O                                               | Deployed numeric `file_size` fix verified: header-only CSV reaches the parser; review-only XLSX reaches clarification                                                 |
+| Parse CSV/XLSX safely            | UTF-8 or Windows-1252, quoting, separators, multiple sheets, inert formulas/hidden cells, malformed files and amplification/row/cell limits           | Header-only CSV fails safely; XLSX produces two pending review items. Mixed CSV with BOM and leading blank lines captures one clear row and retains three review rows |
+| Stage and publish                | Private R2 ownership, expiry/digest checks, atomic D1 publication, replay and interrupted-publication recovery                                        | XLSX and mixed CSV publication verified in D1; mixed CSV finishes with exactly one capture and three review rows                                                      |
+| Capture clear rows               | Mapping, exact Money/Currency, source dates, SourceAttestation, durable chunks and recovery without duplicate capture                                 | Exact mixed-CSV result verified: one accepted row, one Transaction identity, three non-captured review rows                                                           |
+| Review uncertain rows            | Bounded evidence, persisted accounting, same-conversation clarification, resolve/skip/abandon and evidence erasure                                    | XLSX clarification delivered. Mixed-CSV correction blocked by Workers AI capacity exhaustion (HTTP 429); review actions remain pending                                |
+| Enforce authority and budgets    | User isolation, submission only from hosted WhatsApp or an app WebSession, request/spend/outstanding limits, Free backfill reservation and settlement | Unauthenticated reads/submission return 401; missing submission returns `not_found`; read-only CLI excludes submission                                                |
+| Recover and expire work          | Queue/Workflow replay, terminal failure, staged-object reclamation and preservation of live work                                                      | Failure reply delivered; XLSX expiry erases both review rows’ evidence; mixed-CSV staged object deleted after extraction; interrupted-work recovery not induced       |
+
+## Receipt photos
+
+| Outcome           | Records     | Review            | Free photo | WhatsApp answer                      |
+| ----------------- | ----------- | ----------------- | ---------- | ------------------------------------ |
+| Clear             | Transaction | None              | Spent      | Names amount, Counterparty, Category |
+| Missing fact      | Nothing     | Facts it did show | Spent      | Points to Por revisar                |
+| Several movements | Nothing     | None              | Kept       | Asks for one photo each              |
+| Unreadable        | Nothing     | None              | Kept       | Asks for a better photo              |
+| Provider failure  | Nothing     | None              | Kept       | Asks to send it again later          |
+
+[Admission](./internal/local-media.ts) queues a photo, the statement Workflow
+[reads and settles it](./internal/local-photo.ts), and [one Notice](./internal/photo-notices.ts)
+answers it. App photos enter through [the file entry](./internal/app-file.ts) and get no Notice.
+A User completes a WhatsApp photo in that same conversation, where the
+[hosted scope](./internal/local-statement-scope.ts) shows only photos and statements sent there. A
+photo nobody could read is abandoned after 23 hours, while WhatsApp still accepts the apology.
 
 ## Evidence and reruns
 
@@ -55,6 +72,6 @@ No personal financial evidence was used. The Statement QA grant could not inspec
 rows because it belonged to another test User; no cross-account access was added. Statement QA
 was revoked, its API credential was refused, and its local copy was cleared.
 
-Owners: [Core decisions](./decisions.pure.ts), [parser and media operations](./operations.ts),
+Owners: [Core decisions](./decisions.pure.ts), [statement reading](./statement-reading.pure.ts), [parser and media operations](./operations.ts),
 [native persistence](./ingestion.ts), and
 [WhatsApp document coordination](./internal/statement-document.ts).

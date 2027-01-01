@@ -12,6 +12,7 @@
   --fidy-text-on-brand-peach: var(--fidy-ink);
   --fidy-border-control: light-dark(#76716b, #858585);
   --fidy-border-decorative-divider: light-dark(#ded6ce, #606060);
+  --fidy-message-user-background: light-dark(#cdeb9c, var(--fidy-lime));
   --fidy-button-primary-default-background: var(--fidy-lime);
   --fidy-button-primary-default-foreground: var(--fidy-ink);
   --fidy-button-primary-default-border: light-dark(var(--fidy-ink), var(--fidy-lime));
@@ -33,6 +34,7 @@
   --fidy-button-disabled-background: light-dark(#e7e2dd, #363636);
   --fidy-button-disabled-foreground: light-dark(#514d48, #a2a2a2);
   --fidy-button-disabled-border: light-dark(#76716b, #858585);
+  --fidy-choice-selected-background: light-dark(var(--fidy-peach), #403029);
   --fidy-focus-ring-color: light-dark(var(--fidy-ink), #fff6ef);
   --fidy-focus-ring-width-px: 2px;
   --fidy-focus-offset-px: 2px;

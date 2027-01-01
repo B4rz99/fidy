@@ -43,7 +43,9 @@ Snapshot mutable context before executing it, and reconstruct Effect DateTime in
 because structured cloning loses their identity. Share the immutable Option for prior context
 and clone its mutable entry array separately. Provider Transcript and tool evidence use the
 encoded JSON representation. The local UTF-8 byte bound is conservative and keeps content out
-of a second tokenizer. The hosted Turn owns the Work span and emits safe provider outcomes once.
+of a second tokenizer. Compare it with the approved model's documented maximum input, 922,000
+tokens for `gpt-6-luna`, and replace that limit whenever another model is approved.
+The hosted Turn owns the Work span and emits safe provider outcomes once.
 Live conformance returns a closed capability failure instead of provider content.
 
 Provider schema normalization may collapse a homogeneous tuple into its equivalent item schema
@@ -54,3 +56,11 @@ egress, including failed calls. Only the exact still-Pending admitted Turn can r
 basis through withdrawal. Standalone work and preflight need current standing. Unmetered runs
 belong to private provider-conformance fixtures, with no owner mutation bindings. Install no
 inference for unavailable configuration while keeping unrelated canonical owners available.
+
+## Receipt photos
+
+A receipt photo reaches the model as an image. The masking that removes long digit runs from text
+cannot apply to it, so an account number printed on a receipt leaves Fidy with the photo. The
+request asks only for the facts of one movement, sets `store: false` and offers no tools, so text
+inside the image cannot start an operation. Admission reserves a fixed 8,000 units for each image,
+because its bytes say nothing about its tokens.

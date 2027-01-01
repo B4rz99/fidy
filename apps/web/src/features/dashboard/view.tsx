@@ -8,7 +8,10 @@ import type { BudgetWidget } from "./editor-model";
 import { formatMoneyWithCode } from "@/transport/money";
 import { RefreshButton } from "@/ui/components/refresh-button";
 import type { DashboardEditorError } from "./editing";
-import { PencilIcon, Settings01Icon, Tick02Icon, XIcon } from "@hugeicons/core-free-icons";
+import PencilIcon from "@hugeicons/core-free-icons/PencilIcon";
+import Settings01Icon from "@hugeicons/core-free-icons/Settings01Icon";
+import Tick02Icon from "@hugeicons/core-free-icons/Tick02Icon";
+import XIcon from "@hugeicons/core-free-icons/XIcon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { DateTime, Match, Option, Predicate, Schema } from "effect";
 import type { AsyncResult } from "effect/reactivity";
@@ -24,6 +27,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { flushSync } from "react-dom";
 import { Alert, AlertDescription, AlertTitle } from "@/ui/components/alert";
 import { Button } from "@/ui/components/button";
 import {
@@ -47,7 +51,9 @@ import {
   type DashboardView,
   type DashboardWidget,
   type DashboardWidgetView,
+  type SpendingResult,
   responsiveSplitClass,
+  spendingCurrencies,
   weightedChildStyle,
 } from "./presentation";
 import { type PlacementLayout, applyDraftToLayout, applyDraftToTitle } from "./placement-preview";
@@ -141,7 +147,7 @@ const BudgetBar = ({
 }>): JSX.Element => {
   if (data.availability === "missing-budget") {
     return (
-      <Empty className="border">
+      <Empty>
         <EmptyHeader>
           <EmptyTitle>No hay presupuesto para este mes</EmptyTitle>
         </EmptyHeader>
@@ -186,7 +192,7 @@ const TransactionList = ({
 
   if (data.transactions.length === 0) {
     return (
-      <Empty className="border">
+      <Empty>
         <EmptyHeader>
           <EmptyTitle>No hay transacciones para mostrar</EmptyTitle>
         </EmptyHeader>
@@ -205,8 +211,9 @@ const TransactionList = ({
   for (const transaction of data.transactions) {
     const date = dateFormatter.format(transaction.occurredAt.epochMilliseconds);
 
-    const day = DateTime.formatIsoDate(
-      DateTime.setZone(transaction.occurredAt, DateTime.zoneMakeNamedUnsafe(timeZone))
+    const day = transaction.occurredAt.pipe(
+      DateTime.setZone(DateTime.zoneMakeNamedUnsafe(timeZone)),
+      DateTime.formatIsoDate
     );
 
     const row: DashboardRecentGroup["rows"][number] = {
@@ -240,7 +247,7 @@ const CustomMetric = ({
   locale,
 }: Readonly<{ card: string; data: MetricResult; locale: DashboardLocale }>): JSX.Element =>
   data.moneyGroups.length === 0 ? (
-    <Empty className="border">
+    <Empty>
       <EmptyHeader>
         <EmptyTitle>No hay transacciones para calcular</EmptyTitle>
       </EmptyHeader>
@@ -260,6 +267,31 @@ const CustomMetric = ({
     </div>
   );
 
+const SpendingWidget = ({
+  card,
+  data,
+  locale,
+}: Readonly<{ card: string; data: SpendingResult; locale: DashboardLocale }>): JSX.Element => {
+  const currencies = spendingCurrencies(data);
+
+  if (currencies.length === 0) {
+    return (
+      <Empty>
+        <EmptyHeader>
+          <EmptyTitle>No hay transacciones en este periodo</EmptyTitle>
+        </EmptyHeader>
+        <RegisterTransactionAction card={card} />
+      </Empty>
+    );
+  }
+
+  return (
+    <Suspense fallback={<PendingRead label="Cargando gráfico" />}>
+      <SpendingChart currencies={currencies} data={data} locale={locale} />
+    </Suspense>
+  );
+};
+
 const RenderWidget = ({
   view: { widget, result },
   context,
@@ -278,11 +310,7 @@ const RenderWidget = ({
   if ("buckets" in result) {
     content = Option.match(ChartPresentation, {
       onSome: (render) => render({ data: result, locale: context.locale }),
-      onNone: () => (
-        <Suspense fallback={<PendingRead label="Cargando gráfico" />}>
-          <SpendingChart card={title} data={result} locale={context.locale} />
-        </Suspense>
-      ),
+      onNone: () => <SpendingWidget card={title} data={result} locale={context.locale} />,
     });
   } else if ("availability" in result) {
     content =
@@ -885,10 +913,7 @@ const CatalogDragSources = ({
         className="flex min-w-0 items-center justify-between gap-3 rounded-lg border bg-card p-3"
         key={entry.id}
       >
-        <span className="min-w-0 wrap-anywhere">
-          <span className="block text-sm font-medium">{entry.name}</span>
-          <span className="block text-xs text-muted-foreground">{entry.description}</span>
-        </span>
+        <span className="min-w-0 text-sm font-medium wrap-anywhere">{entry.name}</span>
         <DashboardDragHandle
           disabled={disabled}
           label={`Arrastrar ${entry.name}`}
@@ -975,8 +1000,8 @@ const EditableDashboardTitle = ({
   const renameButton = useRef<HTMLButtonElement>(null);
 
   const cancel = (): void => {
-    setRenaming(false);
-    requestAnimationFrame(() => renameButton.current?.focus());
+    flushSync(() => setRenaming(false));
+    renameButton.current?.focus();
   };
 
   return (

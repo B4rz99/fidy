@@ -1,12 +1,14 @@
 import { Array, type Data, Option, Predicate } from "effect";
 import { type JSX, use, useState } from "react";
+import { flushSync } from "react-dom";
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { type CanonicalQueryState, presentCanonicalQuery } from "@/transport/canonical-query";
 import { PendingRead } from "@/ui/components/pending-read";
 import { TransactionReconciliation } from "./reconciliation";
 import { TransactionCorrectionContext, useTransactionCorrections } from "./correction-context";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { Cancel01Icon, Delete02Icon } from "@hugeicons/core-free-icons";
+import Cancel01Icon from "@hugeicons/core-free-icons/Cancel01Icon";
+import Delete02Icon from "@hugeicons/core-free-icons/Delete02Icon";
 import { CategoryVisual } from "@/ui/components/category-visual";
 import { Button } from "@/ui/components/button";
 import { Badge } from "@/ui/components/badge";
@@ -15,6 +17,7 @@ import { DetailMode, reconciliationLocked } from "./panel-state";
 import { TransactionCorrection } from "./correction";
 import { TransactionDeletion } from "./deletion";
 import { RecurringReturnLink } from "./destination";
+import { AttestationEntry, AttestationView, attestationEntryId } from "./detail-attestations";
 import {
   type CaptureSources,
   type Category,
@@ -55,6 +58,12 @@ type InspectedProps = DetailProps &
     refreshInspection: () => void;
   }>;
 
+type DetailPanelProps = InspectedProps &
+  Readonly<{
+    attestationsOpen: boolean;
+    onAttestationsOpen: (open: boolean) => void;
+  }>;
+
 const relationshipLocked = (mode: DetailMode): boolean =>
   Predicate.isTagged(mode, "Reconciling") && reconciliationLocked(mode);
 
@@ -69,7 +78,7 @@ const TransactionRelationship = ({ props }: Readonly<{ props: InspectedProps }>)
 
   if (props.inspectionFailed) {
     return (
-      <div className="mt-4 flex flex-col gap-2">
+      <div data-transaction-slot="transaction-relationship" className="mt-4 flex flex-col gap-2">
         <output className="text-sm">No pudimos consultar el vínculo.</output>
         <Button variant="outline" onClick={props.refreshInspection}>
           Actualizar vínculo
@@ -81,13 +90,11 @@ const TransactionRelationship = ({ props }: Readonly<{ props: InspectedProps }>)
   return Option.match(props.pair, {
     onNone: () => <></>,
     onSome: (pair) => (
-      <div className="my-4 flex flex-wrap items-center justify-between gap-3 border-y border-border py-4">
-        <div>
-          <p className="text-sm font-semibold">Vinculada</p>
-          <p className="text-sm text-muted-foreground">
-            Dos registros cuentan como una transacción.
-          </p>
-        </div>
+      <div
+        data-transaction-slot="transaction-relationship"
+        className="my-4 flex flex-wrap items-center justify-between gap-3 border-y border-border py-4"
+      >
+        <p className="text-sm font-semibold">Vinculada con otro registro</p>
         <Button
           variant="outline"
           disabled={
@@ -203,7 +210,9 @@ const DetailDeleteAction = ({ props }: Readonly<{ props: InspectedProps }>): JSX
   );
 
 const detailTitle = (mode: DetailMode): string => {
-  if (Predicate.isTagged(mode, "Reconciling")) return "Revisar vínculo";
+  if (Predicate.isTagged(mode, "Reconciling")) {
+    return mode.deleting ? "Revisar vínculo antes de eliminar" : "Revisar vínculo";
+  }
 
   return Predicate.isTagged(mode, "Deleting") ? "Eliminar transacción" : "Detalle de transacción";
 };
@@ -248,11 +257,48 @@ const DetailHeader = ({ props }: Readonly<{ props: InspectedProps }>): JSX.Eleme
   </header>
 );
 
-const DetailFrame = ({
+const DetailAttestationEntry = ({ props }: Readonly<{ props: DetailPanelProps }>): JSX.Element => {
+  const corrections = use(TransactionCorrectionContext);
+  const kinds = Array.dedupe(props.sources.flatMap((source) => source.kinds));
+
+  const reading = props.inspectionWaiting && kinds.length === 0;
+
+  const browsing =
+    Predicate.isTagged(props.mode, "Viewing") || Predicate.isTagged(props.mode, "Editing");
+
+  return props.inspectable && browsing && !reading ? (
+    <AttestationEntry
+      kinds={kinds}
+      locale={props.locale}
+      disabled={Option.exists(corrections, (owner) => owner.locked)}
+      onOpen={() => props.onAttestationsOpen(true)}
+    />
+  ) : (
+    <></>
+  );
+};
+
+const detailBodyId = "transaction-detail-body";
+
+const focusReturnedDetail = (): void => {
+  document.getElementById(attestationEntryId)?.focus();
+
+  if (document.activeElement?.id !== attestationEntryId) {
+    document.getElementById(detailBodyId)?.focus();
+  }
+};
+
+const DetailBody = ({
   props,
   children,
-}: Readonly<{ props: InspectedProps; children: JSX.Element }>): JSX.Element => (
-  <section aria-label="Detalle de transacción" className="flex flex-col gap-6">
+}: Readonly<{ props: DetailPanelProps; children: JSX.Element }>): JSX.Element => (
+  <section
+    aria-label="Detalle de transacción"
+    id={detailBodyId}
+    tabIndex={-1}
+    hidden={props.attestationsOpen}
+    className="flex flex-col gap-6 outline-none"
+  >
     <DetailHeader props={props} />
     {props.fromReview ? (
       <Badge variant="information" className="self-start">
@@ -265,16 +311,41 @@ const DetailFrame = ({
     (Predicate.isTagged(props.mode, "Editing") && !props.correctionReady) ? (
       <p data-transaction-slot="transaction-detail-value">{detailRow(props).moneyText}</p>
     ) : null}
+    <DetailAttestationEntry props={props} />
     <TransactionRelationship props={props} />
     {children}
     <DetailDeleteAction props={props} />
   </section>
 );
 
+const DetailFrame = ({
+  props,
+  children,
+}: Readonly<{ props: DetailPanelProps; children: JSX.Element }>): JSX.Element => (
+  <>
+    {props.attestationsOpen ? (
+      <AttestationView
+        apiClient={props.apiClient}
+        row={detailRow(props)}
+        selectedId={props.selectedId}
+        pair={props.pair}
+        locale={props.locale}
+        identity={<DetailIdentity {...props} />}
+        close={<DetailClose props={props} />}
+        onBack={() => {
+          flushSync(() => props.onAttestationsOpen(false));
+          focusReturnedDetail();
+        }}
+      />
+    ) : null}
+    <DetailBody props={props}>{children}</DetailBody>
+  </>
+);
+
 const ReconciliationPanel = ({
   props,
 }: Readonly<{
-  props: InspectedProps & { mode: Data.TaggedEnum.Value<DetailMode, "Reconciling"> };
+  props: DetailPanelProps & { mode: Data.TaggedEnum.Value<DetailMode, "Reconciling"> };
 }>): JSX.Element => {
   const owner = useTransactionCorrections();
 
@@ -306,7 +377,7 @@ const ReconciliationPanel = ({
 const DeletionPanel = ({
   props,
 }: Readonly<{
-  props: InspectedProps & { mode: Data.TaggedEnum.Value<DetailMode, "Deleting"> };
+  props: DetailPanelProps & { mode: Data.TaggedEnum.Value<DetailMode, "Deleting"> };
 }>): JSX.Element => {
   const owner = useTransactionCorrections();
 
@@ -351,8 +422,10 @@ const DetailEditAction = ({ props }: Readonly<{ props: InspectedProps }>): JSX.E
     <></>
   );
 
-const InspectedDetail = (input: InspectedProps): JSX.Element => {
-  const editing = useEditingAdmission(input);
+const InspectedDetail = (inspection: InspectedProps): JSX.Element => {
+  const [attestationsOpen, onAttestationsOpen] = useState(false);
+  const editing = useEditingAdmission(inspection);
+  const input = { ...inspection, attestationsOpen, onAttestationsOpen };
 
   const props =
     Predicate.isTagged(input.mode, "Deleting") && Option.isSome(input.mode.original)
@@ -451,9 +524,10 @@ const InspectableDetail = (props: DetailProps): JSX.Element => {
 
 export const TransactionDetail = (props: DetailProps): JSX.Element =>
   props.inspectable ? (
-    <InspectableDetail {...props} />
+    <InspectableDetail key={props.transaction.id} {...props} />
   ) : (
     <InspectedDetail
+      key={props.transaction.id}
       {...props}
       pair={Option.none()}
       sources={[]}

@@ -101,8 +101,12 @@ export const TransactionBrowser = (props: BrowserProps): JSX.Element => {
         selectedId={Option.fromUndefinedOr(current.selectedId)}
         choose={control.select}
         clear={control.clear}
-        next={(cursor) =>
-          change({ ...current, cursors: [...current.cursors, cursor], selectedId: undefined })
+        next={(cursor, restarted) =>
+          change({
+            ...current,
+            cursors: restarted ? [cursor] : [...current.cursors, cursor],
+            selectedId: undefined,
+          })
         }
         previous={
           current.cursors.length === 0
@@ -124,7 +128,7 @@ type PageProps = BrowserProps &
     query: TransactionSearch;
     cursor: Option.Option<string>;
     filters: ReactNode;
-    next: (cursor: string) => void;
+    next: (cursor: string, restarted: boolean) => void;
     previous: Option.Option<() => void>;
   }>;
 
@@ -260,16 +264,10 @@ const SearchResults = (props: ResultsProps): JSX.Element => {
       <h2 className="text-lg font-semibold">Transacciones</h2>
       <p aria-live="polite" className="min-w-0 text-xs text-muted-foreground">
         {state.value.data.length} en esta página ·{" "}
-        {transactionScope({ query: props.query, timeZone: props.timeZone })} · Más recientes primero
+        {transactionScope({ query: props.query, timeZone: props.timeZone })}
       </p>
       {Option.isSome(state.refreshFailure) ? (
         <RefreshButton variant="outline" onClick={refresh} label="Actualizar transacciones" />
-      ) : null}
-      {contexts.size > 0 ? (
-        <p className="text-xs text-muted-foreground">
-          Hay resultados que se ven idénticos. La hora de cada cargo y cuándo se registró pueden
-          diferenciarlos.
-        </p>
       ) : null}
       <ul className="list-none p-0">
         {state.value.data.map((transaction) => (
@@ -279,9 +277,7 @@ const SearchResults = (props: ResultsProps): JSX.Element => {
         ))}
       </ul>
       {state.value.data.length === 0 ? (
-        <p className="py-6 text-sm text-muted-foreground">
-          Sin coincidencias. Prueba otra contraparte o amplía las fechas.
-        </p>
+        <p className="py-6 text-sm text-muted-foreground">Sin coincidencias para estos filtros.</p>
       ) : null}
       <PageNavigation {...props} page={state.value} />
     </section>
@@ -299,25 +295,20 @@ const PageNavigation = ({
 
   return (
     <div className="flex flex-wrap items-center gap-3 py-4">
-      {Option.isSome(previous) ? (
+      {page.restarted !== true && Option.isSome(previous) ? (
         <Button contentLayout="wrap" variant="outline" disabled={blocked} onClick={previous.value}>
           Página anterior
         </Button>
       ) : null}
       {Option.isSome(more) ? (
-        <>
-          <Button
-            contentLayout="wrap"
-            variant="outline"
-            disabled={blocked}
-            onClick={() => next(more.value)}
-          >
-            Ver más transacciones
-          </Button>
-          <span className="text-xs text-muted-foreground">
-            Hay más resultados para estos filtros.
-          </span>
-        </>
+        <Button
+          contentLayout="wrap"
+          variant="outline"
+          disabled={blocked}
+          onClick={() => next(more.value, page.restarted === true)}
+        >
+          Ver más transacciones
+        </Button>
       ) : (
         <p className="text-xs text-muted-foreground">Fin de los resultados para estos filtros.</p>
       )}

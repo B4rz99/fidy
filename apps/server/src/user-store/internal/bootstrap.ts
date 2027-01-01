@@ -2,7 +2,7 @@ import { proofPolicy } from "~/browser-login/browser-login-contract";
 import { Clock, Data, Effect, Option, Schema } from "effect";
 import { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
 import { DisclosureSnapshot } from "~/consent/model.pure";
-import { webSignupDisclosure } from "~/consent/operations";
+import { matchesDisclosure, webSignupDisclosure } from "~/consent/operations";
 import { BrowserLoginPairingId } from "~/browser-login/model.pure";
 import { withStoreCapacity } from "~/runtime/sqlite/sqlite";
 import { registerWebUser } from "~/onboarding/onboarding";
@@ -31,6 +31,11 @@ const accepted = (): Response =>
   Response.json({ status: "approved" }, { headers: { "cache-control": "no-store" } });
 
 type Handoff = typeof FrozenBrowserHandoff.Type;
+
+const consentOrigin: Readonly<Record<Handoff["carrier"], string>> = {
+  browser: "web:",
+  app: "app:",
+};
 
 const importHandoff = Effect.fn(function* (handoff: Handoff) {
   const sql = yield* SqliteClient;
@@ -114,13 +119,13 @@ const establishUser = Effect.fn(function* (
     handoff.disclosure
   );
 
-  if (disclosure.revision !== webSignupDisclosure().revision) return false;
+  if (!matchesDisclosure(disclosure, webSignupDisclosure())) return false;
   yield* requireCreated(yield* registerWebUser(handoff.user_id, now));
   yield* requireWrite(
     yield* sql`INSERT INTO provider_credentials(issuer,subject,user_id,contact_email,established_at_ms) VALUES(${handoff.issuer},${handoff.subject},${handoff.user_id},${handoff.contact_email},${now}) RETURNING 1`
   );
   yield* requireWrite(
-    yield* sql`INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms,disclosure_json,disclosure_message_id,decision_message_id,decision_received_at_ms) VALUES(${handoff.id},${handoff.user_id},'processing_grant',${handoff.accepted_at_ms},${handoff.disclosure},${"web:" + handoff.id},${"web:" + handoff.id},${handoff.accepted_at_ms}) RETURNING 1`
+    yield* sql`INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms,disclosure_json,disclosure_message_id,decision_message_id,decision_received_at_ms) VALUES(${handoff.id},${handoff.user_id},'processing_grant',${handoff.accepted_at_ms},${handoff.disclosure},${consentOrigin[handoff.carrier] + handoff.id},${consentOrigin[handoff.carrier] + handoff.id},${handoff.accepted_at_ms}) RETURNING 1`
   );
 
   return true;
@@ -260,7 +265,7 @@ const cancelHandoff = Effect.fn(function* (handoff: Handoff) {
 
   return yield* Effect.gen(function* () {
     yield* importHandoff(handoff);
-    yield* sql`UPDATE browser_handoffs SET outcome='cancelled',state='invalidated' WHERE id=${handoff.id} AND outcome<>'committed' RETURNING id`;
+    yield* sql`UPDATE browser_handoffs SET outcome='cancelled',state='invalidated',evidence_json=NULL WHERE id=${handoff.id} AND outcome<>'committed' RETURNING id`;
 
     const [record] =
       yield* sql`SELECT outcome FROM browser_handoffs WHERE id=${handoff.id} AND user_id=${handoff.user_id}`;

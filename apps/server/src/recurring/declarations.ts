@@ -16,7 +16,7 @@ export const RecurringGroup = HttpApiGroup.make("recurring").add(
   })
     .annotate(
       OpenApi.Description,
-      "List your detected historical monthly recurring-charge patterns with explicit Currency and latest observed Money. Three unambiguous charges establish a pattern, not an active commitment. Check evaluation status before treating results as complete; follow the cursor for more patterns."
+      "List your detected historical monthly recurring-charge patterns with explicit Currency, latest observed Money and the Category of the latest charge. Three unambiguous charges establish a pattern, not an active commitment. Check evaluation status before treating results as complete; follow the cursor for more patterns."
     )
     .annotateMerge(
       operationPolicy({

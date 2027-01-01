@@ -1,5 +1,6 @@
-import { Data, Option, Predicate, Schema } from "effect";
+import { type Data, Option, Predicate, Schema } from "effect";
 import { type CanonicalToolOutcome, TranscriptText } from "~/agent/model.pure";
+import type { CanonicalOperationId } from "~/canonical-operations/model.pure";
 import { ConnectInstitutionResult } from "~/connections/model.pure";
 import { operationCatalog } from "~/api";
 import type {
@@ -7,20 +8,17 @@ import type {
   HostedConversationChannel,
 } from "~/hosted-inference/declarations";
 import { forwardingAddressPromise } from "~/agent/agent-contract";
-import { transactionReceipt } from "./capture-reply";
 
 type HostedToolEvent = Data.TaggedEnum.Value<HostedContinuationEvent, "ToolResult">;
 
-export type HostedToolAction = Data.TaggedEnum<{
-  Result: Readonly<{ event: HostedToolEvent; mutationSucceeded: boolean }>;
-  Challenge: Readonly<{ text: TranscriptText }>;
-}>;
+export type HostedToolAction = Readonly<{ event: HostedToolEvent }>;
 
-export const HostedToolAction = Data.taggedEnum<HostedToolAction>();
+export const isMutation = (operation: string): boolean =>
+  operationCatalog.byId.get(operation)?.policy.kind === "mutation";
 
 const queryAbsence = Schema.Struct({ error: Schema.Struct({ code: Schema.Literal("not_found") }) });
 
-const confirmedQueryResult = (outcome: CanonicalToolOutcome): boolean =>
+export const confirmedQueryResult = (outcome: CanonicalToolOutcome): boolean =>
   Predicate.isTagged(outcome, "Succeeded") ||
   (Predicate.isTagged(outcome, "CanonicalOperationFailed") &&
     Schema.is(queryAbsence)(outcome.failure));
@@ -30,7 +28,6 @@ export const failedQueryReply = (
 ): Option.Option<TranscriptText> =>
   actions.some(
     (action) =>
-      HostedToolAction.$is("Result")(action) &&
       operationCatalog.byId.get(action.event.operation)?.policy.kind === "query" &&
       !confirmedQueryResult(action.event.outcome)
   )
@@ -48,85 +45,82 @@ const ForwardingRead = Schema.Struct({
 const manualForwardInstruction =
   "Desde tu correo, reenvíale el correo de una compra reciente de tu banco y te aviso cuando la registre.";
 
+const addressText = (address: string): TranscriptText =>
+  TranscriptText.make(`Tu dirección de reenvío es ${address}. ${manualForwardInstruction}`);
+
 const manualForwardRequest = TranscriptText.make(
   forwardingAddressPromise + " " + manualForwardInstruction
 );
 
 export const forwardingReadReply = (output: unknown): Option.Option<TranscriptText> =>
   Option.map(Schema.decodeUnknownOption(ForwardingRead)(output), ({ data }) =>
-    TranscriptText.make(
-      `Tu dirección de reenvío es ${data.address.address}. ${manualForwardInstruction}`
-    )
+    addressText(data.address.address)
   );
 
-type ReplyContext = Readonly<{ timeZone: string; channel: HostedConversationChannel }>;
+const EnabledForwarding = Schema.Struct({ data: Schema.Struct({ address: Schema.String }) });
 
-const toolReceipt = (
-  action: HostedToolAction,
-  { timeZone, channel }: ReplyContext
-): Option.Option<TranscriptText> => {
-  if (
-    !HostedToolAction.$is("Result")(action) ||
-    !Predicate.isTagged(action.event.outcome, "Succeeded")
-  ) {
-    return Option.none();
-  }
-
-  if (action.event.operation === "ingestion.enableEmailForwarding" && channel === "whatsapp") {
-    return Option.some(manualForwardRequest);
-  }
-
-  if (action.event.operation === "connections.connectInstitution") {
-    const result = Schema.decodeUnknownOption(Schema.Struct({ data: ConnectInstitutionResult }))(
-      action.event.outcome.output
-    );
-
-    if (Option.isSome(result) && result.value.data.type === "continue_in_browser") {
-      return Option.some(
-        TranscriptText.make(
-          "Para autorizar la conexión, abre " + result.value.data.continuation.url
-        )
+const enabledForwardingReply = (
+  output: unknown,
+  channel: HostedConversationChannel
+): Option.Option<TranscriptText> =>
+  channel === "whatsapp"
+    ? Option.some(manualForwardRequest)
+    : Option.map(Schema.decodeUnknownOption(EnabledForwarding)(output), ({ data }) =>
+        addressText(data.address)
       );
-    }
-  }
 
-  return transactionReceipt({
-    operation: action.event.operation,
-    output: action.event.outcome.output,
-    timeZone,
-  });
-};
+const Continuation = Schema.Struct({ data: ConnectInstitutionResult });
 
-export const committedAnswer = ({
-  actions,
-  ...context
-}: ReplyContext & {
-  actions: Option.Option<ReadonlyArray<HostedToolAction>>;
-}): TranscriptText => {
-  if (Option.isNone(actions)) {
+export const connectionLink = ({ event }: HostedToolAction): Option.Option<TranscriptText> =>
+  event.operation === "connections.connectInstitution" &&
+  Predicate.isTagged(event.outcome, "Succeeded")
+    ? Option.flatMap(Schema.decodeUnknownOption(Continuation)(event.outcome.output), ({ data }) =>
+        data.type === "continue_in_browser"
+          ? Option.some(
+              TranscriptText.make("Para autorizar la conexión, abre " + data.continuation.url)
+            )
+          : Option.none()
+      )
+    : Option.none();
+
+export const nextStepReply = ({
+  action,
+  channel,
+}: Readonly<{
+  action: HostedToolAction;
+  channel: HostedConversationChannel;
+}>): Option.Option<TranscriptText> =>
+  action.event.operation === "ingestion.enableEmailForwarding" &&
+  Predicate.isTagged(action.event.outcome, "Succeeded")
+    ? enabledForwardingReply(action.event.outcome.output, channel)
+    : connectionLink(action);
+
+const uncommittedOutcomes: ReadonlyArray<string> = [
+  "CanonicalOperationFailed",
+  "ToolInputRejected",
+] satisfies ReadonlyArray<CanonicalToolOutcome["_tag"]>;
+
+type SettledCall = Readonly<{ operation: CanonicalOperationId; outcome: string }>;
+
+export const mayHaveChanged = ({ operation, outcome }: SettledCall): boolean =>
+  isMutation(operation) && !uncommittedOutcomes.includes(outcome);
+
+export const unfinishedAnswer = ({
+  calls,
+  documentInProgress,
+}: Readonly<{
+  calls: ReadonlyArray<SettledCall>;
+  documentInProgress: boolean;
+}>): TranscriptText => {
+  if (calls.some(mayHaveChanged)) {
     return TranscriptText.make(
       "Una operación se completó; el estado de las demás no está confirmado."
     );
   }
 
-  const partial = actions.value.some(
-    (action) =>
-      HostedToolAction.$is("Result")(action) &&
-      !Predicate.isTagged(action.event.outcome, "Succeeded") &&
-      !Predicate.isTagged(action.event.outcome, "CommittedOutputUnavailable")
-  );
-
-  if (!partial) {
-    for (const action of actions.value) {
-      const receipt = toolReceipt(action, context);
-
-      if (Option.isSome(receipt)) return receipt.value;
-    }
-  }
-
   return TranscriptText.make(
-    partial
-      ? "Completé una parte de lo que pediste. Quedaron cambios sin hacer."
-      : "Listo, apliqué los cambios."
+    documentInProgress
+      ? "Sigo procesando el archivo. Las Transacciones aparecerán en Fidy cuando termine."
+      : "No pude completar tu solicitud en este momento. Inténtalo más tarde."
   );
 };

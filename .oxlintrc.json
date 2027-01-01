@@ -4,6 +4,7 @@
   "jsPlugins": [
     "./scripts/oxlint/effect-guards.js",
     "./scripts/oxlint/test-guards.js",
+    "./scripts/oxlint/test-timeouts.ts",
     "./scripts/oxlint/effect-recovery.js",
     {
       "name": "anti-slop",
@@ -45,6 +46,7 @@
     "test-guards/no-module-mocks": "error",
     "test-guards/no-tsx-tests": "error",
     "test-guards/no-react-test-tools": "error",
+    "test-timeouts/no-custom-timeouts": "error",
     "array-callback-return": "error",
     "react/rules-of-hooks": "error",
     "react/only-export-components": [
@@ -136,7 +138,9 @@
           "html": "always",
           "json": "always",
           "astro": "always",
-          "woff2": "always"
+          "woff2": "always",
+          "png": "always",
+          "xml": "always"
         }
       }
     ],
@@ -322,6 +326,30 @@
   },
   "overrides": [
     {
+      "files": ["apps/**/*.ts", "scripts/**/*.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "miniflare",
+                "importNames": ["Miniflare"],
+                "allowTypeImports": true,
+                "message": "Construct Miniflare through localMiniflare in apps/server/src/test-support/local-runtime.ts, which refuses Worker requests that would leave the local runtime (#2635)."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["apps/server/src/test-support/local-runtime.ts"],
+      "rules": {
+        "no-restricted-imports": "off"
+      }
+    },
+    {
       "files": ["apps/mobile/src/native/intl-polyfills.ts"],
       "rules": {
         "import/extensions": ["error", "never", { "pattern": { "js": "always" } }]
@@ -382,6 +410,7 @@
     },
     {
       "files": [
+        "apps/web/src/app/application-frame.tsx",
         "apps/web/src/ui/components/sheet.tsx",
         "apps/web/src/ui/components/recurring.tsx",
         "apps/web/src/ui/components/dashboard-budget-dialog.tsx",
@@ -421,6 +450,14 @@
         "no-restricted-imports": [
           "error",
           {
+            "paths": [
+              {
+                "name": "miniflare",
+                "importNames": ["Miniflare"],
+                "allowTypeImports": true,
+                "message": "Construct Miniflare through localMiniflare in apps/server/src/test-support/local-runtime.ts, which refuses Worker requests that would leave the local runtime (#2635)."
+              }
+            ],
             "patterns": [
               {
                 "group": ["@fidy/server/client", "**/server/src/client", "**/server/src/client.ts"],
@@ -496,9 +533,11 @@
         "apps/server/src/test-support/financial-client.test-fixture.ts",
         "apps/server/src/test-support/login-email-worker.test-fixture.ts",
         "apps/server/src/agent/provider.test-fixture.ts",
+        "apps/server/src/directory/oidc.test-fixture.ts",
         "apps/server/src/test-support/capacity-worker.test-fixture.ts",
         "apps/server/src/test-support/connection-worker.test-fixture.ts",
         "apps/server/src/test-support/user-clock.test-fixture.ts",
+        "apps/server/src/test-support/settled-worker.test-fixture.ts",
         "apps/server/src/transactions/addressed-read.test-fixture.ts",
         "apps/server/src/agent/hosted-alarm.test-fixture.ts",
         "apps/server/src/maintenance/native-monitor.test-fixture.ts",
@@ -506,8 +545,9 @@
         "apps/server/src/subscription/wompi-cancellation.test-fixture.ts",
         "apps/server/src/core-http/lost-read.test-fixture.ts",
         "apps/server/src/test-support/erasure-worker.test-fixture.ts",
+        "apps/server/src/erasure-store/case-alarm.test-fixture.ts",
         "apps/server/src/test-support/storage-forward-repair.test-fixture.ts",
-        "apps/server/src/ingestion/email-worker.ts",
+        "apps/server/src/workers/email-worker.ts",
         "apps/server/src/ingestion/private-email.test-fixture.ts",
         "apps/server/src/documents/document-extraction-worker.ts",
         "apps/server/src/documents/document-parsing-worker.ts",
@@ -565,7 +605,7 @@
       }
     },
     {
-      "files": ["scripts/oxlint/*.js"],
+      "files": ["scripts/oxlint/*.{js,ts}"],
       "rules": {
         "import/extensions": [
           "error",
@@ -585,7 +625,7 @@
       }
     },
     {
-      "files": ["tools/depcruise/*.mjs"],
+      "files": ["tools/depcruise/*.{mjs,mts}"],
       "rules": {
         "import/extensions": "off"
       }
@@ -679,6 +719,11 @@
               {
                 "from": "package",
                 "package": "effect",
+                "name": "Result"
+              },
+              {
+                "from": "package",
+                "package": "effect",
                 "name": "Json"
               },
               {
@@ -716,6 +761,12 @@
               {
                 "name": "crypto",
                 "message": "Ingestion must use the Effect Crypto service (`import { Crypto } from \"effect\"; const crypto = yield* Crypto.Crypto`) so cryptographic failures stay typed and tests can provide a controlled implementation."
+              },
+              {
+                "name": "miniflare",
+                "importNames": ["Miniflare"],
+                "allowTypeImports": true,
+                "message": "Construct Miniflare through localMiniflare in apps/server/src/test-support/local-runtime.ts, which refuses Worker requests that would leave the local runtime (#2635)."
               }
             ]
           }
@@ -731,6 +782,24 @@
       }
     },
     {
+      "files": ["apps/web/test/**/*.ts"],
+      "rules": {
+        "no-restricted-properties": [
+          "error",
+          {
+            "object": "vi",
+            "property": "waitFor",
+            "message": "Polling races a hidden deadline. Await the transition itself with the helpers in apps/web/test/support/transitions.ts."
+          },
+          {
+            "object": "expect",
+            "property": "poll",
+            "message": "Polling races a hidden deadline. Await the transition itself with the helpers in apps/web/test/support/transitions.ts."
+          }
+        ]
+      }
+    },
+    {
       "files": [
         "apps/server/vitest.config.ts",
         "apps/server/vitest.coverage.config.ts",
@@ -741,7 +810,7 @@
         "apps/cli/.dependency-cruiser.mjs",
         "apps/mobile/.dependency-cruiser.mjs",
         "apps/server/.dependency-cruiser.mjs",
-        "scripts/oxlint/*.js"
+        "scripts/oxlint/*.{js,ts}"
       ],
       "rules": {
         "import/no-default-export": "off"
@@ -773,7 +842,6 @@
         "apps/server/src/workers/*-worker.ts",
         "apps/server/src/ai/*-worker.ts",
         "apps/server/src/documents/*-worker.ts",
-        "apps/server/src/ingestion/email-worker.ts",
         "apps/server/scripts/*.ts",
         "apps/server/tools/*/generate*.ts",
         "apps/server/tools/contracts/digest-artifacts.ts",

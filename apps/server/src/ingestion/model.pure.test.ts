@@ -1,479 +1,461 @@
-import { assert, expect, it } from "@effect/vitest";
-import { Result, Schema, Struct } from "effect";
+import { expect, it } from "@effect/vitest";
+import { Data, Option, Result, Schema, SchemaIssue, Struct } from "effect";
 import {
   CaptureInterpretation,
-  type CsvRowEvidence,
   EmailForwardingLocalPart,
+  EmailInterpretationReviewReason,
+  EmailModelReviewReason,
   EmailNeedsReviewItem,
-  MediaNeedsReviewItem,
+  EmailReviewReason,
+  InterpretedStatementRow,
   NeedsReviewItem,
   NeedsReviewReason,
   NeedsReviewStatus,
-  ParsedStatementRow,
   ReviewCommand,
+  ReviewStatus,
   ReviewSummary,
   ReviewWorkspaceQuery,
-  StagedStatementReference,
-  StatementAccounting,
-  StatementFailureReason,
+  SampleReviewCommand,
+  SampleReviewResult,
+  StagedStatementBytes,
+  StatementLayout,
+  StatementLineInterpretation,
+  StatementNeedsReviewItem,
   StatementRowEvidence,
+  StatementStagingId,
   StatementSubmission,
   StatementSubmissionStatus,
   SubmitForExtractionInput,
-  XlsxCellEvidence,
-  type XlsxRowEvidence,
   maximumStatementBytes,
+  statementStagingLifetimeMilliseconds,
+  statementSubmissionRetentionMilliseconds,
 } from "./model.pure";
 
-const Command = ReviewCommand.pipe(Schema.toTaggedUnion("_tag")).cases;
+const id = "11111111-1111-4111-8111-111111111111";
 
-const Interpretation = CaptureInterpretation.pipe(Schema.toTaggedUnion("_tag")).cases;
+const otherId = "22222222-2222-4222-8222-222222222222";
 
-const timestamp = "2026-08-01T12:00:00Z";
+const undashedId = "11111111111141118111111111111111";
 
-const submissionId = "f1d1a000-0000-4000-8000-000000000401";
+const digest = "0123456789abcdef".repeat(4);
 
-const reviewId = "f1d1a000-0000-4000-8000-000000000402";
+const instant = "2026-09-01T12:00:00.000Z";
 
-const transactionId = "f1d1a000-0000-4000-8000-000000000403";
+const later = "2026-12-01T12:00:00.000Z";
 
-const idempotencyKey = "20000000-0000-4000-8000-000000000201";
+const context = { serviceMarket: "CO", locale: "es-CO", timeZone: "America/Bogota" };
 
-const stagingId = "30000000-0000-4000-8000-000000000301";
-
-it("keeps the canonical submission input to one bounded staged reference", () => {
-  const decode = Schema.decodeUnknownResult(SubmitForExtractionInput);
-  const reference = { byteLength: 42, sha256: "a".repeat(64), stagingId };
-  const decoded = decode({ idempotencyKey, reference });
-  assert(Result.isSuccess(decoded));
-  expect(Object.keys(decoded.success).sort()).toEqual(["idempotencyKey", "reference"]);
-  expect(decoded.success.reference).toEqual(reference);
-
-  for (const invalid of [
-    { idempotencyKey: "not-a-uuid", reference },
-    { idempotencyKey, reference: { ...reference, byteLength: 0 } },
-    { idempotencyKey, reference: { ...reference, byteLength: maximumStatementBytes + 1 } },
-    { idempotencyKey, reference: { ...reference, sha256: "A".repeat(64) } },
-    { idempotencyKey, reference: { ...reference, stagingId: "not-a-uuid" } },
-    { idempotencyKey, reference: { ...reference, byteLength: 1.5 } },
-  ]) {
-    expect(Result.isFailure(decode(invalid))).toBe(true);
-  }
-
-  expect(Result.isSuccess(Schema.decodeResult(StagedStatementReference)(reference))).toBe(true);
-});
-
-it("accepts every public statement lifecycle and conserves its accounting", () => {
-  const decodeSubmission = Schema.decodeUnknownResult(StatementSubmission);
-
-  const common = {
-    id: submissionId,
-    sourceFormat: "csv",
-    parserRevision: "parser-v1",
-    submittedAt: timestamp,
-  };
-
-  const variants = [
-    { ...common, status: "queued" },
-    { ...common, status: "processing", startedAt: timestamp },
-    {
-      ...common,
-      status: "completed",
-      startedAt: timestamp,
-      completedAt: "2026-08-01T12:01:00Z",
-      accounting: { inputRows: 3, acceptedRows: 1, needsReviewRows: 2 },
-    },
-    {
-      ...common,
-      status: "failed",
-      startedAt: timestamp,
-      completedAt: "2026-08-01T12:01:00Z",
-      failureReason: "malformed-file",
-    },
-  ];
-
-  for (const variant of variants) {
-    expect(Result.isSuccess(decodeSubmission(variant))).toBe(true);
-  }
-
-  expect(
-    Result.isSuccess(
-      Schema.decodeResult(StatementAccounting)({
-        inputRows: 4,
-        acceptedRows: 4,
-        needsReviewRows: 0,
-      })
-    )
-  ).toBe(true);
-
-  const invalidAccounting = Schema.decodeResult(StatementAccounting)({
-    inputRows: 3,
-    acceptedRows: 1,
-    needsReviewRows: 1,
-  });
-
-  expect(Result.isFailure(invalidAccounting)).toBe(true);
-  expect(Result.isFailure(invalidAccounting) ? String(invalidAccounting.failure) : "").toContain(
-    "inputRows"
+const failurePath = (schema: Schema.Decoder<unknown>, value: unknown): Option.Option<string> =>
+  Schema.decodeUnknownResult(schema)(value).pipe(
+    Result.getFailure,
+    Option.map(({ issue }) => SchemaIssue.makeFormatterStandardSchemaV1()(issue).issues),
+    Option.map((issues) => (issues[0]?.path ?? []).map(String).join("."))
   );
 
-  for (const value of ["queued", "processing", "completed", "failed"]) {
-    expect(Result.isSuccess(Schema.decodeUnknownResult(StatementSubmissionStatus)(value))).toBe(
-      true
-    );
-  }
+const accepts =
+  (schema: Schema.Decoder<unknown>) =>
+  (value: unknown): boolean =>
+    Option.isSome(Schema.decodeUnknownOption(schema)(value));
 
-  for (const value of [
-    "unsupported-format",
-    "resource-limit",
-    "malformed-file",
-    "mapping-unavailable",
-    "retention-expired",
-  ]) {
-    expect(Result.isSuccess(Schema.decodeUnknownResult(StatementFailureReason)(value))).toBe(true);
-  }
+const reference = { stagingId: id, byteLength: 1, sha256: digest };
+
+const submitted = { idempotencyKey: otherId, reference };
+
+const staged = { ...reference, sourceFormat: "csv", expiresAt: instant };
+
+const badDigests = [
+  digest.slice(1),
+  `${digest}0`,
+  `x${digest}`,
+  `${digest}x`,
+  `g${digest.slice(1)}`,
+  digest.toUpperCase(),
+];
+
+const badLengths = [0, maximumStatementBytes + 1, 1.5, "1"];
+
+const badReferences = [
+  ...(["stagingId", "byteLength", "sha256"] as const).map((key) => Struct.omit(reference, [key])),
+  { ...reference, stagingId: undashedId },
+  ...badLengths.map((byteLength) => ({ ...reference, byteLength })),
+  ...badDigests.map((sha256) => ({ ...reference, sha256 })),
+];
+
+const sampleVersion = { candidateId: otherId, revision: 1, digest };
+
+const decision = { userId: id, ...sampleVersion };
+
+const reviewMetadata = {
+  id,
+  source: "statement",
+  revision: 0,
+  timeZone: "America/Bogota",
+  reason: "ambiguous-currency",
+  createdAt: instant,
+  expiresAt: later,
+};
+
+const letters = "a".repeat(24);
+
+type Forms = [Schema.Decoder<unknown>, ReadonlyArray<unknown>, ReadonlyArray<unknown>];
+
+it.each<[string, ...Forms]>([
+  [
+    "a submission for extraction",
+    SubmitForExtractionInput,
+    [submitted, { ...submitted, reference: { ...reference, byteLength: 5_242_880 } }],
+    [
+      { reference },
+      { idempotencyKey: otherId },
+      { ...submitted, idempotencyKey: "retry-1" },
+      ...badReferences.map((bad) => ({ ...submitted, reference: bad })),
+    ],
+  ],
+  ["a staging id", StatementStagingId, [id], [undashedId]],
+  [
+    "staged bytes",
+    StagedStatementBytes,
+    [staged, { ...staged, sourceFormat: "xlsx", byteLength: 5_242_880 }],
+    badLengths.map((byteLength) => ({ ...staged, byteLength })),
+  ],
+  [
+    "the local part of a Forwarding address",
+    EmailForwardingLocalPart,
+    [letters, "z".repeat(64), "abcdefghijklmnopqrst-_09"],
+    ["A", ".", " "]
+      .flatMap((added) => [`${added}${letters}`, `${letters}${added}`])
+      .concat("a".repeat(23), "a".repeat(65)),
+  ],
+  [
+    "the Transaction of a review summary",
+    ReviewSummary,
+    [{ ...reviewMetadata, status: "created", transactionId: id }],
+    [
+      { ...reviewMetadata, status: "created" },
+      { ...reviewMetadata, status: "pending", transactionId: id },
+      { ...reviewMetadata, status: "skipped", transactionId: id },
+      { ...reviewMetadata, status: "expired", transactionId: id },
+    ],
+  ],
+  [
+    "a review history query",
+    ReviewWorkspaceQuery,
+    [{ status: "history", offset: 0 }],
+    [{ status: "history", offset: -1 }],
+  ],
+  [
+    "a sample review command",
+    SampleReviewCommand,
+    [
+      { action: "preview", userId: id },
+      { action: "approve", ...decision },
+      { action: "reject", ...decision },
+      { action: "withdraw", sampleId: id },
+    ],
+    [
+      { action: "publish", ...decision },
+      ...badDigests.map((bad) => ({ action: "approve", ...decision, digest: bad })),
+    ],
+  ],
+])("accepts %s only in its exact form", (_case, ...[schema, accepted, refused]) => {
+  expect(accepted.filter((value) => !accepts(schema)(value))).toStrictEqual([]);
+  expect(refused.filter(accepts(schema))).toStrictEqual([]);
 });
 
-it("accepts both parser evidence shapes", () => {
-  const csv: typeof CsvRowEvidence.Encoded = {
-    sourceFormat: "csv",
-    recordNumber: 1,
-    startLine: 2,
-    endLine: 2,
-    rawRecord: "date;amount",
-    fields: ["2026-08-01", "10"],
-  };
+const modelReasons = "model-uncertain category-uncertain";
 
-  const xlsx: typeof XlsxRowEvidence.Encoded = {
-    sourceFormat: "xlsx",
-    sheetName: "Statement",
-    sheetIndex: 0,
-    rowNumber: 2,
-    hidden: false,
-    cells: [
+const formatReasons = "unsupported-content ambiguous-format invalid-format";
+
+const inboxReasons = "canonical-validation-failed processing-interrupted";
+
+const rowReasons = "malformed-source-row missing-required-fact ambiguous-direction";
+
+const statementReasons = `${rowReasons} ambiguous-currency canonical-validation-failed mapping-unavailable`;
+
+const submissionStatuses = "queued processing awaiting-clarification completed abandoned failed";
+
+const emailReasons = `${modelReasons} ${formatReasons} ${inboxReasons}`;
+
+it.each<[string, Schema.Decoder<unknown>, string]>([
+  ["statement review reasons", NeedsReviewReason, statementReasons],
+  ["statement submission statuses", StatementSubmissionStatus, submissionStatuses],
+  ["statement review statuses", NeedsReviewStatus, "pending expired resolved"],
+  ["email review reasons of the model", EmailModelReviewReason, modelReasons],
+  ["email review reasons of interpretation", EmailInterpretationReviewReason, formatReasons],
+  ["email review reasons of the inbox", EmailReviewReason, emailReasons],
+  ["review statuses", ReviewStatus, "pending created skipped expired"],
+])("accepts the closed %s and no other", (_case, schema, words) => {
+  const candidates = [...words.split(" "), "unknown-format"];
+
+  expect(candidates.filter(accepts(schema)).join(" ")).toBe(words);
+});
+
+const submission = {
+  id,
+  sourceFormat: "csv",
+  parserRevision: "statement-reading-v2",
+  submittedAt: instant,
+};
+
+const accounting = {
+  inputRows: 10,
+  acceptedRows: 4,
+  needsReviewRows: 3,
+  skippedRows: 2,
+  abandonedRows: 1,
+};
+
+const completed = {
+  ...submission,
+  status: "completed",
+  startedAt: instant,
+  completedAt: later,
+  accounting,
+};
+
+const failureReasons =
+  "unsupported-format resource-limit malformed-file mapping-unavailable retention-expired";
+
+const failed = { ...submission, status: "failed", startedAt: instant, completedAt: later };
+
+const csvEvidence = {
+  sourceFormat: "csv",
+  recordNumber: 2,
+  startLine: 2,
+  endLine: 2,
+  rawRecord: "2026-09-01,45.000",
+  fields: ["2026-09-01", "45.000"],
+};
+
+const cell = { address: "B2", cellType: "number", value: "45000" };
+
+const xlsxEvidence = {
+  sourceFormat: "xlsx",
+  sheetName: "Movimientos",
+  sheetIndex: 0,
+  rowNumber: 2,
+  hidden: false,
+  cells: [cell, { ...cell, formattedText: "$45.000" }],
+};
+
+const statementItem = {
+  id,
+  submissionId: otherId,
+  recordNumber: 2,
+  reason: "ambiguous-currency",
+  knownMoney: { amount: "45000", currency: "COP" },
+  ...context,
+  sourceFormat: "csv",
+  sourceChannel: "statement-upload",
+  parserRevision: "statement-reading-v2",
+  extractorRevision: "statement-reading-v2",
+  issues: [{ path: "currency", message: "Two currencies" }],
+  createdAt: instant,
+};
+
+const pendingItem = { ...statementItem, status: "pending", originalEvidence: csvEvidence };
+
+const emailItem = {
+  id,
+  receivedEmailId: "email-1",
+  ...context,
+  sourceFormat: "notification-email",
+  sourceChannel: "forwarded-email",
+  sourceProvider: "cloudflare-email",
+  messageEvidence: { channel: "email", provider: "cloudflare", providerMessageId: "message-1" },
+  parserRevision: "cloudflare-mime-v1",
+  extractorRevision: "email-v1",
+  issues: [],
+  createdAt: instant,
+};
+
+const unknownFormat = { ...emailItem, status: "pending", reason: "unknown-format" };
+
+const mediaItem = {
+  id,
+  mediaSubmissionId: otherId,
+  reason: "invalid-occurrence",
+  ...context,
+  sourceChannel: "whatsapp",
+  sourceFormat: "image",
+  createdAt: instant,
+};
+
+const extraction = {
+  money: { amount: "45000", currency: "COP" },
+  counterparty: "El Corral",
+  direction: "outflow",
+  occurredAt: instant,
+} as const;
+
+const artifact = {
+  serviceMarket: "CO",
+  sourceFormat: "notification-email",
+  sourceProvider: "cloudflare-email",
+  parserRevision: "cloudflare-mime-v1",
+  anonymizationRevision: "structural-tags-v1",
+  structure: { table: 0, tr: 1, td: 2, p: 3, span: 4, div: 9999 },
+};
+
+const draft = {
+  amount: "45",
+  counterparty: "",
+  occurredAt: "",
+  userProvidedFields: ["money", "categoryId"],
+} as const;
+
+const movements = ["inflow", "outflow", "unclear"].map((direction, row) => ({ row, direction }));
+
+const all = { isStatement: true, header: 0, date: 0, description: 1, amount: 2, debit: null };
+
+const layout = { ...all, credit: null, type: null, currency: null, currencyCode: null, movements };
+
+const row = { recordNumber: 2, evidence: csvEvidence };
+
+const Command = Data.taggedEnum<typeof ReviewCommand.Encoded>();
+
+const Interpretation = Data.taggedEnum<typeof CaptureInterpretation.Encoded>();
+
+it.each<[string, Schema.Codec<unknown, unknown>, ReadonlyArray<unknown>]>([
+  [
+    "a statement submission in each state",
+    StatementSubmission,
+    [
+      { ...submission, status: "queued" },
+      { ...submission, status: "processing", startedAt: instant },
+      completed,
+      { ...completed, accounting: { inputRows: 7, acceptedRows: 4, needsReviewRows: 3 } },
+      ...failureReasons.split(" ").map((failureReason) => ({ ...failed, failureReason })),
+    ],
+  ],
+  [
+    "a statement NeedsReviewItem",
+    NeedsReviewItem,
+    [
+      pendingItem,
+      { ...pendingItem, sourceFormat: "xlsx", originalEvidence: xlsxEvidence },
+      { ...statementItem, status: "expired" },
+      { ...statementItem, status: "resolved", transactionId: otherId, resolvedAt: later },
+    ],
+  ],
+  ["a line interpretation", StatementLineInterpretation, ['{"currencyBasis":"reviewed"}']],
+  [
+    "a statement layout",
+    StatementLayout,
+    ["day-first", "month-first", "year-first"].map((dateOrder) => ({ ...layout, dateOrder })),
+  ],
+  [
+    "an interpreted statement row",
+    InterpretedStatementRow,
+    [
+      { ...row, outcome: "accepted", currencyBasis: "explicit", extraction },
+      { ...row, outcome: "accepted", currencyBasis: "default", extraction },
+      { ...row, outcome: "needs-review", reason: "ambiguous-currency", issues: [] },
+    ],
+  ],
+  ["the evidence of a statement row", StatementRowEvidence, [csvEvidence, xlsxEvidence]],
+  [
+    "a review summary",
+    ReviewSummary,
+    [
+      ...["pending", "skipped", "expired"].map((status) => ({ ...reviewMetadata, status })),
       {
-        address: "A2",
-        cellType: "string",
-        value: "2026-08-01",
+        ...reviewMetadata,
+        status: "created",
+        transactionId: otherId,
+        preview: { counterparty: "El Corral", amount: "45000", currency: "COP" },
       },
     ],
-  };
-
-  expect(Result.isSuccess(Schema.decodeResult(StatementRowEvidence)(csv))).toBe(true);
-  expect(Result.isSuccess(Schema.decodeResult(StatementRowEvidence)(xlsx))).toBe(true);
+  ],
+  [
+    "a SaveDraft command with a partial draft",
+    ReviewCommand,
+    [Command.SaveDraft({ id, revision: 0, draft })],
+  ],
+  [
+    "a capture interpretation",
+    CaptureInterpretation,
+    [
+      ...(["explicit", "default"] as const).flatMap((currencyBasis) =>
+        (["explicit", "submission-date-default"] as const).map((dateBasis) =>
+          Interpretation.Extracted({
+            extraction,
+            evidence: { currencyBasis, dateBasis, revision: "capture-v1" },
+          })
+        )
+      ),
+      Interpretation.NeedsReview({ reason: "multiple-movements" }),
+    ],
+  ],
+  [
+    "an email NeedsReviewItem",
+    NeedsReviewItem,
+    [
+      { ...unknownFormat, ingestSampleId: otherId },
+      { ...emailItem, status: "pending", reason: "provider-retrieval-failed" },
+      { ...emailItem, status: "expired", reason: "consent-revoked" },
+    ],
+  ],
+  [
+    "a media NeedsReviewItem",
+    NeedsReviewItem,
+    [
+      { ...mediaItem, status: "pending" },
+      { ...mediaItem, status: "expired", sourceChannel: "app" },
+    ],
+  ],
+  [
+    "a sample review result",
+    SampleReviewResult,
+    [
+      { status: "preview", ...sampleVersion, artifact },
+      ...["approved", "published"].map((status) => ({ status, sampleId: id })),
+      ...["rejected", "withdrawn", "empty"].map((status) => ({ status })),
+    ],
+  ],
+])("keeps every part of %s through decoding and encoding", (_case, schema, values) => {
   expect(
-    Result.isSuccess(
-      Schema.decodeResult(XlsxCellEvidence)({
-        address: "B2",
-        cellType: "number",
-        value: "10",
-        formattedText: "10.00",
-      })
-    )
-  ).toBe(true);
+    values.map((value) => Schema.encodeUnknownSync(schema)(Schema.decodeUnknownSync(schema)(value)))
+  ).toStrictEqual(values);
 });
 
-it("requires ParsedStatementRow facts to match its CSV evidence", () => {
-  const evidence: typeof CsvRowEvidence.Encoded = {
-    sourceFormat: "csv",
-    recordNumber: 1,
-    startLine: 2,
-    endLine: 2,
-    rawRecord: "date;amount",
-    fields: ["2026-08-01", "10"],
-  };
-
-  const decode = Schema.decodeUnknownResult(ParsedStatementRow);
-
-  expect(
-    Result.isSuccess(decode({ recordNumber: 1, fields: ["2026-08-01", "10"], evidence }))
-  ).toBe(true);
-
-  const mismatchedFields = decode({
-    recordNumber: 1,
-    fields: ["2026-08-01", "11"],
-    evidence,
+it("points to the input rows when the accounting of a statement does not add up", () => {
+  const withAccounting = (counts: Partial<typeof accounting>): typeof completed => ({
+    ...completed,
+    accounting: { ...accounting, ...counts },
   });
 
-  expect(Result.isFailure(mismatchedFields)).toBe(true);
-  expect(Result.isFailure(mismatchedFields) ? String(mismatchedFields.failure) : "").toContain(
-    "evidence"
+  const unbalanced = [
+    { inputRows: 11 },
+    { acceptedRows: 5 },
+    { needsReviewRows: 4 },
+    { skippedRows: 3 },
+    { abandonedRows: 2 },
+  ].map(withAccounting);
+
+  expect(unbalanced.map((value) => failurePath(StatementSubmission, value))).toStrictEqual(
+    unbalanced.map(() => Option.some("accounting.inputRows"))
   );
-  expect(Result.isFailure(decode({ recordNumber: 1, fields: ["2026-08-01"], evidence }))).toBe(
-    true
-  );
-
-  const xlsxEvidence: typeof XlsxRowEvidence.Encoded = {
-    sourceFormat: "xlsx",
-    sheetName: "Statement",
-    sheetIndex: 0,
-    rowNumber: 2,
-    hidden: false,
-    cells: [],
-  };
-
-  expect(
-    Result.isSuccess(decode({ recordNumber: 1, fields: ["2026-08-01"], evidence: xlsxEvidence }))
-  ).toBe(true);
 });
 
-it("keeps NeedsReviewItem lifecycle evidence and format consistent", () => {
-  const csvEvidence: typeof CsvRowEvidence.Encoded = {
-    sourceFormat: "csv",
-    recordNumber: 1,
-    startLine: 2,
-    endLine: 2,
-    rawRecord: "date;amount",
-    fields: ["2026-08-01", "10"],
-  };
-
-  const xlsxEvidence: typeof XlsxRowEvidence.Encoded = {
-    sourceFormat: "xlsx",
-    sheetName: "Statement",
-    sheetIndex: 0,
-    rowNumber: 2,
-    hidden: false,
-    cells: [],
-  };
-
-  const common = {
-    id: reviewId,
-    submissionId,
-    recordNumber: 1,
-    reason: "missing-required-fact",
-    serviceMarket: "CO",
-    locale: "es-CO",
-    timeZone: "America/Bogota",
-    sourceFormat: "csv",
-    sourceChannel: "statement-upload",
-    parserRevision: "parser-v1",
-    extractorRevision: "extractor-v1",
-    issues: [{ path: "amount", message: "missing" }],
-    createdAt: timestamp,
-  };
-
-  const decode = Schema.decodeUnknownResult(NeedsReviewItem);
-
+it("refuses evidence of another format than its NeedsReviewItem", () => {
   expect(
-    Result.isSuccess(decode({ ...common, status: "pending", originalEvidence: csvEvidence }))
-  ).toBe(true);
-
-  const mismatchedEvidence = decode({
-    ...common,
-    status: "pending",
-    originalEvidence: xlsxEvidence,
-  });
-
-  expect(Result.isFailure(mismatchedEvidence)).toBe(true);
-  expect(Result.isFailure(mismatchedEvidence) ? String(mismatchedEvidence.failure) : "").toContain(
-    "sourceFormat"
-  );
-  expect(Result.isSuccess(decode({ ...common, status: "expired" }))).toBe(true);
-  expect(
-    Result.isSuccess(
-      decode({
-        ...common,
-        status: "resolved",
-        transactionId,
-        resolvedAt: "2026-08-02T12:00:00Z",
-      })
-    )
-  ).toBe(true);
-
-  for (const value of ["pending", "expired", "resolved"]) {
-    expect(Result.isSuccess(Schema.decodeUnknownResult(NeedsReviewStatus)(value))).toBe(true);
-  }
-
-  for (const value of [
-    "malformed-source-row",
-    "missing-required-fact",
-    "ambiguous-direction",
-    "ambiguous-currency",
-    "canonical-validation-failed",
-    "mapping-unavailable",
-  ]) {
-    expect(Result.isSuccess(Schema.decodeUnknownResult(NeedsReviewReason)(value))).toBe(true);
-  }
+    failurePath(StatementNeedsReviewItem, { ...pendingItem, originalEvidence: xlsxEvidence })
+  ).toStrictEqual(Option.some("sourceFormat"));
 });
 
-it("preserves partial review drafts and requires a Transaction identity only after creation", () => {
-  const metadata = {
-    id: reviewId,
-    source: "statement",
-    revision: 0,
-    timeZone: "America/Bogota",
-    reason: "missing-required-fact",
-    createdAt: "2026-10-22T12:00:00.000Z",
-    expiresAt: "2026-10-23T12:00:00.000Z",
-  };
+it("refuses an email NeedsReviewItem that lacks its sample or names an unavailable model", () => {
+  const refused = [
+    unknownFormat,
+    { ...unknownFormat, ingestSampleId: otherId, reason: "model-unavailable" },
+  ];
 
-  for (const outcome of [
-    { status: "pending" },
-    { status: "created", transactionId },
-    { status: "skipped" },
-    { status: "expired" },
-  ]) {
-    const value = { ...metadata, ...outcome };
-    expect(
-      Schema.encodeSync(ReviewSummary)(Schema.decodeUnknownSync(ReviewSummary)(value))
-    ).toEqual(value);
-  }
-
-  const draft = {
-    amount: "100",
-    currency: "COP",
-    direction: "outflow",
-    counterparty: "Mercado",
-    occurredAt: "2026-10-22T12:00:00Z",
-    categoryId: "10000000-0000-4000-8000-000000000001",
-    userProvidedFields: ["money"],
-  };
-
-  const payload = { id: reviewId, revision: 0, draft };
-
-  const command = Command.SaveDraft.make(
-    Schema.decodeUnknownSync(Command.SaveDraft.mapFields(Struct.omit(["_tag"])))(payload)
-  );
-
-  const encodedCommand = Schema.encodeSync(ReviewCommand)(command);
-
-  expect(encodedCommand).toMatchObject(payload);
-  expect(Schema.decodeSync(ReviewCommand)(encodedCommand)).toEqual(command);
-  expect(
-    Result.isSuccess(Schema.decodeResult(ReviewWorkspaceQuery)({ status: "history", offset: 0 }))
-  ).toBe(true);
-  expect(
-    Result.isFailure(Schema.decodeUnknownResult(ReviewSummary)({ ...metadata, status: "created" }))
-  ).toBe(true);
-  expect(
-    Result.isFailure(
-      Schema.decodeUnknownResult(ReviewSummary)({ ...metadata, status: "pending", transactionId })
-    )
-  ).toBe(true);
+  expect(refused.filter(accepts(EmailNeedsReviewItem))).toStrictEqual([]);
 });
 
-it("validates a bounded opaque forwarding local part without accepting surrounding text", () => {
-  const decode = Schema.decodeUnknownResult(EmailForwardingLocalPart);
-
-  for (const value of ["a".repeat(24), "z0_-".repeat(16)]) {
-    expect(Result.isSuccess(decode(value))).toBe(true);
-  }
-
-  for (const value of [
-    "a".repeat(23),
-    "a".repeat(65),
-    `!${"a".repeat(24)}`,
-    `${"a".repeat(24)}!`,
-    "A".repeat(24),
-  ]) {
-    expect(Result.isFailure(decode(value))).toBe(true);
-  }
-});
-
-it("roundtrips captured facts with their explicit or default policy evidence", () => {
-  for (const currencyBasis of ["explicit", "default"] as const) {
-    for (const dateBasis of ["explicit", "submission-date-default"] as const) {
-      const payload = {
-        extraction: {
-          money: { amount: "100", currency: "COP" },
-          direction: "outflow",
-          occurredAt: "2026-08-01T12:00:00.000Z",
-        },
-        evidence: { currencyBasis, dateBasis, revision: "capture-v1" },
-      };
-
-      const value = Interpretation.Extracted.make(
-        Schema.decodeUnknownSync(Interpretation.Extracted.mapFields(Struct.omit(["_tag"])))(payload)
-      );
-
-      const encoded = Schema.encodeSync(CaptureInterpretation)(value);
-
-      expect(encoded).toMatchObject(payload);
-      expect(Schema.decodeSync(CaptureInterpretation)(encoded)).toEqual(value);
-    }
-  }
-
-  const review = Interpretation.NeedsReview.make({ reason: "invalid-occurrence" });
-
-  const encodedReview = Schema.encodeSync(CaptureInterpretation)(review);
-
-  expect(encodedReview).toEqual({ ...review });
-  expect(Schema.decodeSync(CaptureInterpretation)(encodedReview)).toEqual(review);
-});
-
-it("roundtrips pending email review with or without retained raw evidence and after expiry", () => {
-  const base = {
-    id: reviewId,
-    receivedEmailId: submissionId,
-    serviceMarket: "CO",
-    locale: "es-CO",
-    timeZone: "America/Bogota",
-    sourceFormat: "notification-email",
-    sourceChannel: "forwarded-email",
-    sourceProvider: "cloudflare-email",
-    messageEvidence: {
-      channel: "email",
-      provider: "cloudflare-email",
-      providerMessageId: "message-1",
-    },
-    parserRevision: "parser-v1",
-    extractorRevision: "extractor-v1",
-    issues: [],
-    createdAt: "2026-08-01T12:00:00.000Z",
-  };
-
-  for (const state of [
-    { status: "pending", reason: "unknown-format", ingestSampleId: stagingId },
-    { status: "pending", reason: "provider-retrieval-failed" },
-    { status: "expired", reason: "consent-revoked" },
-  ]) {
-    const value = { ...base, ...state };
-    expect(
-      Schema.encodeSync(EmailNeedsReviewItem)(Schema.decodeUnknownSync(EmailNeedsReviewItem)(value))
-    ).toEqual(value);
-  }
-
-  expect(
-    Schema.decodeUnknownOption(EmailNeedsReviewItem)({
-      ...base,
-      status: "pending",
-      reason: "unknown-format",
-    })._tag
-  ).toBe("None");
-});
-
-it("roundtrips media review after acceptance and after raw material expiry", () => {
-  for (const status of ["pending", "expired"]) {
-    const value = {
-      id: reviewId,
-      mediaSubmissionId: submissionId,
-      reason: "extraction-unavailable",
-      serviceMarket: "CO",
-      locale: "es-CO",
-      timeZone: "America/Bogota",
-      sourceChannel: "whatsapp",
-      sourceFormat: "image",
-      status,
-      createdAt: "2026-08-01T12:00:00.000Z",
-    };
-
-    expect(
-      Schema.encodeSync(MediaNeedsReviewItem)(Schema.decodeUnknownSync(MediaNeedsReviewItem)(value))
-    ).toEqual(value);
-  }
-});
-
-it("counts skipped and abandoned statement rows as accounted-for outcomes", () => {
-  const value = {
-    inputRows: 10,
-    acceptedRows: 1,
-    needsReviewRows: 2,
-    skippedRows: 3,
-    abandonedRows: 4,
-  };
-
-  expect(Result.isSuccess(Schema.decodeResult(StatementAccounting)(value))).toBe(true);
-  expect(
-    Result.isFailure(Schema.decodeResult(StatementAccounting)({ ...value, inputRows: 9 }))
-  ).toBe(true);
+it("keeps a staged statement and a queued submission for exactly 24 hours", () => {
+  expect([
+    statementStagingLifetimeMilliseconds,
+    statementSubmissionRetentionMilliseconds,
+  ]).toStrictEqual([86_400_000, 86_400_000]);
 });

@@ -14,17 +14,25 @@ import {
   runLocalMutation,
 } from "~/canonical-admission/canonical-admission";
 import { preserveStoreAlarm, withStoreAdmission } from "~/runtime/sqlite/sqlite";
-import { readLocalFactPage, readLocalFactSnapshot } from "~/transactions/transactions";
+import {
+  readLocalFactPage,
+  readLocalFactSnapshot,
+  readLocalPlanningReferences,
+} from "~/transactions/transactions";
 import { RecurringUnavailable, recurringDiscoveryIntervalMs } from "~/recurring/recurring-contract";
 import { type EvaluationStore, advanceEvaluation } from "./evaluation";
 import { pageSize } from "./models";
-import { Cursor, maximumCursorLength, pageData, readStatus } from "./query";
+import { Cursor, maximumCursorLength, pageData, readRows, readStatus } from "./query";
 
 const unavailable = (): RecurringUnavailable => new RecurringUnavailable({ cause: Option.none() });
 
 const weekMs = 604800000;
 
-const checkpointDelayMs = 60_000;
+const checkpointDelayMs = 5_000;
+
+const stepsPerAlarm = 64;
+
+const factsPerAlarm = 2048;
 
 const schedule = Schema.Struct({
   phase: Schema.Literals(["complete", "scan", "detect"]),
@@ -113,7 +121,7 @@ export const repairSeriesAlarm = Effect.fn(function* (
     : false;
 });
 
-export const recoverSeries = Effect.fn(function* (
+const advanceSeries = Effect.fn(function* (
   current: number,
   storage: DurableObjectStorage,
   owns: (id: string) => boolean
@@ -121,25 +129,44 @@ export const recoverSeries = Effect.fn(function* (
   return yield* withStoreAdmission((admitGrowth) =>
     Effect.gen(function* () {
       const pending = yield* ownerSchedule(current, owns);
-      const idle = { attempted: 0, failed: 0 };
 
-      if (Option.isNone(pending)) return idle;
+      if (Option.isNone(pending)) return Option.none();
       const { context, snapshot, due } = pending.value;
 
       if (due > current) {
         yield* preserveStoreAlarm(storage, due);
 
-        return idle;
+        return Option.none();
       }
 
       yield* admitGrowth;
       const store = localEvaluation(yield* SqliteClient, context);
-      yield* advanceEvaluation({ work: store, snapshot });
+      const examinedFacts = yield* advanceEvaluation({ work: store, snapshot });
       yield* preserveStoreAlarm(storage, current + checkpointDelayMs);
 
-      return { attempted: 1, failed: 0 };
+      return Option.some(examinedFacts);
     })
   );
+});
+
+export const recoverSeries = Effect.fn(function* (
+  current: number,
+  storage: DurableObjectStorage,
+  owns: (id: string) => boolean
+) {
+  let attempted = 0,
+    examinedFacts = 0;
+
+  while (attempted < stepsPerAlarm && examinedFacts < factsPerAlarm) {
+    const step = yield* advanceSeries(current, storage, owns);
+
+    if (Option.isNone(step)) break;
+    attempted += 1;
+    examinedFacts += step.value;
+    yield* Effect.yieldNow;
+  }
+
+  return { attempted, failed: 0 };
 });
 
 const invalid = (): CanonicalRejection => validationRejection("Invalid recurring-series cursor.");
@@ -170,15 +197,18 @@ const browse = Effect.fn(function* (cursor: Option.Option<typeof Cursor.Type>, u
     return yield* invalid();
   }
 
-  const start = Option.match(cursor, {
-    onNone: () => ({ currency: "", key: "", id: "" }),
-    onSome: (entry) => entry,
-  });
+  const start = Option.getOrElse(cursor, () => ({ currency: "", key: "", id: "" }));
 
-  const rows =
-    yield* sql`SELECT currency,counterparty_key,id,series_json FROM recurring_series WHERE user_id=${user} AND valid=1 AND (currency,counterparty_key,id)>(${start.currency},${start.key},${start.id}) ORDER BY currency,counterparty_key,id LIMIT ${pageSize + 1}`;
+  const rows = yield* readRows(
+    yield* sql`SELECT currency,counterparty_key,id,series_json,evidence_json AS evidence FROM recurring_series WHERE user_id=${user} AND valid=1 AND (currency,counterparty_key,id)>(${start.currency},${start.key},${start.id}) ORDER BY currency,counterparty_key,id LIMIT ${pageSize + 1}`
+  );
 
-  const data = yield* pageData({ raw: rows, status });
+  const latest = yield* readLocalPlanningReferences(
+    user,
+    rows.map(({ evidence }) => evidence.latestTransactionId)
+  );
+
+  const data = yield* pageData({ rows, latest, status });
 
   return {
     status: 200,

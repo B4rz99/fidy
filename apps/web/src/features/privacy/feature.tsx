@@ -1,11 +1,6 @@
 import { PendingRead } from "@/ui/components/pending-read";
 
-import {
-  ArrowUpRight01Icon,
-  CreditCardIcon,
-  Mail01Icon,
-  Shield01Icon,
-} from "@hugeicons/core-free-icons";
+import ArrowUpRight01Icon from "@hugeicons/core-free-icons/ArrowUpRight01Icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { ErasureRequest } from "./erasure-request";
 import { useAtomRefresh, useAtomSet, useAtomValue } from "@effect/atom-react";
@@ -30,10 +25,12 @@ const consentKey = "processing-consent";
 
 class WithdrawalUnconfirmed extends Data.TaggedError("WithdrawalUnconfirmed") {}
 
-const makeWithdrawal = (client: WebAuthClient): Atom.AtomResultFn<void, void, unknown> =>
-  client.runtime.fn<void>()(() =>
+const makeWithdrawal = (client: WebAuthClient): Atom.AtomResultFn<string, void, unknown> =>
+  client.runtime.fn<string>()((decisionReference) =>
     client.pipe(
-      Effect.flatMap((api) => api.processingConsent.withdraw({ payload: { confirm: true } })),
+      Effect.flatMap((api) =>
+        api.processingConsent.withdraw({ payload: { confirm: true, decisionReference } })
+      ),
       Effect.flatMap((receipt) =>
         receipt.status === "Revoked"
           ? Reactivity.invalidate([consentKey])
@@ -91,7 +88,7 @@ const ConsentReceipt = ({
         {formatPrivacyTime(value.withdrawal.occurredAtMs)}
       </time>
     </p>
-    <p>El retiro está registrado. La eliminación de datos requiere una solicitud separada.</p>
+    <p>La eliminación de datos requiere una solicitud separada.</p>
   </section>
 );
 
@@ -147,27 +144,18 @@ const PrivacyExplanation = ({
         </output>
       ) : null}
     </div>
-    <div className="settings-section-description">
-      <p>
-        Retirarla detiene nuevas solicitudes. Las que ya están en espera o en curso pueden terminar.
-      </p>
-      <p>No elimina tus datos, cancela tu suscripción ni revoca por separado un token.</p>
-    </div>
+    <p className="settings-section-description">
+      Retirarla detiene nuevas solicitudes; no elimina tus datos ni cancela tu suscripción.
+    </p>
   </>
 );
 
 const RightsContact = (): JSX.Element => (
   <section className="settings-section">
-    <div className="settings-section-icon settings-contact-icon">
-      <HugeiconsIcon icon={Mail01Icon} size={32} aria-hidden="true" />
-    </div>
     <div className="settings-section-body flex flex-col gap-4">
       <h2 id="privacy-rights-contact-title" className="settings-section-title">
         Solicitudes sobre tus datos
       </h2>
-      <p className="settings-section-description">
-        Puedes escribirnos incluso sin iniciar sesión ni aceptar de nuevo el tratamiento.
-      </p>
       <a className="underline" href="mailto:obarboza@fidyapp.com">
         obarboza@fidyapp.com
       </a>
@@ -187,9 +175,6 @@ const AuthorizationSection = ({
   children: ReactNode;
 }>): JSX.Element => (
   <section className="settings-section" aria-label="Autorización de tratamiento">
-    <div className="settings-section-icon">
-      <HugeiconsIcon icon={Shield01Icon} size={32} aria-hidden="true" />
-    </div>
     <div className="settings-section-body">
       <PrivacyExplanation status={status} />
       {children}
@@ -217,15 +202,8 @@ const PrivacyWorkspace = ({
 
 const SavedTransactionsLink = (): JSX.Element => (
   <section className="settings-section">
-    <div className="settings-section-icon">
-      <HugeiconsIcon icon={CreditCardIcon} size={32} aria-hidden="true" />
-    </div>
     <div className="settings-section-body">
       <h2 className="settings-section-title">Tus transacciones guardadas</h2>
-      <div className="settings-section-description">
-        <p>Puedes consultarlas gratis tras retirar la autorización, en modo de solo lectura.</p>
-        <p>Requiere un inicio de sesión reciente. No reactiva el tratamiento.</p>
-      </div>
       <div className="settings-section-actions">
         <div>
           <Button
@@ -256,6 +234,26 @@ const consentStatusQuery = (
     timeToLive: "0 seconds",
   });
 
+const PrivacyLogin = (): JSX.Element => (
+  <div>
+    <Button
+      contentLayout="wrap"
+      variant="outline"
+      nativeButton={false}
+      render={<Link to="/login" reloadDocument />}
+    >
+      Iniciar sesión
+    </Button>
+  </div>
+);
+
+const activeReference = (
+  status: CanonicalQueryState<ProcessingConsentStatus, unknown>
+): Option.Option<string> =>
+  Predicate.isTagged(status, "Ready") && status.value.status === "Granted"
+    ? Option.some(status.value.decisionReference)
+    : Option.none();
+
 export const PrivacyFeature = (): JSX.Element => {
   const client = useRouter().options.context.webAuthClient;
 
@@ -272,14 +270,17 @@ export const PrivacyFeature = (): JSX.Element => {
   const [command] = useState(() => makeWithdrawal(client));
   const result = useAtomValue(command);
   const withdraw = useAtomSet(command);
-  const [confirmed, setConfirmed] = useState(false);
+
+  const reference = activeReference(status);
+  const [confirmed, setConfirmed] = useState(() => Option.none<string>());
+  const checked = Option.filter(confirmed, (id) => Option.contains(reference, id));
   const busy = result.waiting || (Predicate.isTagged(status, "Ready") && status.waiting);
 
   return (
     <PrivacyWorkspace
       busy={busy}
       checkStatus={() => {
-        setConfirmed(false);
+        setConfirmed(Option.none());
         withdraw(Atom.Reset);
         refresh();
       }}
@@ -289,9 +290,11 @@ export const PrivacyFeature = (): JSX.Element => {
           <WithdrawalChoice
             disabled={busy || !Predicate.isTagged(result, "Initial")}
             waiting={result.waiting}
-            confirmed={confirmed}
-            confirm={setConfirmed}
-            withdraw={() => withdraw()}
+            confirmed={Option.isSome(checked)}
+            confirm={(accepted) => setConfirmed(accepted ? reference : Option.none())}
+            withdraw={() => {
+              if (Option.isSome(checked)) withdraw(checked.value);
+            }}
           />
         </ConsentContent>
         {Predicate.isTagged(result, "Failure") ? (
@@ -300,18 +303,7 @@ export const PrivacyFeature = (): JSX.Element => {
             <AlertDescription>Consulta el estado antes de volver a intentarlo.</AlertDescription>
           </Alert>
         ) : null}
-        {Predicate.isTagged(status, "Failure") ? (
-          <div>
-            <Button
-              contentLayout="wrap"
-              variant="outline"
-              nativeButton={false}
-              render={<Link to="/login" reloadDocument />}
-            >
-              Iniciar sesión
-            </Button>
-          </div>
-        ) : null}
+        {Predicate.isTagged(status, "Failure") ? <PrivacyLogin /> : null}
       </AuthorizationSection>
       <AuthorizationCopy client={client} />
       <SavedTransactionsLink />

@@ -72,7 +72,7 @@ export class WebAuthApi extends HttpApi.make("webAuth")
   .add(OAuthConnectionsGroup)
   .addHttpApi(ConnectionBrowserApi)
   .add(BrowserPairingEmailAuthenticationWebAuthGroup)
-  .annotate(OpenApi.Title, "fidy-ai WebAuth API") {}
+  .annotate(OpenApi.Title, "fidy WebAuth API") {}
 
 export type WebAuthApiGroups =
   typeof WebAuthApi extends HttpApi.HttpApi<infer _Identifier, infer Groups> ? Groups : never;
@@ -81,6 +81,7 @@ export const webAuthenticationEndpoints = {
   startPairing: BrowserLoginWebAuthGroup.endpoints.startPairing,
   redeemPairing: BrowserLoginWebAuthGroup.endpoints.redeemPairing,
   logout: BrowserLoginWebAuthGroup.endpoints.logout,
+  logoutEverywhere: BrowserLoginWebAuthGroup.endpoints.logoutEverywhere,
   startEmail: BrowserPairingEmailAuthenticationWebAuthGroup.endpoints.start,
   completeEmail: BrowserPairingEmailAuthenticationWebAuthGroup.endpoints.complete,
   requestReplacement: EmailAuthenticationGroup.endpoints.requestEmailReplacement,

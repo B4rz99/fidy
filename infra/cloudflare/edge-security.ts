@@ -1,9 +1,6 @@
 import { browserSessionBindingPath } from "@fidy/server/browser-transport";
 
-import {
-  microsoftProviderPaths,
-  providerPaths,
-} from "../../apps/server/src/provider-authentication/declarations";
+import { webProviderPaths } from "../../apps/server/src/provider-authentication/declarations";
 import { ProcessingConsentGroup } from "../../apps/server/src/processing-consent/declarations";
 import { connectionBrowserPaths } from "../../apps/server/src/connections/declarations";
 import { oauthPaths } from "../../apps/server/src/oauth-agents/declarations";
@@ -12,7 +9,7 @@ import {
   emailReplacementCompletionPath,
   emailReplacementPath,
 } from "@fidy/server/email-authentication-api";
-import { statementStagingPath } from "@fidy/server/ingestion-contract";
+import { statementStagingPath, submittedFilePathPrefix } from "@fidy/server/ingestion-contract";
 import type * as Cloudflare from "@alchemy.run/cloudflare";
 import { browserOrigins, productionTopology } from "../../apps/server/src/runtime/runtime-contract";
 import { refundSupportBasePath } from "../../apps/server/src/subscription/subscription-contract";
@@ -131,8 +128,7 @@ const reservedRateLimitPaths = [
   "/cli/latest.txt",
   "/health",
   ...Object.values(oauthPaths),
-  ...Object.values(providerPaths),
-  ...Object.values(microsoftProviderPaths),
+  ...Object.values(webProviderPaths).flatMap((paths) => Object.values(paths)),
   ...Object.values(connectionBrowserPaths),
   ...Object.values(ProcessingConsentGroup.endpoints).map((endpoint) => endpoint.path),
   reservedIngress.httpCallbacks.kapso.path,
@@ -144,6 +140,9 @@ const reservedRateLimitPaths = [
   "/web/hosted-turns",
   "/web/hosted-turns/delivery",
   "/web/hosted-turns/progress",
+  "/web/hosted-turns/conversations",
+  "/web/hosted-turns/conversation",
+  "/web/hosted-turns/conversation/forget",
   "/web/subscription/payment-enrollments/availability",
   "/web/subscription/payment-enrollments/prepare",
   "/web/subscription/payment-enrollments/submit",
@@ -175,6 +174,7 @@ const paramPrefixes = Array.from(
     ...declaredRoutes
       .filter((route) => route.includes(":"))
       .map((route) => route.slice(0, route.indexOf(":"))),
+    submittedFilePathPrefix,
     "/web/subscription/payment-enrollments/",
     "/web/subscription/billing-attempts/",
     `${refundSupportBasePath}/`,

@@ -8,16 +8,16 @@ import { groupMoney } from "~/kernel/money.pure";
 import { InsightEvent, InsightEventId, ScheduleId, ScheduleVersion } from "~/insights/model.pure";
 import { budgetAlertDeadline } from "~/insights/decisions.pure";
 import { protectConsentStatement } from "~/consent/operations";
-import { formatWhatsAppDate, formatWhatsAppMoney } from "~/whatsapp/operations";
+import { formatWhatsAppMoney, formatWhatsAppMonth } from "~/whatsapp/operations";
 import { newId } from "~/secret-material/secret-material";
 import { readLocalTransactionAggregate } from "~/transactions/transactions";
 import { assembleBudgetReport } from "./budget-report";
 import { budgetPeriod } from "./budget-queries";
 import { localMonth, plannedBudgets } from "./sqlite-planning";
 
-const crossingCodec = Schema.fromJsonString(Schema.toCodecJson(BudgetCrossing));
+const crossingCodec = BudgetCrossing.pipe(Schema.toCodecJson, Schema.fromJsonString);
 
-const eventCodec = Schema.fromJsonString(Schema.toCodecJson(InsightEvent));
+const eventCodec = InsightEvent.pipe(Schema.toCodecJson, Schema.fromJsonString);
 
 const currentCaps = Effect.fn(function* (user: UserId, now: DateTime.Utc) {
   const sql = yield* SqliteClient;
@@ -41,7 +41,7 @@ const currentCaps = Effect.fn(function* (user: UserId, now: DateTime.Utc) {
 
   const caps = yield* plannedBudgets(
     user,
-    Option.some(localMonth({ now, zone: context.timeZone })),
+    localMonth({ now, zone: context.timeZone }),
     Option.none()
   );
 
@@ -136,9 +136,7 @@ const evaluate = Effect.fn(function* (
   const [category] = yield* sql`SELECT label FROM categories WHERE id=${budget.categoryId}`;
   const label = yield* Schema.decodeUnknownEffect(Schema.String)(category?.label);
 
-  const monthName = formatWhatsAppDate(
-    localMonth({ now: period.from, zone: period.timeZone }) + "-01"
-  ).replace(/^1 de /u, "");
+  const monthName = formatWhatsAppMonth(localMonth({ now: period.from, zone: period.timeZone }));
 
   const message = `Llevas ${formatWhatsAppMoney(status.spent)} de los ${formatWhatsAppMoney(budget.cap)} de tu presupuesto de ${label} para ${monthName}. Alcanzaste el ${newlyReached.map((threshold) => threshold + "%").join(" y el ")}.`;
   yield* sql`INSERT INTO category_alert_groups VALUES(${group},${grantId.value},${message},${budgetAlertDeadline({ detectedAt: now, monthEnd: period.to }).epochMilliseconds},${now.epochMilliseconds})`;

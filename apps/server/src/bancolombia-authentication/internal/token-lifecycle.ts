@@ -129,17 +129,19 @@ const cleanupToken = (
 export const revokeGrant = (input: Cleanup): Effect.Effect<void, BancolombiaAuthenticationFailed> =>
   Effect.gen(function* () {
     const tokens: ReadonlyArray<Token> = [
-      ...Option.toArray(
-        Option.map(input.grant.refreshToken, (token): Token => ({
+      ...input.grant.refreshToken.pipe(
+        Option.map((token): Token => ({
           token,
           tokenType: "refresh_token",
-        }))
+        })),
+        Option.toArray
       ),
-      ...Option.toArray(
-        Option.map(input.grant.accessToken, (token): Token => ({
+      ...input.grant.accessToken.pipe(
+        Option.map((token): Token => ({
           token,
           tokenType: "access_token",
-        }))
+        })),
+        Option.toArray
       ),
     ];
 
@@ -156,4 +158,4 @@ export const revokeGrant = (input: Cleanup): Effect.Effect<void, BancolombiaAuth
     );
 
     if (!cleaned.every(Boolean)) return yield* failed();
-  }).pipe(Effect.timeout("60 seconds"), Effect.mapError(failed));
+  });

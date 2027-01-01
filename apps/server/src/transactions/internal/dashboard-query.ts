@@ -3,6 +3,7 @@ import { Option, Schema } from "effect";
 import { Money } from "~/kernel/money.pure";
 import { Category } from "~/categories/model.pure";
 import { Transaction } from "~/transactions/model.pure";
+import { containsText } from "./transaction-history";
 
 import type { DashboardTransactionFact } from "~/transactions/transactions-contract";
 
@@ -67,18 +68,8 @@ const recentOrder = `effective.occurred_at_ms DESC, effective.created_at_ms DESC
 
 const categoryWindowOrder = `occurred_at_ms DESC, created_at_ms DESC, id DESC`;
 
-const listSearchText = [
-  ["Á", "á"],
-  ["É", "é"],
-  ["Í", "í"],
-  ["Ó", "ó"],
-  ["Ú", "ú"],
-  ["Ü", "ü"],
-  ["Ñ", "ñ"],
-].reduce(
-  (expression, [upper, lower]) => `replace(${expression}, '${upper}', '${lower}')`,
-  "coalesce(effective.counterparty, '') || ' ' || coalesce(effective.notes, '')"
-);
+const listSearchText =
+  "coalesce(effective.counterparty, '') || ' ' || coalesce(effective.notes, '')";
 
 type ListInput = Readonly<{
   userId: string;
@@ -111,15 +102,13 @@ const searchPage = ({ userId, categories, limit }: ListInput, search: string): O
       ? ""
       : `AND effective.category_id IN (${categories.map(() => "?").join(",")})`;
 
-  const text = search.toLocaleLowerCase("es-CO");
-
   return {
     sql: `SELECT ${selectedColumns}
     FROM transaction_projection_leaf effective INDEXED BY transaction_projection_leaf_recent
     WHERE effective.user_id = ?
-      ${categoryPredicate} AND instr(lower(${listSearchText}), ?) > 0
+      ${categoryPredicate} AND ${containsText(listSearchText)}
     ORDER BY ${recentOrder} LIMIT ?`,
-    params: [userId, ...categories, text, limit],
+    params: [userId, ...categories, search, limit],
   };
 };
 

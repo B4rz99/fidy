@@ -106,7 +106,18 @@ export type HostedEmailCategorizationContext = Readonly<{
   categories: ReadonlyArray<CategoryLabel>;
 }>;
 
+export type HostedStatementLayoutContext = Readonly<{
+  rows: ReadonlyArray<ReadonlyArray<ModelSafeText>>;
+}>;
+
+export type HostedPhoto = Readonly<{
+  mediaType: "image/jpeg" | "image/png";
+  base64: string;
+}>;
+
 export type HostedStructuredInput =
+  | Readonly<{ purpose: "receipt-reading"; context: HostedPhoto }>
+  | Readonly<{ purpose: "statement-layout"; context: HostedStatementLayoutContext }>
   | Readonly<{ purpose: "conversation-compaction"; context: HostedStructuredContext }>
   | Readonly<{ purpose: "notification-email-extraction"; context: HostedEmailExtractionContext }>
   | Readonly<{
@@ -255,8 +266,14 @@ type OpenAiFunctionCall = Readonly<{
   function: Readonly<{ name: string; arguments: string }>;
 }>;
 
+type OpenAiImage = Readonly<{
+  type: "image_url";
+  image_url: Readonly<{ url: string; detail: "high" }>;
+}>;
+
 type OpenAiInputItem =
-  | Readonly<{ role: "system" | "user"; content: string }>
+  | Readonly<{ role: "system"; content: string }>
+  | Readonly<{ role: "user"; content: string | readonly [OpenAiImage] }>
   | (Readonly<{
       role: "assistant";
       content: typeof ChatContent.Type;

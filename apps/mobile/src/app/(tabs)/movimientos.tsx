@@ -1,17 +1,8 @@
-import { useLocalSearchParams } from "expo-router";
 import type { JSX } from "react";
-import { movimientosFilterAt } from "../../navigation/routes";
-import { Placeholder } from "../../ui/placeholder";
+import { HistoryWithReviewsFeature } from "@/features/needs-review/feature";
+import { UploadCardsFeature } from "@/features/upload/feature";
+import { addedAtom } from "@/features/upload/model";
 
 export default function MovimientosRoute(): JSX.Element {
-  return (
-    <Placeholder
-      title="Movimientos"
-      detail={
-        "category" in movimientosFilterAt(useLocalSearchParams())
-          ? "Tus transacciones de esta categoría llegarán aquí pronto."
-          : "Tus transacciones llegarán aquí pronto."
-      }
-    />
-  );
+  return <HistoryWithReviewsFeature notice={<UploadCardsFeature />} noticesAddedAtom={addedAtom} />;
 }

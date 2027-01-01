@@ -1,9 +1,9 @@
 import type { PATActivityAuthority } from "~/audit/declarations";
 import type { UserId } from "~/identity/model.pure";
 import { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
-import { Effect, Option, Schema } from "effect";
-import { ActivePATList, TokenShortId } from "~/tokens/model.pure";
-import { PATActivity } from "~/tokens/declarations";
+import { type Data, Effect, Option, Schema } from "effect";
+import { ActivePATList, PATRecipientLabel, TokenShortId } from "~/tokens/model.pure";
+import { PATActivity, PATRevocationAuthority } from "~/tokens/declarations";
 import {
   patIdentityQuery,
   preparePATActivityMetadata,
@@ -21,10 +21,10 @@ import {
 } from "~/consent/operations";
 import {
   preparePATActivity,
-  recordAllPATRevocations,
   recordOnePATRevocation,
   recordPATActivityQuery,
   recordPATList,
+  recordPATRevocationCall,
 } from "~/audit/operations";
 import { type CatalogOperation } from "~/canonical-catalog/declarations";
 import { liveWebSessionAuthority } from "~/identity/operations";
@@ -36,6 +36,8 @@ import {
   unauthenticatedRejection,
 } from "~/canonical-admission/canonical-admission-contract";
 import { readBoundWebSessionProof } from "~/web-session/web-session";
+import { freshSessionConditions } from "~/web-session/operations";
+import { quoteUntrustedWhatsAppText } from "~/whatsapp/operations";
 import { newId } from "~/secret-material/secret-material";
 import { PATUnavailable } from "~/tokens/tokens-contract";
 
@@ -64,18 +66,16 @@ const ok = (data: Schema.Json): LocalMutationResult => ({
 export const isPATManagement = (id: string): boolean =>
   ["pats.listPATs", "pats.getPATActivity", "pats.revokePAT", "pats.revokeAllPATs"].includes(id);
 
-type Session = Parameters<typeof revokeOnePAT>[0]["session"];
-
 const revokeSingle = Effect.fn(function* ({
-  session,
+  authority,
   current,
   shortId,
 }: {
-  session: Session;
+  authority: PATRevocationAuthority;
   current: number;
   shortId: string;
 }) {
-  const userId = session.user_id,
+  const { userId } = authority,
     sql = yield* SqliteClient;
 
   if (!Schema.is(TokenShortId)(shortId)) return yield* missing();
@@ -89,22 +89,22 @@ const revokeSingle = Effect.fn(function* ({
   const candidates = revocablePATGrants({ userId, shortId: Option.some(shortId), current });
 
   const evidence = yield* changed(
-    revokeOnePATConsent({ session, input: { id: newId(), shortId, current }, candidates })
+    revokeOnePATConsent({ authority, input: { id: newId(), shortId, current }, candidates })
   );
 
   if (evidence.length !== 1) return yield* new PATUnavailable({ cause: Option.none() });
 
-  if ((yield* changed(revokeOnePAT({ session, input: { shortId, current } }))).length !== 1) {
+  if ((yield* changed(revokeOnePAT({ authority, input: { shortId, current } }))).length !== 1) {
     return yield* new PATUnavailable({ cause: Option.none() });
   }
 
-  yield* record(recordOnePATRevocation({ session, input: { id: newId(), shortId, current } }));
+  yield* record(recordOnePATRevocation({ authority, input: { id: newId(), shortId, current } }));
 
   return ok({ shortId });
 });
 
-const revokeAll = Effect.fn(function* (session: Session, current: number) {
-  const userId = session.user_id;
+const revokeAll = Effect.fn(function* (authority: PATRevocationAuthority, current: number) {
+  const { userId } = authority;
 
   const pats = revocablePATGrants({ userId, current, shortId: Option.none() }),
     pairs = revocablePairingGrants(userId);
@@ -113,30 +113,130 @@ const revokeAll = Effect.fn(function* (session: Session, current: number) {
     approvals = yield* read(pairs.statement);
 
   if (
-    (yield* changed(revokeAllPATConsents({ session, current, candidates: pats }))).length !==
+    (yield* changed(revokeAllPATConsents({ authority, current, candidates: pats }))).length !==
     grants.length
   ) {
     return yield* new PATUnavailable({ cause: Option.none() });
   }
 
-  const revoked = yield* changed(revokeEveryPAT({ session, current }));
+  const revoked = yield* changed(revokeEveryPAT({ authority, current }));
 
   if (revoked.length !== grants.length) return yield* new PATUnavailable({ cause: Option.none() });
 
   if (
-    (yield* changed(revokeAllPairingConsents({ session, current, candidates: pairs }))).length !==
+    (yield* changed(revokeAllPairingConsents({ authority, current, candidates: pairs }))).length !==
     approvals.length
   ) {
     return yield* new PATUnavailable({ cause: Option.none() });
   }
 
-  if ((yield* changed(revokeEveryPairing({ session, current }))).length !== approvals.length) {
+  if ((yield* changed(revokeEveryPairing(authority))).length !== approvals.length) {
     return yield* new PATUnavailable({ cause: Option.none() });
   }
 
-  yield* record(recordAllPATRevocations({ session, input: { id: newId(), current } }));
+  yield* record(
+    recordPATRevocationCall({
+      authority,
+      input: { id: newId(), current, operation: "pats.revokeAllPATs", outcome: "accepted" },
+    })
+  );
 
   return ok({ revokedCount: revoked.length });
+});
+
+type HostedAuthority = Data.TaggedEnum.Value<PATRevocationAuthority, "HostedTurn">;
+
+const Grant = Schema.Struct({
+  id: Schema.String,
+  recipientLabel: PATRecipientLabel,
+  shortId: TokenShortId,
+});
+
+const describeGrant = ({ recipientLabel, shortId }: typeof Grant.Type): string =>
+  `${quoteUntrustedWhatsAppText(recipientLabel)}, con código ${shortId}`;
+
+const readRevocableGrants = Effect.fnUntraced(function* (
+  input: Parameters<typeof revocablePATGrants>[0]
+) {
+  const { statement } = revocablePATGrants(input);
+
+  return yield* Schema.decodeUnknownEffect(Schema.Array(Grant))(
+    yield* read({
+      sql: `SELECT id,recipient_label AS recipientLabel,short_id AS shortId FROM pats WHERE id IN (SELECT id FROM (${statement.sql})) ORDER BY created_at_ms,id`,
+      params: statement.params,
+    })
+  );
+});
+
+type HostedRevocation = Readonly<{ authority: HostedAuthority; current: number }>;
+
+const recordRefusal = (
+  { authority, current }: HostedRevocation,
+  operation: "pats.revokePAT" | "pats.revokeAllPATs"
+): ReturnType<typeof record> =>
+  record(
+    recordPATRevocationCall({
+      authority,
+      input: { id: newId(), current, operation, outcome: "rejected" },
+    })
+  );
+
+export const prepareRevocation = Effect.fn(function* (
+  { authority, current }: HostedRevocation,
+  shortId: string
+) {
+  const [grant] = yield* readRevocableGrants({
+    userId: authority.userId,
+    current,
+    shortId: Option.some(shortId),
+  });
+
+  if (grant === undefined) {
+    yield* recordRefusal({ authority, current }, "pats.revokePAT");
+
+    return yield* notFoundRejection("No active PAT has that short id.");
+  }
+
+  return {
+    targets: ["pat:" + grant.id],
+    review: Effect.succeed({
+      effect: `Revocar el token ${describeGrant(grant)}. Dejará de funcionar de inmediato y no se puede recuperar.`,
+      revision: grant.id,
+    }),
+    commit: revokeSingle({ authority, current, shortId }),
+  };
+});
+
+export const prepareRevocationOfAll = Effect.fn(function* ({
+  authority,
+  current,
+}: HostedRevocation) {
+  const { userId } = authority;
+  const grants = yield* readRevocableGrants({ userId, current, shortId: Option.none() });
+
+  const approvals = yield* Schema.decodeUnknownEffect(
+    Schema.Array(Schema.Struct({ id: Schema.String }))
+  )(yield* read(revocablePairingGrants(userId).statement));
+
+  if (grants.length + approvals.length === 0) {
+    yield* recordRefusal({ authority, current }, "pats.revokeAllPATs");
+
+    return yield* notFoundRejection("No active PAT or approved PAT pairing to revoke.");
+  }
+
+  return {
+    targets: ["pats"],
+    review: Effect.succeed({
+      effect: [
+        `Revocar todos tus tokens. Activos: ${grants.length}. Aprobados sin usar: ${approvals.length}. Dejarán de funcionar de inmediato y no se pueden recuperar. Las conexiones MCP no cambian.`,
+        ...grants.map((grant) => `- ${describeGrant(grant)}`),
+      ].join("\n"),
+      revision: yield* Schema.encodeEffect(Schema.String.pipe(Schema.Array, Schema.fromJsonString))(
+        [...grants.map(({ id }) => id), ...approvals.map(({ id }) => id).toSorted()]
+      ),
+    }),
+    commit: revokeAll(authority, current),
+  };
 });
 
 const absentCredential = (): CanonicalRejection =>
@@ -174,8 +274,6 @@ export const dispatchManagement = Effect.fn(function* (unit: {
         return yield* readActivity({ authority, userId, current, shortId });
       }
 
-      const session = { id: binding, user_id: userId };
-
       const fresh =
         yield* sql`SELECT 1 FROM web_sessions WHERE id=${binding} AND user_id=${userId} AND fresh_until_ms>${current}`;
 
@@ -183,11 +281,17 @@ export const dispatchManagement = Effect.fn(function* (unit: {
         return yield* absentCredential();
       }
 
+      const revoking = PATRevocationAuthority.WebSession({
+        userId,
+        sessionId: binding,
+        live: freshSessionConditions({ session: { id: binding, user_id: userId }, current }),
+      });
+
       if (id === "pats.revokePAT") {
-        return yield* revokeSingle({ session, current, shortId });
+        return yield* revokeSingle({ authority: revoking, current, shortId });
       }
 
-      return yield* revokeAll(session, current);
+      return yield* revokeAll(revoking, current);
     }),
   };
 });

@@ -1,30 +1,83 @@
 import { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
 import { Clock, Effect, Option, Predicate, Schema } from "effect";
 import { CanonicalOperationId } from "~/canonical-operations/model.pure";
+import { AgentUnavailable } from "~/agent/agent-contract";
+import { hostedSessionIdleMilliseconds } from "~/agent/decisions.pure";
 import { TranscriptText } from "~/agent/model.pure";
+import { UserId } from "~/identity/model.pure";
+import {
+  type StatementCapacityRefusal,
+  retainLocalStatementDocumentOrigin,
+} from "~/ingestion/ingestion";
+import type { NativeStatementDocument } from "~/ingestion/ingestion-contract";
 import { applyTool } from "./local-tool";
 import { type HostedCatalog, type LocalTurn } from "./local-turn";
 import { liveTurn, propose } from "./local-turn-store";
 import { preserveStoreAlarm } from "~/runtime/sqlite/sqlite";
 
-const recheckMs = 1000;
+const recheckMs = 15_000;
+
+export const documentInProgress = Effect.fn(function* (turn: LocalTurn) {
+  const sql = yield* SqliteClient;
+
+  const pending =
+    yield* sql`SELECT 1 FROM hosted_whatsapp_inbound i WHERE i.turn_id=${turn.id} AND i.user_id=${turn.user_id} AND i.media_id IS NOT NULL AND EXISTS(SELECT 1 FROM statement_documents d LEFT JOIN statement_submissions s ON s.id=d.id AND s.user_id=i.user_id WHERE d.user_id=i.user_id AND d.message=i.message AND d.portfolio=i.portfolio AND d.unsupported=0 AND d.disposition=0 AND (s.id IS NULL OR s.status IN ('queued','processing')))`;
+
+  return pending.length > 0;
+});
 
 export const waitForDocument = Effect.fn(function* (
   turn: LocalTurn,
   now: number,
   storage: DurableObjectStorage
 ) {
+  if (!(yield* documentInProgress(turn))) return false;
   const sql = yield* SqliteClient;
-
   const next = Math.min(now + recheckMs, turn.deadline_ms);
-
-  const waiting =
-    yield* sql`UPDATE hosted_whatsapp_inbound AS i SET offer_ms=${next} WHERE i.turn_id=${turn.id} AND i.user_id=${turn.user_id} AND i.media_id IS NOT NULL AND EXISTS(SELECT 1 FROM statement_documents d LEFT JOIN statement_submissions s ON s.id=d.id AND s.user_id=i.user_id WHERE d.user_id=i.user_id AND d.message=i.message AND d.portfolio=i.portfolio AND d.unsupported=0 AND d.disposition=0 AND (s.id IS NULL OR s.status IN ('queued','processing'))) RETURNING turn_id`;
-
-  if (waiting.length === 0) return false;
+  yield* sql`UPDATE hosted_whatsapp_inbound SET offer_ms=${next} WHERE turn_id=${turn.id} AND user_id=${turn.user_id}`;
   yield* preserveStoreAlarm(storage, next);
 
   return true;
+});
+
+export const documentRequest = TranscriptText.make("Adjunté un estado de cuenta para procesar.");
+
+const refusalText: Readonly<Record<StatementCapacityRefusal, TranscriptText>> = {
+  "free-statement-used": TranscriptText.make(
+    "Ya usaste tu extracto gratis. Para enviarme más, pasa a Pro."
+  ),
+  "too-many-files": TranscriptText.make(
+    "Por ahora no puedo recibir más extractos. Inténtalo de nuevo en una hora."
+  ),
+};
+
+export const refuseDocument = Effect.fn(function* (
+  turn: LocalTurn,
+  refusal: StatementCapacityRefusal,
+  storage: DurableObjectStorage
+) {
+  const sql = yield* SqliteClient;
+  yield* sql`UPDATE hosted_turns SET state='running' WHERE id=${turn.id} AND user_id=${turn.user_id} AND state='queued'`;
+  yield* preserveStoreAlarm(
+    storage,
+    yield* propose(turn, { text: refusalText[refusal], iteration: 1, cards: [] })
+  );
+});
+
+export const retainOrigin = Effect.fn(function* (
+  turn: LocalTurn,
+  { message, occurredAt }: Pick<typeof NativeStatementDocument.Type, "message" | "occurredAt">
+) {
+  const retained = yield* retainLocalStatementDocumentOrigin({
+    user: UserId.make(turn.user_id),
+    sessionId: turn.session_id,
+    turnId: turn.id,
+    message,
+    occurredAt,
+    expiresAt: turn.start_ms + hostedSessionIdleMilliseconds,
+  });
+
+  if (!retained) return yield* new AgentUnavailable();
 });
 
 const publication = Schema.Struct({
@@ -34,6 +87,10 @@ const publication = Schema.Struct({
   status: Schema.String,
   record: Schema.OptionFromNullOr(Schema.Int),
 });
+
+const unsupportedText = TranscriptText.make(
+  "No puedo leer ese tipo de archivo. Envíame tu extracto en CSV o Excel (.xlsx) sin contraseña, o una foto del recibo enviada como foto."
+);
 
 export const documentReply = Effect.fn(function* (
   turn: LocalTurn,
@@ -48,7 +105,11 @@ export const documentReply = Effect.fn(function* (
   if (doc === undefined) return false;
   const now = yield* Clock.currentTimeMillis;
   yield* liveTurn(turn, now);
-  let text = TranscriptText.make("No se pudo procesar el archivo adjunto.");
+
+  let text =
+    doc.unsupported === 1
+      ? unsupportedText
+      : TranscriptText.make("No se pudo procesar el archivo adjunto.");
 
   if (doc.id !== null) {
     const held = yield* Schema.decodeUnknownEffect(publication)(doc);
@@ -81,7 +142,7 @@ export const documentReply = Effect.fn(function* (
     }
   }
 
-  yield* preserveStoreAlarm(storage, yield* propose(turn, text, 1));
+  yield* preserveStoreAlarm(storage, yield* propose(turn, { text, iteration: 1, cards: [] }));
 
   return true;
 });

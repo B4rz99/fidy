@@ -1,4 +1,4 @@
-import { InformationCircleIcon } from "@hugeicons/core-free-icons";
+import InformationCircleIcon from "@hugeicons/core-free-icons/InformationCircleIcon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type JSX, type ReactNode, useId } from "react";
 import type { AuthenticationProvider } from "@/transport/client";
@@ -7,7 +7,7 @@ import { AlertFeedback } from "@/ui/components/alert-feedback";
 import { focusAlert } from "@/ui/components/focus-alert";
 import { Button } from "@/ui/components/button";
 import { AccountProtectionControl } from "@/ui/components/application";
-import { PopoverDescription, PopoverHeader, PopoverTitle } from "@/ui/components/popover";
+import { PopoverHeader, PopoverTitle } from "@/ui/components/popover";
 import { ProviderIcon } from "@/ui/components/provider-icon";
 
 export const LinkWaitingFeedback = (): JSX.Element => (
@@ -110,16 +110,13 @@ export const LinkOffer = ({
   return (
     <Alert aria-labelledby={title} role="note">
       <AlertTitle id={title}>{offerTitle}</AlertTitle>
-      <AlertDescription>{offerDescription}</AlertDescription>
       {feedback === null ? null : <div className="lg:order-last lg:basis-full">{feedback}</div>}
       <LinkActions waiting={waiting} onStart={onStart} onCancel={onCancel} onDismiss={onDismiss} />
     </Alert>
   );
 };
 
-const offerTitle = "Protege tu cuenta";
-
-const offerDescription = "Vincula Google o Microsoft para recuperarla si pierdes tu WhatsApp.";
+const offerTitle = "Protege tu cuenta con Google o Microsoft";
 
 export const LinkOfferControl = ({
   waiting,
@@ -131,7 +128,6 @@ export const LinkOfferControl = ({
   <AccountProtectionControl label={offerTitle}>
     <PopoverHeader>
       <PopoverTitle>{offerTitle}</PopoverTitle>
-      <PopoverDescription>{offerDescription}</PopoverDescription>
     </PopoverHeader>
     {feedback}
     <LinkActions waiting={waiting} onStart={onStart} onCancel={onCancel} onDismiss={onDismiss} />

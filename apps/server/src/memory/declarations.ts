@@ -38,6 +38,13 @@ const unconfirmedWritePolicy = operationPolicy({
   kind: "mutation",
 });
 
+const hostedConfirmedWritePolicy = operationPolicy({
+  access: userOwnedAgentScoped("write"),
+  requiredTier: "free",
+  agentConfirmation: "hosted-only",
+  kind: "mutation",
+});
+
 const confirmedWritePolicy = operationPolicy({
   access: userOwnedAgentScoped("write"),
   requiredTier: "free",
@@ -79,7 +86,7 @@ export const MemoryGroup = HttpApiGroup.make("memory")
         OpenApi.Description,
         "Replace one current Memory's formatting-normalized prose in place. The id and creation order remain stable; the complete resulting aggregate must fit Memory capacity."
       )
-      .annotateMerge(unconfirmedWritePolicy)
+      .annotateMerge(hostedConfirmedWritePolicy)
   )
   .add(
     HttpApiEndpoint.delete("forget", "/memories/:id", {

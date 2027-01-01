@@ -1,70 +1,64 @@
 import { it } from "@effect/vitest";
-import { Cause, Deferred, Effect, Exit, Fiber, Redacted, Result } from "effect";
-import { Base64Url, Hex } from "effect/encoding";
-import { afterEach, expect, vi } from "vitest";
+import { Cause, Deferred, Effect, Exit, Fiber, PlatformError, Redacted } from "effect";
+import { Hex } from "effect/encoding";
+import { expect, vi } from "vitest";
 import { digestBytes, newId, newSecret, secretDigest } from "./secret-material";
 
-afterEach(() => vi.restoreAllMocks());
+const bytes = new TextEncoder().encode("abc");
 
-it.effect("keeps persisted SHA-256 bytes and purpose-qualified secret verifiers unchanged", () =>
+const value = Redacted.make("abc");
+
+it.effect("digests bytes with SHA-256 and binds a secret to its purpose", () =>
   Effect.gen(function* () {
-    const bytes = yield* digestBytes(new TextEncoder().encode("abc"));
-    expect(Hex.encode(bytes)).toBe(
+    expect(Hex.encode(yield* digestBytes(bytes))).toBe(
       "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     );
-    const verifier = yield* secretDigest({ purpose: "pat", value: Redacted.make("abc") });
-    expect(Hex.encode(verifier)).toBe(
-      "7ed5b8c2a16492bc2548488a50dd9cc33e93bf4523ee3b12578ae9538dac884c"
-    );
-    const otherPurpose = yield* secretDigest({ purpose: "session", value: Redacted.make("abc") });
-    expect(verifier).not.toEqual(otherPurpose);
+    const pat = Hex.encode(yield* secretDigest({ purpose: "pat", value }));
+    expect(pat).toBe("7ed5b8c2a16492bc2548488a50dd9cc33e93bf4523ee3b12578ae9538dac884c");
+    expect(Hex.encode(yield* secretDigest({ purpose: "session", value }))).not.toBe(pat);
   })
 );
 
-it.effect(
-  "generates UUIDs and 256-bit bearer material without depending on the digest service",
-  () =>
-    Effect.gen(function* () {
-      const digest = vi.spyOn(crypto.subtle, "digest").mockRejectedValue(new Error("unavailable"));
-      expect(newId()).toMatch(
-        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u
-      );
-      const first = yield* newSecret;
-      const second = yield* newSecret;
-      const decoded = Base64Url.decode(Redacted.value(first));
-      expect(Result.isSuccess(decoded) && decoded.success.length).toBe(32);
-      expect(Redacted.value(first)).not.toBe(Redacted.value(second));
-      expect(digest).not.toHaveBeenCalled();
-    })
-);
-
-it.effect("retains typed platform failure for recoverable digest refusal", () =>
+it.effect("makes identities and secrets without the digest service, whose failure is typed", () =>
   Effect.gen(function* () {
-    vi.spyOn(crypto.subtle, "digest").mockRejectedValue(new Error("unavailable"));
-    const bytes = yield* Effect.result(digestBytes(new Uint8Array([1])));
-    expect(Result.isFailure(bytes) && bytes.failure._tag).toBe("PlatformError");
+    const digest = vi
+      .spyOn(crypto.subtle, "digest")
+      .mockRejectedValue(new Error("digest unavailable"));
 
-    const secret = yield* Effect.result(
-      secretDigest({ purpose: "pat", value: Redacted.make("abc") })
+    expect(newId()).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u
     );
+    const [first, second] = yield* Effect.all([newSecret, newSecret]);
+    expect(Redacted.value(first)).toMatch(/^[A-Za-z0-9_-]{43}$/u);
+    expect(Redacted.value(second)).not.toBe(Redacted.value(first));
+    expect(digest).not.toHaveBeenCalled();
 
-    expect(Result.isFailure(secret) && secret.failure._tag).toBe("PlatformError");
+    const failures = yield* Effect.all([
+      Effect.flip(digestBytes(bytes)),
+      Effect.flip(secretDigest({ purpose: "pat", value })),
+    ]);
+
+    expect(failures).toEqual([
+      expect.any(PlatformError.PlatformError),
+      expect.any(PlatformError.PlatformError),
+    ]);
   })
 );
 
-it.effect("preserves interruption while a platform digest is pending", () =>
+it.effect("interrupts a pending digest", () =>
   Effect.gen(function* () {
     const started = yield* Deferred.make<void>();
-    const services = yield* Effect.context<never>();
-    vi.spyOn(crypto.subtle, "digest").mockImplementation(() =>
-      Effect.runPromiseWith(services)(
-        Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never))
-      )
-    );
-    const fiber = yield* Effect.forkChild(digestBytes(new Uint8Array([1])));
+
+    vi.spyOn(crypto.subtle, "digest").mockImplementation(() => {
+      Deferred.doneUnsafe(started, Effect.void);
+
+      return Promise.withResolvers<ArrayBuffer>().promise;
+    });
+
+    const fiber = yield* Effect.forkScoped(digestBytes(bytes));
     yield* Deferred.await(started);
     yield* Fiber.interrupt(fiber);
-    const result = yield* Fiber.await(fiber);
-    expect(Exit.isFailure(result) && Cause.hasInterrupts(result.cause)).toBe(true);
+    const exit = yield* Fiber.await(fiber);
+    expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
   })
 );

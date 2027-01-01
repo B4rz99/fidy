@@ -3,14 +3,14 @@
 Local functional control, 22 October 2026, revision `de6cbc88d194c526975005d5e5733375220cf169`:
 the complete browser project passed 182 checks with three opt-in cost checks skipped under
 reviewed Bun and one worker. This is browser functional evidence, not production availability
-or concurrency capacity. The [incident evidence](https://github.com/B4rz99/fidy-ai/blob/8ddab8fedb4f8e62837017f99f0484ca065bd80a/docs/operations/audit-20261022-schema-mismatch.md)
+or concurrency capacity. The [incident evidence](https://github.com/B4rz99/fidy/blob/8ddab8fedb4f8e62837017f99f0484ca065bd80a/docs/operations/audit-20261022-schema-mismatch.md)
 retains the failed parallel diagnostics and the required live recovery checks.
 
 Latest production audit, 22 October 2026: protected reads became unavailable after release
 `ff37f818fbf86bc766e090dc5cba8ee746cdd80a`. The deployed standing query requires
 `payment_source_context`, which is absent from production D1; read-only preparation reproduces the
 missing-view error. This is confirmed code/schema mismatch evidence, not a renewed quota diagnosis.
-The guarded rollback failed closed. [Incident evidence and deferred checks](https://github.com/B4rz99/fidy-ai/blob/8ddab8fedb4f8e62837017f99f0484ca065bd80a/docs/operations/audit-20261022-schema-mismatch.md)
+The guarded rollback failed closed. [Incident evidence and deferred checks](https://github.com/B4rz99/fidy/blob/8ddab8fedb4f8e62837017f99f0484ca065bd80a/docs/operations/audit-20261022-schema-mismatch.md)
 record the recovery boundary. Earlier successes below remain dated evidence; they do not establish
 availability after this deployment. No further production financial or access mutation was attempted.
 
@@ -57,7 +57,7 @@ Capability and verification map for `/app/budgets`. Product requirements remain 
 
 The first write materializes the selected month's inherited plan. Caps are month-specific, while group names organize Categories across months. Group Currency changes affect later plans without rewriting previously frozen Money. No implicit Currency conversion occurs.
 
-Existing Category editors offer permanent removal with a separate confirmation. The confirmation names the selected month and explains deletion across saved historical and later months, removal from inherited future plans, and deletion of operational monthly alert marks. Transactions and already-recorded alert history remain intact. Group settings do not expose individual removal. Deletion shares the mounted editing owner's write admission and freshness checks. Uncertain acknowledgements lock editing until explicit Refresh resets the draft and local uncertainty; waiting, stale or unavailable report/Category reads and a noncurrent profile independently keep writes disabled. Refresh does not wait for every invalidated Dashboard projection; the Category editor and deletion confirmation include local outcome feedback and recovery so a locked mobile Sheet can explain and refresh either uncertain outcome. Pending, refused and uncertain saves retain distinct feedback in that same editor. Successful or uncertain deletions invalidate retained Budget months and Dashboard summaries; reread never replays deletion.
+Existing Category editors offer permanent removal with a separate confirmation. The confirmation states in one sentence that deletion covers every month, cannot be undone and keeps Transactions. Deletion also removes the cap from inherited future plans and deletes its operational monthly alert marks; already-recorded alert history remains intact. Group settings do not expose individual removal. Deletion shares the mounted editing owner's write admission and freshness checks. Uncertain acknowledgements lock editing until explicit Refresh resets the draft and local uncertainty; waiting, stale or unavailable report/Category reads and a noncurrent profile independently keep writes disabled. Refresh does not wait for every invalidated Dashboard projection; the Category editor and deletion confirmation include local outcome feedback and recovery so a locked mobile Sheet can explain and refresh either uncertain outcome. Pending, refused and uncertain saves retain distinct feedback in that same editor. Successful or uncertain deletions invalidate retained Budget months and Dashboard summaries; reread never replays deletion.
 
 `presentation.ts` and `summary.tsx` calculate exact totals separately per Currency. Monthly expenses include uncapped Categories; monthly income allocation compares income to planned caps, not spending. A Dashboard Budget Widget consumes the same canonical Budget status and retains its own display Currency.
 

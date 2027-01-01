@@ -1,60 +1,48 @@
-import { AllowanceMeter, CanonicalRetryKey } from "./model.pure";
-import { DateTime, Result, Schema } from "effect";
-import { expect, it } from "vitest";
+import { expect, it } from "@effect/vitest";
+import { DateTime, Schema } from "effect";
+import { AllowanceKind, AllowanceMeter, CanonicalRetryKey } from "./model.pure";
 
-it("accepts bounded opaque retry references without whitespace or interpreter punctuation", () => {
-  const decode = Schema.decodeUnknownResult(CanonicalRetryKey);
+it("accepts 1 to 128 URL-safe ASCII characters as a retry key", () => {
+  const accepted = ["a", "azAZ09_-", "k".repeat(128)];
 
-  for (const value of ["a", "Z", "0", "_", "-", "retry_ABC-019", "a".repeat(128)]) {
-    expect(Result.isSuccess(decode(value)), value).toBe(true);
-  }
+  const invalid = Array.from(" \t\n/.+:@[](){}\u0000é").flatMap((character) => [
+    `${character}key`,
+    `key${character}`,
+  ]);
 
-  for (const value of [
-    "",
-    "a".repeat(129),
-    "a b",
-    "a\nb",
-    " a",
-    "a ",
-    "a/b",
-    "a.b",
-    "a+b",
-    "á",
-    "a:b",
-    "a@b",
-    "[key]",
-    "a\u0000",
-  ]) {
-    expect(Result.isFailure(decode(value)), value).toBe(true);
-  }
+  expect(
+    [...accepted, "", "k".repeat(129), ...invalid].filter(Schema.is(CanonicalRetryKey))
+  ).toEqual(accepted);
 });
 
-it("preserves limited and uncapped entitlement states on the wire", () => {
-  const Meter = AllowanceMeter.pipe(Schema.toTaggedUnion("_tag")).cases;
+it("knows four allowance kinds", () => {
+  const kinds = ["forwarded_email", "media_submission", "hosted_history_turn", "canonical_call"];
 
-  const limited = Meter.Limited.make({
+  expect([...kinds, "storage"].filter(Schema.is(AllowanceKind))).toEqual(kinds);
+});
+
+it("carries limited and uncapped meters through JSON with an ISO period", () => {
+  const codec = Schema.toCodecJson(AllowanceMeter);
+  const [Limited, Uncapped] = AllowanceMeter.members;
+
+  const limited = Limited.make({
     limit: 30,
-    consumed: 2,
-    remaining: 28,
+    consumed: 10,
+    remaining: 20,
     period: {
-      startsAt: DateTime.makeUnsafe("2026-10-01T05:00:00.000Z"),
-      resetsAt: DateTime.makeUnsafe("2026-11-01T05:00:00.000Z"),
+      startsAt: DateTime.makeUnsafe("2026-07-01T05:00:00Z"),
+      resetsAt: DateTime.makeUnsafe("2026-08-01T05:00:00Z"),
     },
   });
 
-  const codec = Schema.toCodecJson(AllowanceMeter);
+  const encoded = Schema.encodeSync(codec)(limited);
 
-  expect(Schema.encodeSync(codec)(limited)).toMatchObject({
-    limit: 30,
-    consumed: 2,
-    remaining: 28,
-    period: { startsAt: "2026-10-01T05:00:00.000Z", resetsAt: "2026-11-01T05:00:00.000Z" },
+  expect(encoded).toEqual({
+    ...limited,
+    period: { startsAt: "2026-07-01T05:00:00.000Z", resetsAt: "2026-08-01T05:00:00.000Z" },
   });
-
-  for (const value of [limited, Meter.Uncapped.make({})]) {
-    const encoded = Schema.encodeSync(codec)(value);
-
-    expect(Schema.decodeSync(codec)(encoded)).toEqual(value);
-    expect(Schema.encodeSync(codec)(Schema.decodeSync(codec)(encoded))).toEqual(encoded);
-  }
+  expect(Schema.decodeSync(codec)(encoded)).toEqual(limited);
+  expect(Schema.decodeSync(codec)(Schema.encodeSync(codec)(Uncapped.make({})))).toEqual(
+    Uncapped.make({})
+  );
 });

@@ -10,14 +10,18 @@ import { type UserId } from "~/identity/model.pure";
 
 export { dispatchLocalBudget, isLocalBudgetOperation } from "~/budgets/internal/sqlite-dispatch";
 
-export { prepareLocalBudget, prepareLocalBudgetDeletion } from "~/budgets/internal/sqlite-planning";
+export {
+  prepareBudgetChange,
+  prepareBudgetCreation,
+  prepareLocalBudgetDeletion,
+} from "~/budgets/internal/sqlite-planning";
 
 export { queryLocalBudget as readLocalBudget } from "~/budgets/internal/sqlite-workspace";
 
 export const readLocalBudgetCaps = Effect.fn(function* (userId: UserId, month: string) {
   if (!Schema.is(BudgetMonth)(month)) return yield* budgetUnavailable();
 
-  return (yield* plannedBudgets(userId, Option.some(month), Option.none())).budgets;
+  return (yield* plannedBudgets(userId, month, Option.none())).active;
 });
 
 export const retainLocalBudgetThresholds = Effect.fn(

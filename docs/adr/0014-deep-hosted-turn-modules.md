@@ -38,10 +38,14 @@ without inventing a requested Turn or requiring every message to be an InsightEv
 
 The model window selects the newest contiguous complete Turns under independent character and
 whole-Turn bounds. Compaction also starts before the retained-entry limit for a long low-token
-session. Its replacement states the exact terminal prefix incorporated, excluding an active
-Pending Turn. Recover an abandoned Pending Turn and recheck the current onboarding grant before
-a subsequent admission. Evidence accepted for lossless replay excludes values that cannot
-round-trip through storage and is bounded by encoded UTF-8 bytes.
+session. Its replacement states the exact terminal prefix incorporated, excluding an active Pending
+Turn. When the whole prefix exceeds the model's input limit, Compaction takes the longest prefix of
+complete Turns that fits and leaves the rest exact. When the oldest Turn alone exceeds that limit,
+Compaction still replaces it whole: it leaves out the fewest successful tool results that make the
+Turn fit, largest first, and marks each as succeeded but left out. Recover an abandoned Pending Turn
+and recheck the current onboarding grant before a subsequent admission. Evidence accepted for
+lossless replay excludes values that cannot round-trip through storage and is bounded by encoded
+UTF-8 bytes.
 
 ## Admission, visible delivery and recovery
 
@@ -59,10 +63,22 @@ exact User-authored command from the original channel. A resumed Turn can recove
 consumption. Model prose and unrelated Turns cannot gain that authority. For statement actions,
 the admitted same-channel Turn guard remains part of every owner write.
 
+A Turn goes on after a change that needs no confirmation, so one message can ask for several. The host
+writes the answer from the exact results of every round and never from model prose. A model round after a
+change has twenty seconds; when it fails, asks for something invalid or is one too many, the answer tells
+what was already done. Connecting an institution closes the Turn, because its answer is the link the User
+must open. Cards of amounts are read again when the answer is written, so they include every change it
+tells. Changes that need no
+confirmation run first, and at most one that does closes the Turn with its challenge. When a round asks
+for more than one, none of those is prepared and the answer says that Fidy confirms one change at a time. The answer then
+tells both, and an app card carries what was already done apart from the question.
+
 A browser receipt proves visible presentation of the exact staged reply under current WebSession
-authority. A progress read buys no second Turn. Transcript stores confirmed visible text or the
+authority. The app has no page to observe: its receipt proves that the app holds the exact reply, which
+it shows in the conversation whenever the User opens it. A progress read buys no second Turn. Transcript stores confirmed visible text or the
 fixed terminal marker in the settlement unit. Proactive channel evidence can join WorkingContext
 only from an exact authorized same-User reference. It never creates a synthetic requested Turn
-or session. Thirty-day retention runs independently of later activity. Compaction compares and
+or session. A Turn's content is forgotten thirty days after the last
+activity of its Hosted Agent Session, or when the User deletes that session. Compaction compares and
 replaces only the same retained terminal prefix and its predecessor revision. Failure keeps the
 original evidence. A newly admitted User request is supplied separately from retained history.

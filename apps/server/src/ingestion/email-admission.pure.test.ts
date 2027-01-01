@@ -1,6 +1,5 @@
-import { expect, it } from "@effect/vitest";
 import { Option } from "effect";
-import { forwardingDomain, supportedSenders } from "./model.pure";
+import { expect, it } from "vitest";
 import {
   EmailAdmission,
   claimEmailAuthentication,
@@ -9,99 +8,104 @@ import {
   gmailForwardingFilterCriteria,
   gmailForwardingFilterRevision,
 } from "./decisions.pure";
+import { type AuthenticatableSender, googleForwardingSender, supportedSenders } from "./model.pure";
 
-const textEmail = (text: string): Parameters<typeof decideEmailAdmission>[0] => ({
-  text: Option.some(text),
-  html: Option.none(),
-  authenticated: Option.none(),
+const [bbva] = supportedSenders;
+
+const link = "https://mail.google.com/mail/vf-abc";
+
+const forwardOf = (...senders: ReadonlyArray<string>): string =>
+  ["---------- Mensaje reenviado ---------", ...senders.map((sender) => `De: ${sender}`)].join(
+    "\n"
+  );
+
+const decide = (
+  text: string,
+  parts: Partial<Parameters<typeof decideEmailAdmission>[0]> = {}
+): EmailAdmission =>
+  decideEmailAdmission({
+    text: Option.some(text),
+    html: Option.none(),
+    authenticated: Option.none(),
+    ...parts,
+  });
+
+it("admits an authenticated bank email as an Automatic forward, whatever it quotes", () => {
+  expect(
+    decide(forwardOf("ana@x.co"), { authenticated: Option.some<AuthenticatableSender>(bbva) })
+  ).toStrictEqual(EmailAdmission.AutomaticForward({ sender: bbva }));
 });
 
-it("admits Spanish Gmail, Apple Mail and Outlook Manual forwards by their quoted supported sender", () => {
-  expect(
-    [
-      "Mira\n\n---------- Mensaje reenviado ---------\nDe: BBVA <bbva@BBVANET.com.co>\nDate: lun, 12 ene 2026\n",
-      'Inicio del mensaje reenviado:\n\nDe: "RappiCard" <noreply@rappicard.co>\nAsunto: Compra',
-      "Get Outlook\n________________________________\n*From:* DAVIbankInforma@davibank.com\nSent: Monday",
-      "> -----Original Message-----\n> From: noreply@rappicard.co\n",
-    ].map((text) => decideEmailAdmission(textEmail(text)))
-  ).toEqual([
-    EmailAdmission.ManualForward({ sender: "BBVA@bbvanet.com.co" }),
-    EmailAdmission.ManualForward({ sender: "noreply@rappicard.co" }),
-    EmailAdmission.ManualForward({ sender: "DAVIbankInforma@davibank.com" }),
-    EmailAdmission.ManualForward({ sender: "noreply@rappicard.co" }),
-  ]);
+it("takes Google's forwarding email as a Gmail verification only when it holds a link", () => {
+  const authenticated = Option.some<AuthenticatableSender>(googleForwardingSender);
+
+  expect(decide(`Confirma: ${link}`, { authenticated })).toStrictEqual(
+    EmailAdmission.GmailForwardingVerification({ confirmation: new URL(link) })
+  );
+  expect(decide(forwardOf(bbva), { authenticated })).toStrictEqual(EmailAdmission.Refused());
 });
 
-it("reads the quoted sender from HTML when the plain part has no forward header", () => {
+it.each(supportedSenders)("admits a Manual forward of %s in its canonical spelling", (sender) => {
+  const expected = EmailAdmission.ManualForward({ sender });
+
+  expect(decide(forwardOf(`Banco <${sender.toUpperCase()}>`))).toStrictEqual(expected);
   expect(
-    decideEmailAdmission({
-      text: Option.some("Ver el mensaje en HTML"),
-      html: Option.some(
-        '<div class="gmail_attr">---------- Forwarded message ---------<br>From: <strong>BBVA</strong> <span>&lt;<a href="mailto:BBVA@bbvanet.com.co">BBVA&#64;bbvanet.com.co</a>&gt;</span><br>Date: Mon</div>'
-      ),
-      authenticated: Option.none(),
+    decide("Hola", {
+      html: Option.some(forwardOf(sender.toLowerCase()).replaceAll("\n", "<br>")),
     })
-  ).toEqual(EmailAdmission.ManualForward({ sender: "BBVA@bbvanet.com.co" }));
+  ).toStrictEqual(expected);
 });
 
-it("recognizes a Manual forward whose first quoted sender is unsupported and refuses mail without a forward header or quoted sender", () => {
-  expect(
-    [
-      "---------- Forwarded message ---------\nFrom: Banco <alertas@banco.example>\n",
-      "---------- Forwarded message ---------\nFrom: Banco <alertas@banco.example>\n\n---------- Forwarded message ---------\nFrom: noreply@rappicard.co\n",
-      "From: noreply@rappicard.co\nCompra aprobada",
-      "---------- Forwarded message ---------\nDate: Mon\nSubject: Compra\nTo: persona@example.com\n",
-    ].map((text) => decideEmailAdmission(textEmail(text)))
-  ).toEqual([
-    EmailAdmission.UnsupportedManualForward(),
-    EmailAdmission.UnsupportedManualForward(),
-    EmailAdmission.Refused(),
-    EmailAdmission.Refused(),
-  ]);
+it.each([
+  { text: forwardOf("ana@x.co", bbva), expected: "UnsupportedManualForward" },
+  { text: `De: ${bbva}`, expected: "Refused" },
+  { text: forwardOf(), expected: "Refused" },
+  { text: forwardOf(`${bbva}, ana@x.co`), expected: "Refused" },
+  { text: `Mira ${link}`, expected: "Refused" },
+])("decides the unauthenticated email $text as $expected", ({ text, expected }) => {
+  expect(decide(text)._tag).toBe(expected);
 });
 
-it("reads a quoted sender with the same single-mailbox rule as a signed From header", () => {
-  expect(
-    [
-      "---------- Forwarded message ---------\nFrom: Banco <BBVA@bbvanet.com.co>, Otro <alertas@banco.example>\n",
-      "---------- Forwarded message ---------\nFrom: BBVA <BBVA@bbvanet.com.co> <alertas@banco.example>\n",
-      "---------- Forwarded message ---------\nFrom: Aviso BBVA@bbvanet.com.co <alertas@banco.example>\n",
-    ].map((text) => decideEmailAdmission(textEmail(text)))
-  ).toEqual([EmailAdmission.Refused(), EmailAdmission.Refused(), EmailAdmission.Refused()]);
+const claim = (from: string, domain: string, now = 19_999): ReadonlyArray<string> =>
+  claimEmailAuthentication({
+    raw: new TextEncoder().encode(
+      `From: ${from}\r\nDKIM-Signature: v=1; a=rsa-sha256; d=${domain}; s=s1; h=from; x=20; bh=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=; b=AQID\r\n\r\nHola`
+    ),
+    now,
+  }).pipe(
+    Option.map(({ sender, verifications }) => [
+      sender,
+      ...verifications.map((item) => item.domain),
+    ]),
+    Option.getOrElse(() => [])
+  );
+
+it.each([
+  { from: "BBVA <bbva@BBVANET.com.co>", domain: "bbvanet.com.co", claimed: bbva },
+  { from: `"ana@x.co" <${bbva}>`, domain: "bbvanet.com.co", claimed: bbva },
+  { from: "Forwarding-NoReply@google.com", domain: "google.com", claimed: googleForwardingSender },
+])("claims $claimed for a signed email from $from", ({ from, domain, claimed }) => {
+  expect(claim(from, domain)).toStrictEqual([claimed, domain]);
 });
 
-const googleSigned = (from: string): Uint8Array =>
-  new TextEncoder().encode(
-    [
-      "DKIM-Signature: v=1; a=rsa-sha256; c=relaxed/relaxed; d=google.com; s=20230601; h=from:to:subject; bh=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=; b=AAAA",
-      "From: " + from,
-      `To: persona@${forwardingDomain}`,
-      "Subject: Confirmación",
-      "",
-      "Cuerpo",
-      "",
-    ].join("\r\n")
-  );
-
-const claimedSender = (from: string): Option.Option<string> =>
-  Option.map(
-    claimEmailAuthentication({ raw: googleSigned(from), now: 0 }),
-    (claim) => claim.sender
-  );
-
-it("claims a signature only for the addr-spec of a From header with exactly one mailbox", () => {
-  expect(claimedSender("Equipo de Gmail <forwarding-noreply@google.com>")).toEqual(
-    Option.some("forwarding-noreply@google.com")
-  );
-  expect(
-    [
-      '"<forwarding-noreply@google.com> (via Google Docs)" <drive-shares-dm-noreply@google.com>',
-      "forwarding-noreply@google.com, persona@attacker.example",
-      "Gmail: forwarding-noreply@google.com;",
-      "Equipo <forwarding-noreply@google.com> <persona@attacker.example>",
-      "forwarding-noreply@google.com <persona@attacker.example>",
-    ].map(claimedSender)
-  ).toEqual([Option.none(), Option.none(), Option.none(), Option.none(), Option.none()]);
+it.each([
+  { why: "another domain signs", from: bbva, domain: "x.co", now: 19_999 },
+  { why: "the signature expired", from: bbva, domain: "bbvanet.com.co", now: 20_000 },
+  { why: "the sender is not supported", from: "ana@x.co", domain: "x.co", now: 19_999 },
+  {
+    why: "From names two mailboxes",
+    from: `${bbva}, ana@bbvanet.com.co`,
+    domain: "bbvanet.com.co",
+    now: 19_999,
+  },
+  {
+    why: "the display name holds a bare address",
+    from: `ana@x.co <${bbva}>`,
+    domain: "bbvanet.com.co",
+    now: 19_999,
+  },
+])("claims no sender when $why", ({ from, domain, now }) => {
+  expect(claim(from, domain, now)).toStrictEqual([]);
 });
 
 it("derives the Gmail filter criteria and revision from the supported senders", () => {

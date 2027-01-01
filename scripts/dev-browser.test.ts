@@ -1,95 +1,63 @@
-import { fileURLToPath } from "node:url";
-import { Config, Data, Effect } from "effect";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-
-class PortFixtureFailure extends Data.TaggedError("PortFixtureFailure") {}
+import { describe, expect, it } from "vitest";
 
 const enabled =
-  (process.platform === "darwin" || process.platform === "linux") &&
-  Effect.runSync(Config.String("FIDY_BROWSER_SMOKE").pipe(Config.withDefault("0"))) === "1";
+  Bun.env.FIDY_BROWSER_SMOKE === "1" && ["darwin", "linux"].includes(process.platform);
 
-const root = fileURLToPath(new URL("../", import.meta.url));
+const ports = [4173, 4174, 4175];
 
-const run = (...args: ReadonlyArray<string>): ReturnType<typeof Bun.spawnSync> =>
-  Bun.spawnSync([process.execPath, "scripts/dev-browser.ts", ...args], { cwd: root });
+const run = (...args: ReadonlyArray<string>): string => {
+  const { exitCode, stdout, stderr } = Bun.spawnSync([...args], {
+    cwd: new URL("../", import.meta.url).pathname,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
 
-const listeners = (): string =>
-  new TextDecoder().decode(
-    Bun.spawnSync(["lsof", "-t", "-iTCP:4173", "-iTCP:4174", "-iTCP:4175", "-sTCP:LISTEN"]).stdout
+  return `${exitCode} ${stdout.toString()}${stderr.toString()}`;
+};
+
+const service = (command: string): string =>
+  run(process.execPath, "scripts/dev-browser.ts", command);
+
+const listeners = (): ReadonlyArray<string> =>
+  ports.map((port) =>
+    run("lsof", "-nP", "-t", `-iTCP:${port}`, "-sTCP:LISTEN").replace(/^\d+ /u, "")
   );
 
-const startupMilliseconds = 90_000;
+const healthUrl = "https://127.0.0.1:4174/health";
 
-describe.runIf(enabled)("local browser stack", () => {
-  afterAll(() => {
-    expect(run("start").exitCode).toBe(0);
-  }, startupMilliseconds);
+const notReady = "1 Local browser service is not ready. Run bun run dev:browser.\n";
 
-  it("refuses an occupied port without claiming readiness or killing its unrelated owner", () =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        expect(run("stop").exitCode).toBe(0);
+const stopped = "0 Local browser service stopped.\n";
 
-        const blocker = Bun.spawn(
-          [
-            process.execPath,
-            "--eval",
-            'Bun.serve({hostname:"127.0.0.1",port:4173,fetch:()=>new Response("occupied")}); process.stdout.write("ready");',
-          ],
-          { stdout: "pipe", stderr: "ignore" }
-        );
+describe.skipIf(!enabled)("the local browser service", () => {
+  it("runs before it is stopped", () => {
+    expect(service("start")).toMatch(/^0 (?:Ready|Already running): /u);
+  });
 
-        const output = blocker.stdout.getReader();
+  it("releases its ports when it stops", () => {
+    expect(service("stop")).toBe(stopped);
+    expect(listeners()).toEqual(["", "", ""]);
+    expect(service("status")).toBe(notReady);
+  });
 
-        try {
-          yield* Effect.tryPromise({
-            try: () => output.read(),
-            catch: () => new PortFixtureFailure(),
-          });
-          const result = run("start");
-          expect(result.exitCode).toBe(1);
-          expect(new TextDecoder().decode(result.stderr)).toContain("Port 4173 is occupied");
-          expect(listeners()).toContain(`${blocker.pid}`);
-          expect(run("stop").exitCode).toBe(0);
-          expect(listeners()).toContain(`${blocker.pid}`);
-        } finally {
-          output.releaseLock();
-          blocker.kill();
-          yield* Effect.tryPromise({
-            try: () => blocker.exited,
-            catch: () => new PortFixtureFailure(),
-          });
-        }
-      })
-    ));
+  it("refuses an occupied port and leaves its owner running", () => {
+    using owner = Bun.serve({ hostname: "127.0.0.1", port: 4173, fetch: () => new Response() });
 
-  describe("after a cold start", () => {
-    beforeAll(() => {
-      expect(run("stop").exitCode).toBe(0);
-      expect(listeners()).toBe("");
-      expect(run("status").exitCode).toBe(1);
-      expect(run("start").exitCode).toBe(0);
-    }, startupMilliseconds);
+    expect(service("start")).toBe(
+      "1 Port 4173 is occupied. Stop its owner before starting Fidy; no process was killed.\n"
+    );
+    expect(service("stop")).toBe(stopped);
+    expect(owner.port).toBe(4173);
+    expect(listeners()).toEqual([`${process.pid}\n`, "", ""]);
+  });
 
-    it("keeps trusted HTTPS alive after startup exits, reuses it, and releases every listener on stop", () => {
-      const first = listeners();
-      expect(first).not.toBe("");
-      expect(run("start").exitCode).toBe(0);
-      expect(listeners()).toBe(first);
-      expect(run("status").exitCode).toBe(0);
-      expect(
-        Bun.spawnSync([
-          "curl",
-          "--fail",
-          "--silent",
-          "--max-time",
-          "2",
-          "https://127.0.0.1:4174/health",
-        ]).exitCode
-      ).toBe(0);
-      expect(run("stop").exitCode).toBe(0);
-      expect(listeners()).toBe("");
-      expect(run("status").exitCode).toBe(1);
-    });
+  it("starts on trusted HTTPS and reuses the running processes", () => {
+    expect(service("start")).toMatch(/^0 Ready: /u);
+    const started = listeners();
+    expect(started).not.toContain("");
+    expect(run("curl", "--fail", "--silent", "--output", "/dev/null", healthUrl)).toBe("0 ");
+    expect(service("status")).toBe("0 Ready: https://127.0.0.1:4173/app/recurring\n");
+    expect(service("start")).toBe("0 Already running: https://127.0.0.1:4173/app/recurring\n");
+    expect(listeners()).toEqual(started);
   });
 });

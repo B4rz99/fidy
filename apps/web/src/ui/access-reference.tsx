@@ -7,6 +7,7 @@ import {
   AccessHeading,
   AccessInput,
   type AccessMethod,
+  AccessNumber,
 } from "@/ui/components/access";
 
 export const AccessReference = ({ dark }: Readonly<{ dark: boolean }>): JSX.Element => {
@@ -24,8 +25,10 @@ export const AccessReference = ({ dark }: Readonly<{ dark: boolean }>): JSX.Elem
         <AccessHeading method={method}>Acceso de ejemplo</AccessHeading>
         <label htmlFor="access-reference-email">Correo verificado</label>
         <AccessInput id="access-reference-email" type="email" placeholder="tu@correo.com" />
-        <p data-access-helper="">Ejemplo local de controles; no inicia sesión ni envía mensajes.</p>
-        <AccessCode code="BCDF-GHJK" expired={false} />
+        <div className="mt-6">
+          <AccessNumber number={47} />
+          <AccessCode code="BCDF-GHJK" remaining="09:53" />
+        </div>
         <AccessAction kind="primary" disabled>
           Confirmar y entrar
         </AccessAction>

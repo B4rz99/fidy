@@ -1,5 +1,5 @@
 import { OperationAccessCaller, OperationAccessDecision } from "~/canonical-policy/declarations";
-import { confirmLocalOAuth } from "~/oauth-confirmation/oauth-confirmation";
+import { acceptedNativeResponse, confirmLocalOAuth } from "~/oauth-confirmation/oauth-confirmation";
 import {
   type Audit,
   type Child,
@@ -37,6 +37,7 @@ import {
   type CanonicalOutcome,
   type CanonicalRejectionOutcome,
   CurrentUpgradeDestination,
+  CurrentCaller,
   canonicalRejectionStatus,
   upgradeDestinationNext,
 } from "~/canonical-admission/canonical-admission-contract";
@@ -46,6 +47,7 @@ import {
   type Invocation,
   admitLocalRequest,
   audit,
+  callerFor,
   charge,
   complete,
   localProof,
@@ -194,8 +196,9 @@ export const selectChildren = <Owner>({
   for (const [index, raw] of calls.entries()) {
     const named = Schema.decodeUnknownOption(Schema.Struct({ operation: Schema.String }))(raw);
 
-    const operation = Option.getOrUndefined(
-      Option.flatMap(named, ({ operation: id }) => Option.fromUndefinedOr(catalog.byId.get(id)))
+    const operation = named.pipe(
+      Option.flatMap(({ operation: id }) => Option.fromUndefinedOr(catalog.byId.get(id))),
+      Option.getOrUndefined
     );
 
     if (operation === undefined) return { invalid: true } as const;
@@ -343,10 +346,53 @@ const applyChildren = Effect.fn(function* (call: Call, children: ReadonlyArray<C
   );
 });
 
+const confirmedReceipt = Effect.fn(function* (call: Call, invocation: Invocation) {
+  if (!("oauth" in call.subject) || Option.isNone(invocation.digest)) {
+    return Option.none<Invocation>();
+  }
+
+  const { subject, admission } = call.subject.oauth;
+  const decision = admission.confirmation;
+
+  if (decision?._tag !== "Decision" || !acceptedNativeResponse(decision.response)) {
+    return Option.none<Invocation>();
+  }
+
+  const inputHash = yield* cryptoHash(
+    yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Json))([
+      "confirmed-batch-v1",
+      subject.oauthConnectionId,
+      decision.reference,
+      invocation.inputHash,
+    ])
+  );
+
+  return Option.some({ ...invocation, inputHash });
+});
+
 const batchConfirmation = Effect.fn(function* (call: Call) {
   return "oauth" in call.subject
     ? yield* confirmLocalOAuth(call.subject.oauth, call.current, charge(call))
     : { paid: false, consume: Effect.void };
+});
+
+const authorizeBatch = Effect.fn(function* (call: Call, invocation: Invocation) {
+  const bound = yield* confirmedReceipt(call, invocation);
+
+  if (Option.isSome(bound)) {
+    const saved = yield* replay(call, bound.value, "exact");
+
+    if (Option.isSome(saved)) return saved.value;
+  }
+
+  const confirmation = yield* batchConfirmation(call);
+
+  if (isResponse(confirmation)) return attachStanding({ ...call, response: confirmation });
+
+  return {
+    ...confirmation,
+    receipt: confirmation.paid ? Option.getOrElse(bound, () => invocation) : invocation,
+  };
 });
 
 const resolveBatchChildren = <E, R>(
@@ -387,9 +433,9 @@ const commitAuthorizedBatch = Effect.fn(function* <E, R, ReserveE, ReserveR>(
   const denied = yield* childAccess(call, children);
 
   if (Option.isSome(denied)) return denied.value;
-  const confirmation = yield* batchConfirmation(call);
+  const confirmation = yield* authorizeBatch(call, invocation);
 
-  if (isResponse(confirmation)) return attachStanding({ ...call, response: confirmation });
+  if (isResponse(confirmation)) return confirmation;
   yield* sweepLocalReceipts(call.current);
   const prior = yield* replay(call, invocation);
 
@@ -401,11 +447,14 @@ const commitAuthorizedBatch = Effect.fn(function* <E, R, ReserveE, ReserveR>(
   if (children.some((child) => requiresGrowthAdmission(child.operation.id))) yield* admitGrowth;
   yield* reserve;
   const resolved = yield* resolveBatchChildren(children);
-  const outcome = yield* catchRejection(applyChildren(call, resolved));
+
+  const outcome = yield* catchRejection(applyChildren(call, resolved)).pipe(
+    Effect.provideService(CurrentCaller, callerFor(call.subject))
+  );
 
   if (outcome.status < firstFailureStatus) yield* confirmation.consume;
 
-  return yield* complete(call, invocation, {
+  return yield* complete(call, confirmation.receipt, {
     ...outcome,
     retain: children.every((child) => replayableBatchChild(child.operation.id)),
   });
@@ -457,16 +506,18 @@ const prepareBatch = Effect.fn(function* <E, R>(
     schema: envelope,
   });
 
-  const input = Option.map(
-    Option.filter(decoded, ({ value, byteLength }) => withinEnvelopeLimit(value, byteLength)),
-    ({ value }) => value
+  const input = decoded.pipe(
+    Option.filter(({ value, byteLength }) => withinEnvelopeLimit(value, byteLength)),
+    Option.map(({ value }) => value)
   );
 
   const rawKey = yield* localRetryKey(unit.request);
   const key = Schema.decodeUnknownOption(CanonicalRetryKey)(rawKey);
   const validInput = Option.filter(input, () => rawKey === null || Option.isSome(key));
 
-  const digest = yield* Effect.forEach(Option.toArray(key), cryptoHash).pipe(
+  const digest = yield* key.pipe(
+    Option.toArray,
+    Effect.forEach(cryptoHash),
     Effect.map((values) => Option.fromUndefinedOr(values[0]))
   );
 

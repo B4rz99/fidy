@@ -305,6 +305,7 @@ const representativeRecurringWorkspace = (
       invalidFulfillmentIds: [],
       matches: [],
       matchesComplete: true,
+      monthMatchesComplete: true,
     });
   }).pipe(Effect.mapError(conformanceFailure));
 

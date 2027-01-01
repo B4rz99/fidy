@@ -1,1146 +1,1158 @@
-import deliveryWorker from "./email-worker";
-import { admitPurge, caseDriver } from "~/test-support/erasure-purge.test-fixture";
-import type { Miniflare } from "miniflare";
 import { it } from "@effect/vitest";
-import { NodeFileSystem } from "@effect/platform-node";
-import {
-  Array as Arr,
-  Data,
-  DateTime,
-  Effect,
-  Exit,
-  Fiber,
-  Predicate,
-  Schedule,
-  Schema,
-} from "effect";
-import { expect } from "vitest";
-import { allowancePeriod } from "~/quotas/decisions.pure";
-import { freeForwardedEmailCap } from "./model.pure";
-import type { NotificationEmailCategoryOutput, NotificationEmailModelOutput } from "./declarations";
-import { categoryIds } from "~/categories/model.pure";
+import { Clock, Data, DateTime, Effect, Exit, Option, Schema } from "effect";
+import { afterEach, expect, vi } from "vitest";
 import {
   type EmailCapacityCommand,
-  directoryName,
   emailCapacityUrl,
-  outstandingEmailLimit,
-  retainedEmailLimit,
+  mediaCapacityUrl,
 } from "~/directory/directory-contract";
-import { alice, bob, seed } from "~/test-support/financial-user-store.test-fixture";
-import {
-  native,
-  nativeBillingPlatform,
-  nativePurgePlatform,
-} from "~/test-support/user-store.test-fixture";
+import { newId } from "~/secret-material/secret-material";
+import { portfolio } from "./in-process-core.test-fixture";
+import * as fc from "fast-check";
+import emailWorker from "~/workers/email-worker";
+import { manualForward } from "~/test-support/forwarding-journey.test-fixture";
+import { type InProcessUser, type Journey, startJourney } from "./in-process-user.test-fixture";
+import { workUrl } from "~/ingestion/internal/email-capture/hops";
 
-const CapacityCommandWire = Data.taggedEnum<typeof EmailCapacityCommand.Encoded>();
+const minuteMs = 60_000;
 
-const decodeCapacityClaim = Schema.decodeUnknownSync(
-  Schema.Struct({
-    id: Schema.String,
-    expires_at_ms: Schema.Int,
-    capacity_slot: Schema.Int,
-    capacity_generation: Schema.Int,
+const dayMs = 86_400_000;
+
+const retentionMs = 90 * dayMs;
+
+const supported = "DAVIbankInforma@davibank.com";
+
+const restaurants = "10000000-0000-4000-8000-000000000001";
+
+const health = "10000000-0000-4000-8000-000000000007";
+
+const card = "4111111111111111";
+
+const account = "12345678901";
+
+const confidentCategory = { confidence: "confident", category: "Restaurantes" };
+
+const movement = {
+  confidence: "confident",
+  amount: "45000.50",
+  currency: "USD",
+  direction: "inflow",
+  occurredAt: "2026-01-15T10:15:00-05:00",
+  counterparty: "Café Uno",
+};
+
+const notice = `<p>Recibiste <b>USD 45,000.50</b> de Café Uno el 15 de enero de 2026.</p><div>Tarjeta ${card}, cuenta ${account}</div>`;
+
+const purchase = ({
+  counterparty = "COMERCIO FICTICIO",
+  amount = "12,500",
+  date = "2026/01/15",
+  time = "10:15:30",
+}: Partial<Record<"counterparty" | "amount" | "date" | "time", string>> = {}): string =>
+  `<p><strong>DAVIbank</strong> te notifica que realizaste con tu tarjeta <span>Visa Oro</span> una compra:</p><table>${[
+    ["Comercio", counterparty],
+    ["Monto", amount],
+    ["Fecha", date],
+    ["Hora", time],
+  ]
+    .map(([label, value]) => `<tr><td>${label}</td><td>${value}</td></tr>`)
+    .join("")}</table>`;
+
+const promised = <Value>(run: () => Promise<Value>): Effect.Effect<Value> =>
+  Effect.orDie(Effect.tryPromise(run));
+
+const Disclosed = Schema.Struct({
+  data: Schema.Struct({ address: Schema.Struct({ address: Schema.String }) }),
+});
+
+type Mailbox = InProcessUser &
+  Readonly<{
+    address: string;
+    forward: (html: string) => string;
+    receive: (html: string) => Effect.Effect<number>;
+  }>;
+
+const openMailbox = Effect.fn(function* (journey: Journey, phone: boolean = false) {
+  const user = yield* journey.join({ phone });
+  const response = yield* user.app("/ingestion/email-forwarding");
+  const body = yield* promised(() => response.json());
+  const { address } = (yield* Schema.decodeUnknownEffect(Disclosed)(body)).data.address;
+
+  const forward = (html: string): string =>
+    manualForward({ to: address, quotedSender: supported, html });
+
+  const mailbox: Mailbox = {
+    ...user,
+    address,
+    forward,
+    receive: (html) => user.sendEmail(address, forward(html)),
+  };
+
+  return mailbox;
+});
+
+const start = Effect.fn(function* (overrides?: Readonly<Record<string, string>>) {
+  const journey = startJourney(overrides);
+
+  return { journey, mailbox: yield* openMailbox(journey) };
+});
+
+const failed = (work: Effect.Effect<unknown>): Effect.Effect<boolean> =>
+  work.pipe(Effect.exit, Effect.map(Exit.isFailure));
+
+const receiptsOf = (user: InProcessUser): ReturnType<InProcessUser["rows"]> =>
+  user.rows("SELECT * FROM forwarded_email_receipts ORDER BY received_at_ms,rowid");
+
+const reviewsOf = (user: InProcessUser): ReturnType<InProcessUser["rows"]> =>
+  user.rows(
+    "SELECT source_kind,email_receipt_id,reason,evidence_expires_at_ms FROM ingestion_review_items"
+  );
+
+const transactionsOf = (user: InProcessUser): ReturnType<InProcessUser["rows"]> =>
+  user.rows(
+    "SELECT amount,currency,direction,counterparty,category_id,category_revision,occurred_at_ms FROM transactions"
+  );
+
+const count = (user: InProcessUser, table: string): number =>
+  user.rows(`SELECT 1 FROM ${table}`).length;
+
+const keyOf = (user: InProcessUser): string =>
+  Schema.decodeUnknownSync(Schema.String)(receiptsOf(user)[0]?.["object_key"]);
+
+const chargesOf = (user: InProcessUser): ReturnType<InProcessUser["rows"]> =>
+  user.rows(
+    "SELECT identity,units FROM commercial_allowance_consumptions WHERE allowance='forwarded_email' AND identity NOT LIKE 'seed-%'"
+  );
+
+const slotsOf = (journey: Journey): ReturnType<Journey["directoryRows"]> =>
+  journey.directoryRows(
+    "SELECT slot,generation,receipt,state FROM email_capacity_slots ORDER BY slot"
+  );
+
+const withdrawConsent = (user: InProcessUser, now: number): void => {
+  user.rows(
+    "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms) VALUES(?,?,'processing_withdrawal',?)",
+    newId(),
+    user.user,
+    now
+  );
+};
+
+const at = (now: number): void => {
+  vi.useFakeTimers({ toFake: ["Date"], now });
+};
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+it("exposes only the email handler from the Email Worker", () => {
+  expect(Object.keys(emailWorker)).toEqual(["email"]);
+});
+
+it.live("queues an email only once its allowance is charged", () =>
+  Effect.gen(function* () {
+    const { journey, mailbox } = yield* start();
+    mailbox.rows(
+      "CREATE TRIGGER uncharged BEFORE INSERT ON commercial_allowance_consumptions BEGIN SELECT RAISE(IGNORE); END"
+    );
+
+    expect(yield* failed(mailbox.receive(purchase()))).toBe(true);
+    yield* journey.settle;
+    expect(receiptsOf(mailbox)).toMatchObject([{ state: "storing", outcome: null }]);
+    expect([chargesOf(mailbox), transactionsOf(mailbox)]).toEqual([[], []]);
+
+    mailbox.rows("DROP TRIGGER uncharged");
+    journey.replies("category", [confidentCategory]);
+    expect(yield* mailbox.receive(purchase())).toBe(204);
+    yield* journey.settle;
+
+    const [receipt] = receiptsOf(mailbox);
+    expect(receipt).toMatchObject({ state: "queued", outcome: "accepted" });
+    expect(chargesOf(mailbox)).toEqual([{ identity: receipt?.["id"], units: 1 }]);
   })
 );
 
-const storedText = Schema.decodeUnknownSync(Schema.String);
+it.live("cancels an original that is still being written when its receipt expires", () =>
+  Effect.gen(function* () {
+    const { journey, mailbox } = yield* start();
+    const { email } = journey.buckets;
+    const landing: Array<Parameters<Parameters<typeof email.onPut>[0]>[0]> = [];
+    email.onPut((write) => {
+      landing.push(write);
 
-const emailRecipient = Effect.fn(function* (runtime: Miniflare, subject: typeof alice) {
-  const owner = yield* seed(runtime, subject, false);
-  yield* owner.exec(
-    "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms) VALUES('grant',?,'processing_grant',?)",
-    subject.user,
-    owner.now
-  );
+      return Promise.reject(new Error("The write has no known outcome"));
+    });
+    expect(yield* failed(mailbox.receive(purchase()))).toBe(true);
+    const [stored] = receiptsOf(mailbox);
+    expect(landing).toHaveLength(1);
+    expect(count(mailbox, "original_writers")).toBe(1);
 
-  const headers = {
-    origin: "https://app.fidyapp.com",
-    cookie: "__Host-fidy_session=" + subject.bearer,
-    "Fidy-Session-Binding": subject.session,
-  };
+    at(Number(stored?.["expires_at_ms"]));
+    yield* promised(() => journey.user(mailbox.user).runAlarm());
+    expect(receiptsOf(mailbox)).toMatchObject([{ state: "expired", object_key: null }]);
+    expect(count(mailbox, "original_writers")).toBe(0);
+    expect(slotsOf(journey)).toMatchObject([{ receipt: null, state: null }]);
 
-  const get = yield* native(() =>
-    runtime.dispatchFetch("https://api.fidyapp.com/ingestion/email-forwarding", { headers })
-  );
+    const late = yield* promised(() => Promise.allSettled(landing.map((land) => land())));
+    expect(late.map(({ status }) => status)).toEqual(["rejected"]);
+    expect(email.objects.size).toBe(0);
+  })
+);
 
-  const address = yield* Schema.decodeUnknownEffect(
-    Schema.Struct({
-      data: Schema.Struct({ address: Schema.Struct({ address: Schema.String }) }),
-    })
-  )(yield* native(() => get.json()));
-
-  const { PRIVATE_EMAIL: worker } = yield* native(() =>
-    runtime.getBindings<{ PRIVATE_EMAIL: Pick<Fetcher, "fetch"> }>("core")
-  );
-
-  const recipient = address.data.address.address;
-  const mime = manualForward({ to: recipient, ...unknownFormat });
-
-  const send = (
-    material = mime,
-    to = recipient
-  ): Effect.Effect<Awaited<ReturnType<typeof worker.fetch>>> =>
-    native(() =>
-      worker.fetch("https://fixture.invalid/", {
-        method: "POST",
-        headers: { "fidy-fixture-to": to },
-        body: material,
-      })
+it.live("stores nothing of an email whose upload was not recorded", () =>
+  Effect.gen(function* () {
+    const { journey, mailbox } = yield* start();
+    mailbox.rows(
+      "CREATE TRIGGER unrecorded BEFORE UPDATE OF upload_id ON original_writers BEGIN SELECT RAISE(IGNORE); END"
     );
+    expect(yield* failed(mailbox.receive(purchase()))).toBe(true);
+    expect(journey.buckets.email.objects.size).toBe(0);
+    expect(count(mailbox, "original_writers")).toBe(0);
+
+    mailbox.rows("DROP TRIGGER unrecorded");
+    expect(yield* mailbox.receive(purchase())).toBe(204);
+    expect(journey.buckets.email.objects.size).toBe(1);
+  })
+);
+
+it.live("accepts an email again a minute after its upload stalled", () =>
+  Effect.gen(function* () {
+    const now = yield* Clock.currentTimeMillis;
+    at(now);
+    const { journey, mailbox } = yield* start();
+    const { email } = journey.buckets;
+    const stalled: Array<Parameters<Parameters<typeof email.onPut>[0]>[0]> = [];
+    email.onPut((write) => {
+      stalled.push(write);
+
+      return Promise.reject(new Error("The write has no known outcome"));
+    });
+    expect(yield* failed(mailbox.receive(purchase()))).toBe(true);
+    email.onPut((write) => write());
+
+    at(now + minuteMs - 1);
+    expect(yield* failed(mailbox.receive(purchase()))).toBe(true);
+    at(now + minuteMs);
+    expect(yield* mailbox.receive(purchase())).toBe(204);
+    expect(count(mailbox, "original_writers")).toBe(0);
+
+    const late = yield* promised(() => Promise.allSettled(stalled.map((land) => land())));
+    expect(late.map(({ status }) => status)).toEqual(["rejected"]);
+    expect(email.text(keyOf(mailbox))).toEqual(Option.some(mailbox.forward(purchase())));
+  })
+);
+
+it.live("resumes an email whose original was stored without a reply", () =>
+  Effect.gen(function* () {
+    const { journey, mailbox } = yield* start();
+    const { email } = journey.buckets;
+    email.onPut((write) =>
+      write().then(() => Promise.reject(new Error("The reply of the write was lost")))
+    );
+
+    const pending = yield* Effect.forEach(["reservation", "original"], () =>
+      Effect.map(mailbox.receive(purchase()).pipe(failed), (lost) => ({
+        lost,
+        writers: count(mailbox, "original_writers"),
+        state: receiptsOf(mailbox)[0]?.["state"],
+      }))
+    );
+
+    const unconfirmed = { lost: true, writers: 1, state: "storing" };
+    expect(pending).toEqual([unconfirmed, unconfirmed]);
+
+    expect(yield* mailbox.receive(purchase())).toBe(204);
+    expect(count(mailbox, "original_writers")).toBe(0);
+    expect(receiptsOf(mailbox)).toMatchObject([{ state: "queued" }]);
+    expect(email.objects.size).toBe(1);
+    expect(email.text(keyOf(mailbox))).toEqual(Option.some(mailbox.forward(purchase())));
+  })
+);
+
+it.live("keeps nothing of an email it refuses", () =>
+  Effect.gen(function* () {
+    const { journey, mailbox } = yield* start();
+    const { address, forward } = mailbox;
+    const elsewhere = address.replace("@fidymail.com", "@fidyapp.com");
+    expect(elsewhere).not.toBe(address);
+
+    const direct = [
+      `From: DAVIbank <${supported}>`,
+      "To: " + address,
+      "Subject: Compra",
+      "Content-Type: text/html; charset=utf-8",
+      "",
+      purchase(),
+    ].join("\r\n");
+
+    const refusals = yield* Effect.forEach(
+      [
+        [address, forward(purchase()).replaceAll(supported, "avisos@desconocido.com")],
+        [address, direct],
+        [elsewhere, forward(purchase())],
+      ] as const,
+      ([to, original]) => mailbox.sendEmail(to, original)
+    );
+
+    expect(refusals).toEqual([422, 422, 422]);
+    expect(journey.buckets.email.objects.size).toBe(0);
+    expect([receiptsOf(mailbox), slotsOf(journey)]).toEqual([[], []]);
+
+    expect(yield* mailbox.receive(purchase())).toBe(204);
+    expect(journey.buckets.email.objects.size).toBe(1);
+    expect([receiptsOf(mailbox).length, slotsOf(journey).length]).toEqual([1, 1]);
+  })
+);
+
+it.live("keeps an email in an unknown format for 90 days as one NeedsReviewItem", () =>
+  Effect.gen(function* () {
+    const now = yield* Clock.currentTimeMillis;
+    at(now);
+    const { journey, mailbox } = yield* start();
+    const html = "<table><tr><td>Movimiento por <b>$8.000</b></td></tr></table>";
+
+    const statuses = yield* Effect.forEach([1, 2, 3], () =>
+      Effect.tap(mailbox.receive(html), () => journey.settle)
+    );
+
+    expect(statuses).toEqual([204, 204, 204]);
+    const [receipt] = receiptsOf(mailbox);
+    expect(receiptsOf(mailbox)).toMatchObject([
+      { admission: "manual", outcome: "needs-review", expires_at_ms: now + retentionMs },
+    ]);
+    const key = keyOf(mailbox);
+    expect(Array.from(journey.buckets.email.objects.keys())).toEqual([key]);
+    expect(journey.buckets.email.text(key)).toEqual(Option.some(mailbox.forward(html)));
+    expect(reviewsOf(mailbox)).toEqual([
+      {
+        source_kind: "email",
+        email_receipt_id: receipt?.["id"],
+        reason: "model-uncertain",
+        evidence_expires_at_ms: now + retentionMs,
+      },
+    ]);
+    expect(transactionsOf(mailbox)).toEqual([]);
+  })
+);
+
+it.live("processes work until the 90-day deadline and never after it", () =>
+  Effect.gen(function* () {
+    const now = yield* Clock.currentTimeMillis;
+    at(now);
+    const { journey, mailbox: late } = yield* start();
+    const timely = yield* openMailbox(journey);
+    journey.replies("category", [confidentCategory]);
+    expect([yield* timely.receive(purchase()), yield* late.receive(purchase())]).toEqual([
+      204, 204,
+    ]);
+
+    const deliver = (user: InProcessUser): Effect.Effect<number> =>
+      promised(() =>
+        journey
+          .user(user.user)
+          .fetch(workUrl, {
+            method: "POST",
+            body: JSON.stringify({ receiptId: receiptsOf(user)[0]?.["id"], userId: user.user }),
+          })
+          .then(({ status }) => status)
+      );
+
+    at(now + retentionMs - 1);
+    expect(yield* deliver(timely)).toBe(204);
+    expect(transactionsOf(timely)).toHaveLength(1);
+
+    at(now + retentionMs);
+    expect(yield* deliver(late)).toBe(204);
+    expect([transactionsOf(late), reviewsOf(late)]).toEqual([[], []]);
+    expect(receiptsOf(late)).toMatchObject([{ outcome: null, expires_at_ms: now + retentionMs }]);
+    expect(yield* late.receive(purchase())).toBe(422);
+
+    yield* promised(() => journey.user(late.user).runAlarm());
+    expect(yield* deliver(late)).toBe(204);
+    expect(yield* late.receive(purchase())).toBe(422);
+    expect(reviewsOf(late)).toMatchObject([
+      { reason: "processing-interrupted", evidence_expires_at_ms: now + retentionMs },
+    ]);
+    expect(receiptsOf(late)).toMatchObject([
+      { state: "expired", expires_at_ms: now + retentionMs },
+    ]);
+    expect(transactionsOf(late)).toEqual([]);
+  })
+);
+
+type Slot = Readonly<{ slot: number; generation: number; receipt: string; expires: number }>;
+
+type Command = typeof EmailCapacityCommand.Type;
+
+const command = Data.taggedEnum<Command>();
+
+const emailPool = { url: emailCapacityUrl, table: "email_capacity_slots", retained: 10_000 };
+
+const pools = [emailPool, { url: mediaCapacityUrl, table: "media_capacity_slots", retained: 2500 }];
+
+const commanding =
+  (journey: Journey, url: string) =>
+  (body: Command): Effect.Effect<Response> =>
+    promised(() => journey.directory.fetch(url, { method: "POST", body: JSON.stringify(body) }));
+
+const openPool = Effect.fn(function* ({ url, table }: typeof emailPool) {
+  const { journey } = yield* start();
+  const request = commanding(journey, url);
+
+  const offer = Effect.flatMap(request(command.Offer()), (response) =>
+    response.ok ? promised(() => response.json()) : Effect.succeed(response.status)
+  );
 
   return {
-    runtime,
-    owner,
-    send,
-    mime,
-    recipient,
+    offer,
+    send: (tag: "Claim" | "Settle" | "Release", slot: Slot): Effect.Effect<number> =>
+      Effect.map(request(command[tag](slot)), ({ status }) => status),
+    slots: (): ReturnType<Journey["directoryRows"]> =>
+      journey.directoryRows(`SELECT * FROM ${table} ORDER BY slot LIMIT 2`),
+    fill: (from: number, to: number, expires: number): void => {
+      journey.directoryRows(
+        `WITH RECURSIVE n(slot) AS (SELECT CAST(? AS INTEGER) UNION ALL SELECT slot+1 FROM n WHERE slot<?) INSERT INTO ${table} SELECT slot,1,'held-'||slot,?,'outstanding' FROM n`,
+        from,
+        to,
+        expires
+      );
+    },
+    journey,
   };
 });
 
-const davibankPurchase = {
-  quotedSender: "DAVIbankInforma@davibank.com",
-  html: `<p>DAVIbank te notifica que realizaste con tu tarjeta Visa Oro la siguiente transacción o compra recurrente:</p>
-      <table><tr><td>Comercio</td><td>COMERCIO FICTICIO</td></tr><tr><td>Monto</td><td>12,500</td></tr><tr><td>Fecha</td><td>2026/01/15</td></tr><tr><td>Hora</td><td>10:15:30</td></tr></table>`,
-};
-
-const trackedLink = (text: string): string =>
-  `<a href="https://links.correo.example.test/ls/click?upn=u001.9182736450918273645091827364509182736450-2B12345678901234" target="_blank" style="color:#1973b8">${text}</a>`;
-
-const bbvaCardPurchase = {
-  quotedSender: "BBVA@bbvanet.com.co",
-  html: `<html><head><meta name="ROBOTS" content="NOINDEX, NOFOLLOW"><meta name="viewport" content="width=device-width, initial-scale=1"><style type="text/css">.ExternalClass {width: 100%;} table td {border-collapse: collapse;}</style><style type="text/css">@media only screen and (max-width: 480px) { .desktop {display: none !important;} .preheader {display: none;} }</style></head>
-<body><table role="presentation" width="100%"><tr><td class="preheader">Si no puedes ver este correo ${trackedLink("accede a la versi&oacute;n Web")}</td></tr>
-<tr><td><img src="https://links.correo.example.test/img/cn1234567890123456/logo.png" alt=""></td></tr>
-<tr><td><span><b>Hola,</b></span><br><span><b>PERSONA DE EJEMPLO</b></span></td></tr>
-<tr><td><b>Ref:76543210</b><div>En BBVA nos transformamos para poner en tus manos todas las oportunidades del mundo. A continuaci&oacute;n encuentras el comprobante de la transacci&oacute;n que realizaste.</div>
-<div><b>Detalles de la operaci&oacute;n:</b></div><ul>
-<li><b>Tarjeta terminada en:</b>&nbsp;*0056</li>
-<li><b>Fecha de la operaci&oacute;n:</b>&nbsp;2026-01-19</li>
-<li><b>Establecimiento:</b>&nbsp;Comercio ficticio*dl</li>
-<li><b>Valor:</b>&nbsp;$36,900.00</li>
-<li><b>Hora:</b>&nbsp;18:45</li></ul></td></tr>
-<tr><td class="desktop" style="display:none">Valor: $1,000,000.00</td></tr>
-<tr><td>Gracias por utilizar nuestros Canales Transaccionales. Si no eres el destinatario de este mensaje comun&iacute;cate con nosotros en los siguientes tel&eacute;fonos: Bogot&aacute;: 401 00 00 Medell&iacute;n: 493 83 00 L&iacute;nea nacional: 01 8000 912227</td></tr>
-<tr><td>Estemos conectados: ${trackedLink("Facebook")} ${trackedLink("X")} L&iacute;nea BBVA 01 8000 912227 Entra a ${trackedLink("www.bbva.com.co")}</td></tr>
-<tr><td>******************** AVISO LEGAL ************************** Este mensaje es solamente para la persona a la que va dirigido.</td></tr></table></body></html>`,
-};
-
-const forwardBoundary = "fidy-forward";
-
-const unknownFormat = {
-  quotedSender: "noreply@rappicard.co",
-  html: "<p>Aviso sin formato conocido</p>",
-};
-
-const manualForward = ({
-  to,
-  quotedSender,
-  html,
-}: Readonly<{ to: string; quotedSender: string; html: string }>): string =>
-  [
-    "From: Persona <persona@example.com>",
-    "To: " + to,
-    "Subject: Fwd: Aviso",
-    "MIME-Version: 1.0",
-    `Content-Type: multipart/alternative; boundary="${forwardBoundary}"`,
-    "",
-    "--" + forwardBoundary,
-    "Content-Type: text/plain; charset=utf-8",
-    "",
-    "---------- Forwarded message ---------",
-    `From: Banco <${quotedSender}>`,
-    "Date: Thu, 15 Jan 2026 at 10:15",
-    "Subject: Aviso",
-    "To: <persona@example.com>",
-    "",
-    "Aviso reenviado",
-    "--" + forwardBoundary,
-    "Content-Type: text/html; charset=utf-8",
-    "",
-    `<div dir="ltr"><div class="gmail_quote"><div dir="ltr" class="gmail_attr">---------- Forwarded message ---------<br>From: <strong class="gmail_sendername" dir="auto">Banco</strong> <span dir="auto">&lt;<a href="mailto:${quotedSender}">${quotedSender}</a>&gt;</span><br>Date: Thu, 15 Jan 2026 at 10:15<br>Subject: Aviso<br>To: &lt;<a href="mailto:persona@example.com">persona@example.com</a>&gt;<br></div><br><br>${html}</div></div>`,
-    "--" + forwardBoundary + "--",
-    "",
-  ].join("\r\n");
-
-const textForward = ({
-  to,
-  quotedSender,
-  text,
-}: Readonly<{ to: string; quotedSender: string; text: string }>): string =>
-  [
-    "From: Persona <persona@example.com>",
-    "To: " + to,
-    "Subject: Fwd: Aviso",
-    "MIME-Version: 1.0",
-    "Content-Type: text/plain; charset=utf-8",
-    "",
-    "---------- Forwarded message ---------",
-    `From: Banco <${quotedSender}>`,
-    "Date: Thu, 15 Jan 2026 at 10:15",
-    "Subject: Aviso",
-    "To: <persona@example.com>",
-    "",
-    text,
-    "",
-  ].join("\r\n");
-
-const emailJourney = Effect.fn(function* () {
-  return yield* emailRecipient(yield* (yield* nativeBillingPlatform)(), alice);
-});
-
-const unformattedPurchase = {
-  quotedSender: "noreply@rappicard.co",
-  html: "<p>Registramos un consumo con la tarjeta 4111 1111 1111 1111 de la cuenta 0012345678901 por $45.900 en TIENDA FICTICIA el 15/01/2026 a las 10:15.</p>",
-};
-
-const confidentPurchase = {
-  confidence: "confident",
-  amount: "45900",
-  currency: "COP",
-  direction: "outflow",
-  occurredAt: "2026-01-15T10:15:00-05:00",
-  counterparty: "TIENDA FICTICIA",
-} as const;
-
-const modelJourney = Effect.fn(function* (
-  reply: typeof NotificationEmailModelOutput.Encoded,
-  categoryReplies: ReadonlyArray<typeof NotificationEmailCategoryOutput.Encoded>
-) {
-  const runtime = yield* (yield* nativeBillingPlatform)(undefined, [], {
-    OPENAI_API_KEY: "fixture-openai",
-    HOSTED_AI_MODEL: "gpt-6-luna",
-  });
-
-  const provider = yield* native(() =>
-    runtime.unsafeGetDurableObjectStorage("wompi-fixture", "ProviderState", { name: "provider" })
-  );
-
-  yield* native(() =>
-    provider.exec(
-      "CREATE TABLE email_model_requests(body TEXT NOT NULL); CREATE TABLE email_model_replies(content TEXT NOT NULL)"
-    )
-  );
-  yield* native(() =>
-    provider.exec("INSERT INTO email_model_replies VALUES(?)", JSON.stringify(reply))
-  );
-  yield* native(() =>
-    provider.exec(
-      "CREATE TABLE category_model_requests(body TEXT NOT NULL); CREATE TABLE category_model_replies(content TEXT NOT NULL)"
-    )
-  );
-  yield* Effect.forEach(categoryReplies, (categoryReply) =>
-    native(() =>
-      provider.exec("INSERT INTO category_model_replies VALUES(?)", JSON.stringify(categoryReply))
-    )
-  );
-
-  const journey = yield* emailRecipient(runtime, alice);
-
-  const settled = Effect.fn(function* (material: string) {
-    expect((yield* journey.send(material)).status).toBe(204);
-
-    return yield* journey.owner
-      .exec(
-        "SELECT r.outcome,c.id IS NOT NULL AS sampled,c.expires_at_ms=r.expires_at_ms AS retained FROM forwarded_email_receipts r LEFT JOIN ingest_sample_candidates c ON c.receipt_id=r.id"
-      )
-      .pipe(
-        Effect.filterOrFail(
-          (rows) => rows.length === 1 && rows[0]?.outcome !== null,
-          () => "pending" as const
-        ),
-        Effect.retry({ times: 100, schedule: Schedule.spaced("50 millis") })
-      );
-  });
-
-  const modelRequests = native(() => provider.exec("SELECT body FROM email_model_requests")).pipe(
-    Effect.map((cursor) => Array.from(cursor, (row) => storedText(row.body)))
-  );
-
-  const categoryRequests = native(() =>
-    provider.exec("SELECT body FROM category_model_requests")
-  ).pipe(Effect.map((cursor) => Array.from(cursor, (row) => storedText(row.body))));
-
-  return { ...journey, settled, modelRequests, categoryRequests };
-});
-
-const fixtureControl = Effect.fn(function* (
-  user: ReturnType<Awaited<ReturnType<Miniflare["getDurableObjectNamespace"]>>["getByName"]>,
-  path: string
-) {
-  return yield* native(() => user.fetch("https://fixture.invalid/" + path, { method: "POST" }));
-});
-
-it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
-  test.effect(
-    "uses only native Email Routing events on the Email Worker while User alarms own retained work",
-    () =>
-      Effect.sync(() => {
-        expect(Object.keys(deliveryWorker)).toEqual(["email"]);
-      })
-  );
-  test.effect(
-    "erasure waits for an issued R2 create, releases the claimed Directory slot and clears native KV and alarm",
-    () =>
-      Effect.gen(function* () {
-        const runtime = yield* (yield* nativePurgePlatform)();
-        const journey = yield* emailRecipient(runtime, alice);
-
-        const user = (yield* native(() =>
-          runtime.getDurableObjectNamespace("USER_STORE", "core")
-        )).getByName(alice.user);
-
-        const cases = yield* caseDriver(runtime);
-        yield* fixtureControl(user, "hold-original");
-        const sending = yield* journey.send().pipe(Effect.forkScoped);
-
-        const [writer] = yield* journey.owner
-          .exec("SELECT nonce,object_key FROM original_writers")
-          .pipe(
-            Effect.repeat({
-              until: (rows) => rows.length === 1,
-              times: 60,
-              schedule: Schedule.spaced("30 millis"),
-            })
-          );
-
-        const key = yield* Schema.decodeUnknownEffect(Schema.String)(writer?.object_key);
-        const bucket = yield* native(() => runtime.getR2Bucket("EMAIL_BUCKET", "core"));
-        expect(yield* native(() => bucket.head(key))).toBeNull();
-        expect((yield* admitPurge(runtime)).status).toBe(202);
-
-        yield* Effect.forEach(
-          Arr.range(1, 4),
-          Effect.fnUntraced(function* () {
-            expect(yield* cases.step()).toBe("Draining");
-          }),
-          { discard: true }
-        );
-        yield* fixtureControl(user, "release-original");
-        const sent = yield* Fiber.await(sending);
-        expect(Exit.isFailure(sent) || sent.value.status !== 204).toBe(true);
-
-        const phase = yield* cases
-          .step()
-          .pipe(Effect.repeat({ until: (value) => value === "ExternalPending", times: 12 }));
-
-        expect(phase).toBe("ExternalPending");
-        expect(yield* native(() => bucket.head(key))).toBeNull();
-        expect(
-          yield* native(() =>
-            journey.owner.directory.exec(
-              "SELECT receipt FROM email_capacity_slots WHERE receipt IS NOT NULL"
-            )
-          )
-        ).toEqual([]);
-        const physical = yield* fixtureControl(user, "storage");
-        expect(yield* native(() => physical.json())).toEqual({ keys: 0, alarm: null });
-      })
-  );
-  test.effect(
-    "observing an exact R2 nonce settles a lost original reply before its placeholder is replaced",
-    () =>
-      Effect.gen(function* () {
-        const { owner, send } = yield* emailJourney();
-        yield* owner.exec(
-          "CREATE TRIGGER lose_original_reply BEFORE DELETE ON original_writers BEGIN SELECT RAISE(ABORT,'fixture'); END"
-        );
-        expect((yield* Effect.exit(send()))._tag).toBe("Failure");
-        expect((yield* owner.exec("SELECT nonce FROM original_writers")).length).toBe(1);
-        yield* owner.exec("DROP TRIGGER lose_original_reply");
-        expect((yield* send()).status).toBe(204);
-        expect(yield* owner.exec("SELECT nonce FROM original_writers")).toEqual([]);
-      })
-  );
-  test.effect(
-    "refuses unsupported and unproven senders, and its local part at fidyapp.com, without retaining any material",
-    () =>
-      Effect.gen(function* () {
-        const { runtime, owner, send, recipient } = yield* emailJourney();
-
-        const direct =
-          "From: DAVIbank <DAVIbankInforma@davibank.com>\r\nTo: " +
-          recipient +
-          "\r\nSubject: Compra\r\nContent-Type: text/html; charset=utf-8\r\n\r\n" +
-          davibankPurchase.html;
-
-        const unsupported = manualForward({
-          ...unknownFormat,
-          to: recipient,
-          quotedSender: "alertas@banco-ficticio.example",
-        });
-
-        expect((yield* send(unsupported)).status).toBe(422);
-        expect((yield* send(direct)).status).toBe(422);
-        const apex = recipient.replace("@fidymail.com", "@fidyapp.com");
-        expect(apex).toMatch(/@fidyapp\.com$/u);
-        expect((yield* send(manualForward({ ...davibankPurchase, to: apex }), apex)).status).toBe(
-          422
-        );
-
-        const bucket = yield* native(() => runtime.getR2Bucket("EMAIL_BUCKET", "core"));
-        expect((yield* native(() => bucket.list())).objects).toEqual([]);
-        expect(yield* owner.exec("SELECT id FROM forwarded_email_receipts")).toEqual([]);
-        expect(
-          yield* native(() =>
-            owner.directory.exec("SELECT slot FROM email_capacity_slots WHERE receipt IS NOT NULL")
-          )
-        ).toEqual([]);
-      })
-  );
-  test.effect(
-    "a Manual forward of a supported sender stages exactly once, holds its unknown format for review, enforces its original 90-day deadline and refuses delayed work",
-    () =>
-      Effect.gen(function* () {
-        const { runtime, owner, send, mime } = yield* emailJourney();
-        expect((yield* send()).status).toBe(204);
-        expect((yield* send()).status).toBe(204);
-
-        const rows = yield* owner
-          .exec(
-            "SELECT id,object_key,expires_at_ms-received_at_ms AS retained,outcome FROM forwarded_email_receipts"
-          )
-          .pipe(
-            Effect.filterOrFail(
-              (rows) => rows[0]?.outcome === "needs-review",
-              () => "waiting" as const
-            ),
-            Effect.retry({ times: 60, schedule: Schedule.spaced("50 millis") })
-          );
-
-        expect(rows).toHaveLength(1);
-        expect(rows[0]?.retained).toBe(7776000000);
-        const bucket = yield* native(() => runtime.getR2Bucket("EMAIL_BUCKET", "core"));
-        const object = yield* native(() => bucket.get(storedText(rows[0]?.object_key)));
-
-        if (object === null) return yield* Effect.die("Expected private email");
-        expect(yield* native(() => object.text())).toBe(mime);
-
-        const own = yield* owner.exec(
-          "SELECT id,evidence_expires_at_ms FROM ingestion_review_items"
-        );
-
-        expect(own).toHaveLength(1);
-        yield* owner.exec(
-          "UPDATE forwarded_email_receipts SET received_at_ms=0,expires_at_ms=7776000000,outcome=NULL"
-        );
-        const users = yield* native(() => runtime.getDurableObjectNamespace("USER_STORE", "core"));
-        expect(
-          (yield* native(() =>
-            users.getByName(alice.user).fetch("https://coordinator.internal/forwarded-email-work", {
-              method: "POST",
-              body: JSON.stringify({ receiptId: rows[0]?.id, userId: alice.user }),
-            })
-          )).ok
-        ).toBe(true);
-        expect((yield* send()).status).toBe(422);
-
-        const [expired] = yield* owner.exec(
-          "SELECT outcome,expires_at_ms FROM forwarded_email_receipts"
-        );
-
-        expect(expired?.expires_at_ms).toBe(7776000000);
-        expect([null, "needs-review"]).toContain(expired?.outcome);
-        expect(yield* owner.exec("SELECT count(*) AS n FROM transactions")).toEqual([{ n: 0 }]);
-        expect(yield* owner.exec("SELECT count(*) AS n FROM ingestion_review_items")).toEqual([
-          { n: 1 },
-        ]);
-      })
-  );
-  test.effect(
-    "reclaims the final fleet Email slot without admitting concurrent or stale claims",
-    () =>
-      Effect.gen(function* () {
-        const first = yield* emailJourney();
-        const second = yield* emailRecipient(first.runtime, bob);
-        const directory = first.owner.directory;
-        const expiry = first.owner.now + 86400000;
-        yield* native(() =>
-          directory.exec(
-            "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<?) INSERT INTO email_capacity_slots SELECT i,1,'fixture-'||i,?,CASE WHEN i<? THEN 'outstanding' ELSE 'retained' END FROM n",
-            retainedEmailLimit - 1,
-            expiry,
-            outstandingEmailLimit
-          )
-        );
-
-        yield* Effect.forEach(
-          [first, second],
-          Effect.fnUntraced(function* (recipient) {
-            yield* recipient.owner.exec(
-              "CREATE TRIGGER stop_claim_ack BEFORE UPDATE OF capacity_claimed ON forwarded_email_receipts WHEN NEW.capacity_claimed=1 BEGIN SELECT RAISE(ABORT,'fixture'); END"
-            );
-          }),
-          { discard: true }
-        );
-
-        const attempts = yield* Effect.all(
-          [Effect.exit(first.send()), Effect.exit(second.send())],
-          { concurrency: 2 }
-        );
-
-        expect(attempts.filter((item) => Exit.isFailure(item))).toHaveLength(1);
-        const admitted = Exit.isFailure(attempts[0]) ? first : second;
-        const refused = admitted === first ? second : first;
-        const refusal = attempts.find((item) => Exit.isSuccess(item));
-        expect(Predicate.isTagged(refusal, "Success") && refusal.value.status).toBe(422);
-
-        const [claim] = yield* admitted.owner.exec(
-          "SELECT id,expires_at_ms,capacity_slot,capacity_generation,capacity_claimed FROM forwarded_email_receipts WHERE state='storing'"
-        );
-
-        expect(claim).toMatchObject({ capacity_slot: retainedEmailLimit, capacity_claimed: 0 });
-        expect(
-          yield* native(() =>
-            directory.exec(
-              "SELECT count(*) AS n FROM email_capacity_slots WHERE state='outstanding'"
-            )
-          )
-        ).toEqual([{ n: outstandingEmailLimit }]);
-
-        yield* Effect.forEach(
-          [first, second],
-          Effect.fnUntraced(function* (recipient) {
-            yield* recipient.owner.exec("DROP TRIGGER stop_claim_ack");
-          }),
-          { discard: true }
-        );
-
-        expect((yield* admitted.send()).status).toBe(204);
-
-        const ready = yield* admitted.owner
-          .exec("SELECT capacity_settled,outcome FROM forwarded_email_receipts")
-          .pipe(
-            Effect.filterOrFail(
-              (rows) => rows[0]?.capacity_settled === 1,
-              () => "unsettled" as const
-            ),
-            Effect.retry({ times: 100, schedule: Schedule.spaced("50 millis") })
-          );
-
-        expect(ready).toEqual([{ capacity_settled: 1, outcome: "needs-review" }]);
-        expect((yield* refused.send(refused.mime + "new")).status).toBe(422);
-        yield* native(() =>
-          directory.exec(
-            "UPDATE email_capacity_slots SET expires_at_ms=0 WHERE slot=?",
-            outstandingEmailLimit + 1
-          )
-        );
-        yield* native(() =>
-          directory.exec(
-            "UPDATE email_capacity_slots SET state='outstanding' WHERE slot=?",
-            outstandingEmailLimit
-          )
-        );
-        expect((yield* refused.send(refused.mime + "outstanding-full")).status).toBe(422);
-        yield* native(() =>
-          directory.exec(
-            "UPDATE email_capacity_slots SET state='retained' WHERE slot=?",
-            outstandingEmailLimit
-          )
-        );
-        expect((yield* refused.send(refused.mime + "next")).status).toBe(204);
-
-        const ns = yield* native(() =>
-          first.runtime.getDurableObjectNamespace("DIRECTORY", "core")
-        );
-
-        const target = decodeCapacityClaim(claim);
-
-        const mutate = (
-          action: "Claim" | "Release"
-        ): Effect.Effect<Awaited<ReturnType<ReturnType<typeof ns.getByName>["fetch"]>>> =>
-          native(() =>
-            ns.getByName(directoryName).fetch(emailCapacityUrl, {
-              method: "POST",
-              body: JSON.stringify(
-                CapacityCommandWire[action]({
-                  slot: target.capacity_slot,
-                  generation: target.capacity_generation,
-                  receipt: target.id,
-                  expires: target.expires_at_ms,
-                })
-              ),
-            })
-          );
-
-        expect((yield* mutate("Release")).status).toBe(204);
-        expect((yield* mutate("Release")).status).toBe(204);
-        expect((yield* mutate("Claim")).status).toBe(409);
-        expect(
-          yield* native(() =>
-            directory.exec(
-              "SELECT slot FROM email_capacity_slots WHERE receipt=?",
-              storedText(claim?.id)
-            )
-          )
-        ).toEqual([]);
-      })
-  );
-  test.effect(
-    "resumes the exact deferred and dispatched Email after withdrawal while rejecting fresh material",
-    () =>
-      Effect.gen(function* () {
-        const { runtime, owner, send, mime } = yield* emailJourney();
-
-        const period = DateTime.toEpochMillis(
-          allowancePeriod(DateTime.makeUnsafe(owner.now)).startsAt
-        );
-
-        yield* owner.exec(
-          "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<?) INSERT INTO commercial_allowance_consumptions SELECT ?,'forwarded_email','fixture-'||i,?,?,1 FROM n",
-          freeForwardedEmailCap,
-          alice.user,
-          period,
-          owner.now
-        );
-        expect((yield* send()).status).toBe(204);
-
-        const [deferred] = yield* owner.exec(
-          "SELECT id,expires_at_ms FROM forwarded_email_receipts WHERE deferred_checked_at_ms IS NOT NULL AND outcome IS NULL"
-        );
-
-        expect(deferred).toBeDefined();
-        yield* owner.exec(
-          "INSERT INTO consent_history(id,user_id,record_type,grant_record_id,session_id,occurred_at_ms) VALUES('withdraw',?,'processing_withdrawal','grant',?,?)",
-          alice.user,
-          alice.session,
-          owner.now
-        );
-        expect((yield* send(mime + "new")).status).toBe(422);
-        yield* owner.exec(
-          "DELETE FROM commercial_allowance_consumptions WHERE identity LIKE 'fixture-%'"
-        );
-        yield* owner.exec("UPDATE forwarded_email_receipts SET deferred_checked_at_ms=0");
-        const users = yield* native(() => runtime.getDurableObjectNamespace("USER_STORE", "core"));
-        expect(
-          (yield* native(() =>
-            users
-              .getByName(alice.user)
-              .fetch("https://owner.internal/work/check", { method: "POST" })
-          )).status
-        ).toBe(204);
-
-        const settled = yield* owner
-          .exec(
-            "SELECT id,expires_at_ms FROM forwarded_email_receipts WHERE dispatch_sent_at_ms IS NOT NULL AND outcome='needs-review'"
-          )
-          .pipe(
-            Effect.filterOrFail(
-              (rows) => rows.length === 1,
-              () => "Unsettled Email" as const
-            ),
-            Effect.retry({ times: 60, schedule: Schedule.spaced("50 millis") })
-          );
-
-        expect(settled).toEqual([deferred]);
-        expect(yield* owner.exec("SELECT email_receipt_id FROM ingestion_review_items")).toEqual([
-          { email_receipt_id: deferred?.id },
-        ]);
-        expect(
-          yield* owner.exec(
-            "SELECT identity,units FROM commercial_allowance_consumptions WHERE allowance='forwarded_email'"
-          )
-        ).toEqual([{ identity: deferred?.id, units: 1 }]);
-      })
-  );
-  test.effect("discards unadmitted Email bytes when Consent is withdrawn during staging", () =>
-    Effect.gen(function* () {
-      const { runtime, owner, send } = yield* emailJourney();
-      yield* owner.exec(
-        "CREATE TRIGGER stop_activation BEFORE UPDATE OF state ON forwarded_email_receipts WHEN NEW.state='queued' BEGIN SELECT RAISE(ABORT,'fixture'); END"
-      );
-      expect((yield* Effect.exit(send()))._tag).toBe("Failure");
-
-      const [stage] = yield* owner.exec(
-        "SELECT object_key FROM forwarded_email_receipts WHERE state='storing'"
-      );
-
-      const bucket = yield* native(() => runtime.getR2Bucket("EMAIL_BUCKET", "core"));
-      const key = storedText(stage?.object_key);
-      expect(yield* native(() => bucket.head(key))).not.toBeNull();
-      yield* owner.exec("DROP TRIGGER stop_activation");
-      yield* owner.exec(
-        "INSERT INTO consent_history(id,user_id,record_type,grant_record_id,session_id,occurred_at_ms) VALUES('withdraw',?,'processing_withdrawal','grant',?,?)",
-        alice.user,
-        alice.session,
-        owner.now
-      );
-      yield* owner.exec("UPDATE forwarded_email_receipts SET stage_checked_at_ms=0");
-      const users = yield* native(() => runtime.getDurableObjectNamespace("USER_STORE", "core"));
-      expect(
-        (yield* native(() =>
-          users.getByName(alice.user).fetch("https://owner.internal/work/check", { method: "POST" })
-        )).status
-      ).toBe(204);
-      yield* native(() => bucket.head(key)).pipe(
-        Effect.filterOrFail(
-          (head) => head === null,
-          () => "Unadmitted Email retained" as const
-        ),
-        Effect.retry({ times: 60, schedule: Schedule.spaced("50 millis") })
-      );
-      expect(yield* owner.exec("SELECT id FROM ingestion_review_items")).toEqual([]);
-      expect(yield* owner.exec("SELECT id FROM transactions")).toEqual([]);
-      expect(yield* owner.exec("SELECT id FROM forwarded_email_receipts")).toEqual([]);
-    })
-  );
-  test.effect(
-    "records one deterministic Email capture from a supported Manual forward and unapproved structural candidate, then erases the original and candidate",
-    () =>
-      Effect.gen(function* () {
-        const { runtime, owner, send, recipient } = yield* modelJourney(confidentPurchase, [
-          { confidence: "confident", category: "Compras" },
-        ]);
-
-        const material = manualForward({ to: recipient, ...davibankPurchase });
-
-        yield* owner.exec("UPDATE users SET time_zone='America/Lima' WHERE id=?", alice.user);
-        yield* owner.exec(
-          "CREATE TRIGGER stop_activation BEFORE UPDATE OF state ON forwarded_email_receipts WHEN NEW.state='queued' BEGIN SELECT RAISE(ABORT,'fixture'); END"
-        );
-        expect((yield* Effect.exit(send(material)))._tag).toBe("Failure");
-
-        const [staged] = yield* owner.exec(
-          "SELECT expires_at_ms,state,object_key FROM forwarded_email_receipts"
-        );
-
-        expect(staged?.state).toBe("storing");
-        yield* owner.exec("DROP TRIGGER stop_activation");
-        yield* owner.exec("UPDATE forwarded_email_receipts SET stage_checked_at_ms=0");
-
-        const usersBefore = yield* native(() =>
-          runtime.getDurableObjectNamespace("USER_STORE", "core")
-        );
-
-        expect(
-          (yield* native(() =>
-            usersBefore
-              .getByName(alice.user)
-              .fetch("https://owner.internal/work/check", { method: "POST" })
-          )).status
-        ).toBe(204);
-
-        const rows = yield* owner
-          .exec(
-            "SELECT r.id,r.object_key,r.expires_at_ms,c.structure,c.expires_at_ms AS candidate_expiry,c.revision FROM forwarded_email_receipts r JOIN ingest_sample_candidates c ON c.receipt_id=r.id"
-          )
-          .pipe(
-            Effect.filterOrFail(
-              (rows) => rows.length === 1,
-              () => "pending" as const
-            ),
-            Effect.retry({ times: 100, schedule: Schedule.spaced("50 millis") })
-          );
-
-        const [row] = rows;
-
-        if (row === undefined) return yield* Effect.die("Expected candidate");
-        expect(row.candidate_expiry).toBe(row.expires_at_ms);
-        expect(row.expires_at_ms).toBe(staged?.expires_at_ms);
-        expect(row.revision).toBe(1);
-        expect(storedText(row.structure)).not.toMatch(/FICTICIO|12500|example/u);
-        expect(
-          yield* owner.exec(
-            "SELECT kind,time_zone,received_email_id FROM source_attestations WHERE user_id=?",
-            alice.user
-          )
-        ).toEqual([
-          { kind: "notification-email", time_zone: "America/Lima", received_email_id: row.id },
-        ]);
-        expect(
-          yield* owner.exec("SELECT amount FROM transactions WHERE user_id=?", alice.user)
-        ).toEqual([{ amount: "12500" }]);
-        expect((yield* send(material)).status).toBe(204);
-        yield* owner.exec(
-          "INSERT INTO consent_history(id,user_id,record_type,grant_record_id,session_id,occurred_at_ms) VALUES('withdraw',?,'processing_withdrawal','grant',?,?)",
-          alice.user,
-          alice.session,
-          owner.now
-        );
-        expect((yield* send(material + "new")).status).toBe(422);
-        yield* owner.exec(
-          "UPDATE forwarded_email_receipts SET received_at_ms=0,expires_at_ms=7776000000"
-        );
-        yield* owner.exec("UPDATE ingest_sample_candidates SET expires_at_ms=7776000000");
-        const users = yield* native(() => runtime.getDurableObjectNamespace("USER_STORE", "core"));
-
-        const check = yield* native(() =>
-          users.getByName(alice.user).fetch("https://owner.internal/work/check", { method: "POST" })
-        );
-
-        expect(check.status).toBe(204);
-        yield* owner.exec("SELECT state FROM forwarded_email_receipts").pipe(
-          Effect.filterOrFail(
-            (rows) => rows[0]?.state === "expired",
-            () => "pending" as const
-          ),
-          Effect.retry({ times: 100, schedule: Schedule.spaced("50 millis") })
-        );
-        const bucket = yield* native(() => runtime.getR2Bucket("EMAIL_BUCKET", "core"));
-        expect(yield* native(() => bucket.head(storedText(row.object_key)))).toBeNull();
-        expect(yield* owner.exec("SELECT id FROM ingest_sample_candidates")).toEqual([]);
-        expect(yield* owner.exec("SELECT count(*) AS n FROM transactions")).toEqual([{ n: 1 }]);
-      })
-  );
-  test.effect(
-    "a supported email without a format becomes a Transaction extracted by the model without complete card or account numbers, attested as model extraction and retained as an IngestSample",
-    () =>
-      Effect.gen(function* () {
-        const { owner, recipient, settled, modelRequests } = yield* modelJourney(
-          confidentPurchase,
-          [{ confidence: "confident", category: "Compras" }]
-        );
-
-        expect(yield* settled(manualForward({ to: recipient, ...unformattedPurchase }))).toEqual([
-          { outcome: "accepted", sampled: 1, retained: 1 },
-        ]);
-        expect(
-          yield* owner.exec(
-            "SELECT amount,currency,direction,counterparty,occurred_at_ms,category_id FROM transactions WHERE user_id=?",
-            alice.user
-          )
-        ).toEqual([
-          {
-            amount: "45900",
-            currency: "COP",
-            direction: "outflow",
-            counterparty: "TIENDA FICTICIA",
-            occurred_at_ms: Date.parse("2026-01-15T15:15:00Z"),
-            category_id: categoryIds.compras,
-          },
-        ]);
-
-        const [attestation] = yield* owner.exec(
-          "SELECT kind,interpretation_revision,interpretation_json FROM source_attestations WHERE user_id=?",
-          alice.user
-        );
-
-        expect(attestation).toMatchObject({
-          kind: "notification-email",
-          interpretation_revision: "hosted-model-email-v1",
-        });
-        expect(
-          yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown))(
-            attestation?.interpretation_json
-          )
-        ).toMatchObject({
-          extractor: "hosted-model",
-          model: "gpt-6-luna",
-        });
-
-        const requests = yield* modelRequests;
-        expect(requests).toHaveLength(1);
-        expect(requests[0]).toContain("TIENDA FICTICIA");
-        expect(requests[0]).not.toMatch(/4111|0012345678901/u);
-      })
-  );
-  test.effect(
-    "retains a text-only supported email read by the model as a structural IngestSample without markup",
-    () =>
-      Effect.gen(function* () {
-        const { owner, recipient, settled } = yield* modelJourney(confidentPurchase, [
-          { confidence: "confident", category: "Compras" },
-        ]);
-
-        expect(
-          yield* settled(
-            textForward({
-              to: recipient,
-              quotedSender: unformattedPurchase.quotedSender,
-              text: "Registramos un consumo por $45.900 en TIENDA FICTICIA el 15/01/2026 a las 10:15.",
-            })
-          )
-        ).toEqual([{ outcome: "accepted", sampled: 1, retained: 1 }]);
-        expect(yield* owner.exec("SELECT structure FROM ingest_sample_candidates")).toEqual([
-          { structure: '{"table":0,"tr":0,"td":0,"p":0,"span":0,"div":0}' },
-        ]);
-      })
-  );
-  test.effect(
-    "without a matching keyword rule one non-reasoning model call chooses the Category from the active revision using only the Counterparty, amount and redacted description",
-    () =>
-      Effect.gen(function* () {
-        const { owner, recipient, settled, categoryRequests } = yield* modelJourney(
-          confidentPurchase,
-          [{ confidence: "confident", category: "Restaurantes" }]
-        );
-
-        expect(yield* settled(manualForward({ to: recipient, ...unformattedPurchase }))).toEqual([
-          { outcome: "accepted", sampled: 1, retained: 1 },
-        ]);
-        expect(yield* owner.exec("SELECT category_id,category_revision FROM transactions")).toEqual(
-          [{ category_id: categoryIds.restaurantes, category_revision: "co-1" }]
-        );
-
-        const requests = yield* categoryRequests;
-        expect(requests).toHaveLength(1);
-        expect(requests[0]).toContain('"reasoning_effort":"none"');
-        expect(requests[0]).toContain("TIENDA FICTICIA");
-        expect(requests[0]).toContain("45900");
-        expect(requests[0]).toContain("Retiros de efectivo");
-        expect(requests[0]).not.toMatch(/4111|0012345678901/u);
-        expect(requests[0]).not.toContain(alice.user);
-      })
-  );
-
-  test.effect(
-    "a keyword rule matching the Counterparty decides the Category without the model",
-    () =>
-      Effect.gen(function* () {
-        const { owner, recipient, settled, categoryRequests } = yield* modelJourney(
-          confidentPurchase,
-          [{ confidence: "confident", category: "Restaurantes" }]
-        );
-
-        yield* owner.exec("INSERT INTO categories VALUES (?,'Mercado',2)", categoryIds.mercado);
-        yield* owner.exec(
-          "INSERT INTO keyword_rules(id,user_id,keyword,category_id,category_revision,created_at_ms,updated_at_ms) VALUES ('20000000-0000-4000-8000-000000000001',?,'tienda ficticia',?,'co-1',1,1)",
-          alice.user,
-          categoryIds.mercado
-        );
-
-        expect(yield* settled(manualForward({ to: recipient, ...unformattedPurchase }))).toEqual([
-          { outcome: "accepted", sampled: 1, retained: 1 },
-        ]);
-        expect(yield* owner.exec("SELECT category_id FROM transactions")).toEqual([
-          { category_id: categoryIds.mercado },
-        ]);
-        expect(yield* categoryRequests).toEqual([]);
-      })
-  );
-
-  const uncategorizedCapture = Effect.fn(function* (
-    categoryReplies: ReadonlyArray<typeof NotificationEmailCategoryOutput.Encoded>
-  ) {
-    const { owner, recipient, settled, categoryRequests } = yield* modelJourney(
-      confidentPurchase,
-      categoryReplies
+it.live.each(pools)("fences each generation of a shared slot in $table", (pool) =>
+  Effect.gen(function* () {
+    const { offer, send, slots } = yield* openPool(pool);
+    const expires = (yield* Clock.currentTimeMillis) + dayMs;
+    const first = { slot: 1, generation: 0, receipt: newId(), expires };
+    const free = { slot: 1, receipt: null, expires_at_ms: null, state: null };
+
+    expect(yield* offer).toEqual({ slot: 1, generation: 0 });
+    expect(slots()).toEqual([]);
+    expect(yield* send("Release", first)).toBe(204);
+    expect(yield* send("Claim", first)).toBe(409);
+    expect(slots()).toEqual([{ ...free, generation: 1 }]);
+    expect(yield* offer).toEqual({ slot: 1, generation: 1 });
+
+    const second = { ...first, generation: 1 };
+    const rival = { ...second, receipt: newId() };
+
+    const held = {
+      slot: 1,
+      generation: 2,
+      receipt: second.receipt,
+      expires_at_ms: expires,
+      state: "outstanding",
+    };
+
+    expect(yield* send("Claim", second)).toBe(204);
+    expect(yield* send("Claim", second)).toBe(204);
+    expect(yield* send("Claim", rival)).toBe(409);
+    expect(yield* offer).toEqual({ slot: 2, generation: 0 });
+    yield* Effect.forEach([rival, first], (late) =>
+      Effect.andThen(send("Settle", late), send("Release", late))
+    );
+    expect(slots()).toEqual([held]);
+
+    expect(yield* send("Settle", second)).toBe(204);
+    expect(slots()).toEqual([{ ...held, state: "retained" }]);
+    expect(yield* send("Release", second)).toBe(204);
+    expect(yield* send("Release", second)).toBe(204);
+    expect(yield* send("Claim", second)).toBe(409);
+    expect(slots()).toEqual([{ ...free, generation: 2 }]);
+
+    const next = { ...rival, generation: 2 };
+    expect(yield* send("Claim", next)).toBe(204);
+    expect(yield* send("Claim", second)).toBe(409);
+    expect(yield* send("Settle", second)).toBe(204);
+    expect(yield* send("Release", second)).toBe(204);
+    expect(slots()).toEqual([{ ...held, generation: 3, receipt: next.receipt }]);
+  })
+);
+
+it.live.each(pools)("offers no slot of $table beyond $retained", (pool) =>
+  Effect.gen(function* () {
+    const { offer, fill } = yield* openPool(pool);
+    const now = yield* Clock.currentTimeMillis;
+    fill(1, pool.retained - 1, now + dayMs);
+    expect(yield* offer).toEqual({ slot: pool.retained, generation: 0 });
+    fill(pool.retained, pool.retained, now + dayMs);
+    expect(yield* offer).toBe(429);
+  })
+);
+
+it.live("reuses an expired slot only below the outstanding limit", () =>
+  Effect.gen(function* () {
+    const { journey, offer, send, slots, fill } = yield* openPool(emailPool);
+    const now = yield* Clock.currentTimeMillis;
+    fill(1, 1, now - 1);
+    fill(2, 1001, now + dayMs);
+    const reused = { slot: 1, generation: 1, receipt: newId(), expires: now + dayMs };
+    expect(yield* offer).toEqual({ slot: 1, generation: 1 });
+    expect(yield* send("Claim", reused)).toBe(429);
+
+    const mailbox = yield* openMailbox(journey);
+    expect(yield* mailbox.receive(purchase())).toBe(422);
+    yield* journey.settle;
+    expect(receiptsOf(mailbox)).toEqual([]);
+    expect(journey.buckets.email.objects.size).toBe(0);
+    expect(slots()).toMatchObject([{ slot: 1, generation: 2, receipt: null }, { slot: 2 }]);
+
+    journey.directoryRows("UPDATE email_capacity_slots SET state='retained' WHERE slot=2");
+    expect(yield* mailbox.receive(purchase())).toBe(204);
+    expect(slots()).toMatchObject([
+      { slot: 1, generation: 3, receipt: receiptsOf(mailbox)[0]?.["id"], state: "outstanding" },
+      { slot: 2, state: "retained" },
+    ]);
+  })
+);
+
+it.live("resumes a claim whose acknowledgement was lost on the same slot", () =>
+  Effect.gen(function* () {
+    const { journey, mailbox } = yield* start();
+    mailbox.rows(
+      "CREATE TRIGGER unacknowledged BEFORE UPDATE OF capacity_claimed ON forwarded_email_receipts BEGIN SELECT RAISE(ABORT,'lost'); END"
+    );
+    expect(yield* failed(mailbox.receive(purchase()))).toBe(true);
+    const held = slotsOf(journey);
+    expect(held).toEqual([
+      { slot: 1, generation: 1, receipt: receiptsOf(mailbox)[0]?.["id"], state: "outstanding" },
+    ]);
+    expect(receiptsOf(mailbox)).toMatchObject([{ capacity_slot: 1, capacity_claimed: 0 }]);
+
+    mailbox.rows("DROP TRIGGER unacknowledged");
+    expect(yield* mailbox.receive(purchase())).toBe(204);
+    expect(slotsOf(journey)).toEqual(held);
+    yield* journey.settle;
+    expect(slotsOf(journey)).toMatchObject([{ slot: 1, generation: 1, state: "retained" }]);
+    expect(receiptsOf(mailbox)).toMatchObject([
+      { capacity_slot: 1, capacity_generation: 0, capacity_claimed: 1, capacity_settled: 1 },
+    ]);
+  })
+);
+
+it.live("defers an email over the Free cap until allowance exists", () =>
+  Effect.gen(function* () {
+    const now = yield* Clock.currentTimeMillis;
+    at(now);
+    const { journey, mailbox } = yield* start();
+    journey.replies("category", [confidentCategory]);
+
+    const month = DateTime.makeZonedUnsafe(now, { timeZone: "America/Bogota" }).pipe(
+      DateTime.startOf("month"),
+      DateTime.toEpochMillis
     );
 
-    expect(yield* settled(manualForward({ to: recipient, ...unformattedPurchase }))).toEqual([
-      { outcome: "needs-review", sampled: 1, retained: 1 },
-    ]);
-    const reviews = yield* owner.exec("SELECT reason,suggestions_json FROM ingestion_review_items");
-    expect(reviews.map(({ reason }) => reason)).toEqual(["category-uncertain"]);
-    expect(
-      yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown))(
-        reviews[0]?.suggestions_json
-      )
-    ).toEqual({
-      amount: "45900",
-      currency: "COP",
-      direction: "outflow",
-      counterparty: "TIENDA FICTICIA",
-      occurredAt: "2026-01-15T15:15:00.000Z",
-      userProvidedFields: [],
+    mailbox.rows(
+      "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<29) INSERT INTO commercial_allowance_consumptions SELECT id,'forwarded_email','seed-'||i,?,?,1 FROM n,users",
+      month,
+      month
+    );
+    expect(yield* mailbox.receive(purchase())).toBe(204);
+    yield* journey.settle;
+    expect(transactionsOf(mailbox)).toHaveLength(1);
+
+    const unknown = "<p>Aviso sin formato</p>";
+    expect(yield* mailbox.receive(unknown)).toBe(204);
+    yield* journey.settle;
+    const [charged, deferred] = receiptsOf(mailbox);
+    expect(deferred).toMatchObject({ state: "queued", outcome: null, deferred_checked_at_ms: now });
+    expect(chargesOf(mailbox)).toEqual([{ identity: charged?.["id"], units: 1 }]);
+
+    withdrawConsent(mailbox, now);
+    expect(yield* mailbox.receive("<p>Otro aviso</p>")).toBe(422);
+    expect(receiptsOf(mailbox)).toHaveLength(2);
+
+    at(now + 32 * dayMs);
+    yield* journey.settle;
+    expect(receiptsOf(mailbox)[1]).toMatchObject({
+      id: deferred?.["id"],
+      outcome: "needs-review",
+      deferred_checked_at_ms: null,
+      expires_at_ms: now + retentionMs,
     });
-    expect(yield* owner.exec("SELECT id FROM transactions")).toEqual([]);
-    expect(yield* categoryRequests).toHaveLength(1);
+    expect(reviewsOf(mailbox)).toMatchObject([
+      { email_receipt_id: deferred?.["id"], evidence_expires_at_ms: now + retentionMs },
+    ]);
+    expect(chargesOf(mailbox)).toEqual([
+      { identity: charged?.["id"], units: 1 },
+      { identity: deferred?.["id"], units: 1 },
+    ]);
+  })
+);
+
+it.live("activates a stored email on the work check only under current Consent", () =>
+  Effect.gen(function* () {
+    const now = yield* Clock.currentTimeMillis;
+    at(now);
+    const { journey, mailbox: consenting } = yield* start();
+    const withdrawn = yield* openMailbox(journey);
+    journey.replies("category", [confidentCategory]);
+    const both = [consenting, withdrawn];
+
+    const everywhere = (sql: string): void => both.forEach((mailbox) => mailbox.rows(sql));
+    everywhere(
+      "CREATE TRIGGER inactive BEFORE INSERT ON commercial_allowance_consumptions BEGIN SELECT RAISE(ABORT,'interrupted'); END"
+    );
+
+    const interrupted = yield* Effect.forEach(both, (mailbox) =>
+      failed(mailbox.receive(purchase()))
+    );
+
+    everywhere("DROP TRIGGER inactive");
+    expect(interrupted).toEqual([true, true]);
+    expect(both.map((mailbox) => receiptsOf(mailbox)[0]?.["state"])).toEqual([
+      "storing",
+      "storing",
+    ]);
+    expect(journey.buckets.email.objects.size).toBe(2);
+    withdrawConsent(withdrawn, now);
+
+    at(now + minuteMs);
+    yield* journey.settle;
+    expect(receiptsOf(consenting)).toMatchObject([
+      { state: "queued", outcome: "accepted", expires_at_ms: now + retentionMs },
+    ]);
+    expect(transactionsOf(consenting)).toHaveLength(1);
+    yield* consenting.receive(purchase());
+    yield* withdrawn.receive(purchase());
+    yield* journey.settle;
+    expect(transactionsOf(consenting)).toHaveLength(1);
+    expect(Array.from(journey.buckets.email.objects.keys())).toEqual([keyOf(consenting)]);
+    expect([receiptsOf(withdrawn), reviewsOf(withdrawn), transactionsOf(withdrawn)]).toEqual([
+      [],
+      [],
+      [],
+    ]);
+    expect(slotsOf(journey)).toMatchObject([
+      { receipt: receiptsOf(consenting)[0]?.["id"], state: "retained" },
+      { receipt: null },
+    ]);
+  })
+);
+
+const attestationsOf = (user: InProcessUser): ReturnType<InProcessUser["rows"]> =>
+  user.rows(
+    "SELECT kind,service_market,locale,time_zone,interpretation_revision,received_email_id,source_format,interpretation_json,json_extract(interpretation_json,'$.formatId') AS interpretation_format FROM source_attestations"
+  );
+
+const candidatesOf = (user: InProcessUser): ReturnType<InProcessUser["rows"]> =>
+  user.rows("SELECT * FROM ingest_sample_candidates");
+
+const decodeRequest = Schema.decodeUnknownSync(
+  Schema.fromJsonString(
+    Schema.Struct({
+      reasoning_effort: Schema.String,
+      messages: Schema.Array(Schema.Struct({ role: Schema.String, content: Schema.String })),
+    })
+  )
+);
+
+const asked = (
+  journey: Journey,
+  purpose: "email" | "category"
+): ReadonlyArray<Readonly<{ effort: string; text: string }>> =>
+  journey.requests(purpose).map((body) => {
+    const { reasoning_effort: effort, messages } = decodeRequest(body);
+
+    return { effort, text: messages.findLast(({ role }) => role === "user")?.content ?? "" };
   });
 
-  test.effect("a Category outside the active revision sends the capture to review", () =>
-    uncategorizedCapture([{ confidence: "confident", category: "Mascotas" }])
-  );
-  test.effect("an uncertain Category sends the capture to review", () =>
-    uncategorizedCapture([{ confidence: "uncertain", category: null }])
-  );
-  test.effect("a categorization provider failure sends the capture to review", () =>
-    uncategorizedCapture([])
-  );
-  test.effect("shows an HTML-only original as readable text", () =>
+it.live(
+  "reads a known bank format without the model and forgets its original at the deadline",
+  () =>
     Effect.gen(function* () {
-      const { runtime, owner, recipient, settled } = yield* modelJourney(confidentPurchase, []);
+      const now = yield* Clock.currentTimeMillis;
+      at(now);
+      const { journey, mailbox } = yield* start();
+      const { objects } = journey.buckets.email;
+      mailbox.rows("UPDATE users SET time_zone='America/Mexico_City'");
+      journey.replies("email", [movement]);
+      journey.replies("category", [confidentCategory]);
+      expect(yield* mailbox.receive(purchase())).toBe(204);
+      mailbox.rows("UPDATE users SET time_zone='Europe/Madrid'");
+      yield* journey.settle;
 
-      const htmlOnly = manualForward({ to: recipient, ...unformattedPurchase }).replace(
-        /--[^\r\n]+\r\nContent-Type: text\/plain[\s\S]*?(?=--[^\r\n]+\r\nContent-Type: text\/html)/u,
-        ""
+      const recorded = [
+        {
+          amount: "12500",
+          currency: "COP",
+          direction: "outflow",
+          counterparty: "COMERCIO FICTICIO",
+          category_id: restaurants,
+          category_revision: "co-1",
+          occurred_at_ms: Date.UTC(2026, 0, 15, 16, 15, 30),
+        },
+      ];
+
+      const [receipt] = receiptsOf(mailbox);
+      expect(transactionsOf(mailbox)).toEqual(recorded);
+      expect(attestationsOf(mailbox)).toMatchObject([
+        {
+          kind: "notification-email",
+          service_market: "CO",
+          locale: "es-CO",
+          time_zone: "America/Mexico_City",
+          interpretation_revision: "davibank-card-v2",
+          received_email_id: receipt?.["id"],
+          source_format: "notification-email",
+          interpretation_format: "davibank-card",
+        },
+      ]);
+      expect(asked(journey, "email")).toEqual([]);
+      expect(asked(journey, "category")[0]?.text).toContain(
+        "Counterparty: COMERCIO FICTICIO\nAmount: 12500 COP\n"
       );
-
-      expect(yield* settled(htmlOnly)).toEqual([
-        { outcome: "needs-review", sampled: 1, retained: 1 },
+      expect(candidatesOf(mailbox)).toMatchObject([
+        {
+          user_id: mailbox.user,
+          receipt_id: receipt?.["id"],
+          revision: 1,
+          service_market: "CO",
+          source_format: "notification-email",
+          source_provider: "cloudflare-email",
+          parser_revision: "cloudflare-mime-v1",
+          anonymization_revision: "structural-tags-v1",
+          structure: '{"table":1,"tr":4,"td":8,"p":1,"span":1,"div":2}',
+          expires_at_ms: now + retentionMs,
+        },
       ]);
 
-      const [review] = yield* owner.exec("SELECT id FROM ingestion_review_items");
-      const id = storedText(review?.id);
+      at(now + retentionMs - 1);
+      yield* promised(() => journey.user(mailbox.user).runAlarm());
+      expect([objects.size, candidatesOf(mailbox).length]).toEqual([1, 1]);
+      at(now + retentionMs);
+      yield* promised(() => journey.user(mailbox.user).runAlarm());
+      expect([objects.size, candidatesOf(mailbox).length]).toEqual([0, 0]);
+      expect(transactionsOf(mailbox)).toEqual(recorded);
+    })
+);
 
-      const material = yield* native(() =>
-        runtime.dispatchFetch(
-          "https://api.fidyapp.com/ingestion/review-workspace/" + id + "/material",
-          {
-            headers: {
-              origin: "https://app.fidyapp.com",
-              cookie: "__Host-fidy_session=" + alice.bearer,
-              "Fidy-Session-Binding": alice.session,
-            },
-          }
-        )
+it.live("reads an email without a format through the model without exposing its numbers", () =>
+  Effect.gen(function* () {
+    const { journey, mailbox } = yield* start();
+    journey.replies("email", [movement]);
+    journey.replies("category", [confidentCategory]);
+    expect(yield* mailbox.receive(notice)).toBe(204);
+    yield* journey.settle;
+
+    expect(transactionsOf(mailbox)).toEqual([
+      {
+        amount: "45000.5",
+        currency: "USD",
+        direction: "inflow",
+        counterparty: "Café Uno",
+        category_id: restaurants,
+        category_revision: "co-1",
+        occurred_at_ms: Date.UTC(2026, 0, 15, 15, 15),
+      },
+    ]);
+    expect(attestationsOf(mailbox)).toMatchObject([
+      {
+        kind: "notification-email",
+        interpretation_revision: "hosted-model-email-v1",
+        interpretation_json:
+          '{"extractor":"hosted-model","model":"gpt-6-luna","revision":"hosted-model-email-v1"}',
+      },
+    ]);
+
+    const extraction = asked(journey, "email");
+    const categorization = asked(journey, "category");
+    expect([extraction, categorization].map((asks) => asks.map(({ effort }) => effort))).toEqual([
+      ["none"],
+      ["none"],
+    ]);
+    expect(extraction[0]?.text).toContain("Recibiste USD 45,000.50 de Café Uno");
+    expect(extraction[0]?.text).toContain("in time zone America/Bogota.");
+    expect(categorization[0]?.text.split("\n").slice(0, 3)).toEqual([
+      "Categories: Restaurantes | Domicilios | Mercado | Transporte | Vivienda | Servicios | Salud | Educación | Compras | Entretenimiento | Viajes | Impuestos | Transferencias | Retiros de efectivo | Ingresos | Otros",
+      "Counterparty: Café Uno",
+      "Amount: 45000.5 USD",
+    ]);
+
+    const sent = [...journey.requests("email"), ...journey.requests("category")];
+    expect(sent.filter((body) => body.includes("Tarjeta"))).toHaveLength(2);
+    expect(
+      [card, account, mailbox.user].filter((secret) => sent.some((body) => body.includes(secret)))
+    ).toEqual([]);
+  })
+);
+
+it.live("lets a matching keyword rule decide the Category without the model", () =>
+  Effect.gen(function* () {
+    const { journey, mailbox } = yield* start();
+    journey.replies("category", [confidentCategory]);
+    mailbox.rows("INSERT INTO categories VALUES(?,'Salud',2)", health);
+    mailbox.rows(
+      "INSERT INTO keyword_rules SELECT ?,id,'ficticio',?,'co-1',1,1 FROM users",
+      newId(),
+      health
+    );
+    expect(yield* mailbox.receive(purchase())).toBe(204);
+    expect(yield* mailbox.receive(purchase({ counterparty: "OTRA TIENDA" }))).toBe(204);
+    yield* journey.settle;
+    expect(transactionsOf(mailbox).map((row) => [row["counterparty"], row["category_id"]])).toEqual(
+      [
+        ["COMERCIO FICTICIO", health],
+        ["OTRA TIENDA", restaurants],
+      ]
+    );
+    expect(asked(journey, "category")).toHaveLength(1);
+    expect(asked(journey, "category")[0]?.text).toContain("Counterparty: OTRA TIENDA\n");
+  })
+);
+
+it.live.each<readonly [string, ReadonlyArray<unknown>]>([
+  ["outside the active revision", [{ confidence: "confident", category: "Mascotas" }]],
+  ["the model doubts", [{ confidence: "uncertain", category: "Restaurantes" }]],
+  ["the model fails to choose", []],
+])("sends a capture to review with its facts when its Category is one %s", ([, replies]) =>
+  Effect.gen(function* () {
+    const { journey, mailbox } = yield* start();
+    journey.replies("email", [movement]);
+    journey.replies("category", replies);
+    expect(yield* mailbox.receive(notice)).toBe(204);
+    yield* journey.settle;
+
+    expect(transactionsOf(mailbox)).toEqual([]);
+    expect(reviewsOf(mailbox)).toMatchObject([{ reason: "category-uncertain" }]);
+    expect(mailbox.rows("SELECT suggestions_json AS json FROM ingestion_review_items")).toEqual([
+      {
+        json: '{"amount":"45000.5","currency":"USD","direction":"inflow","counterparty":"Café Uno","occurredAt":"2026-01-15T15:15:00.000Z","userProvidedFields":[]}',
+      },
+    ]);
+    expect(asked(journey, "category")).toHaveLength(1);
+  })
+);
+
+const nothingRead = {
+  confidence: "uncertain",
+  amount: null,
+  currency: null,
+  direction: null,
+  occurredAt: null,
+  counterparty: null,
+};
+
+it.live.each([
+  ["uncertain", { ...movement, confidence: "uncertain" }],
+  ["empty", nothingRead],
+  ["negative", { ...movement, amount: "-45000.50" }],
+])("keeps an %s extraction for review with its IngestSample candidate", ([, reply]) =>
+  Effect.gen(function* () {
+    const { journey, mailbox } = yield* start();
+    journey.replies("email", [reply]);
+    journey.replies("category", [confidentCategory]);
+    expect(yield* mailbox.receive(notice)).toBe(204);
+    yield* journey.settle;
+    expect(transactionsOf(mailbox)).toEqual([]);
+    expect(reviewsOf(mailbox)).toMatchObject([{ reason: "model-uncertain" }]);
+    expect(candidatesOf(mailbox)).toMatchObject([{ receipt_id: receiptsOf(mailbox)[0]?.["id"] }]);
+    expect([asked(journey, "email").length, asked(journey, "category").length]).toEqual([1, 0]);
+  })
+);
+
+it.live.each(["format", "model"])("reviews a future-dated extraction from the %s", (reader) =>
+  Effect.gen(function* () {
+    const now = Math.floor((yield* Clock.currentTimeMillis) / 1000) * 1000;
+    at(now);
+    const { journey, mailbox } = yield* start();
+    journey.replies("category", [confidentCategory]);
+
+    const receiveAt = (instant: number): Effect.Effect<number> => {
+      const local = DateTime.formatIsoOffset(
+        DateTime.makeZonedUnsafe(instant, { timeZone: "America/Bogota" })
       );
 
-      const body = yield* native(() => material.text());
-      expect(body).toContain("por $45.900 en TIENDA FICTICIA");
-      expect(body).not.toContain("<p>");
-    })
-  );
+      journey.replies("email", [{ ...movement, occurredAt: local }]);
 
-  const reviewedModelOutput = Effect.fn(function* (
-    reply: typeof NotificationEmailModelOutput.Encoded
-  ) {
-    const { owner, recipient, settled, categoryRequests } = yield* modelJourney(reply, []);
+      return Effect.tap(
+        mailbox.receive(
+          reader === "model"
+            ? `${notice}<p>${local.replaceAll(/\d/gu, "x")}${instant - now}</p>`
+            : purchase({ date: local.slice(0, 10).replaceAll("-", "/"), time: local.slice(11, 19) })
+        ),
+        () => journey.settle
+      );
+    };
 
-    expect(yield* settled(manualForward({ to: recipient, ...unformattedPurchase }))).toEqual([
-      { outcome: "needs-review", sampled: 1, retained: 1 },
+    expect(yield* receiveAt(now)).toBe(204);
+    expect(transactionsOf(mailbox)).toMatchObject([{ occurred_at_ms: now }]);
+    expect(reviewsOf(mailbox)).toEqual([]);
+
+    expect(yield* receiveAt(now + 1000)).toBe(204);
+    expect(transactionsOf(mailbox)).toHaveLength(1);
+    expect(reviewsOf(mailbox)).toMatchObject([
+      { email_receipt_id: receiptsOf(mailbox)[1]?.["id"], reason: "canonical-validation-failed" },
     ]);
-    expect(yield* owner.exec("SELECT reason FROM ingestion_review_items")).toEqual([
-      { reason: "model-uncertain" },
+    expect(receiptsOf(mailbox).map((receipt) => receipt["outcome"])).toEqual([
+      "accepted",
+      "needs-review",
     ]);
-    expect(yield* owner.exec("SELECT id FROM transactions")).toEqual([]);
-    expect(yield* categoryRequests).toEqual([]);
-  });
+  })
+);
 
-  test.effect(
-    "an uncertain model result leaves a supported email without a format for review and retains its IngestSample",
-    () =>
-      reviewedModelOutput({
-        confidence: "uncertain",
-        amount: null,
-        currency: null,
-        direction: null,
-        occurredAt: null,
-        counterparty: null,
-      })
-  );
-  test.effect(
-    "model output the canonical extraction schema refuses leaves the email for review without a Transaction",
-    () =>
-      reviewedModelOutput({
-        confidence: "confident",
-        amount: "-45900",
+const Material = Schema.Struct({
+  data: Schema.Struct({
+    available: Schema.Boolean,
+    text: Schema.String,
+    truncated: Schema.Boolean,
+  }),
+});
+
+it.live("reads the only part of a text-only or an HTML-only email", () =>
+  Effect.gen(function* () {
+    const { journey, mailbox } = yield* start();
+    journey.replies("email", [nothingRead]);
+
+    const forwardOnly = (type: string, breaks: string, sender: string): string =>
+      [
+        "From: Persona <persona@example.com>",
+        "To: " + mailbox.address,
+        "Subject: Fwd: Aviso",
+        `Content-Type: text/${type}; charset=utf-8`,
+        "",
+        ["---------- Forwarded message ---------", `From: Banco ${sender}`, "Pagaste"].join(breaks),
+      ].join("\r\n");
+
+    const statuses = yield* Effect.forEach(
+      [
+        forwardOnly("plain", "\r\n", `<${supported}>`),
+        forwardOnly("html", "<br>", `&lt;${supported}&gt;`) + " <b>$8.000</b> en <i>Tienda</i>",
+      ],
+      (original) => Effect.tap(mailbox.sendEmail(mailbox.address, original), () => journey.settle)
+    );
+
+    expect(statuses).toEqual([204, 204]);
+    expect(candidatesOf(mailbox)[0]?.["structure"]).toBe(
+      '{"table":0,"tr":0,"td":0,"p":0,"span":0,"div":0}'
+    );
+
+    const [item] = mailbox.rows(
+      "SELECT '/ingestion/review-workspace/'||id||'/material' AS path FROM ingestion_review_items WHERE email_receipt_id=?",
+      receiptsOf(mailbox)[1]?.["id"] ?? ""
+    );
+
+    const response = yield* mailbox.app(
+      yield* Schema.decodeUnknownEffect(Schema.String)(item?.["path"])
+    );
+
+    expect(response.status).toBe(200);
+    const body = yield* promised(() => response.json());
+    const { data } = yield* Schema.decodeUnknownEffect(Material)(body);
+    expect(data).toMatchObject({ available: true, truncated: false });
+    expect(data.text).toMatch(/Pagaste \$8\.000 en Tienda$/u);
+    expect(data.text).not.toMatch(/<[a-z]/u);
+  })
+);
+
+const bbvaPurchase = `<html><head><style>.valor{color:#072146}</style></head><body>
+<table class="valor"><tr><td><a href="https://track.bbva.example/c?valor=1,000.00"><img src="https://track.bbva.example/p.gif" alt=""></a></td></tr></table>
+<div style="display:none">Valor: $99,999.00</div>
+<div>A continuaci&oacute;n encuentras el comprobante de la transacci&oacute;n que realizaste.</div>
+<div><b>Detalles de la operaci&oacute;n:</b></div>
+<ul style="margin:0"><li><b>Tarjeta terminada en:</b> *0056</li><li><b>Fecha de la operaci&oacute;n:</b> 2026-01-19</li>
+<li><b>Establecimiento:</b> Comercio ficticio*dl</li><li><b>Valor:</b> $36,900.00</li><li><b>Hora:</b> 18:45</li></ul>
+<p>L&iacute;nea BBVA: 601 401 0000 - 01 8000 912227. <a href="https://track.bbva.example/baja">Cancelar</a></p></body></html>`;
+
+it.live("records the visible facts of a complete BBVA card purchase and which card paid", () =>
+  Effect.gen(function* () {
+    const { journey, mailbox } = yield* start();
+    journey.replies("email", [movement]);
+    journey.replies("category", [confidentCategory]);
+    expect(yield* mailbox.receive(bbvaPurchase)).toBe(204);
+    yield* journey.settle;
+    expect(transactionsOf(mailbox)).toMatchObject([
+      {
+        amount: "36900",
         currency: "COP",
         direction: "outflow",
-        occurredAt: "2026-01-15T10:15:00-05:00",
-        counterparty: null,
-      })
-  );
-  test.effect(
-    "a deterministic format captures its email without the extraction model and the model categorizes it from the redacted description",
-    () =>
-      Effect.gen(function* () {
-        const { owner, recipient, settled, modelRequests, categoryRequests } = yield* modelJourney(
-          {
-            confidence: "confident",
-            amount: "99999",
-            currency: "COP",
-            direction: "outflow",
-            occurredAt: "2026-01-15T10:15:00-05:00",
-            counterparty: "OTRO",
-          },
-          [{ confidence: "confident", category: "Restaurantes" }]
-        );
+        counterparty: "Comercio ficticio*dl",
+        occurred_at_ms: Date.UTC(2026, 0, 19, 23, 45),
+      },
+    ]);
+    expect(attestationsOf(mailbox)).toMatchObject([
+      {
+        interpretation_revision: "bbva-card-purchase-v3",
+        interpretation_json:
+          '{"formatId":"bbva-card-purchase","currencyBasis":"format-cop-default-v1","accountHints":{"cardLastFour":"0056"},"revision":"bbva-card-purchase-v3"}',
+      },
+    ]);
+    expect(asked(journey, "email")).toEqual([]);
+  })
+);
 
-        expect(yield* settled(manualForward({ to: recipient, ...davibankPurchase }))).toEqual([
-          { outcome: "accepted", sampled: 1, retained: 1 },
-        ]);
-        expect(yield* owner.exec("SELECT amount,category_id FROM transactions")).toEqual([
-          { amount: "12500", category_id: categoryIds.restaurantes },
-        ]);
-        expect(
-          yield* owner.exec("SELECT interpretation_revision FROM source_attestations")
-        ).toEqual([{ interpretation_revision: "davibank-card-v2" }]);
-        expect(yield* modelRequests).toEqual([]);
+const Finish = Data.taggedEnum<
+  Data.TaggedEnum<{
+    Create: Readonly<{ id: unknown; revision: number; categoryId: string; extraction: unknown }>;
+  }>
+>();
 
-        const requests = yield* categoryRequests;
-        expect(requests).toHaveLength(1);
-        expect(requests[0]).toContain("COMERCIO FICTICIO");
-      })
-  );
+it.live("keeps which card paid when the User finishes the email in Por revisar", () =>
+  Effect.gen(function* () {
+    const now = yield* Clock.currentTimeMillis;
+    at(now);
+    const { journey, mailbox } = yield* start();
+    journey.replies("category", [{ confidence: "uncertain", category: "Restaurantes" }]);
+    expect(yield* mailbox.receive(bbvaPurchase)).toBe(204);
+    yield* journey.settle;
 
-  test.effect(
-    "a future-dated deterministic extraction becomes a NeedsReviewItem instead of a retried receipt",
-    () =>
-      Effect.gen(function* () {
-        const { owner, recipient, settled } = yield* modelJourney(
-          {
-            confidence: "uncertain",
-            amount: null,
-            currency: null,
-            direction: null,
-            occurredAt: null,
-            counterparty: null,
-          },
-          [{ confidence: "confident", category: "Restaurantes" }]
-        );
+    const interpretation =
+      '{"formatId":"bbva-card-purchase","currencyBasis":"format-cop-default-v1","accountHints":{"cardLastFour":"0056"},"revision":"bbva-card-purchase-v3"}';
 
-        const future = davibankPurchase.html.replace("2026/01/15", "2099/01/15");
+    const reviewed = (): ReturnType<InProcessUser["rows"]> =>
+      mailbox.rows("SELECT id,interpretation_json FROM ingestion_review_items");
 
-        expect(
-          yield* settled(
-            manualForward({
-              to: recipient,
-              quotedSender: davibankPurchase.quotedSender,
-              html: future,
-            })
-          )
-        ).toEqual([{ outcome: "needs-review", sampled: 1, retained: 1 }]);
-        expect(yield* owner.exec("SELECT reason FROM ingestion_review_items")).toEqual([
-          { reason: "canonical-validation-failed" },
-        ]);
-        expect(yield* owner.exec("SELECT count(*) AS n FROM transactions")).toEqual([{ n: 0 }]);
-      })
-  );
-  test.effect(
-    "a future-dated model extraction becomes a NeedsReviewItem instead of a retried receipt",
-    () =>
-      Effect.gen(function* () {
-        const { owner, recipient, settled } = yield* modelJourney(
-          {
-            confidence: "confident",
-            amount: "45900",
-            currency: "COP",
-            direction: "outflow",
-            occurredAt: "2099-01-15T10:15:00-05:00",
-            counterparty: "TIENDA FICTICIA",
-          },
-          [{ confidence: "confident", category: "Compras" }]
-        );
+    const [item] = reviewed();
+    expect(item).toMatchObject({ interpretation_json: interpretation });
 
-        expect(yield* settled(manualForward({ to: recipient, ...unformattedPurchase }))).toEqual([
-          { outcome: "needs-review", sampled: 1, retained: 1 },
-        ]);
-        expect(yield* owner.exec("SELECT reason FROM ingestion_review_items")).toEqual([
-          { reason: "canonical-validation-failed" },
-        ]);
-        expect(yield* owner.exec("SELECT count(*) AS n FROM transactions")).toEqual([{ n: 0 }]);
-      })
-  );
-  test.effect(
-    "a full BBVA card purchase email with styles, tracking links, hidden content and a phone footer becomes a Transaction through its format",
-    () =>
-      Effect.gen(function* () {
-        const { owner, recipient, settled, modelRequests } = yield* modelJourney(
-          {
-            confidence: "uncertain",
-            amount: null,
-            currency: null,
-            direction: null,
-            occurredAt: null,
-            counterparty: null,
-          },
-          [{ confidence: "confident", category: "Restaurantes" }]
-        );
+    const response = yield* mailbox.app("/ingestion/review-workspace/edits", {
+      body: Finish.Create({
+        id: item?.["id"],
+        revision: 0,
+        categoryId: restaurants,
+        extraction: {
+          money: { amount: "36900", currency: "COP" },
+          direction: "outflow",
+          counterparty: "Comercio ficticio*dl",
+          occurredAt: "2026-01-19T23:45:00.000Z",
+        },
+      }),
+    });
 
-        expect(yield* settled(manualForward({ to: recipient, ...bbvaCardPurchase }))).toEqual([
-          { outcome: "accepted", sampled: 1, retained: 1 },
-        ]);
-        expect(
-          yield* owner.exec("SELECT amount,currency,occurred_at_ms FROM transactions")
-        ).toEqual([
-          { amount: "36900", currency: "COP", occurred_at_ms: Date.parse("2026-01-19T23:45:00Z") },
-        ]);
-        expect(
-          yield* owner.exec("SELECT interpretation_revision FROM source_attestations")
-        ).toEqual([{ interpretation_revision: "bbva-card-purchase-v2" }]);
-        expect(yield* modelRequests).toEqual([]);
-      })
-  );
-});
+    expect(response.status).toBe(200);
+    expect(attestationsOf(mailbox)).toMatchObject([
+      { kind: "manual", interpretation_json: interpretation },
+    ]);
+
+    at(now + retentionMs);
+    yield* promised(() => journey.user(mailbox.user).runAlarm());
+    expect(reviewed()).toMatchObject([{ interpretation_json: null }]);
+    expect(attestationsOf(mailbox)).toMatchObject([{ interpretation_json: interpretation }]);
+  })
+);
+
+it.live("preserves independent purchases across delivery replay and explicit linking", () =>
+  Effect.gen(function* () {
+    const journey = startJourney();
+    const owner = yield* openMailbox(journey, true);
+    const other = yield* openMailbox(journey);
+    owner.rows("UPDATE users SET whatsapp_endpoint=?", portfolio);
+    const merchant = "COMERCIO FICTICIO";
+    const email = purchase({ amount: "45,000" });
+    journey.replies("category", [confidentCategory, confidentCategory]);
+    journey.replies("receipt", [
+      {
+        outcome: "single",
+        amount: "45000",
+        currency: null,
+        direction: "outflow",
+        counterparty: merchant,
+        date: null,
+        time: null,
+        category: "Restaurantes",
+      },
+    ]);
+
+    const photo = owner.whatsApp({
+      id: "wamid." + newId(),
+      timestamp: String(Math.floor((yield* Clock.currentTimeMillis) / 1000)),
+      type: "image",
+      image: { id: "media_photo_receipt", caption: "almuerzo" },
+    });
+
+    const deliveries = [
+      owner.receive(email),
+      Effect.map(photo, (response) => response.status),
+    ] as const;
+
+    expect(yield* deliveries[0]).toBe(204);
+    expect(yield* deliveries[1]).toBe(202);
+    yield* journey.settle;
+
+    const manual = owner.app("/transactions", {
+      method: "POST",
+      body: {
+        money: { amount: "45000", currency: "COP" },
+        direction: "outflow",
+        categoryId: restaurants,
+        occurredAt: "2026-01-15T10:15:30-05:00",
+        counterparty: merchant,
+      },
+    });
+
+    expect((yield* manual).status).toBe(201);
+    expect((yield* manual).status).toBe(201);
+    expect(yield* other.receive(email)).toBe(204);
+
+    const retries = yield* promised(() => fc.sample(fc.boolean(), { seed: 2835, numRuns: 8 }));
+
+    const statuses = yield* Effect.forEach(retries, (isEmail) =>
+      isEmail ? deliveries[0] : deliveries[1]
+    );
+
+    expect(statuses).toEqual(retries.map((isEmail) => (isEmail ? 204 : 202)));
+
+    yield* journey.settle;
+
+    const sources = (): ReturnType<InProcessUser["rows"]> =>
+      owner.rows(
+        "SELECT transaction_id,kind,received_email_id,media_submission_id FROM source_attestations ORDER BY rowid"
+      );
+
+    const before = sources();
+    expect(before).toHaveLength(4);
+    expect(chargesOf(owner)).toHaveLength(1);
+    expect(count(owner, "commercial_allowance_consumptions")).toBe(2);
+    expect(chargesOf(other)).toHaveLength(1);
+    expect(transactionsOf(other)).toHaveLength(1);
+    const id = Schema.decodeUnknownEffect(Schema.String);
+
+    const firstTransactionId = yield* id(
+      before.find((row) => row["received_email_id"] !== null)?.["transaction_id"]
+    );
+
+    const secondTransactionId = yield* id(
+      before.find((row) => row["media_submission_id"] !== null)?.["transaction_id"]
+    );
+
+    const history = Effect.gen(function* () {
+      const response = yield* owner.app("/transactions");
+
+      return (yield* Schema.decodeUnknownEffect(
+        Schema.Struct({ data: Schema.Array(Schema.Struct({ id: Schema.String })) })
+      )(yield* promised(() => response.json()))).data
+        .map((row) => row.id)
+        .toSorted();
+    });
+
+    const all = yield* history;
+    expect(all).toHaveLength(4);
+    expect(
+      (yield* owner.app("/transactions/link", {
+        method: "POST",
+        body: { firstTransactionId, secondTransactionId },
+      })).status
+    ).toBe(200);
+
+    const [hidden] = owner.rows(
+      "SELECT id FROM transactions WHERE id IN (?,?) ORDER BY created_at_ms DESC,id DESC LIMIT 1",
+      firstTransactionId,
+      secondTransactionId
+    );
+
+    expect(yield* history).toEqual(all.filter((value) => value !== hidden?.["id"]));
+    journey.user(owner.user).evict();
+    expect(yield* deliveries[0]).toBe(204);
+    expect(yield* deliveries[1]).toBe(202);
+    yield* journey.settle;
+    expect(yield* history).toEqual(all.filter((value) => value !== hidden?.["id"]));
+    expect(count(owner, "commercial_allowance_consumptions")).toBe(2);
+    expect(sources()).toEqual(before);
+    expect(transactionsOf(owner)).toHaveLength(4);
+    expect(transactionsOf(other)).toHaveLength(1);
+    expect(count(other, "source_attestations")).toBe(1);
+  })
+);

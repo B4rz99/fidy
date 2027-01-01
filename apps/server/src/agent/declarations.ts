@@ -1,8 +1,60 @@
 import { Schema } from "effect";
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
-import { TranscriptText, TranscriptTurnId } from "./model.pure";
+import { HostedCard, ReviewOutcome } from "./cards.pure";
+import { HostedAgentSessionId, TranscriptText, TranscriptTurnId } from "./model.pure";
 
-export const HostedTurnRequest = Schema.Struct({ text: TranscriptText });
+export const pendingExecutionRecoveryMs = 135_000;
+
+export const HostedTurnRequest = Schema.Struct({
+  text: TranscriptText,
+  conversation: Schema.optionalKey(HostedAgentSessionId),
+});
+
+export const HostedConversationsRequest = Schema.Struct({
+  before: Schema.optionalKey(TranscriptTurnId),
+});
+
+const HostedTurnOutcome = Schema.Literals(["pending", "completed", "failed", "unsure"]).annotate({
+  description: "Failed changed nothing. Unsure ended after a change may have been made.",
+});
+
+export const HostedConversations = Schema.Struct({
+  conversations: Schema.Array(
+    Schema.Struct({
+      id: HostedAgentSessionId,
+      cursor: TranscriptTurnId,
+      title: Schema.String,
+      answer: Schema.OptionFromOptionalKey(Schema.String),
+      review: Schema.OptionFromOptionalKey(ReviewOutcome),
+      status: HostedTurnOutcome,
+      at: Schema.Int,
+    })
+  ),
+  more: Schema.Boolean,
+});
+
+export const HostedConversationRequest = Schema.Struct({
+  id: HostedAgentSessionId,
+  before: Schema.optionalKey(TranscriptTurnId),
+});
+
+export const HostedConversationForgetRequest = Schema.Struct({ id: HostedAgentSessionId });
+
+export const HostedConversationForgotten = Schema.Struct({ status: Schema.Literal("forgotten") });
+
+export const HostedConversation = Schema.Struct({
+  turns: Schema.Array(
+    Schema.Struct({
+      id: TranscriptTurnId,
+      text: Schema.OptionFromOptionalKey(TranscriptText),
+      answer: Schema.OptionFromOptionalKey(TranscriptText),
+      cards: Schema.Array(HostedCard),
+      status: HostedTurnOutcome,
+      at: Schema.Int,
+    })
+  ),
+  earlier: Schema.Boolean,
+});
 
 export const HostedTurnReceipt = Schema.Struct({
   turnId: TranscriptTurnId,
@@ -24,6 +76,7 @@ export const HostedTurnProposal = Schema.Struct({
   text: TranscriptText,
   turnId: TranscriptTurnId,
   receipt: HostedTurnReceipt.fields.receipt,
+  cards: Schema.Array(HostedCard),
   confirmation: Schema.optionalKey(HostedTurnConfirmation),
 });
 
@@ -49,9 +102,13 @@ const Unavailable = Schema.Struct({
   status: Schema.Literals(["unavailable", "interrupted"]),
 }).annotate({ httpApiStatus: 503 });
 
-const AwaitingDelivery = Schema.Struct({ status: Schema.Literal("awaiting_delivery") }).annotate({
-  httpApiStatus: 409,
-});
+const AwaitingDelivery = Schema.Struct({
+  status: Schema.Literal("awaiting_delivery"),
+}).annotate({ httpApiStatus: 409 });
+
+const ConversationEnded = Schema.Struct({
+  status: Schema.Literal("conversation_ended"),
+}).annotate({ httpApiStatus: 409 });
 
 const CapacityExceeded = Schema.Struct({ status: Schema.Literal("capacity_exceeded") }).annotate({
   httpApiStatus: 429,
@@ -72,6 +129,7 @@ const HostedTurnGroup = HttpApiGroup.make("hostedTurn")
         Invalid,
         Unavailable,
         AwaitingDelivery,
+        ConversationEnded,
         CapacityExceeded,
         HostedTurnQuotaExceeded,
       ],
@@ -89,6 +147,27 @@ const HostedTurnGroup = HttpApiGroup.make("hostedTurn")
       payload: HostedTurnReceipt,
       success: HostedTurnCompleted,
       error: [Unauthenticated, ConsentRequired, Invalid, Unavailable],
+    })
+  )
+  .add(
+    HttpApiEndpoint.post("conversations", "/web/hosted-turns/conversations", {
+      payload: HostedConversationsRequest,
+      success: HostedConversations,
+      error: [Unauthenticated, ConsentRequired, Invalid, Unavailable],
+    })
+  )
+  .add(
+    HttpApiEndpoint.post("conversation", "/web/hosted-turns/conversation", {
+      payload: HostedConversationRequest,
+      success: HostedConversation,
+      error: [Unauthenticated, ConsentRequired, Invalid, Unavailable],
+    })
+  )
+  .add(
+    HttpApiEndpoint.post("forgetConversation", "/web/hosted-turns/conversation/forget", {
+      payload: HostedConversationForgetRequest,
+      success: HostedConversationForgotten,
+      error: [Unauthenticated, Invalid, Unavailable, AwaitingDelivery],
     })
   );
 

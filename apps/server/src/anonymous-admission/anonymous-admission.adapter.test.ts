@@ -1,104 +1,95 @@
-import { expect, it } from "@effect/vitest";
-import publicWorker from "~/workers/public-worker";
+import { it } from "@effect/vitest";
 import { Effect } from "effect";
-import { deriveAnonymousSource } from "./anonymous-admission";
+import { expect } from "vitest";
+import publicWorker from "~/workers/public-worker";
 
 const admissionKey = "test-only-admission-key-with-32-bytes";
 
-it.effect(
-  "keeps anonymous admission bound to the Cloudflare source despite forged forwarding metadata",
-  () =>
-    deriveAnonymousSource({
-      request: new Request("https://api.fidyapp.com/pat-pairings", {
-        headers: {
-          "cf-connecting-ip": "198.51.100.10",
-          "x-forwarded-for": "198.51.100.11",
-          "x-pat-source": "forged-source",
+const production = "https://app.fidyapp.com";
+
+const forged = { "x-forwarded-for": "198.51.100.99", "x-pat-source": "f".repeat(64) };
+
+const startPairing = Effect.fn(function* (
+  headers: Readonly<Record<string, string>>,
+  browserOrigin: string = production,
+  key: string = admissionKey
+) {
+  const forwarded: Array<string> = [];
+
+  const response = yield* Effect.tryPromise(() =>
+    publicWorker.fetch(
+      new Request("https://api.fidyapp.com/pat-pairings", { method: "POST", headers }),
+      {
+        BROWSER_ORIGIN: browserOrigin,
+        LOCAL_CANONICAL_READ_BEARER: "",
+        PAT_ADMISSION_KEY: key,
+        RELEASE_GIT_SHA: "c".repeat(40),
+        CORE: {
+          fetch: (input) => {
+            forwarded.push(new Request(input).headers.get("x-pat-source") ?? "");
+
+            return Promise.resolve(new Response());
+          },
         },
-      }),
-      browserOrigin: "https://app.fidyapp.com",
-      admissionKey,
-    }).pipe(
-      Effect.map((value) =>
-        expect(value).toBe("2eea6d81082ac0ab24b3694acf738bdea4155622f325ba3fc904e6f00eca50d8")
+      }
+    )
+  );
+
+  return { status: response.status, forwarded };
+});
+
+const visitors: ReadonlyArray<
+  Readonly<{
+    visitor: string;
+    headers: Readonly<Record<string, string>>;
+    browserOrigin: string;
+    source: string;
+  }>
+> = [
+  {
+    visitor: "its connecting address",
+    headers: { "cf-connecting-ip": "198.51.100.10" },
+    browserOrigin: production,
+    source: "2eea6d81082ac0ab24b3694acf738bdea4155622f325ba3fc904e6f00eca50d8",
+  },
+  {
+    visitor: "its connecting address despite forged headers",
+    headers: { ...forged, "cf-connecting-ip": "198.51.100.11" },
+    browserOrigin: production,
+    source: "a582a80e248392163c9bc888a52d8ab0d66b5bd05cf48901908bdea1bf4c8bb3",
+  },
+  {
+    visitor: "one fixed local development visitor",
+    headers: forged,
+    browserOrigin: "http://127.0.0.1:5173",
+    source: "dcc0529af14ac6092d694ce4d9a09ff70c2081eeb3b0ae958c6c731c89f6ad0f",
+  },
+];
+
+it.effect.each(visitors)(
+  "derives the anonymous source from $visitor",
+  ({ headers, browserOrigin, source }) =>
+    Effect.gen(function* () {
+      expect(yield* startPairing(headers, browserOrigin)).toEqual({
+        status: 200,
+        forwarded: [source],
+      });
+    })
+);
+
+it.effect("forwards nothing to Core without a connecting address or a long enough key", () =>
+  Effect.gen(function* () {
+    const refused = { status: 503, forwarded: [] };
+
+    expect(yield* startPairing({})).toEqual(refused);
+    expect(yield* startPairing(forged)).toEqual(refused);
+    expect(yield* startPairing(forged, "https://127.0.0.1:4173")).toEqual(refused);
+    expect(
+      yield* startPairing(
+        { "cf-connecting-ip": "198.51.100.10" },
+        production,
+        admissionKey.slice(0, 31)
       )
-    )
-);
-
-it.effect("separates two trusted visitor sources without exposing either address", () =>
-  Effect.gen(function* () {
-    const source = yield* deriveAnonymousSource({
-      request: new Request("https://api.fidyapp.com/pat-pairings", {
-        headers: { "cf-connecting-ip": "198.51.100.11" },
-      }),
-      browserOrigin: "https://app.fidyapp.com",
-      admissionKey,
-    });
-
-    expect(source).toBe("a582a80e248392163c9bc888a52d8ab0d66b5bd05cf48901908bdea1bf4c8bb3");
+    ).toEqual(refused);
   })
-);
-
-it.effect("admits a fixed source only in the configured local development topology", () =>
-  Effect.gen(function* () {
-    const request = new Request("http://127.0.0.1:8787/pat-pairings");
-
-    const local = yield* deriveAnonymousSource({
-      request,
-      browserOrigin: "http://127.0.0.1:5173",
-      admissionKey,
-    });
-
-    expect(local).toBe("dcc0529af14ac6092d694ce4d9a09ff70c2081eeb3b0ae958c6c731c89f6ad0f");
-
-    const production = yield* Effect.exit(
-      deriveAnonymousSource({
-        request,
-        browserOrigin: "https://app.fidyapp.com",
-        admissionKey,
-      })
-    );
-
-    expect(production._tag).toBe("Failure");
-  })
-);
-
-it.effect(
-  "refuses missing source and short admission keys before forwarding any anonymous work",
-  () =>
-    Effect.forEach(
-      [
-        new Headers({ "x-forwarded-for": "198.51.100.10", "x-pat-source": "forged-source" }),
-        new Headers({ "cf-connecting-ip": "198.51.100.10" }),
-      ],
-      Effect.fnUntraced(function* (headers) {
-        let forwarded = false;
-
-        const response = yield* Effect.tryPromise(() =>
-          publicWorker.fetch(
-            new Request("https://api.fidyapp.com/pat-pairings", {
-              method: "POST",
-              headers,
-            }),
-            {
-              BROWSER_ORIGIN: "https://app.fidyapp.com",
-              LOCAL_CANONICAL_READ_BEARER: "",
-              PAT_ADMISSION_KEY: headers.has("cf-connecting-ip") ? "too-short" : admissionKey,
-              RELEASE_GIT_SHA: "0123456789abcdef0123456789abcdef01234567",
-              CORE: {
-                fetch: () => {
-                  forwarded = true;
-
-                  return Promise.resolve(new Response());
-                },
-              },
-            }
-          )
-        );
-
-        expect(response.status).toBe(503);
-        expect(forwarded).toBe(false);
-      }),
-      { discard: true }
-    )
 );

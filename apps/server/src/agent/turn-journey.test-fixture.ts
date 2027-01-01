@@ -1,4 +1,4 @@
-import { Clock, Data, Effect, Schedule, Schema } from "effect";
+import { Clock, Effect, Schema } from "effect";
 import { expect } from "vitest";
 import { HostedTurnProcessing, HostedTurnProposal } from "./declarations";
 import { DisclosureSnapshot } from "~/consent/declarations";
@@ -6,46 +6,35 @@ import { whatsappSignupDisclosure } from "~/consent/operations";
 import {
   alice,
   bob,
+  makeNativeTransactionJourney,
   nativeBrowserWrite,
-  nativeHostedTransactionJourney,
 } from "~/test-support/financial-user-store.test-fixture";
-import { native } from "~/test-support/user-store.test-fixture";
+import { native, nativeHostedPlatform, settledRows } from "~/test-support/user-store.test-fixture";
 
 const httpAccepted = 202;
 
-class ProposalPending extends Data.TaggedError("ProposalPending")<{ status: number }> {}
+type Database = Effect.Success<ReturnType<typeof makeNativeTransactionJourney>>;
 
-const observeProposal = Effect.fn(function* (
-  post: (path: string, body: unknown) => Effect.Effect<Response>,
-  turnId: string
-) {
-  const res = yield* post("/progress", { turnId });
+type Namespace = Awaited<ReturnType<Database["runtime"]["getDurableObjectNamespace"]>>;
 
-  if (!res.ok) return yield* new ProposalPending({ status: res.status });
+type Stub = ReturnType<Namespace["getByName"]>;
 
-  return yield* Schema.decodeUnknownEffect(HostedTurnProposal)(yield* native(() => res.json()));
-});
+type Rows = Effect.Effect<Awaited<ReturnType<Database["exec"]>>>;
 
-type Database = Effect.Success<typeof nativeHostedTransactionJourney>;
-
-type Stub = ReturnType<
-  Awaited<ReturnType<Database["runtime"]["getDurableObjectNamespace"]>>["getByName"]
->;
-
-type Journey = {
+type Journey = Readonly<{
   db: Database;
   post: (path: string, body: unknown, subject?: typeof alice) => Effect.Effect<Response>;
   provider: Stub;
   user: Stub;
   start: () => Effect.Effect<string, Schema.SchemaError>;
-  proposal: (id: string) => ReturnType<typeof observeProposal>;
-  state: () => Effect.Effect<Awaited<ReturnType<Database["exec"]>>>;
-  entries: () => Effect.Effect<Awaited<ReturnType<Database["exec"]>>>;
+  proposal: (turnId: string) => Effect.Effect<typeof HostedTurnProposal.Type, Schema.SchemaError>;
+  state: Rows;
+  entries: Rows;
   now: number;
-};
+}>;
 
 export const journey = Effect.fn(function* () {
-  const db = yield* nativeHostedTransactionJourney;
+  const db = yield* makeNativeTransactionJourney(undefined, nativeHostedPlatform);
 
   const snapshot = yield* Schema.encodeEffect(Schema.fromJsonString(DisclosureSnapshot))(
     whatsappSignupDisclosure()
@@ -89,24 +78,22 @@ export const journey = Effect.fn(function* () {
     return accepted.turnId;
   });
 
-  const proposal = (turnId: string): ReturnType<typeof observeProposal> =>
-    observeProposal(post, turnId).pipe(
-      Effect.retry({ times: 80, schedule: Schedule.spaced("30 millis") })
-    );
+  const proposal = Effect.fn(function* (turnId: string) {
+    yield* settledRows(user, "SELECT 1 FROM hosted_turns WHERE id=? AND state='proposed'", turnId);
+    const res = yield* post("/progress", { turnId });
 
-  const state = Effect.fn(function* () {
-    return yield* native(() =>
-      db.exec("SELECT state,answer,receipt_value,receipt_digest FROM hosted_turns")
-    );
+    return yield* Schema.decodeUnknownEffect(HostedTurnProposal)(yield* native(() => res.json()));
   });
 
-  const entries = Effect.fn(function* () {
-    return yield* native(() =>
-      db.exec(
-        "SELECT json_extract(entry_json,'$._tag') AS tag FROM hosted_transcript ORDER BY sequence"
-      )
-    );
-  });
+  const state = native(() =>
+    db.exec("SELECT state,answer,receipt_value,receipt_digest FROM hosted_turns")
+  );
+
+  const entries = native(() =>
+    db.exec(
+      "SELECT json_extract(entry_json,'$._tag') AS tag FROM hosted_transcript ORDER BY sequence"
+    )
+  );
 
   const result: Journey = { db, post, provider, user, start, proposal, state, entries, now };
 

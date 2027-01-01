@@ -5,7 +5,6 @@ import {
   type BudgetStatus,
   type Category,
   type CurrentUser,
-  defaultBudgetGroup,
 } from "./presentation";
 
 export type WorkspaceProps = Readonly<{
@@ -31,7 +30,7 @@ export type GroupRecovery =
 export type BudgetDraft = Readonly<{
   category: Category;
   budget: Option.Option<Budget>;
-  groupCategoryIds: Option.Option<ReadonlyArray<Category["id"]>>;
+  wholeGroup: Option.Option<string>;
 }>;
 
 export type BudgetEdit = Readonly<{
@@ -39,7 +38,6 @@ export type BudgetEdit = Readonly<{
   amount: string;
   currency: string;
   groupName: string;
-  groupCurrency: Option.Option<string>;
 }>;
 
 export type BudgetEditing = Readonly<{
@@ -71,17 +69,17 @@ export type BudgetEditing = Readonly<{
 const monthLabelLength = 7;
 
 export const currentBudgetMonth = (user: CurrentUser): string =>
-  DateTime.formatIsoDate(
-    DateTime.setZone(DateTime.nowUnsafe(), DateTime.zoneMakeNamedUnsafe(user.timeZone))
-  ).slice(0, monthLabelLength);
+  DateTime.nowUnsafe()
+    .pipe(DateTime.setZone(DateTime.zoneMakeNamedUnsafe(user.timeZone)), DateTime.formatIsoDate)
+    .slice(0, monthLabelLength);
 
 export const monthShift = ({
   month,
   offset,
 }: Readonly<{ month: string; offset: number }>): string =>
-  DateTime.formatIsoDateUtc(
-    DateTime.add(DateTime.makeUnsafe(`${month}-01T00:00:00Z`), { months: offset })
-  ).slice(0, monthLabelLength);
+  DateTime.makeUnsafe(`${month}-01T00:00:00Z`)
+    .pipe(DateTime.add({ months: offset }), DateTime.formatIsoDateUtc)
+    .slice(0, monthLabelLength);
 
 export const monthTitle = ({
   month,
@@ -97,18 +95,6 @@ export const categoryFor = ({
 }: Readonly<{ categories: ReadonlyArray<Category>; id: string }>): Option.Option<Category> =>
   Option.fromUndefinedOr(categories.find((category) => category.id === id));
 
-export const groupFor = ({
-  status,
-  categories,
-}: Readonly<{ status: BudgetStatus; categories: ReadonlyArray<Category> }>): string =>
-  status.budget.groupName ??
-  defaultBudgetGroup(
-    Option.match(categoryFor({ categories, id: status.budget.categoryId }), {
-      onNone: () => "",
-      onSome: (category) => category.label,
-    })
-  );
-
 export const rowDraft = ({
   status,
   categories,
@@ -119,5 +105,5 @@ export const rowDraft = ({
   Option.map(categoryFor({ categories, id: status.budget.categoryId }), (category) => ({
     category,
     budget: Option.some(status.budget),
-    groupCategoryIds: Option.none(),
+    wholeGroup: Option.none(),
   }));

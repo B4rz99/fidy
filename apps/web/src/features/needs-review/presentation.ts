@@ -12,7 +12,6 @@ export const reviewReason = (item: Item): string => {
       return "Completa los datos que no pudimos identificar";
     case "processing-interrupted":
     case "model-unavailable":
-    case "extraction-unavailable":
       return "No pudimos procesar el material. Completa los datos manualmente";
     default:
       return "Revisa y completa los datos antes de crear la transacción";

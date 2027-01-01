@@ -1,6 +1,6 @@
 import { UtcTimestamp } from "~/kernel/time.pure";
 import { InterpretationRevision } from "~/interpretation-evidence/model.pure";
-import { Data, type DateTime, Schema } from "effect";
+import { Data, type DateTime, Option, Schema } from "effect";
 import type { ModelSafeText } from "./model.pure";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api";
 import {
@@ -11,12 +11,12 @@ import {
   NeedsReviewItem,
   NeedsReviewItemId,
   NeedsReviewStatus,
-  type ParsedStatementRow,
   ReviewCommand,
   ReviewDetail,
   ReviewEditResult,
   ReviewWorkspace,
   ReviewWorkspaceQuery,
+  type StatementSheet,
   type StatementSourceFormat,
   StatementSubmission,
   StatementSubmissionId,
@@ -68,6 +68,13 @@ const statementUpload = operationPolicy({
   access: verifiedWhatsAppHostedOnly,
   requiredTier: "free",
   agentConfirmation: "not-required",
+  kind: "mutation",
+});
+
+const hostedConfirmedWrite = operationPolicy({
+  access: userOwnedAgentScoped("write"),
+  requiredTier: "free",
+  agentConfirmation: "hosted-only",
   kind: "mutation",
 });
 
@@ -167,9 +174,9 @@ export const IngestionGroup = HttpApiGroup.make("ingestion")
     })
       .annotate(
         OpenApi.Description,
-        "Autosave a draft, skip pending items, or restore skipped items using their observed revisions. Every item must remain unexpired. Bulk decisions are atomic; an uncertain outcome requires a reread."
+        "Record a pending item of any source as a Transaction, autosave a draft, skip pending items, or restore skipped items using their observed revisions. Every item must remain unexpired. Bulk decisions are atomic; an uncertain outcome requires a reread."
       )
-      .annotateMerge(write)
+      .annotateMerge(hostedConfirmedWrite)
   )
   .add(
     HttpApiEndpoint.get("getReviewWorkspace", "/ingestion/review-workspace", {
@@ -223,7 +230,7 @@ export const IngestionGroup = HttpApiGroup.make("ingestion")
     })
       .annotate(
         OpenApi.Description,
-        "Read one owned statement submission and its complete accepted/review row accounting."
+        "Read the progress of one submitted statement or receipt photo: how many movements were recorded, how many wait for review, or why it failed. List what it recorded with transactions.listTransactions and its id as submissionId."
       )
       .annotateMerge(read)
   )
@@ -236,11 +243,11 @@ export const IngestionGroup = HttpApiGroup.make("ingestion")
           Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 }))
         ),
       }),
-      success: OperationResponse(Schema.Array(NeedsReviewItem)),
+      success: NeedsReviewItem.pipe(Schema.Array, OperationResponse),
     })
       .annotate(
         OpenApi.Description,
-        "List up to 100 of the caller's visible statement rows and forwarded emails requiring review, followed by retained resolution metadata. Use offset and limit to page, and status to filter. For one clarification question, request status=pending and limit=1. Pending statement items include parser-bounded original row evidence and email items reference their expiring IngestSample."
+        "List up to 100 of the caller's visible statement rows, receipt photos and forwarded emails requiring review, followed by retained resolution metadata. Use offset and limit to page, and status to filter. For one clarification question, request status=pending and limit=1. Pending statement items include parser-bounded original row evidence and email items reference their expiring IngestSample."
       )
       .annotateMerge(read)
   )
@@ -255,7 +262,7 @@ export const IngestionGroup = HttpApiGroup.make("ingestion")
         OpenApi.Description,
         "Resolve one pending statement row using its captured ServiceMarket, locale, and time zone. Atomically create the Transaction and immutable statement-line SourceAttestation, then erase original row evidence."
       )
-      .annotateMerge(write)
+      .annotateMerge(hostedConfirmedWrite)
   )
   .add(
     HttpApiEndpoint.post("skipNeedsReviewItem", "/ingestion/needs-review/:id/skip", {
@@ -267,7 +274,7 @@ export const IngestionGroup = HttpApiGroup.make("ingestion")
         OpenApi.Description,
         "Explicitly skip one pending statement row, erase its evidence, and complete clarification when no rows remain."
       )
-      .annotateMerge(write)
+      .annotateMerge(hostedConfirmedWrite)
   )
   .add(
     HttpApiEndpoint.post("abandonStatementSubmission", "/ingestion/statements/:id/abandon", {
@@ -283,6 +290,13 @@ export const IngestionGroup = HttpApiGroup.make("ingestion")
   );
 
 export const statementStagingPath = "/ingestion/statements/bytes";
+
+export const submittedFilePathPrefix = "/ingestion/files/";
+
+export const submittedFileId = (path: string): Option.Option<StatementSubmissionId> =>
+  path.startsWith(submittedFilePathPrefix)
+    ? Schema.decodeOption(StatementSubmissionId)(path.slice(submittedFilePathPrefix.length))
+    : Option.none();
 
 export {
   maximumStatementBytes,
@@ -315,8 +329,7 @@ export class StatementParseFailed extends Data.TaggedError("StatementParseFailed
 
 export type ParsedStatement = Readonly<{
   sourceFormat: StatementSourceFormat;
-  headers: readonly [string, ...ReadonlyArray<string>];
-  rows: ReadonlyArray<ParsedStatementRow>;
+  sheets: readonly [StatementSheet, ...ReadonlyArray<StatementSheet>];
 }>;
 
 const bytesPerKibibyte = 1024;

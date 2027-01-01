@@ -1,4 +1,4 @@
-import { expect, it } from "@effect/vitest";
+import { describe, expect, it } from "@effect/vitest";
 import {
   Cause,
   DateTime,
@@ -11,885 +11,617 @@ import {
   Redacted,
   Schema,
 } from "effect";
-import { TestClock } from "effect/testing";
-import assert from "node:assert/strict";
 import {
-  makeOutboundTransportFixture,
-  testOutboundTransportResponse,
-} from "~/test-support/outbound-http";
+  HttpClient,
+  HttpClientError,
+  type HttpClientRequest,
+  HttpClientResponse,
+} from "effect/http";
+import { TestClock } from "effect/testing";
+import { TranscriptText } from "~/agent/model.pure";
 import {
   E164PhoneNumber,
   WhatsAppBusinessPortfolioId,
   WhatsAppBusinessScopedUserId,
 } from "~/identity/model.pure";
-import { TranscriptText } from "~/agent/model.pure";
 import { TelemetryHttpStatus } from "~/observability/declarations";
-import {
-  OutboundHttpFailure,
-  type OutboundHttpRequest,
-  type OutboundHttpResponse,
-} from "~/outbound-http/declarations";
-import type { OutboundHttpService } from "~/outbound-http/operations";
+import { makeKapsoOutboundHttp } from "~/outbound-http/operations";
 import { UnknownJsonString } from "~/schema-codecs/declarations";
 import {
   DisclosureDeliveryCorrelationToken,
+  type DisclosureDeliveryFailureReason,
   HostedDeliveryCorrelationToken,
   WhatsAppBusinessPhoneNumberId,
   WhatsAppConsentAcceptance,
-  type WhatsAppDelivery,
   WhatsAppSendFailed,
+  type WhatsAppSentMessage,
 } from "./declarations";
-import { makeWhatsAppDelivery, voiceUnavailableSender } from "./runtime";
 import { makeHostedSender } from "./operations";
+import { makeWhatsAppDelivery, unreadableSender } from "./runtime";
 
-it.effect.each(["123456789", "987654321"])(
-  "routes hosted replies only through the configured sandbox endpoint (%s)",
-  (businessPhoneNumberId) =>
+type Answer = (
+  request: HttpClientRequest.HttpClientRequest
+) => Effect.Effect<Response, HttpClientError.HttpClientError>;
+
+type Sent = Readonly<{ url: string; body: unknown }>;
+
+type Kapso = Readonly<{
+  requests: Array<Sent>;
+  httpClient: HttpClient.HttpClient;
+  apiKey: Redacted.Redacted<string>;
+  sandboxPhoneNumberId: Option.Option<string>;
+}>;
+
+type HostedMessage = Parameters<ReturnType<typeof makeHostedSender>>[0];
+
+type Json = Readonly<Record<string, Schema.Json>>;
+
+type TextMessage = Readonly<{
+  messaging_product: string;
+  recipient_type: string;
+  type: string;
+  text: Readonly<{ body: string }>;
+  biz_opaque_callback_data: string;
+}>;
+
+type Sending = Effect.Effect<WhatsAppSentMessage, WhatsAppSendFailed>;
+
+const sandboxNumber = WhatsAppBusinessPhoneNumberId.make("123456789012345");
+
+const businessNumber = WhatsAppBusinessPhoneNumberId.make("987654321098765");
+
+const bsuid = WhatsAppBusinessScopedUserId.make("CO.13491208655302741918");
+
+const phone = E164PhoneNumber.make("+573001234567");
+
+const hostedToken = HostedDeliveryCorrelationToken.make("22222222-2222-4222-8222-222222222222");
+
+const disclosureToken = DisclosureDeliveryCorrelationToken.make(
+  "33333333-3333-4333-8333-333333333333"
+);
+
+const text = TranscriptText.make("Gastaste 12.500 pesos en Tienda Central");
+
+const command = `CONFIRMAR ${"0123456789abcdef".repeat(4)}`;
+
+const marker = "private-provider-body";
+
+const replied =
+  (status: number, content: string): Answer =>
+  () =>
+    Effect.succeed(new Response(content, { status }));
+
+const repliedJson = (status: number, fields: Json): Answer =>
+  replied(status, JSON.stringify({ ...fields, detail: marker }));
+
+const accepted = (id: string, status = 200): Answer =>
+  replied(status, JSON.stringify({ messaging_product: "whatsapp", messages: [{ id }] }));
+
+const padding = "x".repeat(65_536);
+
+const kapso = (answer: Answer = accepted("wamid.sent-1")): Kapso => {
+  const requests: Array<Sent> = [];
+
+  const httpClient = HttpClient.make((request) =>
     Effect.gen(function* () {
-      let addressedByPhone = false;
-      const sandboxPhoneNumberId = Option.some("123456789");
-      const sandboxPhone = Option.some(E164PhoneNumber.make("+573001234567"));
+      const content = Predicate.isTagged(request.body, "Uint8Array")
+        ? new TextDecoder().decode(request.body.body)
+        : "";
 
-      const sender = makeHostedSender({
-        apiKey: Redacted.make("sandbox-test-key"),
-        sandboxPhoneNumberId,
-        httpClient: makeOutboundTransportFixture((request) => {
-          if (!Predicate.isTagged(request.body, "Uint8Array")) {
-            return Effect.die("Expected JSON bytes");
-          }
-
-          const body = Schema.decodeUnknownSync(
-            Schema.Struct({
-              to: Schema.optionalKey(Schema.String),
-              recipient: Schema.optionalKey(Schema.String),
-              biz_opaque_callback_data: Schema.String,
-            })
-          )(JSON.parse(new TextDecoder().decode(request.body.body)));
-
-          addressedByPhone = body.to === "573001234567";
-          expect(body.recipient).toBe(
-            businessPhoneNumberId === "123456789" ? undefined : "CO.573001234567"
-          );
-          expect(body.biz_opaque_callback_data).toBe("22222222-2222-4222-8222-222222222222");
-
-          return Effect.succeed(
-            testOutboundTransportResponse(
-              request,
-              Response.json({
-                messaging_product: "whatsapp",
-                messages: [{ id: "wamid.sandbox-hosted" }],
-              })
-            )
-          );
-        }),
+      requests.push({
+        url: request.url,
+        body: yield* Schema.decodeEffect(UnknownJsonString)(content).pipe(Effect.orDie),
       });
 
-      const result = yield* sender({
-        confirmation: Option.none(),
-        recipient: WhatsAppBusinessScopedUserId.make("CO.573001234567"),
-        businessPhoneNumberId: WhatsAppBusinessPhoneNumberId.make(businessPhoneNumberId),
-        sandboxPhone,
-        text: TranscriptText.make("hola"),
-        correlationToken: HostedDeliveryCorrelationToken.make(
-          "22222222-2222-4222-8222-222222222222"
-        ),
-      });
-
-      expect(addressedByPhone).toBe(businessPhoneNumberId === "123456789");
-      expect(result.messageEvidence.providerMessageId).toBe("wamid.sandbox-hosted");
+      return HttpClientResponse.fromWeb(request, yield* answer(request));
     })
-);
+  );
 
-it.effect("fails closed before provider egress when a sandbox caller has no phone evidence", () =>
-  Effect.gen(function* () {
-    let requests = 0;
-
-    const sender = makeHostedSender({
-      apiKey: Redacted.make("sandbox-test-key"),
-      sandboxPhoneNumberId: Option.some("123456789"),
-      httpClient: makeOutboundTransportFixture(() => {
-        requests++;
-
-        return Effect.die("Unexpected egress");
-      }),
-    });
-
-    const exit = yield* sender({
-      confirmation: Option.none(),
-      recipient: WhatsAppBusinessScopedUserId.make("CO.573001234567"),
-      businessPhoneNumberId: WhatsAppBusinessPhoneNumberId.make("123456789"),
-      sandboxPhone: Option.none(),
-      text: TranscriptText.make("hola"),
-      correlationToken: HostedDeliveryCorrelationToken.make("22222222-2222-4222-8222-222222222222"),
-    }).pipe(Effect.exit);
-
-    const unannotatedExit = Exit.isFailure(exit)
-      ? Exit.fail(Option.getOrThrow(Cause.findErrorOption(exit.cause)))
-      : exit;
-
-    assert.deepStrictEqual(
-      unannotatedExit,
-      Exit.fail(
-        new WhatsAppSendFailed({
-          safeReason: "invalid_recipient",
-          deliveryCertainty: "rejected",
-          automaticRetry: false,
-          responseStatus: Option.none(),
-        })
-      )
-    );
-    expect(requests).toBe(0);
-  })
-);
-
-it.effect("addresses the fixed voice failure reply to the authenticated sandbox phone", () =>
-  Effect.gen(function* () {
-    let addressedByPhone = false;
-
-    const sender = voiceUnavailableSender({
-      apiKey: Redacted.make("sandbox-test-key"),
-      sandboxPhoneNumberId: Option.some("123456789"),
-      httpClient: makeOutboundTransportFixture((request) => {
-        if (!Predicate.isTagged(request.body, "Uint8Array")) {
-          return Effect.die("Expected JSON bytes");
-        }
-
-        const body = Schema.decodeUnknownSync(
-          Schema.Struct({ to: Schema.String, text: Schema.Struct({ body: Schema.String }) })
-        )(JSON.parse(new TextDecoder().decode(request.body.body)));
-
-        addressedByPhone = body.to === "573001234567";
-        expect(body.text.body).toBe(
-          "No pude procesar la nota de voz. Envíala de nuevo o escríbeme."
-        );
-
-        return Effect.succeed(
-          testOutboundTransportResponse(
-            request,
-            Response.json({
-              messaging_product: "whatsapp",
-              messages: [{ id: "wamid.voice-refusal" }],
-            })
-          )
-        );
-      }),
-    });
-
-    yield* sender({
-      caller: {
-        businessScopedUserId: WhatsAppBusinessScopedUserId.make("CO.573001234567"),
-        phoneNumber: Option.some(E164PhoneNumber.make("+573001234567")),
-        parentBusinessScopedUserId: Option.none(),
-        username: Option.none(),
-        businessPortfolioId: WhatsAppBusinessPortfolioId.make("123456789"),
-      },
-      phoneNumberId: WhatsAppBusinessPhoneNumberId.make("123456789"),
-    });
-    expect(addressedByPhone).toBe(true);
-  })
-);
-
-const sendInput = (
-  overrides: Partial<Parameters<WhatsAppDelivery["sendText"]>[0]> = {}
-): Parameters<WhatsAppDelivery["sendText"]>[0] => ({
-  confirmation: Option.none(),
-  businessPhoneNumberId: WhatsAppBusinessPhoneNumberId.make("123456789"),
-  destination: {
-    recipient: WhatsAppBusinessScopedUserId.make("CO.573001234567"),
-    sandboxPhone: Option.some(E164PhoneNumber.make("+573001234567")),
-  },
-  text: TranscriptText.make("hola"),
-  opaqueCallbackData: Option.none(),
-  ...overrides,
-});
-
-const fakeOutboundHttp = (response: () => Response): OutboundHttpService => ({
-  execute: () => {
-    const providerResponse = response();
-
-    return Effect.tryPromise({
-      try: () => providerResponse.arrayBuffer(),
-      catch: () =>
-        new OutboundHttpFailure({
-          reason: "response-body-failed",
-          responseStatus: Option.none(),
-          responseHeaders: {},
-        }),
-    }).pipe(
-      Effect.map(
-        (body) =>
-          ({
-            status: providerResponse.status,
-            headers: {},
-            body: new Uint8Array(body),
-          }) satisfies OutboundHttpResponse
-      )
-    );
-  },
-});
-
-const makeService = (
-  outboundHttp: OutboundHttpService,
-  deliveryMode: "bsuid" | "sandbox-phone" = "bsuid"
-): WhatsAppDelivery =>
-  makeWhatsAppDelivery({ deliveryMode, outboundHttp, sandboxPhoneNumberId: Option.none() });
-
-const responseWithStatusOutsideFetchRange = (): Response => {
-  const response = Response.json({}, { status: 599 });
-  Object.defineProperties(response, {
-    ok: { value: false },
-    status: { value: 600 },
-  });
-
-  return response;
+  return {
+    requests,
+    httpClient,
+    apiKey: Redacted.make("kapso-api-key"),
+    sandboxPhoneNumberId: Option.some(sandboxNumber),
+  };
 };
 
-it.effect("encodes the BSUID message for the published Kapso destination", () =>
-  Effect.gen(function* () {
-    let outboundRequest: Option.Option<OutboundHttpRequest> = Option.none();
+const hostedSend = (transport: Kapso, changes: Partial<HostedMessage> = {}): Sending =>
+  makeHostedSender(transport)({
+    recipient: bsuid,
+    sandboxPhone: Option.some(phone),
+    businessPhoneNumberId: businessNumber,
+    text,
+    correlationToken: hostedToken,
+    confirmation: Option.none(),
+    ...changes,
+  });
 
-    const service = makeService({
-      execute: (request) => {
-        outboundRequest = Option.some(request);
+const deliverySend = (
+  transport: Kapso,
+  deliveryMode: "bsuid" | "sandbox-phone",
+  sandboxPhone: Option.Option<E164PhoneNumber> = Option.some(phone)
+): Sending =>
+  makeWhatsAppDelivery({
+    deliveryMode,
+    outboundHttp: makeKapsoOutboundHttp(transport),
+    sandboxPhoneNumberId: Option.none(),
+  }).sendText({
+    businessPhoneNumberId: sandboxNumber,
+    destination: { recipient: bsuid, sandboxPhone },
+    text,
+    confirmation: Option.none(),
+    opaqueCallbackData: Option.some(disclosureToken),
+  });
 
-        return Effect.succeed({
-          status: 200,
-          headers: {},
-          body: new TextEncoder().encode(
-            JSON.stringify({
-              messaging_product: "whatsapp",
-              messages: [{ id: "wamid.bsuid-outbound" }],
-            })
-          ),
-        });
-      },
-    });
+const rejected = (
+  safeReason: DisclosureDeliveryFailureReason,
+  status: Option.Option<number>,
+  automaticRetry = false
+): WhatsAppSendFailed =>
+  new WhatsAppSendFailed({
+    safeReason,
+    deliveryCertainty: "rejected",
+    automaticRetry,
+    responseStatus: Option.map(status, (value) => TelemetryHttpStatus.make(value)),
+  });
 
-    const correlationToken = DisclosureDeliveryCorrelationToken.make(
-      "11111111-1111-4111-8111-111111111111"
-    );
+const ambiguous = (
+  safeReason: DisclosureDeliveryFailureReason,
+  status: Option.Option<number>
+): WhatsAppSendFailed =>
+  new WhatsAppSendFailed({
+    safeReason,
+    deliveryCertainty: "ambiguous",
+    automaticRetry: false,
+    responseStatus: Option.map(status, (value) => TelemetryHttpStatus.make(value)),
+  });
 
-    yield* service.sendText(
-      sendInput({
-        opaqueCallbackData: Option.some(correlationToken),
-      })
-    );
+const settle = <A, E>(exit: Exit.Exit<A, E>): Exit.Exit<A, unknown> =>
+  Exit.isFailure(exit) ? exit.cause.pipe(Cause.squash, Exit.fail) : exit;
 
-    const request = Option.getOrThrow(outboundRequest);
+const messagesUrl = (number: string): string =>
+  `https://api.kapso.ai/meta/whatsapp/v24.0/${number}/messages`;
 
-    if (!Predicate.isTagged(request, "KapsoMessages")) {
-      return yield* Effect.die("unexpected destination");
-    }
+const textTo = <Address extends Readonly<Record<string, string>>>(
+  address: Address,
+  token: string
+): Address & TextMessage => ({
+  messaging_product: "whatsapp",
+  recipient_type: "individual",
+  ...address,
+  type: "text",
+  text: { body: text },
+  biz_opaque_callback_data: token,
+});
 
-    expect(request.businessPhoneNumberId).toBe("123456789");
-    const requestBody = yield* Schema.decodeEffect(UnknownJsonString)(request.body);
-    expect(requestBody).toMatchObject({
-      recipient: "CO.573001234567",
-      biz_opaque_callback_data: correlationToken,
-    });
-    expect(requestBody).not.toHaveProperty("to");
-  })
-);
+const bodies = (transport: Kapso): ReadonlyArray<unknown> =>
+  transport.requests.map(({ body }) => body);
 
-it.effect("forwards hosted Turn correlation without treating it as a recipient", () =>
-  Effect.gen(function* () {
-    let outboundRequest: Option.Option<OutboundHttpRequest> = Option.none();
+const echoed = (
+  exit: Exit.Exit<WhatsAppSentMessage, WhatsAppSendFailed>
+): ReadonlyArray<string> => {
+  const shown = Exit.isFailure(exit) ? Cause.pretty(exit.cause) : "";
 
-    const service = makeService({
-      execute: (request) => {
-        outboundRequest = Option.some(request);
+  return [marker, text, "573001234567", bsuid].filter((secret) => shown.includes(secret));
+};
 
-        return Effect.succeed({
-          status: 200,
-          headers: {},
-          body: new TextEncoder().encode(
-            JSON.stringify({ messaging_product: "whatsapp", messages: [{ id: "wamid.hosted" }] })
-          ),
-        });
-      },
-    });
-
-    const token = HostedDeliveryCorrelationToken.make("22222222-2222-4222-8222-222222222222");
-    yield* service.sendText(sendInput({ opaqueCallbackData: Option.some(token) }));
-    const request = Option.getOrThrow(outboundRequest);
-
-    if (!Predicate.isTagged(request, "KapsoMessages")) {
-      return yield* Effect.die("unexpected destination");
-    }
-
-    const body = yield* Schema.decodeEffect(UnknownJsonString)(request.body);
-    expect(body).toMatchObject({
-      recipient: "CO.573001234567",
-      biz_opaque_callback_data: token,
-    });
-    expect(body).not.toHaveProperty("to");
-  })
-);
-
-it.effect("uses to only in explicit sandbox phone mode", () =>
-  Effect.gen(function* () {
-    let outboundRequest: Option.Option<OutboundHttpRequest> = Option.none();
-
-    const service = makeService(
-      {
-        execute: (request) => {
-          outboundRequest = Option.some(request);
-
-          return Effect.succeed({
-            status: 200,
-            headers: {},
-            body: new TextEncoder().encode(
-              JSON.stringify({
-                messaging_product: "whatsapp",
-                messages: [{ id: "wamid.sandbox-outbound" }],
-              })
-            ),
-          });
-        },
-      },
-      "sandbox-phone"
-    );
-
-    yield* service.sendText(sendInput());
-
-    const request = Option.getOrThrow(outboundRequest);
-
-    if (!Predicate.isTagged(request, "KapsoMessages")) {
-      return yield* Effect.die("unexpected destination");
-    }
-
-    const requestBody = yield* Schema.decodeEffect(UnknownJsonString)(request.body);
-    expect(requestBody).toMatchObject({ to: "573001234567" });
-    expect(requestBody).not.toHaveProperty("recipient");
-  })
-);
-
-it.effect("returns validated provider evidence at the local completion time", () =>
-  Effect.gen(function* () {
-    const completedAt = DateTime.makeUnsafe("2026-09-01T12:34:56.000Z");
-    yield* TestClock.setTime(DateTime.toEpochMillis(completedAt));
-
-    const service = makeService(
-      fakeOutboundHttp(() =>
-        Response.json({
-          messaging_product: "whatsapp",
-          messages: [{ id: "wamid.completed" }],
-        })
-      )
-    );
-
-    const sent = yield* service.sendText(sendInput());
-
-    expect(sent).toEqual({
-      messageEvidence: {
-        channel: "whatsapp",
-        provider: "kapso",
-        providerMessageId: "wamid.completed",
-      },
-      sentAt: completedAt,
-      responseStatus: 200,
-    });
-  })
-);
-
-it.effect("cancels Effect HTTP execution when delivery is interrupted", () =>
-  Effect.gen(function* () {
-    const started = yield* Deferred.make<void>();
-    const cancelled = yield* Deferred.make<void>();
-
-    const service = makeService({
-      execute: () =>
-        Deferred.succeed(started, undefined).pipe(
-          Effect.andThen(Effect.never),
-          Effect.onInterrupt(() => Deferred.succeed(cancelled, undefined))
-        ),
-    });
-
-    const fiber = yield* service
-      .sendText(sendInput())
-      .pipe(Effect.forkChild({ startImmediately: true }));
-
-    yield* Deferred.await(started);
-
-    yield* Fiber.interrupt(fiber);
-    yield* Deferred.await(cancelled);
-    const exit = yield* Fiber.await(fiber);
-
-    expect(Exit.isFailure(exit) && Cause.hasInterrupts(exit.cause)).toBe(true);
-  })
-);
-
-it.effect("classifies the adapter deadline as an ambiguous timeout", () =>
-  Effect.gen(function* () {
-    const started = yield* Deferred.make<void>();
-
-    const service = makeService({
-      execute: () => Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)),
-    });
-
-    const fiber = yield* service
-      .sendText(sendInput())
-      .pipe(Effect.flip, Effect.forkChild({ startImmediately: true }));
-
-    yield* Deferred.await(started);
-    yield* TestClock.adjust("15 seconds");
-    const failure = yield* Fiber.join(fiber);
-
-    expect(failure).toEqual(
-      expect.objectContaining({
-        safeReason: "timeout",
-        deliveryCertainty: "ambiguous",
-        automaticRetry: false,
-      })
-    );
-  })
-);
-
-it.effect("classifies every known rejection with safe retry semantics", () =>
-  Effect.gen(function* () {
-    const cases = [
-      {
-        response: (): Response =>
-          Response.json(
-            { error: "BSUID recipients are not supported in sandbox mode" },
-            { status: 403 }
-          ),
-        expected: ["sandbox_bsuid_unsupported", false] as const,
-      },
-      {
-        response: (): Response =>
-          Response.json(
-            { error: "Sandbox numbers do not support BSUID recipients" },
-            { status: 400 }
-          ),
-        expected: ["sandbox_bsuid_unsupported", false] as const,
-      },
-      {
-        response: (): Response => Response.json({ error: { code: 131026 } }, { status: 400 }),
-        expected: ["invalid_recipient", false] as const,
-      },
-      {
-        response: (): Response => Response.json({ error: { code: 131047 } }, { status: 400 }),
-        expected: ["conversation_window_closed", false] as const,
-      },
-      {
-        response: (): Response =>
-          Response.json(
-            { error: "Rate limit exceeded", message: "Please try again later" },
-            { status: 429 }
-          ),
-        expected: ["rate_limited", true] as const,
-      },
-      {
-        response: (): Response => Response.json({ error: { code: 4 } }, { status: 400 }),
-        expected: ["rate_limited", true] as const,
-      },
-      {
-        response: (): Response => Response.json({ error: "bad api key" }, { status: 401 }),
-        expected: ["authentication_failed", false] as const,
-      },
-      {
-        response: (): Response => Response.json({ error: "forbidden" }, { status: 403 }),
-        expected: ["authentication_failed", false] as const,
-      },
-      {
-        response: (): Response => Response.json({ error: { code: 190 } }, { status: 400 }),
-        expected: ["authentication_failed", false] as const,
-      },
-      {
-        response: (): Response => Response.json({ error: { code: 131016 } }, { status: 400 }),
-        expected: ["provider_unavailable", true] as const,
-      },
-      {
-        response: (): Response =>
-          Response.json({ error: "another provider rejection" }, { status: 400 }),
-        expected: ["invalid_response", false] as const,
-      },
-      {
-        response: (): Response => new Response("not-json", { status: 400 }),
-        expected: ["invalid_response", false] as const,
-      },
-      {
-        response: responseWithStatusOutsideFetchRange,
-        expected: ["invalid_response", false] as const,
-      },
-    ];
-
-    yield* Effect.forEach(
-      cases,
-      (testCase) =>
-        Effect.gen(function* () {
-          const service = makeService(fakeOutboundHttp(testCase.response));
-          const failure = yield* service.sendText(sendInput()).pipe(Effect.flip);
-          expect(failure._tag).toBe("WhatsAppSendFailed");
-          expect(failure).toEqual(
-            expect.objectContaining({
-              safeReason: testCase.expected[0],
-              deliveryCertainty: "rejected",
-              automaticRetry: testCase.expected[1],
-            })
-          );
-        }),
-      { discard: true }
-    );
-  })
-);
-
-it.effect("maps redirect responses to closed definitive failures", () =>
-  Effect.forEach(
-    [302, 307, 308],
-    (status) =>
-      Effect.gen(function* () {
-        const service = makeService({
-          execute: () =>
-            Effect.succeed({
-              status,
-              headers: {},
-              body: new TextEncoder().encode("private redirect body"),
-            }),
-        });
-
-        const exit = yield* service.sendText(sendInput()).pipe(Effect.exit);
-
-        const unannotatedExit = Exit.isFailure(exit)
-          ? Exit.fail(Option.getOrThrow(Cause.findErrorOption(exit.cause)))
-          : exit;
-
-        assert.deepStrictEqual(
-          unannotatedExit,
-          Exit.fail(
-            new WhatsAppSendFailed({
-              safeReason: "invalid_response",
-              deliveryCertainty: "rejected",
-              automaticRetry: false,
-              responseStatus: Option.some(TelemetryHttpStatus.make(status)),
-            })
-          )
-        );
-        expect(String(exit)).not.toContain("private redirect body");
-      }),
-    { discard: true }
-  )
-);
-
-it.effect("classifies timeout and transport outcomes as ambiguous and not retryable", () =>
-  Effect.gen(function* () {
-    const cases = [
-      {
-        outboundHttp: {
-          execute: (): Effect.Effect<OutboundHttpResponse, OutboundHttpFailure> =>
-            Effect.fail(
-              new OutboundHttpFailure({
-                reason: "transport-failed",
-                responseStatus: Option.none(),
-                responseHeaders: {},
-              })
-            ),
-        } satisfies OutboundHttpService,
-        safeReason: "provider_unavailable",
-      },
-      {
-        outboundHttp: fakeOutboundHttp(() => new Response("request timeout", { status: 408 })),
-        safeReason: "timeout",
-      },
-      {
-        outboundHttp: fakeOutboundHttp(
-          () => new Response("malformed maintenance body", { status: 503 })
-        ),
-        safeReason: "provider_unavailable",
-      },
-    ];
-
-    yield* Effect.forEach(
-      cases,
-      (testCase) =>
-        Effect.gen(function* () {
-          const service = makeService(testCase.outboundHttp);
-          const failure = yield* service.sendText(sendInput()).pipe(Effect.flip);
-          expect(failure).toEqual(
-            expect.objectContaining({
-              safeReason: testCase.safeReason,
-              deliveryCertainty: "ambiguous",
-              automaticRetry: false,
-            })
-          );
-        }),
-      { discard: true }
-    );
-  })
-);
-
-it.effect("fails unknown, malformed, oversized, and incomplete responses closed", () =>
-  Effect.gen(function* () {
-    const cases = [
-      {
-        response: (): Response => Response.json({ error: { code: 999_999 } }, { status: 418 }),
-        certainty: "rejected",
-      },
-      {
-        response: (): Response => new Response("not-json", { status: 200 }),
-        certainty: "ambiguous",
-      },
-      {
-        response: (): Response =>
-          new Response("x", {
-            status: 200,
-            headers: { "content-length": String(64 * 1_024 + 1) },
-          }),
-        certainty: "ambiguous",
-      },
-      {
-        response: (): Response =>
-          new Response("x", {
-            status: 400,
-            headers: { "content-length": String(64 * 1_024 + 1) },
-          }),
-        certainty: "rejected",
-      },
-      {
-        response: (): Response =>
-          new Response(null, {
-            status: 200,
-            headers: { "content-length": String(64 * 1_024 + 1) },
-          }),
-        certainty: "ambiguous",
-      },
-      {
-        response: (): Response => new Response(new Uint8Array(64 * 1_024 + 1), { status: 200 }),
-        certainty: "ambiguous",
-      },
-      {
-        response: (): Response =>
-          new Response(new Uint8Array(64 * 1_024 + 1), {
-            status: 200,
-            headers: { "content-length": "1" },
-          }),
-        certainty: "ambiguous",
-      },
-      {
-        response: (): Response => new Response(new Uint8Array(64 * 1_024 + 1), { status: 400 }),
-        certainty: "rejected",
-      },
-      {
-        response: (): Response => new Response(null, { status: 204 }),
-        certainty: "ambiguous",
-      },
-      {
-        response: (): Response => Response.json({ messaging_product: "whatsapp", messages: [] }),
-        certainty: "ambiguous",
-      },
-    ];
-
-    yield* Effect.forEach(
-      cases,
-      (testCase) =>
-        Effect.gen(function* () {
-          const service = makeService(fakeOutboundHttp(testCase.response));
-          const failure = yield* service.sendText(sendInput()).pipe(Effect.flip);
-          expect(failure).toEqual(
-            expect.objectContaining({
-              safeReason: "invalid_response",
-              deliveryCertainty: testCase.certainty,
-              automaticRetry: false,
-            })
-          );
-        }),
-      { discard: true }
-    );
-  })
-);
-
-it.effect("keeps provider bodies and send inputs out of typed failures", () =>
-  Effect.gen(function* () {
-    const sensitive = {
-      credential: "secret-api-key",
-      text: "mi saldo privado",
-      phone: "+573009998877",
-      bsuid: "CO.privatebsuid",
-      response: "remote-private-body",
-    };
-
-    const service = makeWhatsAppDelivery({
-      deliveryMode: "bsuid",
-      sandboxPhoneNumberId: Option.none(),
-      outboundHttp: fakeOutboundHttp(() =>
-        Response.json(
-          {
-            error: {
-              code: 999_999,
-              message: sensitive.response,
-              error_data: { details: sensitive.phone },
-            },
-          },
-          { status: 400 }
-        )
-      ),
-    });
-
-    const failure = yield* service
-      .sendText(
-        sendInput({
-          destination: {
-            recipient: WhatsAppBusinessScopedUserId.make(sensitive.bsuid),
-            sandboxPhone: Option.some(E164PhoneNumber.make(sensitive.phone)),
-          },
-          text: TranscriptText.make(sensitive.text),
-        })
-      )
-      .pipe(Effect.flip);
-
-    const ordinaryOutput = yield* Schema.encodeEffect(UnknownJsonString)(failure);
-
-    expect(ordinaryOutput).toBe(
-      '{"safeReason":"invalid_response","deliveryCertainty":"rejected","automaticRetry":false,"responseStatus":{"_id":"Option","_tag":"Some","value":400},"_tag":"WhatsAppSendFailed"}'
-    );
-
-    for (const secret of Object.values(sensitive)) expect(ordinaryOutput).not.toContain(secret);
-  })
-);
-
-it.effect("rejects sandbox delivery locally when authenticated phone evidence is absent", () =>
-  Effect.gen(function* () {
-    const service = makeService(
-      fakeOutboundHttp(() => Response.json({})),
-      "sandbox-phone"
-    );
-
-    const failure = yield* service
-      .sendText(
-        sendInput({
-          destination: {
-            recipient: WhatsAppBusinessScopedUserId.make("CO.573001234567"),
-            sandboxPhone: Option.none(),
-          },
-        })
-      )
-      .pipe(Effect.flip);
-
-    expect(failure).toEqual(
-      expect.objectContaining({
-        safeReason: "invalid_recipient",
-        deliveryCertainty: "rejected",
-        automaticRetry: false,
-      })
-    );
-  })
-);
-
-it.effect(
-  "keeps the exact confirmation command in a button while showing only readable review text",
+const hanging =
+  (started: Deferred.Deferred<void>, released: Deferred.Deferred<void>): Answer =>
   () =>
+    Deferred.succeed(started, undefined).pipe(
+      Effect.andThen(Effect.never),
+      Effect.onInterrupt(() => Deferred.succeed(released, undefined))
+    );
+
+const lines = (line: string, count: number): string =>
+  Array.from({ length: count }, () => line).join("\n");
+
+const words = (word: string, count: number): string =>
+  Array.from({ length: count }, () => word).join(" ");
+
+const status = Option.some;
+
+const noStatus = Option.none<number>();
+
+describe("Kapso message sending", () => {
+  it.effect.each([
+    [
+      "the hosted sender through the sandbox number addresses the phone",
+      (transport: Kapso): Sending =>
+        hostedSend(transport, { businessPhoneNumberId: sandboxNumber }),
+      sandboxNumber,
+      textTo({ to: "573001234567" }, hostedToken),
+    ],
+    [
+      "the hosted sender through another number addresses the BSUID",
+      (transport: Kapso): Sending => hostedSend(transport),
+      businessNumber,
+      textTo({ recipient: bsuid }, hostedToken),
+    ],
+    [
+      "BSUID delivery addresses the BSUID",
+      (transport: Kapso): Sending => deliverySend(transport, "bsuid"),
+      sandboxNumber,
+      textTo({ recipient: bsuid }, disclosureToken),
+    ],
+    [
+      "sandbox phone delivery addresses the phone",
+      (transport: Kapso): Sending => deliverySend(transport, "sandbox-phone"),
+      sandboxNumber,
+      textTo({ to: "573001234567" }, disclosureToken),
+    ],
+  ] as const)("%s and returns the provider message id", ([, send, number, body]) =>
     Effect.gen(function* () {
-      let outboundRequest: Option.Option<OutboundHttpRequest> = Option.none();
+      const transport = kapso(accepted("wamid.route-1"));
+      const sent = yield* send(transport);
 
-      const service = makeService({
-        execute: (request) => {
-          outboundRequest = Option.some(request);
+      expect([sent.messageEvidence.providerMessageId, transport.requests]).toStrictEqual([
+        "wamid.route-1",
+        [{ url: messagesUrl(number), body }],
+      ]);
+    })
+  );
 
-          return Effect.succeed({
-            status: 200,
-            headers: {},
-            body: new TextEncoder().encode(
-              JSON.stringify({
-                messaging_product: "whatsapp",
-                messages: [{ id: "wamid.confirm-button" }],
-              })
-            ),
-          });
+  it.effect.each([
+    [
+      "the hosted sender",
+      (transport: Kapso): Sending =>
+        hostedSend(transport, {
+          businessPhoneNumberId: sandboxNumber,
+          sandboxPhone: Option.none(),
+        }),
+    ],
+    [
+      "sandbox phone delivery",
+      (transport: Kapso): Sending => deliverySend(transport, "sandbox-phone", Option.none()),
+    ],
+  ] as const)("%s refuses a sandbox recipient without a phone before any request", ([, send]) =>
+    Effect.gen(function* () {
+      const transport = kapso();
+
+      expect([settle(yield* Effect.exit(send(transport))), transport.requests]).toStrictEqual([
+        Exit.fail(rejected("invalid_recipient", noStatus)),
+        [],
+      ]);
+    })
+  );
+
+  it.effect("tells the sandbox phone that the voice note could not be processed", () =>
+    Effect.gen(function* () {
+      const transport = kapso();
+
+      yield* unreadableSender(transport)({
+        kind: "voice",
+        caller: {
+          businessPortfolioId: WhatsAppBusinessPortfolioId.make("portfolio"),
+          businessScopedUserId: bsuid,
+          parentBusinessScopedUserId: Option.none(),
+          username: Option.none(),
+          phoneNumber: Option.some(phone),
         },
+        phoneNumberId: sandboxNumber,
       });
 
-      const command = `CONFIRMAR ${"a".repeat(64)}`;
-      yield* service.sendText(
-        sendInput({
-          text: TranscriptText.make("Cambiar el presupuesto de Restaurantes a 300.000 pesos."),
+      expect(bodies(transport)).toStrictEqual([
+        {
+          messaging_product: "whatsapp",
+          recipient_type: "individual",
+          to: "573001234567",
+          type: "text",
+          text: { body: "No pude procesar la nota de voz. Envíala de nuevo o escríbeme." },
+        },
+      ]);
+    })
+  );
+
+  it.effect("returns the response status and the local time when the send completed", () =>
+    Effect.gen(function* () {
+      const transport = kapso((request) =>
+        TestClock.adjust("13 seconds").pipe(Effect.andThen(accepted("wamid.later-1", 202)(request)))
+      );
+
+      expect(yield* hostedSend(transport)).toStrictEqual({
+        messageEvidence: {
+          channel: "whatsapp",
+          provider: "kapso",
+          providerMessageId: "wamid.later-1",
+        },
+        sentAt: DateTime.makeUnsafe(13_000),
+        responseStatus: 202,
+      });
+    })
+  );
+
+  it.effect("interrupts the request when the send is interrupted", () =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>();
+      const released = yield* Deferred.make<void>();
+
+      const transport = kapso(hanging(started, released));
+
+      const sending = yield* Effect.forkChild(hostedSend(transport));
+
+      yield* Deferred.await(started);
+      yield* Fiber.interrupt(sending);
+
+      expect(yield* Deferred.isDone(released)).toBe(true);
+    })
+  );
+
+  it.effect("reports an ambiguous timeout when Kapso does not answer in 15 seconds", () =>
+    Effect.gen(function* () {
+      const sending = yield* hostedSend(kapso(() => Effect.never)).pipe(
+        Effect.exit,
+        Effect.forkChild({ startImmediately: true })
+      );
+
+      yield* TestClock.adjust("15 seconds");
+
+      expect(settle(yield* Fiber.join(sending))).toStrictEqual(
+        Exit.fail(ambiguous("timeout", noStatus))
+      );
+    })
+  );
+
+  it.effect.each([
+    [
+      "a sandbox BSUID refusal with 400",
+      repliedJson(400, { error: "Sandbox numbers do not support BSUID recipients" }),
+      rejected("sandbox_bsuid_unsupported", status(400)),
+    ],
+    [
+      "a sandbox BSUID refusal with 403",
+      repliedJson(403, { error: "BSUID recipients are not supported in sandbox mode" }),
+      rejected("sandbox_bsuid_unsupported", status(403)),
+    ],
+    [
+      "code 131026",
+      repliedJson(400, { error: { code: 131026 } }),
+      rejected("invalid_recipient", status(400)),
+    ],
+    [
+      "code 131047",
+      repliedJson(400, { error: { code: 131047 } }),
+      rejected("conversation_window_closed", status(400)),
+    ],
+    ["status 429", repliedJson(429, {}), rejected("rate_limited", status(429), true)],
+    [
+      "code 4",
+      repliedJson(400, { error: { code: 4 } }),
+      rejected("rate_limited", status(400), true),
+    ],
+    ["status 401", repliedJson(401, {}), rejected("authentication_failed", status(401))],
+    [
+      "status 403",
+      repliedJson(403, { error: "Forbidden" }),
+      rejected("authentication_failed", status(403)),
+    ],
+    [
+      "code 190",
+      repliedJson(400, { error: { code: 190 } }),
+      rejected("authentication_failed", status(400)),
+    ],
+    [
+      "code 131016",
+      repliedJson(400, { error: { code: 131016 } }),
+      rejected("provider_unavailable", status(400), true),
+    ],
+    [
+      "another 4xx",
+      repliedJson(422, { error: "Unprocessable" }),
+      rejected("invalid_response", status(422)),
+    ],
+    [
+      "a 4xx body that is not JSON",
+      replied(400, marker),
+      rejected("invalid_response", status(400)),
+    ],
+    [
+      "a status outside the HTTP range",
+      (): ReturnType<Answer> =>
+        Effect.succeed(Object.defineProperty(new Response(marker), "status", { value: 600 })),
+      rejected("invalid_response", noStatus),
+    ],
+    ["redirect 302", replied(302, marker), rejected("invalid_response", status(302))],
+    ["redirect 307", replied(307, marker), rejected("invalid_response", status(307))],
+    ["redirect 308", replied(308, marker), rejected("invalid_response", status(308))],
+    [
+      "a transport failure",
+      (request: HttpClientRequest.HttpClientRequest): ReturnType<Answer> =>
+        Effect.fail(
+          new HttpClientError.HttpClientError({
+            reason: new HttpClientError.TransportError({ request, description: marker }),
+          })
+        ),
+      ambiguous("provider_unavailable", noStatus),
+    ],
+    ["status 503", replied(503, marker), ambiguous("provider_unavailable", status(503))],
+    ["status 408", replied(408, marker), ambiguous("timeout", status(408))],
+    [
+      "a 2xx body that is not JSON",
+      replied(200, marker),
+      ambiguous("invalid_response", status(200)),
+    ],
+    ["an empty 2xx body", replied(200, ""), ambiguous("invalid_response", status(200))],
+    [
+      "a 2xx without messages",
+      repliedJson(200, { messaging_product: "whatsapp", messages: [] }),
+      ambiguous("invalid_response", status(200)),
+    ],
+    [
+      "a 2xx over 64 KiB",
+      repliedJson(200, { messaging_product: "whatsapp", messages: [{ id: "wamid.big" }], padding }),
+      ambiguous("invalid_response", status(200)),
+    ],
+    [
+      "a 4xx over 64 KiB",
+      repliedJson(400, { error: { code: 131047 }, padding }),
+      rejected("invalid_response", status(400)),
+    ],
+    [
+      "an unknown code",
+      repliedJson(400, { error: { code: 999999 } }),
+      rejected("invalid_response", status(400)),
+    ],
+  ] as const)(
+    "classifies %s without echoing the provider body or the message",
+    ([, answer, failure]) =>
+      Effect.gen(function* () {
+        const exit = yield* Effect.exit(
+          hostedSend(kapso(answer), { businessPhoneNumberId: sandboxNumber })
+        );
+
+        expect([settle(exit), echoed(exit)]).toStrictEqual([Exit.fail(failure), []]);
+      })
+  );
+
+  it.effect.each([
+    [
+      "a confirmation as a button with its exact command",
+      { command },
+      [{ type: "reply", reply: { id: command, title: "Confirmar" } }],
+    ],
+    [
+      "a Consent disclosure as one accept button",
+      WhatsAppConsentAcceptance.make({}),
+      [{ type: "reply", reply: { id: "fidy-consent-accept", title: "Acepto" } }],
+    ],
+  ] as const)("sends %s and the review as body", ([, confirmation, buttons]) =>
+    Effect.gen(function* () {
+      const transport = kapso();
+
+      yield* hostedSend(transport, { confirmation: Option.some(confirmation) });
+
+      expect(bodies(transport)).toStrictEqual([
+        {
+          messaging_product: "whatsapp",
+          recipient_type: "individual",
+          recipient: bsuid,
+          type: "interactive",
+          interactive: { type: "button", body: { text }, action: { buttons } },
+          biz_opaque_callback_data: hostedToken,
+        },
+      ]);
+    })
+  );
+
+  it.effect.each([
+    ["whole at 4,096 characters", "a".repeat(4_096), ["a".repeat(4_096)]],
+    ["in two at 4,097 characters", "a".repeat(4_097), ["a".repeat(4_096), "a"]],
+    [
+      "between lines",
+      lines("- taxi: 12.500 pesos", 200),
+      [lines("- taxi: 12.500 pesos", 195), lines("- taxi: 12.500 pesos", 5)],
+    ],
+    [
+      "between words when a line is too long, with its heading",
+      `Resumen:\n${words("taxi", 1_000)}`,
+      [`Resumen:\n${words("taxi", 817)}`, words("taxi", 183)],
+    ],
+    [
+      "between characters when a word is too long",
+      `a${"😀".repeat(3_000)}`,
+      [`a${"😀".repeat(2_047)}`, "😀".repeat(953)],
+    ],
+  ] as const)("sends an answer %s and tracks its last message", ([, answer, parts]) =>
+    Effect.gen(function* () {
+      const transport = kapso();
+
+      yield* hostedSend(transport, { text: TranscriptText.make(answer) });
+
+      const untracked = parts.slice(0, -1).map((body) => ({
+        messaging_product: "whatsapp",
+        recipient_type: "individual",
+        recipient: bsuid,
+        type: "text",
+        text: { body },
+      }));
+
+      const tracked = {
+        ...textTo({ recipient: bsuid }, hostedToken),
+        text: { body: parts.at(-1) },
+      };
+
+      expect(bodies(transport)).toStrictEqual([...untracked, tracked]);
+    })
+  );
+
+  describe("a confirmation review around the 1,024 characters a button allows", () => {
+    const Review = Schema.Struct({
+      text: Schema.optionalKey(Schema.Struct({ body: Schema.String })),
+      interactive: Schema.optionalKey(
+        Schema.Struct({ body: Schema.Struct({ text: Schema.String }) })
+      ),
+      biz_opaque_callback_data: Schema.optionalKey(Schema.String),
+    });
+
+    const wordsOf = (value: string): ReadonlyArray<string> => value.split(/\s/u);
+
+    const lengthOf = (value: string): number => value.length;
+
+    const review = (length: number): TranscriptText =>
+      TranscriptText.make("Quitar taxi 😀 ya\n".repeat(length).slice(0, length - 1) + ".");
+
+    const confirm = Effect.fn(function* (length: number, answer?: Answer) {
+      const transport = kapso(answer);
+
+      const exit = yield* Effect.exit(
+        hostedSend(transport, {
+          text: review(length),
           confirmation: Option.some({ command }),
         })
       );
-      const request = Option.getOrThrow(outboundRequest);
 
-      if (!Predicate.isTagged(request, "KapsoMessages")) {
-        return yield* Effect.die("Unexpected destination");
-      }
+      const sent = yield* Schema.decodeUnknownEffect(Schema.Array(Review))(bodies(transport));
 
-      const body = yield* Schema.decodeEffect(UnknownJsonString)(request.body);
-      expect(body).toMatchObject({
-        type: "interactive",
-        interactive: {
-          type: "button",
-          body: { text: "Cambiar el presupuesto de Restaurantes a 300.000 pesos." },
-          action: { buttons: [{ type: "reply", reply: { id: command, title: "Confirmar" } }] },
-        },
-      });
-      expect(body).not.toHaveProperty("text");
-    })
-);
-
-it.effect("offers the Consent disclosure with one fixed Acepto reply button", () =>
-  Effect.gen(function* () {
-    let outboundRequest: Option.Option<OutboundHttpRequest> = Option.none();
-
-    const service = makeService({
-      execute: (request) => {
-        outboundRequest = Option.some(request);
-
-        return Effect.succeed({
-          status: 200,
-          headers: {},
-          body: new TextEncoder().encode(
-            JSON.stringify({ messaging_product: "whatsapp", messages: [{ id: "wamid.consent" }] })
-          ),
-        });
-      },
+      return {
+        exit: settle(exit),
+        plain: sent.flatMap(({ text: message }) => (message === undefined ? [] : [message.body])),
+        buttons: sent.flatMap(({ interactive }) =>
+          interactive === undefined ? [] : [interactive.body.text]
+        ),
+        tokens: sent.map((message) => message.biz_opaque_callback_data ?? "none"),
+      };
     });
 
-    yield* service.sendText(
-      sendInput({
-        text: TranscriptText.make("Toca Acepto para crear tu cuenta."),
-        confirmation: Option.some(WhatsAppConsentAcceptance.make({})),
+    it.effect("is the button's own text up to the limit", () =>
+      Effect.gen(function* () {
+        expect(yield* confirm(1_024)).toMatchObject({
+          plain: [],
+          buttons: [review(1_024)],
+          tokens: [hostedToken],
+        });
       })
     );
-    const request = Option.getOrThrow(outboundRequest);
 
-    if (!Predicate.isTagged(request, "KapsoMessages")) {
-      return yield* Effect.die("Unexpected destination");
-    }
+    it.effect.each([[1_025, 1] as const, [4_096, 1] as const, [16_000, 4] as const])(
+      "precedes the button in full at %i characters",
+      ([length, messages]) =>
+        Effect.gen(function* () {
+          const { exit, plain, buttons, tokens } = yield* confirm(length);
 
-    expect(yield* Schema.decodeEffect(UnknownJsonString)(request.body)).toMatchObject({
-      type: "interactive",
-      interactive: {
-        type: "button",
-        body: { text: "Toca Acepto para crear tu cuenta." },
-        action: {
-          buttons: [{ type: "reply", reply: { id: "fidy-consent-accept", title: "Acepto" } }],
-        },
-      },
-    });
-  })
-);
-
-it.effect("refuses an oversized confirmation review before provider egress", () =>
-  Effect.gen(function* () {
-    let requests = 0;
-
-    const service = makeService({
-      execute: () => {
-        requests++;
-
-        return Effect.die("must not send a truncated confirmation");
-      },
-    });
-
-    const outcome = yield* service
-      .sendText(
-        sendInput({
-          text: TranscriptText.make("a".repeat(1025)),
-          confirmation: Option.some({ command: `CONFIRMAR ${"a".repeat(64)}` }),
+          expect(Exit.isSuccess(exit)).toBe(true);
+          expect(plain.flatMap(wordsOf)).toStrictEqual(wordsOf(review(length)));
+          expect(plain).toHaveLength(messages);
+          expect(Math.max(...plain.map(lengthOf))).toBeLessThanOrEqual(4_096);
+          expect(buttons).toHaveLength(1);
+          expect(buttons[0]).toMatch(
+            /^Revisa arriba el detalle completo\. ¿Confirmas estos cambios\?\n\nQuitar taxi/u
+          );
+          expect(buttons[0]?.length).toBeLessThanOrEqual(1_024);
+          expect([tokens.length, tokens.indexOf(hostedToken)]).toStrictEqual([
+            messages + 1,
+            messages,
+          ]);
         })
-      )
-      .pipe(Effect.exit);
+    );
 
-    expect(Exit.isFailure(outcome)).toBe(true);
-    expect(requests).toBe(0);
-  })
-);
+    it.effect("offers no button when Kapso refuses the detail", () =>
+      Effect.gen(function* () {
+        const { exit, plain, buttons } = yield* confirm(1_025, repliedJson(400, {}));
+
+        expect([Exit.isFailure(exit), plain.length, buttons]).toStrictEqual([true, 1, []]);
+      })
+    );
+  });
+});

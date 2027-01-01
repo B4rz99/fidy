@@ -1,139 +1,95 @@
 import { NodeFileSystem } from "@effect/platform-node";
 import { it } from "@effect/vitest";
-import { Clock, Effect, Schedule } from "effect";
-import { expect } from "vitest";
-import { auditRetentionDays, utcDayMilliseconds } from "./declarations";
+import { Clock, Effect } from "effect";
+import { afterAll, expect } from "vitest";
 import {
-  alice,
-  bob,
-  makeNativeTransactionJourney,
+  closeSharedNativeRuntimes,
+  makeSharedNativeTransactionJourney,
   seedNativePAT,
 } from "~/test-support/financial-user-store.test-fixture";
-import { native, nativePurgePlatform } from "~/test-support/user-store.test-fixture";
+import { native, nativePurgePlatform, userStoreOf } from "~/test-support/user-store.test-fixture";
 
-const retention = Effect.gen(function* () {
-  const db = yield* makeNativeTransactionJourney(undefined, nativePurgePlatform);
-  const now = (yield* Clock.currentTimeMillis) + 450 * utcDayMilliseconds;
+afterAll(closeSharedNativeRuntimes);
 
-  const count =
-    "SELECT count(*) n FROM audit_entries WHERE operation='transactions.listTransactions' AND id LIKE 'retention-%'";
+const day = 86_400_000;
 
-  const seed = Effect.fn(function* (who: typeof alice) {
-    yield* native(() =>
-      db
-        .owner(who.user)
-        .exec(
-          "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<65) INSERT INTO audit_entries(id,user_id,session_id,record_type,operation,outcome,occurred_at_ms) SELECT 'retention-'||x,?,?,'session_call','transactions.listTransactions','success',? FROM n",
-          who.user,
-          who.session,
-          now - (auditRetentionDays + 1) * utcDayMilliseconds
-        )
-    );
-    yield* native(() =>
-      db
-        .owner(who.user)
-        .exec(
-          "INSERT INTO audit_entries(id,user_id,session_id,record_type,occurred_at_ms) VALUES('security-retained',?,?,'identity_read',?)",
-          who.user,
-          who.session,
-          now - 400 * utcDayMilliseconds
-        )
-    );
-  });
+const sessionCalls = `INSERT INTO audit_entries(record_type,id,user_id,session_id,operation,outcome,occurred_at_ms)
+  WITH RECURSIVE entry(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM entry WHERE n<?1)
+  SELECT 'session_call','expired-'||n,user_id,id,'budgets.listBudgets','success',?2-n FROM entry,web_sessions`;
 
-  yield* seed(alice);
-  yield* seed(bob);
-  expect(
-    (yield* Effect.exit(native(() => db.exec("DELETE FROM audit_entries WHERE id='retention-1'"))))
-      ._tag
-  ).toBe("Failure");
-  expect(yield* native(() => db.exec(count))).toEqual([{ n: 65 }]);
-  const users = yield* native(() => db.runtime.getDurableObjectNamespace("USER_STORE", "core"));
-  const owner = users.getByName(alice.user);
-
-  const alarm = Effect.fn(function* () {
-    return yield* native(() =>
-      owner.fetch("https://fixture.invalid/user-alarm", {
-        method: "POST",
-        headers: { "fixture-clock": String(now) },
-      })
-    );
-  });
-
-  yield* seedNativePAT({
-    db,
-    userId: alice.user,
-    token: "fin_aaaaaaaa_" + "c".repeat(43),
-    scopes: ["read"],
-    current: now,
-  });
-
-  const admission = Effect.fn(function* (id: string, at: number) {
-    return yield* native(() =>
-      db.exec(
-        "INSERT INTO audit_entries(id,user_id,pat_id,record_type,operation,occurred_at_ms) SELECT ?,user_id,id,'request_admission','transactions.listTransactions',? FROM pats WHERE short_id='aaaaaaaa'",
-        id,
-        at
-      )
-    );
-  });
-
-  yield* admission("admission-old", now - 93 * utcDayMilliseconds);
-  yield* admission("admission-new", now - 93 * utcDayMilliseconds + 1);
-  yield* native(() =>
-    db.exec(
-      "INSERT INTO audit_entries(id,user_id,session_id,record_type,operation,outcome,occurred_at_ms) VALUES('ordinary-boundary',?,?,'session_call','transactions.listTransactions','success',?)",
-      alice.user,
-      alice.session,
-      now - 365 * utcDayMilliseconds
-    )
-  );
-
-  yield* native(() =>
-    db.exec(
-      "CREATE TRIGGER keep_permit BEFORE DELETE ON audit_retention_permits BEGIN SELECT RAISE(IGNORE); END"
-    )
-  );
-  yield* alarm();
-  expect(yield* native(() => db.exec(count))).toEqual([{ n: 65 }]);
-  expect(yield* native(() => db.exec("SELECT user_id FROM audit_retention_permits"))).toEqual([]);
-  yield* native(() => db.exec("DROP TRIGGER keep_permit"));
-  yield* native(() => db.checkWork(alice.user));
-  yield* native(() =>
-    db.exec("ALTER TABLE canonical_request_receipts RENAME TO fixture_missing_receipts")
-  );
-  expect((yield* alarm()).status).toBe(503);
-  expect(yield* native(() => db.exec(count))).toEqual([{ n: 1 }]);
-  yield* native(() =>
-    db.exec("ALTER TABLE fixture_missing_receipts RENAME TO canonical_request_receipts")
-  );
-  expect((yield* alarm()).status).toBe(204);
-
-  const retained = yield* native(() => db.exec(count)).pipe(
-    Effect.repeat({
-      until: (rows) => rows[0]?.n === 0,
-      times: 50,
-      schedule: Schedule.spaced("50 millis"),
-    })
-  );
-
-  expect(retained).toEqual([{ n: 0 }]);
-  expect(
-    yield* native(() => db.exec("SELECT id FROM audit_entries WHERE id='security-retained'"))
-  ).toEqual([{ id: "security-retained" }]);
-  expect(
-    yield* native(() =>
-      db.exec(
-        "SELECT id FROM audit_entries WHERE id IN ('ordinary-boundary','admission-old','admission-new') ORDER BY id"
-      )
-    )
-  ).toEqual([{ id: "admission-new" }, { id: "ordinary-boundary" }]);
-  expect(yield* native(() => db.owner(bob.user).exec(count))).toEqual([{ n: 65 }]);
-});
+const expiredCount = "SELECT count(*) AS n FROM audit_entries WHERE id GLOB 'expired-*'";
 
 it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
   test.effect(
-    "uses the User alarm to retain ordinary Audit and admission evidence at separate deadlines without touching another User or security evidence",
-    () => retention
+    "the User alarm alone removes expired audit entries, 64 in one atomic pass, and keeps security evidence",
+    () =>
+      Effect.gen(function* () {
+        const now = (yield* Clock.currentTimeMillis) + 30 * day;
+        const db = yield* makeSharedNativeTransactionJourney(nativePurgePlatform);
+        const [alice, bob] = db.subjects;
+        const store = yield* userStoreOf(db.runtime)(alice.user);
+
+        const exec = (
+          ...args: Parameters<typeof db.exec>
+        ): Effect.Effect<Awaited<ReturnType<typeof db.exec>>> => native(() => db.exec(...args));
+
+        const alarm = native(() =>
+          store.fetch("https://fixture.invalid/user-alarm", {
+            method: "POST",
+            headers: { "fixture-clock": String(now) },
+          })
+        ).pipe(Effect.map(({ status }) => status));
+
+        yield* seedNativePAT({
+          db,
+          userId: alice.user,
+          token: `fin_auditpat_${"a".repeat(43)}`,
+          scopes: ["read"],
+          current: now,
+        });
+        yield* exec(sessionCalls, 65, now - 365 * day);
+        yield* native(() => db.owner(bob.user).exec(sessionCalls, 1, now - 365 * day));
+        yield* exec(
+          `INSERT INTO audit_entries(record_type,id,user_id,session_id,operation,outcome,occurred_at_ms)
+            SELECT 'session_call','ordinary-365-days',user_id,id,'budgets.listBudgets','success',?1 FROM web_sessions
+            UNION ALL SELECT 'identity_read','security-400-days',user_id,id,NULL,NULL,?2 FROM web_sessions`,
+          now - 365 * day,
+          now - 400 * day
+        );
+
+        const refusal = yield* Effect.tryPromise({
+          try: () => db.exec("DELETE FROM audit_entries WHERE id='expired-65'"),
+          catch: String,
+        }).pipe(Effect.flip);
+
+        expect(refusal).toContain("audit_retention_required");
+
+        yield* exec(
+          "CREATE TRIGGER keep_permit BEFORE DELETE ON audit_retention_permits BEGIN SELECT RAISE(IGNORE); END"
+        );
+        yield* alarm;
+        expect(yield* exec(expiredCount)).toEqual([{ n: 65 }]);
+        expect(yield* exec("SELECT user_id FROM audit_retention_permits")).toEqual([]);
+        yield* exec("DROP TRIGGER keep_permit");
+
+        yield* exec("ALTER TABLE canonical_request_receipts RENAME TO missing_receipts");
+        expect(yield* alarm).toBe(503);
+        expect(yield* exec(expiredCount)).toEqual([{ n: 1 }]);
+        yield* exec("ALTER TABLE missing_receipts RENAME TO canonical_request_receipts");
+
+        yield* exec(
+          `INSERT INTO audit_entries(record_type,id,user_id,pat_id,operation,occurred_at_ms)
+            SELECT 'request_admission',value,user_id,pats.id,'budgets.listBudgets',?1+key
+            FROM pats,json_each('["admission-93-days","admission-younger"]')`,
+          now - 93 * day
+        );
+        expect(yield* alarm).toBe(204);
+        expect(yield* exec("SELECT id FROM audit_entries ORDER BY id")).toEqual([
+          { id: "admission-younger" },
+          { id: "ordinary-365-days" },
+          { id: "security-400-days" },
+        ]);
+        expect(yield* native(() => db.owner(bob.user).exec(expiredCount))).toEqual([{ n: 1 }]);
+      })
   );
 });

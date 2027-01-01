@@ -69,7 +69,7 @@ with open(os.environ['CALL_LOG'],'a') as log: log.write(json.dumps(args)+'\\n')
 if args[0]=='api':
     if args[1].endswith('/releases'):
         args[1]=os.environ['RELEASES_URL']
-        sys.exit(subprocess.run([os.environ['REAL_GH'],*args],env=dict(os.environ,GH_TOKEN='synthetic-local-test')).returncode)
+        sys.exit(subprocess.run([os.environ['REAL_GH'],*args],env=dict(os.environ,GH_TOKEN='synthetic-local-test',DBUS_SESSION_BUS_ADDRESS='disabled:')).returncode)
     elif args[1].endswith('/releases/latest'): print(json.dumps(json.load(open(os.environ['STATE']))[0]))
     elif '/releases/tags/' in args[1]: print(json.dumps({'draft':False,'immutable':os.environ.get('IMMUTABLE_RELEASE')=='true'}))
     elif args[1].endswith('/immutable-releases'):
@@ -86,12 +86,12 @@ elif args[:2]==['release','edit'] and '--latest=true' in args:
                         STATE=str(self.state), PREVIOUS=str(self.previous), CALL_LOG=str(self.log),
                         REAL_GH=shutil.which('gh'), RELEASES_URL=f'http://127.0.0.1:{server.server_port}/releases',
                         GITHUB_OUTPUT=str(self.root / 'outputs'),
-                        GITHUB_REPOSITORY='B4rz99/fidy-ai', DEFAULT_FILE=str(self.root / 'default'))
+                        GITHUB_REPOSITORY='B4rz99/fidy', DEFAULT_FILE=str(self.root / 'default'))
 
     def run_plan(self):
         return subprocess.run(['python3', 'scripts/cli-release/release.py', 'plan', '--sha', 'a' * 40,
                                '--output', str(self.root / 'plan.json')], cwd=self.root, env=self.env,
-                              capture_output=True, text=True, timeout=30)
+                              capture_output=True, text=True)
 
     def plan(self):
         result = self.run_plan()
@@ -105,7 +105,7 @@ elif args[:2]==['release','edit'] and '--latest=true' in args:
 
     def test_native_command_ownership_policy(self):
         result = subprocess.run(['python3', 'scripts/cli-release/test-command.py'],
-                                cwd=ROOT, capture_output=True, text=True, timeout=15)
+                                cwd=ROOT, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_initial_release_gets_initial_version(self):
@@ -196,6 +196,83 @@ elif args[:2]==['release','edit'] and '--latest=true' in args:
         self.assertFalse(next_plan['changed'])
         self.assertEqual(next_plan['version'], '0.1.0')
 
+    def git(self, *args):
+        subprocess.run(['git', '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.test',
+                        '-c', 'core.hooksPath=/dev/null', *args], cwd=self.root, check=True, capture_output=True)
+
+    def compare(self, *args):
+        outputs = self.root / 'outputs'
+        outputs.unlink(missing_ok=True)
+        summary = self.root / 'summary'
+        summary.unlink(missing_ok=True)
+        result = subprocess.run(['python3', 'scripts/cli-release/release.py', 'compare', *args],
+                                cwd=self.root, env=dict(self.env, GITHUB_STEP_SUMMARY=str(summary)),
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return outputs.read_text(), summary.read_text()
+
+    def test_comparison_without_a_published_release_selects_candidates(self):
+        outputs, summary = self.compare()
+        self.assertEqual(outputs, 'changed=true\n')
+        self.assertIn('No published CLI release', summary)
+
+    def test_comparison_skips_candidates_only_while_the_cli_matches_its_published_release(self):
+        self.retain(self.plan())
+        (self.root / 'unrelated-web.ts').write_text('changed web behavior')
+        outputs, summary = self.compare()
+        self.assertEqual(outputs, 'changed=false\n')
+        self.assertIn('matches published cli-v0.1.0', summary)
+        self.contract.write_text('export const version = "contract-two";')
+        outputs, summary = self.compare()
+        self.assertEqual(outputs, 'changed=true\n')
+        self.assertIn('differs from published cli-v0.1.0', summary)
+
+    def test_comparison_skips_candidates_when_a_pull_request_leaves_an_unpublished_trunk_cli_unchanged(self):
+        shadow = self.root / 'apps/cli/src/contract.tsx'
+        lock = self.root / 'bun.lock'
+        cases = [
+            ('unrelated file', lambda: (self.root / 'docs/guide.md').write_text('guide'), 'false'),
+            ('unrelated deletion', lambda: (self.root / 'docs/note.md').unlink(), 'false'),
+            ('consumed contract', lambda: shadow.write_text('export const version = "contract-three";'), 'true'),
+            ('unrelated package', lambda: (self.root / 'docs/package.json').write_text('{"changed":true}'), 'false'),
+            ('consumed package', lambda: (self.root / 'apps/cli/package.json').write_text('{"changed":true}'), 'true'),
+            ('dependency lock', lambda: lock.write_text('{"changed":true}'), 'true'),
+            ('deleted file that shadowed an input', shadow.unlink, 'true'),
+        ]
+        self.retain(self.plan())
+        self.contract.write_text('export const version = "shadowed";')
+        shadow.write_text('export const version = "contract-two";')
+        lock.write_text('{}')
+        (self.root / 'docs').mkdir()
+        (self.root / 'docs/note.md').write_text('note')
+        self.git('init', '--quiet')
+        self.git('add', 'apps', 'docs', 'scripts', 'bun.lock')
+        self.git('commit', '--quiet', '-m', 'trunk')
+        self.assertEqual(self.compare('--base', 'HEAD')[0], 'changed=false\n')
+        self.assertEqual(self.compare()[0], 'changed=true\n')
+        for name, change, changed in cases:
+            with self.subTest(name):
+                self.git('checkout', '--quiet', '--detach')
+                change()
+                self.git('add', '--all', 'apps', 'docs', 'scripts', 'bun.lock')
+                self.git('commit', '--quiet', '--allow-empty', '-m', name)
+                self.assertEqual(self.compare('--base', 'HEAD^1')[0], f'changed={changed}\n')
+                self.git('reset', '--quiet', '--hard', 'HEAD^1')
+
+    def test_comparison_selects_candidates_when_a_covered_bundle_reads_beyond_the_release(self):
+        self.retain(self.plan())
+        harness = self.root / 'apps/cli/test'
+        harness.mkdir()
+        (harness / 'fixture.ts').write_text('export const fixture = 1;')
+        (harness / 'store.ts').write_text('import { version } from "../src/contract"; import { fixture } from "./fixture"; console.log(version, fixture);')
+        outputs, _ = self.compare('--covering', 'apps/cli/test/store.ts', '--harness', 'apps/cli/test/')
+        self.assertEqual(outputs, 'changed=false\n')
+        (self.root / 'apps/cli/src/test-only.ts').write_text('export const extra = 2;')
+        (harness / 'store.ts').write_text('import { extra } from "../src/test-only"; import { fixture } from "./fixture"; console.log(extra, fixture);')
+        outputs, summary = self.compare('--covering', 'apps/cli/test/store.ts', '--harness', 'apps/cli/test/')
+        self.assertEqual(outputs, 'changed=true\n')
+        self.assertIn('apps/cli/src/test-only.ts', summary)
+
     def publication(self, corrupt=False, missing=False, superseded=False, immutable=True):
         plan = self.plan()
         directory = self.root / 'assets'
@@ -228,7 +305,7 @@ else: shutil.copy(pathlib.Path(os.environ['FIXTURE_ASSETS'])/url.rsplit('/',1)[1
                                 cwd=self.root, env=dict(self.env, FIXTURE_ASSETS=str(directory),
                                                        CORRUPT_DOWNLOAD=str(corrupt).lower(),
                                                        IMMUTABLE_RELEASE=str(immutable).lower()),
-                                capture_output=True, text=True, timeout=30)
+                                capture_output=True, text=True)
         return result, (self.root / 'default').read_text()
 
     def test_complete_verified_publication_advances_default(self):

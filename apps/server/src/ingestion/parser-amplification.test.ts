@@ -1,65 +1,46 @@
-import { assert, expect, it } from "@effect/vitest";
-import { Effect, Option, Predicate, Schema } from "effect";
+import { expect, it } from "@effect/vitest";
+import { Effect, Option, Schema } from "effect";
 import { StatementRowEvidence } from "./model.pure";
 import { parseStatementFile } from "./operations";
+import { parseStatementTable } from "./statement-table.test-fixture";
 
-const bytes = (name: string): Effect.Effect<Uint8Array> =>
+const fixture = (name: string): Effect.Effect<Uint8Array> =>
   Effect.tryPromise(() =>
-    Bun.file(new URL(`./internal/fixtures/${name}.xlsx`, import.meta.url)).bytes()
+    Bun.file(new URL(`./internal/fixtures/shared-string-${name}.xlsx`, import.meta.url)).bytes()
   ).pipe(Effect.orDie);
 
-const evidenceCodec = Schema.fromJsonString(StatementRowEvidence);
+const encodeEvidence = Schema.encodeSync(Schema.fromJsonString(StatementRowEvidence));
 
-it.effect("preserves a small shared-string workbook without expanding the source fixture", () =>
-  Effect.gen(function* () {
-    const source = yield* bytes("shared-string-small");
-    const parsed = yield* parseStatementFile(source);
-    expect(source.byteLength).toBeLessThan(3_000);
-    expect(parsed.headers).toHaveLength(64);
-    expect(parsed.rows).toHaveLength(1);
-    const row = parsed.rows[0];
+it.effect.each([
+  { name: "small", characters: 4_096, encodedBytes: 530_315 },
+  { name: "row-limit", characters: 16_384, encodedBytes: 2_103_179 },
+])(
+  "keeps the shared string of $name in each of its 64 cells",
+  ({ name, characters, encodedBytes }) =>
+    Effect.gen(function* () {
+      const bytes = yield* fixture(name);
+      expect(bytes.length).toBeLessThan(3_000);
+      const { headers, rows } = yield* parseStatementTable(bytes);
+      const text = "x".repeat(characters);
 
-    if (row?.evidence.sourceFormat !== "xlsx") {
-      return yield* Effect.die("Expected one XLSX row");
-    }
-
-    expect(row.fields).toHaveLength(64);
-    expect(row.fields.every((field) => field === "x".repeat(4_096))).toBe(true);
-    expect(row.evidence.cells[0]).toMatchObject({ address: "A2", cellType: "string" });
-    expect(row.evidence.cells[63]).toMatchObject({ address: "BL2", cellType: "string" });
-    expect(
-      row.evidence.cells.every((cell) => Option.contains(cell.formattedText, cell.value))
-    ).toBe(true);
-    const evidence = yield* Schema.encodeEffect(evidenceCodec)(row.evidence);
-    const evidenceBytes = new TextEncoder().encode(evidence).byteLength;
-    expect(evidenceBytes).toBe(530_315);
-  })
+      expect(headers).toHaveLength(64);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.fields).toStrictEqual(Array.from({ length: 64 }, () => text));
+      const encoded = rows.map(({ evidence }) => encodeEvidence(evidence));
+      expect(encoded.map(({ length }) => length)).toStrictEqual([encodedBytes]);
+      const cell = { cellType: "string", value: text, formattedText: Option.some(text) };
+      expect(rows[0]?.evidence).toMatchObject({
+        cells: { 0: { address: "A2", ...cell }, 63: { address: "BL2", ...cell }, length: 64 },
+      });
+    })
 );
 
-it.effect("measures the serialized row evidence from a highly compressed shared string", () =>
+it.effect("refuses a small workbook whose cells reference too much text", () =>
   Effect.gen(function* () {
-    const source = yield* bytes("shared-string-row-limit");
-    const parsed = yield* parseStatementFile(source);
-    expect(source.byteLength).toBeLessThan(3_000);
-    expect(parsed.rows).toHaveLength(1);
-    const row = parsed.rows[0];
+    const bytes = yield* fixture("total-limit");
+    expect(bytes.length).toBeLessThan(8_000);
+    const { safeReason } = yield* Effect.flip(parseStatementFile(bytes));
 
-    if (row?.evidence.sourceFormat !== "xlsx") {
-      return yield* Effect.die("Expected one XLSX row");
-    }
-
-    const evidence = yield* Schema.encodeEffect(evidenceCodec)(row.evidence);
-    const evidenceBytes = new TextEncoder().encode(evidence).byteLength;
-    expect(evidenceBytes).toBe(2_103_179);
-  })
-);
-
-it.effect("rejects aggregate shared-string amplification before retaining parsed rows", () =>
-  Effect.gen(function* () {
-    const source = yield* bytes("shared-string-total-limit");
-    expect(source.byteLength).toBeLessThan(8_000);
-    const result = yield* Effect.result(parseStatementFile(source));
-    assert(Predicate.isTagged(result, "Failure"));
-    expect(result.failure.safeReason).toBe("resource-limit");
+    expect(safeReason).toBe("resource-limit");
   })
 );

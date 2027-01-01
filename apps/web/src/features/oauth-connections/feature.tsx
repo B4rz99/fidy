@@ -202,6 +202,12 @@ const SelectionWorkspace = ({
   );
 };
 
+const cancelLabel = (busy: boolean, cancelling: boolean): string => {
+  if (busy) return "Cancelar inicio de sesión";
+
+  return cancelling ? "Cancelando…" : "Cancelar";
+};
+
 const ApprovalRegion = ({
   signIn,
   actions,
@@ -221,18 +227,16 @@ const ApprovalRegion = ({
     signIn={signIn}
     title="Crea tu cuenta al conectar"
     description={review.consentText}
-    presentation="full"
-    verb="Continuar con"
     purpose="Approval"
     action={Option.none()}
   >
     <Button
-      disabled={cancelling || connecting || busy}
-      onClick={actions.cancel}
+      disabled={cancelling || connecting}
+      onClick={busy ? signIn.cancel : actions.cancel}
       type="button"
       variant="outline"
     >
-      {cancelling ? "Cancelando…" : "Cancelar"}
+      {cancelLabel(busy, cancelling)}
     </Button>
   </ProviderSignInRegion>
 );

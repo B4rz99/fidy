@@ -12,6 +12,7 @@ import {
   type Category,
   type OriginalTransactions,
   type Transaction,
+  captureLabels,
   presentTransactionRows,
 } from "./presentation";
 
@@ -101,13 +102,6 @@ type Props = Readonly<{
   selectedId: Transaction["id"];
 }>;
 
-const captureLabels: Readonly<Record<CaptureSources[number]["kinds"][number], string>> = {
-  manual: "Registro manual",
-  "connection-movement": "Movimiento bancario",
-  "notification-email": "Correo de notificación",
-  "statement-line": "Línea de extracto",
-};
-
 const captureLabel = (sources: CaptureSources, id: Transaction["id"]): string => {
   const source = sources.find((capture) => capture.transactionId === id);
 
@@ -167,7 +161,7 @@ const Original = ({
 const feedback = {
   review: [
     "Volverán a contar por separado",
-    "Ambos originales aparecerán en el historial. Los totales del Panel y de Presupuestos pueden cambiar según sus fechas y categorías. Ninguno se elimina.",
+    "Ninguno se elimina, pero los totales del Panel y de Presupuestos pueden cambiar.",
   ],
   saving: ["Desvinculando transacciones…", "Espera la confirmación antes de continuar."],
   rejected: [
@@ -334,11 +328,6 @@ export const TransactionReconciliation = (props: Props): JSX.Element => {
       data-transaction-slot="transaction-reconciliation"
       className="flex flex-col gap-4"
     >
-      <p className="text-sm text-muted-foreground">
-        {mode.deleting
-          ? "Para continuar con la eliminación, revisa los dos originales."
-          : "Estos dos registros cuentan como una sola transacción mientras están vinculados."}
-      </p>
       <div>
         <Original
           {...props}

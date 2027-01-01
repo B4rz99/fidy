@@ -1,18 +1,6 @@
 {
   "operations": [
     {
-      "id": "browserLogin.approvePairing",
-      "policy": {
-        "access": {
-          "type": "verified-whatsapp-hosted-only"
-        },
-        "agentConfirmation": "required",
-        "kind": "mutation",
-        "requiredTier": "free",
-        "webSessionCarriers": "browser-and-app"
-      }
-    },
-    {
       "id": "budgets.createBudget",
       "policy": {
         "access": {
@@ -102,7 +90,7 @@
           },
           "type": "user-owned-agent-scoped"
         },
-        "agentConfirmation": "not-required",
+        "agentConfirmation": "hosted-only",
         "kind": "mutation",
         "requiredTier": "free",
         "webSessionCarriers": "browser-and-app"
@@ -182,7 +170,7 @@
           },
           "type": "user-owned-agent-scoped"
         },
-        "agentConfirmation": "not-required",
+        "agentConfirmation": "hosted-only",
         "kind": "mutation",
         "requiredTier": "free",
         "webSessionCarriers": "browser-and-app"
@@ -278,7 +266,7 @@
           },
           "type": "user-owned-agent-scoped"
         },
-        "agentConfirmation": "not-required",
+        "agentConfirmation": "hosted-only",
         "kind": "mutation",
         "requiredTier": "free",
         "webSessionCarriers": "browser-and-app"
@@ -430,7 +418,7 @@
           },
           "type": "user-owned-agent-scoped"
         },
-        "agentConfirmation": "not-required",
+        "agentConfirmation": "hosted-only",
         "kind": "mutation",
         "requiredTier": "free",
         "webSessionCarriers": "browser-and-app"
@@ -566,7 +554,7 @@
           },
           "type": "user-owned-agent-scoped"
         },
-        "agentConfirmation": "not-required",
+        "agentConfirmation": "hosted-only",
         "kind": "mutation",
         "requiredTier": "free",
         "webSessionCarriers": "browser-and-app"
@@ -582,7 +570,7 @@
           },
           "type": "user-owned-agent-scoped"
         },
-        "agentConfirmation": "not-required",
+        "agentConfirmation": "hosted-only",
         "kind": "mutation",
         "requiredTier": "free",
         "webSessionCarriers": "browser-and-app"
@@ -610,7 +598,7 @@
           },
           "type": "user-owned-agent-scoped"
         },
-        "agentConfirmation": "not-required",
+        "agentConfirmation": "hosted-only",
         "kind": "mutation",
         "requiredTier": "free",
         "webSessionCarriers": "browser-and-app"
@@ -674,7 +662,7 @@
           },
           "type": "user-owned-agent-scoped"
         },
-        "agentConfirmation": "not-required",
+        "agentConfirmation": "hosted-only",
         "kind": "mutation",
         "requiredTier": "free",
         "webSessionCarriers": "browser-and-app"
@@ -690,7 +678,7 @@
           },
           "type": "user-owned-agent-scoped"
         },
-        "agentConfirmation": "not-required",
+        "agentConfirmation": "hosted-only",
         "kind": "mutation",
         "requiredTier": "free",
         "webSessionCarriers": "browser-and-app"
@@ -770,7 +758,7 @@
           },
           "type": "user-owned-agent-scoped"
         },
-        "agentConfirmation": "not-required",
+        "agentConfirmation": "hosted-only",
         "kind": "mutation",
         "requiredTier": "free",
         "webSessionCarriers": "browser-and-app"
@@ -833,7 +821,7 @@
           },
           "type": "user-owned-agent-scoped"
         },
-        "agentConfirmation": "not-required",
+        "agentConfirmation": "hosted-only",
         "kind": "mutation",
         "requiredTier": "free",
         "webSessionCarriers": "browser-and-app"
@@ -977,7 +965,7 @@
           },
           "type": "user-owned-agent-scoped"
         },
-        "agentConfirmation": "not-required",
+        "agentConfirmation": "hosted-only",
         "kind": "mutation",
         "requiredTier": "free",
         "webSessionCarriers": "browser-and-app"
@@ -1009,7 +997,7 @@
           },
           "type": "user-owned-agent-scoped"
         },
-        "agentConfirmation": "not-required",
+        "agentConfirmation": "hosted-only",
         "kind": "mutation",
         "requiredTier": "free",
         "webSessionCarriers": "browser-and-app"
@@ -1217,7 +1205,7 @@
           },
           "type": "user-owned-agent-scoped"
         },
-        "agentConfirmation": "not-required",
+        "agentConfirmation": "hosted-only",
         "kind": "mutation",
         "requiredTier": "free",
         "webSessionCarriers": "browser-and-app"
@@ -1233,7 +1221,7 @@
           },
           "type": "user-owned-agent-scoped"
         },
-        "agentConfirmation": "not-required",
+        "agentConfirmation": "hosted-only",
         "kind": "mutation",
         "requiredTier": "free",
         "webSessionCarriers": "browser-and-app"

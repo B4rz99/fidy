@@ -9,12 +9,13 @@ import subprocess
 import tempfile
 from command import run_owned
 
-REPOSITORY = 'B4rz99/fidy-ai'
+REPOSITORY = 'B4rz99/fidy'
 TARGETS = ('darwin-arm64', 'linux-x64', 'windows-x64')
 VERSION = re.compile(r'^[0-9]+\.[0-9]+\.[0-9]+$')
 SHA = re.compile(r'^[a-f0-9]{40}$')
 DIGEST = re.compile(r'^[a-f0-9]{64}$')
 ROOT = Path(__file__).resolve().parents[2]
+RESOLUTION = re.compile(r'(^|/)(package\.json|bunfig\.toml|tsconfig[^/]*\.json)$')
 
 
 def run(*args):
@@ -36,7 +37,7 @@ def read_plan(value):
     return value
 
 
-def fingerprint():
+def release_identity():
     with tempfile.TemporaryDirectory() as temporary:
         bundle = Path(temporary) / 'cli.js'
         metadata = Path(temporary) / 'inputs.json'
@@ -61,39 +62,56 @@ def fingerprint():
             if not path.is_file():
                 raise ValueError(f'Missing CLI build input: {name}')
             digest.update(name.encode() + b'\0' + hashlib.sha256(path.read_bytes()).digest())
-        return digest.hexdigest()
+        return digest.hexdigest(), frozenset(paths)
+
+
+def fingerprint():
+    return release_identity()[0]
+
+
+def cli_releases():
+    metadata = run('gh', 'api', f'repos/{REPOSITORY}/releases', '--paginate',
+                   '--jq', '.[] | {tag_name, draft, prerelease}')
+    return [release for release in map(json.loads, metadata.splitlines())
+            if re.fullmatch(r'cli-v[0-9]+\.[0-9]+\.[0-9]+', release['tag_name'])]
+
+
+def published_manifest(releases):
+    if not any(not release['draft'] and not release['prerelease'] for release in releases):
+        return None
+    try:
+        current = api('releases/latest')
+    except subprocess.CalledProcessError as error:
+        if 'HTTP 404' not in error.stderr:
+            raise
+        return None
+    if not re.fullmatch(r'cli-v[0-9]+\.[0-9]+\.[0-9]+', current['tag_name']):
+        raise ValueError('Latest stable release must belong to the CLI')
+    with tempfile.TemporaryDirectory() as temporary:
+        run('gh', 'release', 'download', current['tag_name'], '--repo', REPOSITORY,
+            '--pattern', 'cli-release.json', '--dir', temporary)
+        previous = read_plan(json.loads((Path(temporary) / 'cli-release.json').read_text()))
+    if previous['version'] != current['tag_name'][5:]:
+        raise ValueError('Published CLI version mismatch')
+    return previous
+
+
+def append_environment_file(name, text):
+    if os.environ.get(name):
+        with open(os.environ[name], 'a') as destination:
+            destination.write(text)
 
 
 def plan(sha, output):
     if not SHA.fullmatch(sha):
         raise ValueError('A full source revision is required')
-    metadata = run('gh', 'api', f'repos/{REPOSITORY}/releases', '--paginate',
-                   '--jq', '.[] | {tag_name, draft, prerelease}')
-    releases = [release for release in map(json.loads, metadata.splitlines())
-                if re.fullmatch(r'cli-v[0-9]+\.[0-9]+\.[0-9]+', release['tag_name'])]
-    published = [release for release in releases if not release['draft'] and not release['prerelease']]
+    releases = cli_releases()
+    previous = published_manifest(releases)
     version_key = lambda release: tuple(map(int, release['tag_name'][5:].split('.')))
-    current = None
-    if published:
-        try:
-            current = api('releases/latest')
-        except subprocess.CalledProcessError as error:
-            if 'HTTP 404' not in error.stderr:
-                raise
-        if current is not None and not re.fullmatch(r'cli-v[0-9]+\.[0-9]+\.[0-9]+', current['tag_name']):
-            raise ValueError('Latest stable release must belong to the CLI')
     digest = fingerprint()
-    changed = True
-    if current is not None:
-        with tempfile.TemporaryDirectory() as temporary:
-            run('gh', 'release', 'download', current['tag_name'], '--repo', REPOSITORY,
-                '--pattern', 'cli-release.json', '--dir', temporary)
-            previous = read_plan(json.loads((Path(temporary) / 'cli-release.json').read_text()))
-            if previous['version'] != current['tag_name'][5:]:
-                raise ValueError('Published CLI version mismatch')
-            changed = previous['fingerprint'] != digest
+    changed = previous is None or previous['fingerprint'] != digest
     if not changed:
-        version = current['tag_name'][5:]
+        version = previous['version']
     elif releases:
         major, minor, patch = max(map(version_key, releases))
         version = f'{major}.{minor}.{patch + 1}'
@@ -101,10 +119,44 @@ def plan(sha, output):
         version = '0.1.0'
     result = {'changed': changed, 'version': version, 'fingerprint': digest, 'gitRevision': sha}
     Path(output).write_text(json.dumps(result, indent=2) + '\n')
-    if os.environ.get('GITHUB_OUTPUT'):
-        with open(os.environ['GITHUB_OUTPUT'], 'a') as destination:
-            destination.write(f'changed={str(changed).lower()}\nversion={version}\n')
+    append_environment_file('GITHUB_OUTPUT', f'changed={str(changed).lower()}\nversion={version}\n')
     print(json.dumps(result))
+
+
+def leaves_cli_unchanged(base, inputs):
+    for name in filter(None, run('git', 'diff', '--name-only', '--no-renames', '-z', base, 'HEAD').split('\0')):
+        directory = name[:name.rfind('/') + 1]
+        redirects_imports = RESOLUTION.search(name) or not (ROOT / name).exists()
+        if (name in inputs or name == 'bun.lock' or name.startswith('patches/')
+                or (redirects_imports and any(path.startswith(directory) for path in inputs))):
+            return False
+    return True
+
+
+def compare(covering, harness, base):
+    digest, inputs = release_identity()
+    uncovered = []
+    if covering:
+        with tempfile.TemporaryDirectory() as temporary:
+            metadata = Path(temporary) / 'inputs.json'
+            run('bun', 'build', covering, '--target=bun', f'--outfile={Path(temporary) / "covering.js"}',
+                f'--metafile={metadata}')
+            uncovered = sorted(name for name in json.loads(metadata.read_text())['inputs']
+                               if name not in inputs and not (harness and name.startswith(harness)))
+    previous = published_manifest(cli_releases())
+    if uncovered:
+        changed, reason = True, f'{covering} reads inputs outside the CLI release identity: {", ".join(uncovered)}.'
+    elif previous is not None and previous['fingerprint'] == digest:
+        changed, reason = False, f'The CLI matches published cli-v{previous["version"]} (fingerprint {digest}).'
+    elif base and leaves_cli_unchanged(base, inputs):
+        changed, reason = False, 'The pull request leaves the CLI on trunk unchanged.'
+    elif previous is None:
+        changed, reason = True, 'No published CLI release to compare with.'
+    else:
+        changed, reason = True, f'The CLI differs from published cli-v{previous["version"]} (fingerprint {digest}).'
+    append_environment_file('GITHUB_OUTPUT', f'changed={str(changed).lower()}\n')
+    append_environment_file('GITHUB_STEP_SUMMARY', reason + '\n')
+    print(reason)
 
 
 def publish(plan_path, directory):
@@ -168,6 +220,10 @@ if __name__ == '__main__':
     planning = commands.add_parser('plan')
     planning.add_argument('--sha', required=True)
     planning.add_argument('--output', required=True)
+    comparing = commands.add_parser('compare')
+    comparing.add_argument('--covering')
+    comparing.add_argument('--harness')
+    comparing.add_argument('--base')
     publishing = commands.add_parser('publish')
     publishing.add_argument('--plan', required=True)
     publishing.add_argument('--directory', required=True)
@@ -176,5 +232,9 @@ if __name__ == '__main__':
         raise ValueError('CLI publication is restricted to the configured repository')
     if args.command == 'plan':
         plan(args.sha, args.output)
+    elif args.command == 'compare':
+        if args.harness and not args.covering:
+            parser.error('--harness requires --covering')
+        compare(args.covering, args.harness, args.base)
     else:
         publish(args.plan, args.directory)

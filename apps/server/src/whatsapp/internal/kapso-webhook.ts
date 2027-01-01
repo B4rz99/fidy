@@ -25,7 +25,7 @@ import {
   type WhatsAppStatusLookupAdmission,
   WhatsAppStatusUnavailable,
   WhatsAppText,
-  WhatsAppUnusableVoiceTranscript,
+  WhatsAppUnreadable,
   WhatsAppVoiceTranscript,
   consentAcceptanceButtonId,
   maxWhatsAppFutureTimestampMinutes,
@@ -44,6 +44,7 @@ import {
 import { TranscriptText } from "~/agent/model.pure";
 import { UnknownJsonString } from "~/schema-codecs/declarations";
 import { classifyKapsoMetaFailureCode } from "./kapso-failure";
+import { readConfirmationNumberButton } from "./confirmation-number-button";
 import { type OutboundHttpService } from "~/outbound-http/operations";
 import { okStatus } from "~/public-http/declarations";
 
@@ -116,6 +117,20 @@ const RawConsentChoiceMessage = Schema.Struct({
   }),
 });
 
+const RawConfirmationNumberMessage = Schema.Struct({
+  ...rawMessageFields,
+  type: Schema.Literal(messageType.interactive),
+  interactive: Schema.Struct({
+    type: Schema.Literal("button_reply"),
+    button_reply: Schema.Struct({
+      id: Schema.String.check(
+        Schema.makeFilter((id: string) => Option.isSome(readConfirmationNumberButton(id)))
+      ),
+      title: Schema.String.check(Schema.isMaxLength(maximumReplyButtonTitleLength)),
+    }),
+  }),
+});
+
 const RawVoiceMessage = Schema.Struct({
   ...rawMessageFields,
   type: Schema.Literal(messageType.audio),
@@ -146,6 +161,7 @@ const RawKnownMessage = Schema.Union([
   RawTextMessage,
   RawConfirmationMessage,
   RawConsentChoiceMessage,
+  RawConfirmationNumberMessage,
   RawVoiceMessage,
   RawImageMessage,
   RawDocumentMessage,
@@ -154,7 +170,19 @@ const RawKnownMessage = Schema.Union([
 const RawOtherMessage = Schema.Struct({
   ...rawMessageFields,
   type: otherMessageType,
+  unsupported: Schema.optional(Schema.Unknown),
 });
+
+const decodeUnsupported = Schema.decodeUnknownOption(Schema.Struct({ type: Schema.String }));
+
+const messagesWithoutAnswer: ReadonlyArray<string> = [
+  "sticker",
+  "reaction",
+  "revoke",
+  "pin",
+  "keep_in_chat",
+  "poll_update",
+];
 
 const isKnownMessage = Schema.is(RawKnownMessage);
 
@@ -184,7 +212,7 @@ const RawDisclosureStatus = Schema.Struct({
   status: Schema.Literals(["sent", "delivered", "failed"]),
   timestamp: Schema.String.check(Schema.isPattern(/^[0-9]{1,16}$/u)),
   biz_opaque_callback_data: Schema.String.check(Schema.isUUID()),
-  errors: Model.optionalOption(Schema.Array(Schema.Struct({ code: Schema.Int }))),
+  errors: Schema.Struct({ code: Schema.Int }).pipe(Schema.Array, Model.optionalOption),
 });
 
 const RawReceiptStatus = Schema.Struct({
@@ -239,7 +267,7 @@ export const RawMetaEnvelope = Schema.Struct({
     Schema.Struct({
       changes: Schema.Array(
         Schema.Struct({
-          value: Schema.Struct({ messages: Schema.optional(Schema.Array(Schema.Unknown)) }),
+          value: Schema.Struct({ messages: Schema.Unknown.pipe(Schema.Array, Schema.optional) }),
         })
       ),
     })
@@ -354,15 +382,34 @@ const parseOccurredAt = Effect.fn(function* (timestamp: string, receivedAt: Date
 const projectButtonReply = (id: string): WhatsAppInboundContent =>
   id === consentAcceptanceButtonId
     ? WhatsAppConsentChoice.make({ choice: "accept" })
-    : WhatsAppText.make({ text: TranscriptText.make(id) });
+    : Option.getOrElse(readConfirmationNumberButton(id), (): WhatsAppInboundContent =>
+        WhatsAppText.make({ text: TranscriptText.make(id) })
+      );
 
 const projectInboundContent = (
   message: typeof RawKapsoEvent.Type.message
 ): WhatsAppInboundContent =>
-  isKnownMessage(message) ? projectKnownContent(message) : WhatsAppOther.make({});
+  isKnownMessage(message) ? projectKnownContent(message) : projectOtherContent(message);
+
+const projectOtherContent = (message: typeof RawOtherMessage.Type): WhatsAppInboundContent => {
+  const type = Option.match(decodeUnsupported(message.unsupported), {
+    onNone: () => message.type,
+    onSome: (unsupported) => unsupported.type,
+  });
+
+  return messagesWithoutAnswer.includes(type)
+    ? WhatsAppOther.make({})
+    : WhatsAppUnreadable.make({ kind: type === "edit" ? "edit" : "other" });
+};
+
+const isConfirmationCommand = Schema.is(HostedTurnConfirmation.fields.command);
 
 const projectKnownContent = (message: typeof RawKnownMessage.Type): WhatsAppInboundContent => {
-  if (message.type === "text") return WhatsAppText.make({ text: message.text.body });
+  if (message.type === "text") {
+    return isConfirmationCommand(message.text.body.trim())
+      ? WhatsAppOther.make({})
+      : WhatsAppText.make({ text: message.text.body });
+  }
 
   if (message.type === "interactive") {
     return projectButtonReply(message.interactive.button_reply.id);
@@ -380,6 +427,10 @@ const projectKnownContent = (message: typeof RawKnownMessage.Type): WhatsAppInbo
     });
   }
 
+  return projectVoice(message);
+};
+
+const projectVoice = (message: typeof RawVoiceMessage.Type): WhatsAppInboundContent => {
   const kapso = Schema.decodeUnknownOption(Schema.Struct({ transcript: Schema.Unknown }))(
     message.kapso
   );
@@ -389,8 +440,10 @@ const projectKnownContent = (message: typeof RawKnownMessage.Type): WhatsAppInbo
   );
 
   if (Option.isNone(transcript) || transcript.value.text.trim().length === 0) {
-    return WhatsAppUnusableVoiceTranscript.make({});
+    return WhatsAppUnreadable.make({ kind: "voice" });
   }
+
+  if (isConfirmationCommand(transcript.value.text.trim())) return WhatsAppOther.make({});
 
   return WhatsAppVoiceTranscript.make({ text: transcript.value.text, mediaId: message.audio.id });
 };

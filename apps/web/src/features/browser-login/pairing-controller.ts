@@ -1,30 +1,31 @@
 import { destinationAfterLogin } from "@/session/login-destination";
 import { useAtomSet } from "@effect/atom-react";
 import { useRouter } from "@tanstack/react-router";
-import { Data, DateTime, Effect, Option, Redacted, Schema } from "effect";
+import { Data, DateTime, Effect, Option, Queue, Redacted } from "effect";
 import { Atom } from "effect/reactivity";
 import { type RefCallback, type RefObject, useCallback, useRef, useState } from "react";
+import { PairingSettlement, awaitNextPoll, settlePairing } from "@/browser/pairing-redemption";
+import { useSessionIssuance } from "@/session/current-binding";
 import { useSession } from "@/session/session-context";
-import {
-  BrowserLoginPairingInvalidApi,
-  BrowserLoginPollingRateLimitedApi,
-  type EmailAddress,
-  type EmailVerificationCode,
-  type WebAuthClient,
-  type WebAuthSuccess,
+import type {
+  EmailAddress,
+  EmailVerificationCode,
+  WebAuthClient,
+  WebAuthSuccess,
 } from "@/transport/client";
 
-export const invalidPairingMessage = "Esta vinculación ya no es válida. Inicia de nuevo." as const;
+export const invalidPairingMessage =
+  "Esta solicitud de acceso ya no es válida. Inicia otra para continuar." as const;
 
 export type BrowserLoginPairingViewState = Data.TaggedEnum<{
   Idle: {};
   Starting: {};
-  AwaitingApproval: Readonly<{
-    publicCode: string;
-    expiresAt: number;
-    emailRetryAt: number;
-    emailStep: "ready" | "sending" | "code" | "submitting" | "rejected";
-  }>;
+  AwaitingApproval: Pick<StartedPairing, "publicCode" | "confirmationNumber"> &
+    Readonly<{
+      expiresAt: number;
+      emailRetryAt: number;
+      emailStep: "ready" | "sending" | "code" | "submitting" | "rejected";
+    }>;
   Authenticated: {};
   Invalid: {};
   Uncertain: {};
@@ -49,116 +50,19 @@ type EmailCommand = Readonly<{
 
 type StartedPairing = WebAuthSuccess<"browserLogin", "startPairing">;
 
-type RedeemResult = WebAuthSuccess<"browserLogin", "redeemPairing">;
-
-type PollAttempt = Data.TaggedEnum<{
-  Invalid: {};
-  SlowDown: Readonly<{ retryAfterSeconds: number }>;
-  Transport: {};
-  Success: Readonly<{ value: RedeemResult }>;
-}>;
-
-const PollAttempt = Data.taggedEnum<PollAttempt>();
-
-const classifyPollFailure = (error: unknown): PollAttempt => {
-  if (Option.isSome(Schema.decodeUnknownOption(BrowserLoginPairingInvalidApi)(error))) {
-    return PollAttempt.Invalid();
-  }
-
-  return Option.match(Schema.decodeUnknownOption(BrowserLoginPollingRateLimitedApi)(error), {
-    onNone: () => PollAttempt.Transport(),
-    onSome: ({ error: detail }) =>
-      PollAttempt.SlowDown({ retryAfterSeconds: detail.retryAfterSeconds }),
-  });
-};
+type ActivePairing = StartedPairing & Readonly<{ codeAccepted: Queue.Queue<void> }>;
 
 const millisecondsPerSecond = 1_000;
 
-const pollTimeoutMilliseconds = 15_000;
-
 const invalidState = BrowserLoginPairingViewState.Invalid();
-
-type DirectWebAuthClient = WebAuthClient["Service"];
-
-const requestPairingPoll = (
-  client: DirectWebAuthClient,
-  pairing: StartedPairing,
-  remainingMilliseconds: number
-): Effect.Effect<PollAttempt> =>
-  client.browserLogin
-    .redeemPairing({
-      payload: {
-        pairingId: pairing.pairingId,
-        privateVerifier: Redacted.value(pairing.privateVerifier),
-      },
-    })
-    .pipe(
-      Effect.match({
-        onFailure: classifyPollFailure,
-        onSuccess: (value) => PollAttempt.Success({ value }),
-      }),
-      Effect.catchDefect(() => Effect.succeed(PollAttempt.Transport())),
-      Effect.timeoutOption(Math.max(1, Math.min(remainingMilliseconds, pollTimeoutMilliseconds))),
-      Effect.map(Option.getOrElse((): PollAttempt => PollAttempt.Transport()))
-    );
-
-type PollLoopInput = Readonly<{
-  client: DirectWebAuthClient;
-  pairing: StartedPairing;
-  expiresAtEpochMillis: number;
-  onAuthenticated: () => void;
-  onStateChange: (state: BrowserLoginPairingViewState) => void;
-}>;
-
-const pollUntilSettled = Effect.fnUntraced(function* (
-  input: PollLoopInput,
-  intervalSeconds: number
-): Effect.fn.Return<void> {
-  const { client, expiresAtEpochMillis, onAuthenticated, onStateChange, pairing } = input;
-
-  const expire = Effect.sync(() =>
-    onStateChange(BrowserLoginPairingViewState.Expired({ publicCode: pairing.publicCode }))
-  );
-
-  const remainingBeforeWait = expiresAtEpochMillis - DateTime.toEpochMillis(yield* DateTime.now);
-
-  if (remainingBeforeWait <= 0) return yield* expire;
-
-  yield* Effect.sleep(Math.min(remainingBeforeWait, intervalSeconds * millisecondsPerSecond));
-  const remainingBeforePoll = expiresAtEpochMillis - DateTime.toEpochMillis(yield* DateTime.now);
-
-  if (remainingBeforePoll <= 0) return yield* expire;
-
-  const result = yield* requestPairingPoll(client, pairing, remainingBeforePoll);
-  const remainingAfterPoll = expiresAtEpochMillis - DateTime.toEpochMillis(yield* DateTime.now);
-
-  if (remainingAfterPoll <= 0) return yield* expire;
-
-  return yield* PollAttempt.$match(result, {
-    Invalid: () => Effect.sync(() => onStateChange(invalidState)),
-    Transport: () => Effect.sync(() => onStateChange(BrowserLoginPairingViewState.Uncertain())),
-    SlowDown: ({ retryAfterSeconds }) =>
-      pollUntilSettled(input, Math.max(intervalSeconds, retryAfterSeconds)),
-    Success: ({ value }) =>
-      value.status === "pending_approval"
-        ? pollUntilSettled(input, Math.max(intervalSeconds, value.pollingIntervalSeconds))
-        : Effect.sync(onAuthenticated),
-  });
-});
-
-const pollBrowserLoginPairing = Effect.fn("BrowserLoginPairing.poll")(function* (
-  input: PollLoopInput
-): Effect.fn.Return<void> {
-  yield* pollUntilSettled(input, input.pairing.pollingIntervalSeconds);
-});
 
 type VerifiedEmailAddress = EmailAddress;
 
 type VerifiedEmailCombinedCode = EmailVerificationCode;
 
 type PairingSecretClosure = Readonly<{
-  active: () => Option.Option<StartedPairing>;
-  setActive: (pairing: StartedPairing) => void;
+  active: () => Option.Option<ActivePairing>;
+  setActive: (pairing: ActivePairing) => void;
   stageEmail: (email: VerifiedEmailAddress) => void;
   stageCombinedCode: (combinedCode: VerifiedEmailCombinedCode) => void;
   takeEmail: () => Option.Option<VerifiedEmailAddress>;
@@ -171,7 +75,7 @@ type PairingSecretClosure = Readonly<{
 }>;
 
 const makePairingSecretClosure = (): PairingSecretClosure => {
-  let activePairing = Option.none<StartedPairing>();
+  let activePairing = Option.none<ActivePairing>();
   let requestedEmail = Option.none<VerifiedEmailAddress>();
   let rememberedEmail = Option.none<VerifiedEmailAddress>();
   let submittedCombinedCode = Option.none<VerifiedEmailCombinedCode>();
@@ -180,35 +84,35 @@ const makePairingSecretClosure = (): PairingSecretClosure => {
 
   return {
     active: () => activePairing,
-    setActive: (pairing) => {
+    setActive: (pairing): void => {
       activePairing = Option.some(pairing);
     },
-    stageEmail: (email) => {
+    stageEmail: (email): void => {
       requestedEmail = Option.some(email);
       rememberedEmail = Option.some(email);
     },
-    stageCombinedCode: (combinedCode) => {
+    stageCombinedCode: (combinedCode): void => {
       submittedCombinedCode = Option.some(combinedCode);
     },
-    takeEmail: () => {
+    takeEmail: (): Option.Option<EmailAddress> => {
       const value = requestedEmail;
       requestedEmail = Option.none();
 
       return value;
     },
-    stageResend: () => {
+    stageResend: (): boolean => {
       if (Option.isNone(rememberedEmail)) return false;
       requestedEmail = rememberedEmail;
 
       return true;
     },
-    takeCombinedCode: () => {
+    takeCombinedCode: (): Option.Option<EmailVerificationCode> => {
       const value = submittedCombinedCode;
       submittedCombinedCode = Option.none();
 
       return value;
     },
-    clear: () => {
+    clear: (): void => {
       activePairing = Option.none();
       requestedEmail = Option.none();
       rememberedEmail = Option.none();
@@ -218,14 +122,28 @@ const makePairingSecretClosure = (): PairingSecretClosure => {
     },
     generation: () => generation,
     emailRetryAt: () => emailRetryAt,
-    setEmailRetryAt: (deadline) => {
+    setEmailRetryAt: (deadline): void => {
       emailRetryAt = deadline;
     },
   };
 };
 
+const awaitingApproval = (
+  { publicCode, confirmationNumber, expiresAt }: StartedPairing,
+  secrets: Pick<PairingSecretClosure, "emailRetryAt">,
+  emailStep: WaitingPairing["emailStep"]
+): BrowserLoginPairingViewState =>
+  BrowserLoginPairingViewState.AwaitingApproval({
+    publicCode,
+    confirmationNumber,
+    expiresAt: DateTime.toEpochMillis(expiresAt),
+    emailRetryAt: secrets.emailRetryAt(),
+    emailStep,
+  });
+
 const makeStartPairingCommand = (
   webAuthClient: WebAuthClient,
+  sessionIssued: Effect.Effect<boolean>,
   secrets: PairingSecretClosure
 ): Atom.AtomResultFn<StartPairingCommand, void, never> =>
   webAuthClient.runtime.fn<StartPairingCommand>()(
@@ -235,6 +153,7 @@ const makeStartPairingCommand = (
         const generation = secrets.generation();
         input.onStateChange(BrowserLoginPairingViewState.Starting());
         const client = yield* webAuthClient;
+        const codeAccepted = yield* Queue.sliding<void>(1);
         const started = yield* client.browserLogin.startPairing().pipe(Effect.option);
 
         if (Option.isNone(started)) {
@@ -245,29 +164,24 @@ const makeStartPairingCommand = (
 
         if (secrets.generation() !== generation) return;
         const pairing = started.value;
-        secrets.setActive(pairing);
+        secrets.setActive({ ...pairing, codeAccepted });
 
-        const onCurrentStateChange = (state: BrowserLoginPairingViewState): void => {
-          if (secrets.generation() === generation) input.onStateChange(state);
-        };
-
-        onCurrentStateChange(
-          BrowserLoginPairingViewState.AwaitingApproval({
-            publicCode: pairing.publicCode,
-            expiresAt: DateTime.toEpochMillis(pairing.expiresAt),
-            emailRetryAt: secrets.emailRetryAt(),
-            emailStep: "ready",
-          })
-        );
+        input.onStateChange(awaitingApproval(pairing, secrets, "ready"));
         input.onReady();
-        yield* pollBrowserLoginPairing({
-          client,
-          pairing,
-          expiresAtEpochMillis: DateTime.toEpochMillis(pairing.expiresAt),
-          onAuthenticated: () => {
-            if (secrets.generation() === generation) input.onAuthenticated();
-          },
-          onStateChange: onCurrentStateChange,
+        const approved = Queue.take(codeAccepted);
+        yield* awaitNextPoll({ approved, intervalSeconds: pairing.pollingIntervalSeconds });
+        const settlement = yield* settlePairing({ client, pairing, sessionIssued, approved });
+
+        if (secrets.generation() !== generation) return;
+
+        PairingSettlement.$match(settlement, {
+          Authenticated: () => input.onAuthenticated(),
+          Invalid: () => input.onStateChange(invalidState),
+          Uncertain: () => input.onStateChange(BrowserLoginPairingViewState.Uncertain()),
+          Expired: () =>
+            input.onStateChange(
+              BrowserLoginPairingViewState.Expired({ publicCode: pairing.publicCode })
+            ),
         });
 
         if (secrets.generation() === generation) secrets.clear();
@@ -287,14 +201,7 @@ const makeRequestEmailCommand = (
         const generation = secrets.generation();
 
         if (Option.isNone(pairing) || Option.isNone(email)) return;
-        command.onStateChange(
-          BrowserLoginPairingViewState.AwaitingApproval({
-            publicCode: pairing.value.publicCode,
-            expiresAt: DateTime.toEpochMillis(pairing.value.expiresAt),
-            emailRetryAt: secrets.emailRetryAt(),
-            emailStep: "sending",
-          })
-        );
+        command.onStateChange(awaitingApproval(pairing.value, secrets, "sending"));
         const client = yield* webAuthClient;
 
         const requested = yield* client.browserPairingEmailAuthentication
@@ -315,14 +222,7 @@ const makeRequestEmailCommand = (
             );
           }
 
-          command.onStateChange(
-            BrowserLoginPairingViewState.AwaitingApproval({
-              publicCode: pairing.value.publicCode,
-              expiresAt: DateTime.toEpochMillis(pairing.value.expiresAt),
-              emailStep: "code",
-              emailRetryAt: secrets.emailRetryAt(),
-            })
-          );
+          command.onStateChange(awaitingApproval(pairing.value, secrets, "code"));
         }
       }),
     { concurrent: false }
@@ -340,14 +240,7 @@ const makeCompleteEmailCommand = (
         const generation = secrets.generation();
 
         if (Option.isNone(pairing) || Option.isNone(combinedCode)) return;
-        command.onStateChange(
-          BrowserLoginPairingViewState.AwaitingApproval({
-            publicCode: pairing.value.publicCode,
-            expiresAt: DateTime.toEpochMillis(pairing.value.expiresAt),
-            emailRetryAt: secrets.emailRetryAt(),
-            emailStep: "submitting",
-          })
-        );
+        command.onStateChange(awaitingApproval(pairing.value, secrets, "submitting"));
         const client = yield* webAuthClient;
 
         const approved = yield* client.browserPairingEmailAuthentication
@@ -358,17 +251,13 @@ const makeCompleteEmailCommand = (
               combinedCode: combinedCode.value,
             },
           })
-          .pipe(Effect.option);
+          .pipe(
+            Effect.tap(() => Queue.offer(pairing.value.codeAccepted, undefined)),
+            Effect.option
+          );
 
         if (Option.isSome(approved) || secrets.generation() !== generation) return;
-        command.onStateChange(
-          BrowserLoginPairingViewState.AwaitingApproval({
-            publicCode: pairing.value.publicCode,
-            expiresAt: DateTime.toEpochMillis(pairing.value.expiresAt),
-            emailRetryAt: secrets.emailRetryAt(),
-            emailStep: "rejected",
-          })
-        );
+        command.onStateChange(awaitingApproval(pairing.value, secrets, "rejected"));
       }),
     { concurrent: false }
   );
@@ -400,12 +289,13 @@ type BrowserLoginPairingController = Readonly<{
 }>;
 
 const makeBrowserLoginPairingController = (
-  webAuthClient: WebAuthClient
+  webAuthClient: WebAuthClient,
+  sessionIssued: Effect.Effect<boolean>
 ): BrowserLoginPairingController => {
   const secrets = makePairingSecretClosure();
 
   return {
-    startPairing: makeStartPairingCommand(webAuthClient, secrets),
+    startPairing: makeStartPairingCommand(webAuthClient, sessionIssued, secrets),
     requestEmail: makeRequestEmailCommand(webAuthClient, secrets),
     completeEmail: makeCompleteEmailCommand(webAuthClient, secrets),
     clear: secrets.clear,
@@ -583,15 +473,24 @@ const usePairingPresentation = (retire: () => void): PairingPresentation => {
   return { latestState, admitStart, emailBusy, pairingState, changeState };
 };
 
+const usePairingController = (): BrowserLoginPairingController => {
+  const { webAuthClient } = useRouter().options.context;
+  const { sessionIssued } = useSessionIssuance();
+
+  const [controller] = useState(() =>
+    makeBrowserLoginPairingController(webAuthClient, sessionIssued)
+  );
+
+  return controller;
+};
+
 export const useBrowserLoginPairing = (): BrowserLoginPairing => {
   const router = useRouter();
 
   const { authentication, completeLogin, completeLogout, replaceAuthenticationLifetime } =
     useSession();
 
-  const [controller] = useState(() =>
-    makeBrowserLoginPairingController(router.options.context.webAuthClient)
-  );
+  const controller = usePairingController();
 
   const { startPairing, runRequestEmail, runCompleteEmail, runLogout, clear, mounted } =
     usePairingExecution(controller);
@@ -642,7 +541,7 @@ export const useBrowserLoginPairing = (): BrowserLoginPairing => {
     state,
     start,
     restart,
-    cancel: () => {
+    cancel: (): void => {
       clear();
       changeState(BrowserLoginPairingViewState.Idle());
     },

@@ -20,16 +20,16 @@ export const captureConfirmationDay = (
     timeZone: IanaTimeZone;
   }>
 ): ConfirmationDay => {
-  const start = DateTime.startOf(
-    DateTime.setZoneNamedUnsafe(input.confirmedAt, input.timeZone),
-    "day"
+  const start = input.confirmedAt.pipe(
+    DateTime.setZoneNamedUnsafe(input.timeZone),
+    DateTime.startOf("day")
   );
 
   return {
     localDate: DateTime.formatIsoDate(start),
     timeZone: input.timeZone,
     from: DateTime.toUtc(start),
-    toExclusive: DateTime.toUtc(DateTime.add(start, { days: 1 })),
+    toExclusive: start.pipe(DateTime.add({ days: 1 }), DateTime.toUtc),
   };
 };
 
@@ -39,13 +39,15 @@ type RecurringDigestTiming = Readonly<{
 }>;
 
 export const recurringDigestTiming = (day: ConfirmationDay): RecurringDigestTiming => {
-  const scheduledAt = DateTime.toUtc(
-    DateTime.setParts(DateTime.setZoneNamedUnsafe(day.toExclusive, day.timeZone), {
+  const scheduledAt = day.toExclusive.pipe(
+    DateTime.setZoneNamedUnsafe(day.timeZone),
+    DateTime.setParts({
       hour: 9,
       minute: 0,
       second: 0,
       millisecond: 0,
-    })
+    }),
+    DateTime.toUtc
   );
 
   return {
@@ -87,8 +89,10 @@ const selectReminderDate = (
   let next = candidate;
 
   for (let attempt = 0; attempt < maximumCalendarCandidates; attempt += 1) {
-    const localDate = DateTime.makeUnsafe(
-      DateTime.formatIsoDate(DateTime.setZoneNamedUnsafe(next, input.timeZone))
+    const localDate = next.pipe(
+      DateTime.setZoneNamedUnsafe(input.timeZone),
+      DateTime.formatIsoDate,
+      DateTime.makeUnsafe
     );
 
     const days = Math.round(
@@ -141,7 +145,7 @@ export const weeklyPeriods = (
   return {
     current: { from: DateTime.toUtc(previousCutoff), toExclusive: input.scheduledAt },
     previous: {
-      from: DateTime.toUtc(DateTime.subtract(previousCutoff, { days: 7 })),
+      from: previousCutoff.pipe(DateTime.subtract({ days: 7 }), DateTime.toUtc),
       toExclusive: DateTime.toUtc(previousCutoff),
     },
   };

@@ -1,7 +1,7 @@
 # Selected stable Effect source
 
-The application uses exact **effect@4.2.1**, coordinated platform/SQL/Atom packages at
-4.2.1 and **alchemy@2.0.0-beta.87**. Topic notes cite source files and symbols in these selected
+The application uses exact **effect@4.2.2**, coordinated platform/SQL/Atom packages at
+4.2.2 and **alchemy@2.0.0-beta.87**. Topic notes cite source files and symbols in these selected
 packages. Verify against the installed release before adopting an upstream example; matching
 package version strings alone do not establish identical source.
 
@@ -20,7 +20,7 @@ a newer behavior exists in the pinned application. `.repos/alchemy` remains an o
 the installed core and Cloudflare provider sources define the selected behavior. The retained
 Cloudflare patch handles retirement when the parent queue is already gone.
 For a fresh checkout, install the admitted frozen graph first. Published source is also
-available at `https://unpkg.com/effect@4.2.1/src/<module>.ts` and
+available at `https://unpkg.com/effect@4.2.2/src/<module>.ts` and
 `https://unpkg.com/alchemy@2.0.0-beta.87/src/<module>.ts`.
 
 | Topic                    | Current public namespace / source                                                               |
@@ -77,7 +77,7 @@ available at `https://unpkg.com/effect@4.2.1/src/<module>.ts` and
 - The Cloudflare provider validates stored `output.versionId` with `workers.getScriptVersion`
   and carries the verified upload receipt forward.
 
-The compiler uses @effect/tsgo 0.73.2. Its
+The compiler uses @effect/tsgo 0.78.0. Its
 [`unstableApiUsage`](https://github.com/Effect-TS/tsgo/blob/main/docs/rules/unstable-api-usage.md)
 notice is disabled because the deliberately adopted, integrity-locked Effect 4 platform modules
 still carry upstream unstable annotations. Existing error/suggestion/warning exit policies stay
@@ -87,4 +87,4 @@ Schema error class brands use the published `Brand.Brand` type, not handwritten 
 Stable package version does not mean every individual module is upstream marked stable.
 Keep exact pins, owned boundaries, focused behavior tests and the complete release gates.
 The completed migration’s verification and release evidence is recorded in
-[PR #992](https://github.com/B4rz99/fidy-ai/pull/992#issuecomment-5971693618).
+[PR #992](https://github.com/B4rz99/fidy/pull/992#issuecomment-5971693618).

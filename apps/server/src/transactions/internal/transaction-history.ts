@@ -1,4 +1,4 @@
-import { SourceAttestationKind } from "~/source-attestation/model.pure";
+import { SourceAttestation, SourceAttestationKind } from "~/source-attestation/model.pure";
 import { TransactionInspection, TransactionListResponse } from "~/transactions/declarations";
 import { nextTransactionPage } from "~/transactions/operations";
 import {
@@ -10,6 +10,7 @@ import {
   TransactionQueryValues,
   TransactionSearchQuery,
   maximumTransactionPageSize,
+  minimumSearchLength,
 } from "~/transactions/model.pure";
 import { Currency, encodeMoneyAmount } from "~/kernel/money.pure";
 import {
@@ -29,6 +30,8 @@ import {
   transactionFailure,
   transactionUnavailable as unavailable,
 } from "~/canonical-work/canonical-work";
+
+const maximumSourceKinds = SourceAttestation.members.length;
 
 type BoundStatement = Readonly<{
   sql: string;
@@ -59,6 +62,7 @@ const Query = TransactionQueryValues.mapFields((fields) => ({
   direction: Schema.OptionFromOptionalKey(fields.direction),
   currency: Schema.OptionFromOptionalKey(fields.currency),
   amount: Schema.OptionFromOptionalKey(fields.amount),
+  submissionId: Schema.OptionFromOptionalKey(fields.submissionId),
   cursor: Schema.OptionFromOptionalKey(fields.cursor),
   q: Schema.OptionFromOptionalKey(TransactionSearchQuery.fields.q),
 }));
@@ -72,14 +76,13 @@ const filters = new Set([
   "direction",
   "currency",
   "amount",
+  "submissionId",
   "cursor",
 ]);
 
 const maxFilters = filters.size;
 
 const maxSearchUrlLength = 2048;
-
-const minimumSearchLength = 2;
 
 const pageSize = maximumTransactionPageSize;
 
@@ -106,9 +109,9 @@ type Selection = Readonly<{ request: Request; subject: Subject }> &
     | Readonly<{ search: false; id: Option.Option<string> }>
   );
 
-const decodeCursor = (cursor: string): Option.Option<readonly [string, string, string]> => {
+const decodeCursor = (cursor: string): Option.Option<readonly [string, string, string, string]> => {
   const pieces = Schema.decodeUnknownOption(
-    Schema.Tuple([Schema.String, Schema.String, TransactionId])
+    Schema.Tuple([Schema.String, Schema.String, TransactionId, Schema.String])
   )(cursor.split("|"));
 
   if (Option.isNone(pieces)) return Option.none();
@@ -195,6 +198,55 @@ export const parseQuery = Effect.fn(function* (
   return decoded.value;
 });
 
+const plainLetters = [
+  ["á", "a"],
+  ["é", "e"],
+  ["í", "i"],
+  ["ó", "o"],
+  ["ú", "u"],
+  ["ü", "u"],
+  ["ñ", "n"],
+] as const;
+
+const unaccented = (text: string): string =>
+  plainLetters.reduce(
+    (folded, [letter, plain]) =>
+      `replace(replace(${folded}, '${letter}', '${plain}'), '${letter.toUpperCase()}', '${plain}')`,
+    text
+  );
+
+export const containsText = (text: string): string =>
+  `instr(lower(${unaccented(text)}), lower(${unaccented("?")})) > 0`;
+
+const recordedFrom = `id IN (SELECT coalesce(decision.visible_transaction_id, source.transaction_id)
+  FROM source_attestations source LEFT JOIN transaction_reconciliation_decisions decision
+    ON decision.user_id = source.user_id AND decision.state = 'linked'
+    AND source.transaction_id IN (decision.first_transaction_id, decision.second_transaction_id)
+  WHERE source.statement_submission_id = ? OR source.media_submission_id = ?)`;
+
+export type HistoryQuery = typeof Query.Type;
+
+const textAndFileConditions = ({
+  q,
+  submissionId,
+}: HistoryQuery): ReadonlyArray<Readonly<{ sql: string; value: ReadonlyArray<string> }>> => [
+  ...Option.toArray(q).map((text) => ({
+    sql: `(${containsText("counterparty")} OR ${containsText("notes")})`,
+    value: [text, text],
+  })),
+  ...Option.toArray(submissionId).map((file) => ({
+    sql: recordedFrom,
+    value: [file, file],
+  })),
+];
+
+type VersionedHistory = HistoryQuery & Readonly<{ revision: string; restarted: boolean }>;
+
+const restartMarker = (
+  query: VersionedHistory
+): Pick<typeof TransactionListResponse.Type, "restarted"> =>
+  query.restarted ? { restarted: true } : {};
+
 type AuthorityCondition = Pick<QueryAuthority, "table" | "predicate" | "bindings">;
 
 const listFilters = ({
@@ -207,12 +259,13 @@ const listFilters = ({
   authority: Option.Option<AuthorityCondition>;
 }>): Omit<Parameters<typeof effectiveHistoryPage>[0], "userId"> => {
   const conditions = [
-    ...Option.toArray(Option.map(userId, () => "user_id = ?")),
-    ...Option.toArray(
-      Option.map(
-        authority,
-        (live) => `EXISTS (SELECT 1 FROM ${live.table} WHERE ${live.predicate})`
-      )
+    ...userId.pipe(
+      Option.map(() => "user_id = ?"),
+      Option.toArray
+    ),
+    ...authority.pipe(
+      Option.map((live) => `EXISTS (SELECT 1 FROM ${live.table} WHERE ${live.predicate})`),
+      Option.toArray
     ),
   ];
 
@@ -238,11 +291,9 @@ const listFilters = ({
     }
   }
 
-  if (Option.isSome(query.q)) {
-    conditions.push(
-      "(instr(lower(counterparty), lower(?)) > 0 OR instr(lower(notes), lower(?)) > 0)"
-    );
-    values.push(query.q.value, query.q.value);
+  for (const { sql, value } of textAndFileConditions(query)) {
+    conditions.push(sql);
+    values.push(...value);
   }
 
   const cursor = Option.flatMap(query.cursor, decodeCursor);
@@ -309,6 +360,12 @@ const presentationGuard = (
     }),
   });
 
+const sourceKinds = (transaction: "original" | "requested"): string =>
+  `(SELECT json_group_array(kind) FROM (
+    SELECT DISTINCT kind FROM source_attestations attestation
+    WHERE attestation.user_id = ${transaction}.user_id AND attestation.transaction_id = ${transaction}.id
+    ORDER BY kind LIMIT ${maximumSourceKinds}))`;
+
 const originalProjection = (member: "first" | "second"): string => `(SELECT json_object(
   'id', original.id, 'amount', original.amount, 'currency', original.currency,
   'direction', original.direction, 'counterparty', original.counterparty,
@@ -316,10 +373,7 @@ const originalProjection = (member: "first" | "second"): string => `(SELECT json
   'occurred_at', strftime('%Y-%m-%dT%H:%M:%fZ',original.occurred_at_ms/1000.0,'unixepoch'),
   'created_at', strftime('%Y-%m-%dT%H:%M:%fZ',original.created_at_ms/1000.0,'unixepoch'),
   'revision', original.revision,
-  'source_kinds', json((SELECT json_group_array(kind) FROM (
-    SELECT DISTINCT kind FROM source_attestations attestation
-    WHERE attestation.user_id = original.user_id AND attestation.transaction_id = original.id
-    ORDER BY kind LIMIT 4))))
+  'source_kinds', json(${sourceKinds("original")}))
   FROM transactions original WHERE original.user_id = requested.user_id
     AND original.id = requested.reconciliation_${member}_id
     AND original.deleted_at_ms IS NULL) AS ${member}_original`;
@@ -341,6 +395,7 @@ export const presentationQuery = ({
         effective.direction, effective.counterparty, effective.category_id, effective.notes,
         effective.occurred_at, effective.created_at, requested.revision AS revision,
         requested.id AS requested_id, (linked.id IS NOT NULL) AS linked,
+        ${sourceKinds("requested")} AS source_kinds,
         ${originalProjection("first")}, ${originalProjection("second")}
       FROM transactions requested
       LEFT JOIN linked_member linked ON linked.id = requested.id
@@ -357,6 +412,7 @@ export const presentationQuery = ({
         strftime('%Y-%m-%dT%H:%M:%fZ',effective.created_at_ms/1000.0,'unixepoch') AS created_at,
         requested.revision AS revision, requested.id AS requested_id,
         (requested.reconciliation_first_id IS NOT NULL) AS linked,
+        ${sourceKinds("requested")} AS source_kinds,
         ${originalProjection("first")}, ${originalProjection("second")}
       FROM transactions requested
       LEFT JOIN transaction_reconciliation_decisions decision
@@ -429,15 +485,20 @@ const presentationMetadata = (row: typeof PresentationRow.Type): PresentationMet
 
 export type StoredTransaction = typeof TransactionOutput.Type;
 
+const SourceKinds = Schema.Array(SourceAttestationKind).check(
+  Schema.isMaxLength(maximumSourceKinds)
+);
+
 const InspectionOriginal = Schema.Struct({
   ...Row.fields,
-  source_kinds: Schema.Array(SourceAttestationKind).check(Schema.isMaxLength(4)),
+  source_kinds: SourceKinds,
 });
 
 const InspectionRow = Schema.Struct({
   ...PresentationRow.fields,
-  first_original: Schema.NullOr(Schema.fromJsonString(InspectionOriginal)),
-  second_original: Schema.NullOr(Schema.fromJsonString(InspectionOriginal)),
+  source_kinds: Schema.fromJsonString(SourceKinds),
+  first_original: InspectionOriginal.pipe(Schema.fromJsonString, Schema.NullOr),
+  second_original: InspectionOriginal.pipe(Schema.fromJsonString, Schema.NullOr),
 });
 
 export const decodeInspectionRow = (raw: unknown): Option.Option<TransactionInspection> => {
@@ -451,7 +512,7 @@ export const decodeInspectionRow = (raw: unknown): Option.Option<TransactionInsp
     return Schema.decodeOption(TransactionInspection)({
       ...base,
       reconciliation: { kind: "independent" },
-      sources: [],
+      sources: [{ transactionId: row.id, kinds: row.source_kinds }],
     });
   }
 
@@ -476,7 +537,7 @@ export const decodeInspectionRow = (raw: unknown): Option.Option<TransactionInsp
 const decodedHistoryPage = (
   rows: Readonly<{ results: ReadonlyArray<unknown> }>,
   selection: Pick<Selection, "request" | "search">,
-  query: typeof Query.Type
+  query: VersionedHistory
 ): Option.Option<typeof TransactionListResponse.Type> => {
   const decoded = rows.results.map(decodeTransactionRow);
 
@@ -489,10 +550,12 @@ const decodedHistoryPage = (
   const visible = transactions.slice(0, size);
   const last = visible.at(-1);
 
+  if (transactions.length > size && query.revision === "") return Option.none();
+
   const next =
     transactions.length > size && last !== undefined
       ? nextTransactionPage({
-          cursor: `${DateTime.formatIso(last.occurredAt)}|${DateTime.formatIso(last.createdAt)}|${last.id}`,
+          cursor: `${DateTime.formatIso(last.occurredAt)}|${DateTime.formatIso(last.createdAt)}|${last.id}|${query.revision}`,
           filters: Object.fromEntries(
             [...new URL(selection.request.url).searchParams].filter(([name]) => name !== "cursor")
           ),
@@ -504,6 +567,7 @@ const decodedHistoryPage = (
       : [];
 
   return Option.map(Schema.decodeOption(TransactionListResponse.fields.next)(next), (next) => ({
+    ...restartMarker(query),
     data: visible,
     next,
   }));
@@ -516,7 +580,7 @@ export const decodeLocalHistoryPage = ({
 }: Readonly<{
   rows: ReadonlyArray<unknown>;
   selection: Pick<Selection, "request" | "search">;
-  query: typeof Query.Type;
+  query: VersionedHistory;
 }>): ReturnType<typeof decodedHistoryPage> =>
   decodedHistoryPage({ results: rows }, selection, query);
 
@@ -527,7 +591,7 @@ export const presentHistory = ({
 }: Readonly<{
   rows: Readonly<{ results: ReadonlyArray<unknown> }>;
   selection: Pick<Selection, "id" | "request" | "search">;
-  query: typeof Query.Type;
+  query: VersionedHistory;
 }>): Response => {
   const { id } = selection;
 
@@ -557,6 +621,7 @@ export const presentHistory = ({
     ? unavailable()
     : Response.json(
         {
+          ...restartMarker(query),
           data: page.value.data.map((transaction) =>
             Schema.encodeSync(TransactionOutput)(transaction)
           ),
@@ -573,17 +638,19 @@ export const privacyQuery = Effect.fnUntraced(function* (
     request.cursor === null
       ? {}
       : {
-          cursor: `${DateTime.formatIso(request.cursor.occurredAt)}|${DateTime.formatIso(request.cursor.createdAt)}|${request.cursor.id}`,
+          cursor: `${DateTime.formatIso(request.cursor.occurredAt)}|${DateTime.formatIso(request.cursor.createdAt)}|${request.cursor.id}|${request.cursor.revision}`,
         }
   );
 });
 
 export const presentPrivacyPage = ({
   rows,
+  query,
   reference,
   display,
 }: Readonly<{
   rows: ReadonlyArray<unknown>;
+  query: VersionedHistory;
   reference: string;
   display: Pick<PrivacyTransactionPage, "presentation" | "categories">;
 }>): Effect.Effect<Response> =>
@@ -595,14 +662,22 @@ export const presentPrivacyPage = ({
     const data = decoded.value.slice(0, pageSize);
     const last = data.at(-1);
 
+    if (decoded.value.length > pageSize && query.revision === "") return unavailable();
+
     const page = yield* Schema.encodeEffect(Schema.toCodecJson(PrivacyTransactionPage))({
+      ...restartMarker(query),
       reference,
       scope: "transactions",
       data,
       ...display,
       next:
         decoded.value.length > pageSize && last !== undefined
-          ? { occurredAt: last.occurredAt, createdAt: last.createdAt, id: last.id }
+          ? {
+              revision: query.revision,
+              occurredAt: last.occurredAt,
+              createdAt: last.createdAt,
+              id: last.id,
+            }
           : null,
     });
 

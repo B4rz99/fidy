@@ -1,14 +1,20 @@
-import { EmailAddress } from "@/transport/client";
-import { DateTime, Option, Predicate, Schema } from "effect";
+import {
+  EmailAddress,
+  browserLoginApprovalUrl,
+  browserLoginPairingLifetime,
+} from "@/transport/client";
+import { DateTime, Duration, Option, Predicate, Schema } from "effect";
 import { type FormEvent, type JSX, type ReactNode, useState, useSyncExternalStore } from "react";
 import {
   AccessAction,
   AccessAlternatives,
   AccessBack,
   AccessCode,
+  AccessExpiredCode,
   AccessHeading,
   AccessInput,
   type AccessMethod,
+  AccessNumber,
 } from "@/ui/components/access";
 import { Spinner } from "@/ui/components/spinner";
 import { readEmailVerificationCode } from "./email-code";
@@ -18,13 +24,14 @@ import {
   invalidPairingMessage,
   useBrowserLoginPairing,
 } from "./pairing-controller";
-import { browserLoginPairingWhatsAppUrl } from "./whatsapp-link";
 
 type BrowserLoginPairing = Omit<PairingController, "mounted">;
 
 const millisecondsPerSecond = 1000;
 
 const secondsPerMinute = 60;
+
+const longestWait = Duration.toSeconds(browserLoginPairingLifetime);
 
 const subscribeClock = (changed: () => void): (() => void) => {
   const timer = window.setInterval(changed, millisecondsPerSecond);
@@ -37,7 +44,11 @@ const currentSecond = (): number =>
 
 const Remaining = ({ deadline }: Readonly<{ deadline: number }>): JSX.Element => {
   const now = useSyncExternalStore(subscribeClock, currentSecond);
-  const remaining = Math.max(0, Math.ceil(deadline / millisecondsPerSecond) - now);
+
+  const remaining = Math.min(
+    longestWait,
+    Math.max(0, Math.ceil(deadline / millisecondsPerSecond) - now)
+  );
 
   return (
     <>
@@ -67,7 +78,6 @@ const EmailForm = ({ pairing }: Readonly<{ pairing: BrowserLoginPairing }>): JSX
   return (
     <>
       <AccessHeading method="email">Entra con tu correo</AccessHeading>
-      <p data-access-intro="">Usa el correo que ya verificaste en Fidy.</p>
       <form onSubmit={submit}>
         <label htmlFor="browser-login-email">Correo verificado</label>
         <AccessInput
@@ -79,9 +89,6 @@ const EmailForm = ({ pairing }: Readonly<{ pairing: BrowserLoginPairing }>): JSX
           type="email"
           disabled={busy}
         />
-        <p data-access-helper="">
-          Puede ser distinto del correo de Google o Microsoft con el que creaste tu cuenta.
-        </p>
         <AccessAction kind="primary" disabled={busy} type="submit">
           {busy ? <Spinner /> : null}Enviar código
         </AccessAction>
@@ -158,11 +165,8 @@ const EmailCodeField = ({
       required
       onChange={edited}
       aria-invalid={problem !== "none"}
-      aria-describedby={problem === "none" ? "browser-login-code-help" : codeErrorId}
+      aria-describedby={problem === "none" ? undefined : codeErrorId}
     />
-    <p data-access-helper="" id="browser-login-code-help">
-      Pega el código de 24 caracteres, con o sin guiones.
-    </p>
     {problem === "none" ? null : (
       <p role="alert" id={codeErrorId} data-access-error="">
         {codeProblemMessage[problem]}
@@ -258,7 +262,7 @@ const TerminalStatus = ({ method, pairing, choose }: PairingViewProps): JSX.Elem
       <AccessHeading method={method}>{copy.heading}</AccessHeading>
       <p data-access-intro="">{copy.message}</p>
       {PairingState.$is("Expired")(state) && method === "whatsapp" ? (
-        <AccessCode code={state.publicCode} expired />
+        <AccessExpiredCode code={state.publicCode} />
       ) : null}
       <AccessAction kind="primary" onClick={() => choose(method)}>
         {copy.action}
@@ -275,15 +279,21 @@ const WhatsAppStatus = ({ pairing }: Pick<PairingViewProps, "pairing">): JSX.Ele
       <AccessHeading method="whatsapp">
         Confirma por <span className="sr-only">WhatsApp</span>
       </AccessHeading>
-      <p data-access-intro="">
-        Abre el chat de Fidy desde el WhatsApp que ya tienes vinculado y confirma este código.
-      </p>
+      <div aria-live="polite">
+        {PairingState.$is("AwaitingApproval")(state) ? (
+          <AccessNumber number={state.confirmationNumber} />
+        ) : (
+          <>
+            <Spinner /> Iniciando vinculación segura…
+          </>
+        )}
+      </div>
       {PairingState.$is("AwaitingApproval")(state) ? (
         <>
-          <AccessCode code={state.publicCode} expired={false} />
-          <div data-access-meta="">
-            Válido durante <Remaining deadline={state.expiresAt} />
-          </div>
+          <AccessCode
+            code={state.publicCode}
+            remaining={<Remaining deadline={state.expiresAt} />}
+          />
           <AccessAction
             kind="primary"
             aria-label="Abrir WhatsApp"
@@ -291,8 +301,9 @@ const WhatsAppStatus = ({ pairing }: Pick<PairingViewProps, "pairing">): JSX.Ele
             render={
               <a
                 aria-label="Abrir WhatsApp"
-                href={browserLoginPairingWhatsAppUrl(state.publicCode)}
+                href={browserLoginApprovalUrl(state.publicCode)}
                 rel="noreferrer"
+                target="_blank"
               />
             }
           >
@@ -301,13 +312,8 @@ const WhatsAppStatus = ({ pairing }: Pick<PairingViewProps, "pairing">): JSX.Ele
           <p data-access-wait="" aria-live="polite">
             Esperando tu confirmación
           </p>
-          <p data-access-helper="">Esta página continuará cuando apruebes el acceso.</p>
         </>
-      ) : (
-        <output>
-          <Spinner /> Iniciando vinculación segura…
-        </output>
-      )}
+      ) : null}
     </>
   );
 };

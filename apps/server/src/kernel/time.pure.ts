@@ -101,12 +101,10 @@ export const decideDaytimeDeliveryWindow = (
       millisecond: 0,
     });
   } else if (hour >= deliveryClosingHour) {
-    eligible = DateTime.setParts(DateTime.add(local, { days: 1 }), {
-      hour: deliveryOpeningHour,
-      minute: 0,
-      second: 0,
-      millisecond: 0,
-    });
+    eligible = local.pipe(
+      DateTime.add({ days: 1 }),
+      DateTime.setParts({ hour: deliveryOpeningHour, minute: 0, second: 0, millisecond: 0 })
+    );
   }
 
   if (eligible.epochMilliseconds >= input.expiresAt.epochMilliseconds) {
@@ -177,51 +175,56 @@ const periodUnits = {
 } as const satisfies Readonly<Record<DashboardPeriod, "day" | "week" | "month">>;
 
 const calculatePeriod = ({ now, period, timeZone }: PeriodInput): AppliedDashboardPeriod => {
-  const zonedNow = DateTime.setZone(now, DateTime.zoneMakeNamedUnsafe(timeZone));
-  const periodStart = DateTime.startOf(zonedNow, periodUnits[period], { weekStartsOn: 1 });
+  const zone = DateTime.zoneMakeNamedUnsafe(timeZone);
+  const localDate = now.pipe(DateTime.setZone(zone), DateTime.removeTime);
+
+  const boundary = (date: DateTime.Utc): DateTime.Utc =>
+    date.pipe(DateTime.setZone(zone, { adjustForTimeZone: true }), DateTime.toUtc);
+
+  const periodStart = DateTime.startOf(localDate, periodUnits[period], { weekStartsOn: 1 });
 
   switch (period) {
     case "this-week":
       return {
         requested: period,
         timeZone,
-        from: DateTime.toUtc(periodStart),
-        toExclusive: DateTime.toUtc(DateTime.add(periodStart, { weeks: 1 })),
+        from: boundary(periodStart),
+        toExclusive: periodStart.pipe(DateTime.add({ weeks: 1 }), boundary),
       };
     case "this-month":
       return {
         requested: period,
         timeZone,
-        from: DateTime.toUtc(periodStart),
-        toExclusive: DateTime.toUtc(DateTime.add(periodStart, { months: 1 })),
+        from: boundary(periodStart),
+        toExclusive: periodStart.pipe(DateTime.add({ months: 1 }), boundary),
       };
     case "last-week":
       return {
         requested: period,
         timeZone,
-        from: DateTime.toUtc(DateTime.subtract(periodStart, { weeks: 1 })),
-        toExclusive: DateTime.toUtc(periodStart),
+        from: periodStart.pipe(DateTime.subtract({ weeks: 1 }), boundary),
+        toExclusive: boundary(periodStart),
       };
     case "last-month":
       return {
         requested: period,
         timeZone,
-        from: DateTime.toUtc(DateTime.subtract(periodStart, { months: 1 })),
-        toExclusive: DateTime.toUtc(periodStart),
+        from: periodStart.pipe(DateTime.subtract({ months: 1 }), boundary),
+        toExclusive: boundary(periodStart),
       };
     case "last-7-days":
       return {
         requested: period,
         timeZone,
-        from: DateTime.toUtc(DateTime.subtract(periodStart, { days: rollingWeekPreviousDays })),
-        toExclusive: DateTime.toUtc(DateTime.add(periodStart, { days: 1 })),
+        from: periodStart.pipe(DateTime.subtract({ days: rollingWeekPreviousDays }), boundary),
+        toExclusive: periodStart.pipe(DateTime.add({ days: 1 }), boundary),
       };
     case "last-30-days":
       return {
         requested: period,
         timeZone,
-        from: DateTime.toUtc(DateTime.subtract(periodStart, { days: rollingMonthPreviousDays })),
-        toExclusive: DateTime.toUtc(DateTime.add(periodStart, { days: 1 })),
+        from: periodStart.pipe(DateTime.subtract({ days: rollingMonthPreviousDays }), boundary),
+        toExclusive: periodStart.pipe(DateTime.add({ days: 1 }), boundary),
       };
   }
 };

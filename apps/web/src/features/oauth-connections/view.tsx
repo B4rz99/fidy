@@ -48,10 +48,7 @@ const PermissionChoices = (
           checked={input.scopes.has(permission.scope)}
           onCheckedChange={(checked) => input.toggle(permission.scope, checked)}
         />
-        <span>
-          <span className="oauth-permission-label">{permission.label}</span>
-          <span className="oauth-permission-description">{permission.description}</span>
-        </span>
+        <span className="oauth-permission-label">{permission.label}</span>
       </label>
     ))}
   </fieldset>
@@ -125,7 +122,6 @@ export const OAuthReviewView = (input: ReviewProps): JSX.Element => {
       <aside className="settings-panel oauth-panel" aria-label="Duración del acceso">
         <div className="oauth-panel-heading">
           <h2>Duración del acceso</h2>
-          <p className="oauth-description">Elige cuándo vencerá esta conexión.</p>
         </div>
         <DurationChoices days={input.days} select={input.select} disabled={frozen} />
         <p className="oauth-expiration">
@@ -137,10 +133,6 @@ export const OAuthReviewView = (input: ReviewProps): JSX.Element => {
           <time dateTime={DateTime.formatIso(review.requestExpiresAt)}>
             {formatExpiration(review.requestExpiresAt)}
           </time>
-        </p>
-        <p className="oauth-renewal">
-          El acceso vence en la fecha indicada. Para renovarlo tendrás que aprobar una nueva
-          conexión.
         </p>
         {review.visitor !== "unknown" && (
           <SignedInActions

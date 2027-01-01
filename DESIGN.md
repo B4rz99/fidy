@@ -177,11 +177,6 @@ actual foreground/background pair in both themes. Pastel indicators use dark
 text; alerts and status badges use their paired semantic foreground and subtle
 background. Pair state colors with labels or meaningful icons.
 
-The homepage slogan “Tu vida, más tranquila” retains its approved lime-on-peach
-treatment without a backing band. That pair is approximately 1.59:1 and is an
-accepted contrast debt, limited to the light homepage slogan. It does not relax
-contrast requirements for other text, controls, pages, or themes.
-
 The agent-plugin directory listing is an approved exception to the brand green:
 OpenAI's submission rules require the light brand color to hold at least 2:1
 contrast against white, which `#88CC20` does not reach, so the plugin manifest
@@ -226,7 +221,9 @@ relying on color or hover alone.
 Use Poppins with Arial and sans-serif fallbacks. Headings and action labels use
 600; body text uses 400. Keep headline tracking tight and body tracking neutral.
 Use the small set of roles consistently rather than accumulating one-off sizes.
-Lead sections with their actual heading; decorative eyebrows are not a default.
+Lead sections with their actual heading. Interfaces carry no taglines, helper text,
+eyebrows, subtitles or secondary labels; when a screen needs them to make sense, fix
+the layout, heading or label instead.
 
 The public-site display scale is:
 
@@ -276,7 +273,8 @@ avoid rounded perimeter cards or shadows around every section.
 
 Dashboard widgets and public pricing retain their card treatments. Mobile Inicio
 uses borderless rounded surfaces: one summary card per Currency and one card per
-transaction under its day heading. These are specific composition families, not
+transaction under its day heading. Asistente uses the same surfaces for its
+suggestions, its answers and the changes it asks to confirm. These are specific composition families, not
 a default container for application content.
 Reserve functional elevation for floating surfaces such as menus, dialogs, and
 the Agent conversation. Product illustrations may use soft shadows and overlap
@@ -300,19 +298,20 @@ Selection, hover, pressed, disabled, and keyboard-focus states remain distinct.
 Selection changes emphasis without changing control geometry or label weight.
 
 Focus uses a contrasting 2px external outline with a 2px gap exposing the adjacent
-surface. Keep disabled labels readable. Loading preserves control dimensions and
+surface. Rows that clip their content, such as Asistente's conversations, draw it inside their edge. Keep disabled labels readable. Loading preserves control dimensions and
 uses separate feedback when needed. Icon-only actions need an accessible name and
 a comfortable hit area.
 
 Destructive actions, including their confirmation initiators, normally use coral
 fill and a contrasting dark label; hover and focus preserve that meaning. Neutral
 cancellation stays neutral. Approved quieter variants use semantic red text or an
-outline: Settings initiators and Transactions deletion review use these variants.
+outline: Settings initiators, Transactions deletion review, "Eliminar grupo",
+"Dejar de seguir", and the "Eliminar" behind a swiped conversation use these variants.
 These exceptions do not redefine all destructive controls.
 
 ### Inputs, choices, and calendars
 
-Use persistent labels, nearby helper text, and field-local errors. Placeholders
+Use persistent labels and field-local errors. Placeholders
 provide examples. Preserve entered values on failure and offer useful recovery.
 Short single-choice menus show the selected option; long lists add search and an
 explicit empty result. Multi-choice controls remain visibly distinct.
@@ -338,9 +337,19 @@ Keep loading, empty, failure, uncertain outcome, and confirmed success visually
 and verbally distinct. Retain loaded content during refreshes and pagination;
 pending reads do not introduce skeletons or placeholder layouts. Preserve an
 accessible pending status. Action submissions and external approvals keep their
-own feedback. Never present an unconfirmed result as success.
+own feedback. Never present an unconfirmed result as success, except when the app
+records a Transaction by hand, corrects one, resolves a Needs Review item, saves or deletes Budgets, deletes
+a conversation, or changes a recurring payment: it confirms at once, keeps sending in the background, and shows an error with
+"Reintentar" if that fails. A recurring change that is not saved stays on screen as "Sin guardar"; refused again
+after "Reintentar", it goes back and the error stays without "Reintentar". Changing the Currency of a Budget Group waits instead: its confirmation
+stays open until it is saved, and says so when it fails. Skipping an item can be undone
+for four seconds, and so can confirming, dismissing, marking, unmarking, or stopping a recurring payment.
 
-The Agent conversation uses a floating nonmodal surface. User messages have lime
+In Inicio, Movimientos, Presupuestos, Recurrentes, Asistente, "Registrar" and "Por revisar", toasts appear below the
+header so its controls stay usable. A toast floats over the content and never moves it. "Registrar" keeps
+them over the header on short phones and with large text, where they would hide the amount.
+
+The Agent conversation uses a floating nonmodal surface on the web and its own tab in the apps. User messages have lime
 emphasis; assistant text stays plain and readable. Separate the composer from the
 scrolling history, respect the reader's scroll position, and make returning to
 the latest message explicit. Confirmation and recovery actions remain legible
@@ -351,11 +360,12 @@ within short and narrow viewports. Demonstrations clearly use example data.
 Use Hugeicons outline with a consistent 1.5px stroke, normally 20px in controls and
 24px standalone. Icons inherit readable foregrounds; pastel backing can supply
 emphasis. Hide decorative icons from assistive technology. Category emojis in
-charts and the supplied brand artwork are intentional exceptions to the icon family.
+charts, the emojis of Asistente's suggestions and the supplied brand artwork are
+intentional exceptions to the icon family.
 The iOS and Android apps use the platform's native tab bar glyphs, including the
-filled selected state, and native menu and picker triggers in the platform font;
-these native controls are intentional exceptions to the icon family, pill
-triggers, and Poppins.
+filled selected state, the native back button, and native menu and picker triggers
+in the platform font; these native controls are intentional exceptions to the icon
+family, pill triggers, and Poppins.
 
 Motion explains an action and its result. Prefer finite opacity and transform
 transitions with stable layout. Shared control timings are 150ms for fast feedback
@@ -367,6 +377,8 @@ Avoid continuous decorative loops and preserve focus through state changes.
 
 - Reuse the shared palette, type roles, shapes, and interaction states across screens.
 - Keep financial meaning explicit in labels, Currency, and exact figures.
+- Let headings, labels and layout explain a screen; never add taglines, helper text
+  or secondary labels.
 - Use flat workspace planes; reserve cards and elevation for their defined roles.
 - Preserve readable text, contrast, focus, and reachable actions in both themes and
   at narrow widths, intermediate widths, and enlarged text.

@@ -86,12 +86,21 @@ export const publicClient = Effect.fn(function* (
 
 export const seedOAuthOwners = Effect.fn(function* (runtime: Miniflare) {
   const owner = yield* seed(runtime, alice);
-  yield* seed(runtime, bob);
-  yield* owner.exec(
-    "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms) VALUES(?,?,'processing_grant',?)",
-    "consent-test-" + SecureRandom.uuidV4Unsafe(),
-    alice.user,
-    owner.now
+  const other = yield* seed(runtime, bob);
+
+  yield* Effect.forEach(
+    [
+      [owner, alice.user],
+      [other, bob.user],
+    ] as const,
+    ([store, user]) =>
+      store.exec(
+        "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms) VALUES(?,?,'processing_grant',?)",
+        "consent-test-" + SecureRandom.uuidV4Unsafe(),
+        user,
+        store.now
+      ),
+    { discard: true }
   );
 
   return owner;
@@ -142,6 +151,13 @@ const connectAgent = Effect.fn(function* (
   const foreign = yield* session(oauthPaths.connect, bob, { choice });
   expect(foreign.status).toBe(status.invalid);
   yield* native(() => foreign.text());
+
+  const wider = yield* session(oauthPaths.connect, alice, {
+    choice: { ...choice, scopes: [...scopes, "write"] },
+  });
+
+  expect(wider.status).toBe(status.invalid);
+  yield* native(() => wider.text());
   const connect = yield* session(oauthPaths.connect, alice, { choice });
   expect(connect.status).toBe(status.ok);
 
@@ -167,10 +183,11 @@ const approved = Effect.fn(function* (
 
 export const nativeGrantWithScopes = Effect.fn(function* (
   scopes: ReadonlyArray<string>,
-  platform: typeof nativeOAuthPlatform = nativeOAuthPlatform
+  platform: typeof nativeOAuthPlatform = nativeOAuthPlatform,
+  deployment: Readonly<Record<string, string>> = {}
 ) {
   const create = yield* platform,
-    runtime = yield* create();
+    runtime = yield* create(undefined, [], deployment);
 
   const { start, client_id, verifier } = yield* publicClient(runtime, scopes);
   const { owner, session, code, connectionId } = yield* approved(runtime, start, scopes);
@@ -243,11 +260,9 @@ export const protocolFor =
           ["accept", "application/json, text/event-stream"],
           ["mcp-protocol-version", "2026-07-28"],
           ["mcp-method", method],
-          ...Option.toArray(
-            Option.map(Option.fromUndefinedOr(name), (value): [string, string] => [
-              "mcp-name",
-              value,
-            ])
+          ...Option.fromUndefinedOr(name).pipe(
+            Option.map((value): [string, string] => ["mcp-name", value]),
+            Option.toArray
           ),
         ],
         body: JSON.stringify({

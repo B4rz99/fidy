@@ -1,0 +1,60 @@
+import { useRouter } from "@tanstack/react-router";
+import type { JSX } from "react";
+import { useLogoutAction } from "@/session/logout";
+import { Alert, AlertDescription, AlertTitle } from "@/ui/components/alert";
+import { Button } from "@/ui/components/button";
+import { cn } from "@/ui/class-names";
+
+const SteadyLabel = ({
+  waiting,
+  idle,
+  pending,
+}: Readonly<{ waiting: boolean; idle: string; pending: string }>): JSX.Element => (
+  <span className="grid">
+    <span className={cn("col-start-1 row-start-1", waiting && "invisible")}>{idle}</span>
+    <span className={cn("col-start-1 row-start-1", !waiting && "invisible")}>{pending}</span>
+  </span>
+);
+
+const LogoutEverywhereFailed = (): JSX.Element => (
+  <Alert variant="destructive" role="alert">
+    <AlertTitle>No pudimos confirmar el cierre de tus sesiones</AlertTitle>
+    <AlertDescription>Revisa tu conexión e intenta de nuevo.</AlertDescription>
+  </Alert>
+);
+
+export const LogoutEverywhereFeature = (): JSX.Element => {
+  const router = useRouter();
+
+  const { waiting, failed, onLogout } = useLogoutAction({
+    request: "logoutEverywhere",
+    webAuthClient: router.options.context.webAuthClient,
+    navigate: () => router.navigate({ to: "/login", reloadDocument: true }),
+  });
+
+  return (
+    <section aria-label="Sesiones" className="settings-section">
+      <div className="settings-section-body">
+        <h2 className="settings-section-title">Sesiones</h2>
+        <div className="settings-section-actions">
+          {failed ? <LogoutEverywhereFailed /> : null}
+          <div>
+            <Button
+              contentLayout="wrap"
+              disabled={waiting}
+              onClick={onLogout}
+              type="button"
+              variant="outline"
+            >
+              <SteadyLabel
+                waiting={waiting}
+                idle="Cerrar sesión en todos los dispositivos"
+                pending="Cerrando sesiones…"
+              />
+            </Button>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+};

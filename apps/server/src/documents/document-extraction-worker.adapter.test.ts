@@ -1,273 +1,218 @@
-import { it } from "@effect/vitest";
-import { Effect, Schema } from "effect";
-import { describe, expect, vi } from "vitest";
-import documentExtractionWorker, { documentExtractionLimits } from "./document-extraction-worker";
+import { expect, it } from "@effect/vitest";
+import { Effect } from "effect";
+import { documentExtractionWorker } from "./document-extraction-worker";
 
-const successfulBindings = (
-  data: string
-): Parameters<typeof documentExtractionWorker.fetch>[1] => ({
-  AI: {
-    toMarkdown: vi.fn(() => Promise.resolve([{ data, format: "markdown" as const }])),
+type Binding = Parameters<typeof documentExtractionWorker.fetch>[1]["AI"]["toMarkdown"];
+
+type Documents = Parameters<Binding>[0];
+
+type Body = ConstructorParameters<typeof Response>[0];
+
+type Answer = Readonly<{ status: number; body: unknown }>;
+
+type Conversion = Readonly<{
+  calls: ReadonlyArray<Documents>;
+  send: (request: Request) => ReturnType<typeof answerOf>;
+}>;
+
+const ceiling = 5_242_880;
+
+const answerOf = Effect.fnUntraced(function* (request: Request, toMarkdown: Binding) {
+  const response = yield* Effect.tryPromise(() =>
+    documentExtractionWorker.fetch(request, { AI: { toMarkdown } })
+  );
+
+  const body: unknown = yield* Effect.tryPromise(() => response.json());
+
+  return { status: response.status, body } satisfies Answer;
+});
+
+const bytesOf = (text: string): Uint8Array<ArrayBuffer> => new TextEncoder().encode(text);
+
+const fixture = Effect.fnUntraced(function* (name: string) {
+  return yield* Effect.tryPromise(() =>
+    Bun.file(new URL(`./fixtures/${name}`, import.meta.url)).bytes()
+  );
+});
+
+const smallestPdf = bytesOf("%PDF-1.7\n%%EOF");
+
+const png = (width: number, height: number): Uint8Array<ArrayBuffer> => {
+  const header = new Uint8Array(24);
+  header.set(Uint8Array.fromBase64("iVBORw0KGgoAAAANSUhEUg=="));
+  const view = new DataView(header.buffer);
+  view.setUint32(16, width);
+  view.setUint32(20, height);
+
+  return header;
+};
+
+const extraction = (body: Body, init: RequestInit = {}): Request =>
+  new Request("https://documents.test/extract", { ...init, method: "POST", body });
+
+const markdown = { data: "# Extracto", format: "markdown" };
+
+const converting = (
+  reply: () => ReturnType<Binding> = () => Promise.resolve([markdown])
+): Conversion => {
+  const calls: Array<Documents> = [];
+
+  const toMarkdown: Binding = (documents) => {
+    calls.push(documents);
+
+    return reply();
+  };
+
+  return { calls, send: (request) => answerOf(request, toMarkdown) };
+};
+
+const rejected = (status: number, reason: string): Answer => ({
+  status,
+  body: { outcome: "rejected", reason },
+});
+
+const elapsed: unknown = expect.toSatisfy((milliseconds: number) => milliseconds >= 0);
+
+const converted = (outputBytes: number): Answer => ({
+  status: 200,
+  body: { outcome: "converted", outputBytes, elapsedMilliseconds: elapsed },
+});
+
+it.effect.each([
+  {
+    file: "valid-document.pdf",
+    claimed: "image/png",
+    name: "statement.pdf",
+    type: "application/pdf",
   },
-});
+  { file: "valid-image.png", claimed: "application/pdf", name: "statement.png", type: "image/png" },
+])("converts $file once under the name its bytes give it", ({ file, claimed, name, type }) =>
+  Effect.gen(function* () {
+    const { calls, send } = converting(() =>
+      Promise.resolve([{ data: "Señal ✓", format: "markdown" }])
+    );
 
-const extract = (
-  body: BodyInit,
-  bindings: Parameters<typeof documentExtractionWorker.fetch>[1],
-  init: Omit<RequestInit, "body" | "method"> = {}
-): Promise<Response> =>
-  documentExtractionWorker.fetch(
-    new Request("https://document-extractor.internal/extract", { ...init, body, method: "POST" }),
-    bindings
-  );
+    const bytes = yield* fixture(file);
+    expect(yield* send(extraction(bytes, { headers: { "content-type": claimed } }))).toEqual(
+      converted(10)
+    );
+    const documents = calls.flat();
+    expect(documents.map((document) => [document.name, document.blob.type])).toEqual([
+      [name, type],
+    ]);
+    expect(
+      yield* Effect.tryPromise(() => Promise.all(documents.map(({ blob }) => blob.bytes())))
+    ).toEqual([bytes]);
+  })
+);
 
-const responseBody = (response: Response): Promise<Schema.Json> => response.json();
+it.effect.each([
+  ["null", null],
+  ["no list", markdown],
+  ["an empty list", []],
+  ["two results", [markdown, markdown]],
+  ["missing markdown", [{ format: "markdown" }]],
+  ["markdown that is not text", [{ data: 7, format: "markdown" }]],
+  ["another format", [{ data: "<p>Extracto</p>", format: "html" }]],
+  ["a reported error", [{ error: "private detail", format: "error" }]],
+] as const)("reports a failed conversion when the binding answers %s", ([, reply]) =>
+  Effect.gen(function* () {
+    const { send } = converting(() => Promise.resolve(reply));
+    expect(yield* send(extraction(smallestPdf))).toEqual(rejected(422, "conversion-failed"));
+  })
+);
 
-const readFixture = (name: string): Promise<ArrayBuffer> =>
-  Bun.file(new URL(`./fixtures/${name}`, import.meta.url)).arrayBuffer();
+it.effect("reports a failed conversion when the binding rejects", () =>
+  Effect.gen(function* () {
+    const { send } = converting(() => Promise.reject(new Error("private detail")));
+    expect(yield* send(extraction(smallestPdf))).toEqual(rejected(422, "conversion-failed"));
+  })
+);
 
-type ToMarkdownResult = Awaited<
-  ReturnType<Parameters<typeof documentExtractionWorker.fetch>[1]["AI"]["toMarkdown"]>
->;
+it.effect("refuses unusable documents before calling the binding", () =>
+  Effect.gen(function* () {
+    const { calls, send } = converting();
+    const image = yield* fixture("valid-image.png");
 
-const ConvertedResponse = Schema.Struct({
-  elapsedMilliseconds: Schema.Finite,
-  outcome: Schema.Literal("converted"),
-  outputBytes: Schema.Int,
-});
+    const cases = [
+      [bytesOf("fecha,valor\n2026-08-01,100"), rejected(422, "unsupported-format")],
+      [image.slice(0, 23), rejected(422, "malformed-file")],
+      [bytesOf("%PDF-1.7\n%%EO"), rejected(422, "malformed-file")],
+      [yield* fixture("protected-document.pdf"), rejected(422, "password-required")],
+      [png(10_001, 1), rejected(413, "resource-limit")],
+      [png(1, 10_001), rejected(413, "resource-limit")],
+      [png(10_000, 4001), rejected(413, "resource-limit")],
+    ] as const;
 
-describe("Document extraction Worker proof", () => {
-  it.effect.each([
-    { label: "null result", result: null },
-    { label: "non-array result", result: { data: "text", format: "markdown" } },
-    { label: "non-string markdown", result: [{ data: 42, format: "markdown" }] },
-    { label: "missing markdown", result: [{ format: "markdown" }] },
-    { label: "empty result", result: [] },
-    { label: "unexpected format", result: [{ data: "text", format: "html" }] },
-    {
-      label: "multiple results for one document",
-      result: [
-        { data: "one", format: "markdown" },
-        { data: "two", format: "markdown" },
-      ],
-    },
-  ])("rejects malformed provider output: $label", ({ result }) =>
-    Effect.gen(function* () {
-      const response = yield* Effect.tryPromise(() =>
-        extract("%PDF-1.4\n%%EOF", { AI: { toMarkdown: () => Promise.resolve(result) } })
-      );
+    expect(yield* Effect.forEach(cases, ([body]) => send(extraction(body)))).toEqual(
+      cases.map(([, refusal]) => refusal)
+    );
+    expect(calls).toEqual([]);
+    expect(yield* send(extraction(png(10_000, 4000)))).toEqual(converted(10));
+  })
+);
 
-      expect(response.status).toBe(422);
-      expect(yield* Effect.tryPromise(() => responseBody(response))).toEqual({
-        outcome: "rejected",
-        reason: "conversion-failed",
-      });
-    })
-  );
-  it.effect.each([
-    { expectedName: "statement.pdf", fixture: "valid-document.pdf" },
-    { expectedName: "statement.png", fixture: "valid-image.png" },
-  ])(
-    "converts a bounded $expectedName through the Workers AI binding",
-    ({ fixture, expectedName }) =>
-      Effect.gen(function* () {
-        const body = yield* Effect.tryPromise(() => readFixture(fixture));
-        const bindings = successfulBindings("bounded markdown");
-        const response = yield* Effect.tryPromise(() => extract(body, bindings));
+it.effect("refuses a declared length only above the input ceiling", () =>
+  Effect.gen(function* () {
+    const { calls, send } = converting();
 
-        expect(response.status).toBe(200);
+    const declaring = (length: number): Request =>
+      extraction(smallestPdf, { headers: { "content-length": String(length) } });
 
-        const result = yield* Schema.decodeUnknownEffect(ConvertedResponse)(
-          yield* Effect.tryPromise(() => responseBody(response))
-        );
+    expect(yield* send(declaring(ceiling + 1))).toEqual(rejected(413, "resource-limit"));
+    expect(calls).toEqual([]);
+    expect(yield* send(declaring(ceiling))).toEqual(converted(10));
+  })
+);
 
-        expect(result.outcome).toBe("converted");
-        expect(result.outputBytes).toBe(16);
-        expect(result.elapsedMilliseconds).toBeGreaterThanOrEqual(0);
-        expect(bindings.AI.toMarkdown).toHaveBeenCalledOnce();
-        expect(bindings.AI.toMarkdown).toHaveBeenCalledWith([
-          expect.objectContaining({ name: expectedName }),
-        ]);
-      })
-  );
+it.effect("cancels a stream that crosses the input ceiling and reads one that reaches it", () =>
+  Effect.gen(function* () {
+    const { calls, send } = converting();
+    const cancelled = Promise.withResolvers<string>();
+    const full = new Uint8Array(ceiling);
 
-  it.effect("selects the converter from bytes rather than a mismatched content-type claim", () =>
-    Effect.gen(function* () {
-      const body = yield* Effect.tryPromise(() => readFixture("valid-image.png"));
-      const bindings = successfulBindings("image");
-
-      const response = yield* Effect.tryPromise(() =>
-        extract(body, bindings, { headers: { "content-type": "application/pdf" } })
-      );
-
-      expect(response.status).toBe(200);
-      expect(bindings.AI.toMarkdown).toHaveBeenCalledWith([
-        expect.objectContaining({ name: "statement.png" }),
-      ]);
-    })
-  );
-
-  it.effect.each([
-    {
-      body: new TextEncoder().encode("not a document"),
-      expectedReason: "unsupported-format",
-      label: "unknown bytes",
-    },
-    {
-      body: Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-      expectedReason: "malformed-file",
-      label: "truncated PNG",
-    },
-    {
-      body: new TextEncoder().encode("%PDF-1.7\nmissing trailer"),
-      expectedReason: "malformed-file",
-      label: "truncated PDF",
-    },
-  ])("rejects $label before invoking Workers AI", ({ body, expectedReason }) =>
-    Effect.gen(function* () {
-      const bindings = successfulBindings("must not run");
-      const response = yield* Effect.tryPromise(() => extract(body, bindings));
-
-      expect(response.status).toBe(422);
-      expect(yield* Effect.tryPromise(() => responseBody(response))).toEqual({
-        outcome: "rejected",
-        reason: expectedReason,
-      });
-      expect(bindings.AI.toMarkdown).not.toHaveBeenCalled();
-    })
-  );
-
-  it.effect("rejects excessive PNG dimensions before invoking Workers AI", () =>
-    Effect.gen(function* () {
-      const body = Uint8Array.fromBase64("iVBORw0KGgoAAAANSUhEUgD/////AAAAAQ==");
-      const bindings = successfulBindings("must not run");
-      const response = yield* Effect.tryPromise(() => extract(body, bindings));
-
-      expect(response.status).toBe(413);
-      expect(yield* Effect.tryPromise(() => responseBody(response))).toEqual({
-        outcome: "rejected",
-        reason: "resource-limit",
-      });
-      expect(bindings.AI.toMarkdown).not.toHaveBeenCalled();
-    })
-  );
-
-  it.effect("rejects an encrypted PDF for the isolated protected-document path", () =>
-    Effect.gen(function* () {
-      const body = yield* Effect.tryPromise(() => readFixture("protected-document.pdf"));
-      const bindings = successfulBindings("must not run");
-      const response = yield* Effect.tryPromise(() => extract(body, bindings));
-
-      expect(response.status).toBe(422);
-      expect(yield* Effect.tryPromise(() => responseBody(response))).toEqual({
-        outcome: "rejected",
-        reason: "password-required",
-      });
-      expect(bindings.AI.toMarkdown).not.toHaveBeenCalled();
-    })
-  );
-
-  it.effect("rejects a declared body above the input ceiling before invoking Workers AI", () =>
-    Effect.gen(function* () {
-      const bindings = successfulBindings("must not run");
-
-      const response = yield* Effect.tryPromise(() =>
-        extract("%PDF-1.7\n%%EOF", bindings, {
-          headers: { "content-length": String(documentExtractionLimits.maximumInputBytes + 1) },
-        })
-      );
-
-      expect(response.status).toBe(413);
-      expect(bindings.AI.toMarkdown).not.toHaveBeenCalled();
-    })
-  );
-
-  it.effect("cancels an oversized stream when it crosses the input ceiling", () =>
-    Effect.gen(function* () {
-      let cancelled = false;
-      const chunk = new Uint8Array(documentExtractionLimits.maximumInputBytes / 5);
-
-      const body = new ReadableStream<Uint8Array>({
-        cancel: (): void => {
-          cancelled = true;
-        },
-        pull: (controller): void => {
-          controller.enqueue(chunk);
-        },
-      });
-
-      const bindings = successfulBindings("must not run");
-      const response = yield* Effect.tryPromise(() => extract(body, bindings));
-
-      expect(response.status).toBe(413);
-      expect(cancelled).toBe(true);
-      expect(bindings.AI.toMarkdown).not.toHaveBeenCalled();
-    })
-  );
-
-  it.effect("rejects converted output above the byte ceiling", () =>
-    Effect.gen(function* () {
-      const bindings = successfulBindings(
-        "x".repeat(documentExtractionLimits.maximumOutputBytes + 1)
-      );
-
-      const response = yield* Effect.tryPromise(() => extract("%PDF-1.4\n%%EOF", bindings));
-
-      expect(response.status).toBe(413);
-      expect(bindings.AI.toMarkdown).toHaveBeenCalledOnce();
-      expect(yield* Effect.tryPromise(() => responseBody(response))).toEqual({
-        outcome: "rejected",
-        reason: "resource-limit",
-      });
-    })
-  );
-
-  it.effect("returns a closed failure when Workers AI rejects malformed content", () =>
-    Effect.gen(function* () {
-      const bindings: Parameters<typeof documentExtractionWorker.fetch>[1] = {
-        AI: { toMarkdown: vi.fn(() => Promise.reject(new Error("provider details"))) },
-      };
-
-      const response = yield* Effect.tryPromise(() => extract("%PDF-1.4\n%%EOF", bindings));
-
-      expect(response.status).toBe(422);
-      expect(yield* Effect.tryPromise(() => responseBody(response))).toEqual({
-        outcome: "rejected",
-        reason: "conversion-failed",
-      });
-    })
-  );
-
-  it.effect("stops awaiting Workers AI when the request is cancelled", () => {
-    const controller = new AbortController();
-
-    return Effect.gen(function* () {
-      const conversionStarted = Promise.withResolvers<void>();
-      const pendingConversion = Promise.withResolvers<ToMarkdownResult>();
-
-      const bindings: Parameters<typeof documentExtractionWorker.fetch>[1] = {
-        AI: {
-          toMarkdown: vi.fn(() => {
-            conversionStarted.resolve();
-
-            return pendingConversion.promise;
-          }),
-        },
-      };
-
-      const responsePromise = extract("%PDF-1.4\n%%EOF", bindings, {
-        signal: controller.signal,
-      });
-
-      yield* Effect.tryPromise(() => conversionStarted.promise);
-      controller.abort();
-      const response = yield* Effect.tryPromise(() => responsePromise);
-
-      expect(response.status).toBe(499);
-      expect(yield* Effect.tryPromise(() => responseBody(response))).toEqual({
-        outcome: "rejected",
-        reason: "cancelled",
-      });
+    const crossing = new ReadableStream<Uint8Array>({
+      start: (controller): void => {
+        controller.enqueue(full);
+        controller.enqueue(new Uint8Array(1));
+      },
+      cancel: (): void => cancelled.resolve("cancelled"),
     });
-  });
-});
+
+    expect(yield* send(extraction(crossing))).toEqual(rejected(413, "resource-limit"));
+    expect(yield* Effect.tryPromise(() => cancelled.promise)).toBe("cancelled");
+    expect(yield* send(extraction(full))).toEqual(rejected(422, "unsupported-format"));
+    expect(calls).toEqual([]);
+  })
+);
+
+it.effect("limits the converted text by its UTF-8 bytes", () =>
+  Effect.gen(function* () {
+    const convert = (data: string): ReturnType<typeof answerOf> =>
+      converting(() => Promise.resolve([{ data, format: "markdown" }])).send(
+        extraction(smallestPdf)
+      );
+
+    const largest = "é".repeat(524_288);
+    expect(yield* convert(largest)).toEqual(converted(1_048_576));
+    expect(yield* convert(`${largest}a`)).toEqual(rejected(413, "resource-limit"));
+  })
+);
+
+const makeAbortController = (): AbortController => new AbortController();
+
+it.effect("answers cancelled when the request is aborted during the conversion", () =>
+  Effect.gen(function* () {
+    const abort = makeAbortController();
+
+    const { send } = converting(() => {
+      abort.abort();
+
+      return Promise.withResolvers<never>().promise;
+    });
+
+    expect(yield* send(extraction(smallestPdf, { signal: abort.signal }))).toEqual(
+      rejected(499, "cancelled")
+    );
+  })
+);

@@ -1,0 +1,10 @@
+appId: ${APP_ID}
+name: Recording, finding and correcting Transactions
+---
+- runFlow: start.yaml
+- runFlow: login.yaml
+- runFlow: quick-record.yaml
+- runFlow: history.yaml
+- runFlow: budgets.yaml
+- runFlow: recurring.yaml
+- runFlow: assistant.yaml

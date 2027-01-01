@@ -47,6 +47,15 @@ export const visibleChallenge = Effect.fn(function* (turnId: string, now: number
   );
 });
 
+export const challengeOpen = Effect.gen(function* () {
+  const sql = yield* SqliteClient;
+
+  const open =
+    yield* sql`SELECT 1 FROM hosted_confirmations WHERE expires_ms>${yield* Clock.currentTimeMillis} AND consumed_turn IS NULL LIMIT 1`;
+
+  return open.length > 0;
+});
+
 export const takeChallenge = Effect.fn(function* (turn: LocalTurn) {
   const sql = yield* SqliteClient,
     now = yield* Clock.currentTimeMillis;
@@ -62,7 +71,9 @@ export const takeChallenge = Effect.fn(function* (turn: LocalTurn) {
   }
 
   const held = yield* Schema.decodeUnknownEffect(challenge)(prior);
-  yield* sql`UPDATE hosted_confirmations SET consumed_turn=${turn.id} WHERE command=${held.command} AND consumed_turn IS NULL`;
 
-  return Option.some(held);
+  const claimed =
+    yield* sql`UPDATE hosted_confirmations SET consumed_turn=${turn.id} WHERE command=${held.command} AND consumed_turn IS NULL RETURNING consumed_turn`;
+
+  return claimed.length === 1 ? Option.some(held) : Option.none();
 });

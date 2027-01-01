@@ -1,143 +1,320 @@
-import { Effect, Schedule, Schema } from "effect";
-import { ownerCheckUrl } from "~/maintenance/maintenance-contract";
+import { Effect, Option, Schema, type Scope } from "effect";
 import type { Miniflare } from "miniflare";
-import { expect } from "vitest";
+import { expect, vi } from "vitest";
+import { ownerCheckUrl } from "~/maintenance/maintenance-contract";
 import { browser } from "~/test-support/browser-bootstrap.test-fixture";
-import { native, nativeLoginPlatform } from "~/test-support/user-store.test-fixture";
+import {
+  type NativeSubject,
+  alice,
+  bob,
+  seed,
+} from "~/test-support/financial-user-store.test-fixture";
+import {
+  type InProcessPlatform,
+  inProcessLoginPlatform,
+} from "~/test-support/in-process-platform.test-fixture";
+import { native, userStoreOf } from "~/test-support/user-store.test-fixture";
 import { NativeLoginEmailWork, loginDeliverUrl } from "./email-authentication-contract";
-import { alice, seed } from "~/test-support/financial-user-store.test-fixture";
 
-type Owner = Effect.Success<ReturnType<typeof seed>>;
+type Exec = Effect.Success<ReturnType<typeof seed>>["exec"];
 
-type Proof = { pairingId: string; privateVerifier: string };
+type Work = typeof NativeLoginEmailWork.Type;
 
-type Mail = Effect.Effect<ReadonlyArray<string>, Schema.SchemaError>;
+type Pairing = Effect.Success<ReturnType<typeof browser>["pair"]>;
 
-type Post = ReturnType<typeof browser>["post"];
-
-type Mailbox = Readonly<{
-  owner: Owner;
-  start: (proof: Proof, email?: string) => ReturnType<Post>;
-  pairing: () => Effect.Effect<Proof, Schema.SchemaError>;
-  post: Post;
-  logs: Array<string>;
-  runtime: Miniflare;
-  address: string;
-  inbox: (recipient?: string) => Mail;
-  delivered: Mail;
-  awaitMail: (recipient?: string) => Mail;
-  deliver: (work: typeof NativeLoginEmailWork.Type) => Effect.Effect<number>;
-  work: () => Effect.Effect<typeof NativeLoginEmailWork.Type, Schema.SchemaError>;
-  directory: Owner["exec"];
-  hold: ReturnType<Owner["exec"]>;
-  checkOwner: Effect.Effect<number>;
+type Reply = Readonly<{
+  status: number;
+  body: unknown;
+  cookie: Option.Option<string>;
+  headers: Pick<Headers, "get">;
 }>;
 
-const providerMailbox = Effect.fn(function* (runtime: Miniflare, address: string) {
-  const { FIXTURE_PROVIDER } = yield* native(() =>
-    runtime.getBindings<{ FIXTURE_PROVIDER: Fetcher }>("core")
-  );
+type OwnerRequest = Readonly<{} | { method: "POST"; body: string }>;
 
-  const inbox = (recipient = address): Effect.Effect<ReadonlyArray<string>, Schema.SchemaError> =>
+type Exchange = (path: string, init: OwnerRequest) => Effect.Effect<Reply>;
+
+type Post = (path: string, data: unknown) => Effect.Effect<Reply>;
+
+const accepted = 202;
+
+const delivered = 204;
+
+const approved = 200;
+
+const codePattern = /[A-Z2-9]{4}(?:-[A-Z2-9]{4}){5}/gu;
+
+export const withWrongSecret = (code: string): string =>
+  code.slice(0, -1) + (code.endsWith("A") ? "B" : "A");
+
+const exchangeOf =
+  (runtime: Miniflare, own: Readonly<Record<string, string>> = {}): Exchange =>
+  (path, init) => {
+    const { api, headers } = browser(runtime);
+
+    return native(() =>
+      runtime
+        .dispatchFetch(api + path, { ...init, headers: { ...headers, ...own } })
+        .then((response) =>
+          response.json().then((body: unknown) => ({
+            status: response.status,
+            body,
+            cookie: Option.fromNullishOr(response.headers.get("set-cookie")),
+            headers: response.headers,
+          }))
+        )
+    );
+  };
+
+const postOf =
+  (exchange: Exchange): Post =>
+  (path, data) =>
+    exchange(path, { method: "POST", body: JSON.stringify(data) });
+
+export const codesSentTo =
+  (runtime: Miniflare) =>
+  (address: string, atLeast = 0): Effect.Effect<ReadonlyArray<string>> =>
     native(() =>
-      FIXTURE_PROVIDER.fetch("https://mailbox.fixture.invalid/?to=" + encodeURIComponent(recipient))
+      runtime
+        .getBindings<{ FIXTURE_PROVIDER: Fetcher }>("core")
+        .then(({ FIXTURE_PROVIDER }) =>
+          FIXTURE_PROVIDER.fetch(
+            "https://mailbox.fixture.invalid/?" +
+              new URLSearchParams({ to: address, atLeast: String(atLeast) }).toString()
+          )
+        )
+        .then((reply) => reply.json())
     ).pipe(
-      Effect.tap((reply) => Effect.sync(() => expect(reply.ok).toBe(true))),
-      Effect.flatMap((reply) => native(() => reply.json())),
-      Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.String)))
+      Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.String))),
+      Effect.map((mails) => mails.map((mail) => (mail.match(codePattern) ?? []).join(" "))),
+      Effect.orDie
     );
 
-  const awaitMail = (recipient = address): ReturnType<typeof inbox> =>
-    inbox(recipient).pipe(
-      Effect.repeat({
-        until: (letters) => letters.length > 0,
-        times: 36,
-        schedule: Schedule.spaced("100 millis"),
-      })
-    );
+export const printed = (value: unknown): string => JSON.stringify(value);
 
-  return { inbox, awaitMail, delivered: awaitMail() };
-});
+export const capturedLogs = (): ReadonlyArray<unknown> => {
+  const logs: Array<unknown> = [];
 
-const establishedMailbox = Effect.fn(function* (runtime: Miniflare, address: string) {
-  const owner = yield* seed(runtime, alice, false);
-  yield* owner.exec(
-    "INSERT INTO verified_email_credentials VALUES(?,?,1,?)",
-    alice.user,
-    address,
-    owner.now
-  );
-  yield* native(() =>
-    owner.directory.exec(
-      "INSERT INTO verified_email_routes VALUES(?,?,?,1)",
-      address,
-      alice.user,
-      alice.session
-    )
-  );
+  for (const level of ["log", "info", "warn", "error", "debug"] as const) {
+    vi.spyOn(console, level).mockImplementation((...values: ReadonlyArray<unknown>) => {
+      logs.push(values);
+    });
+  }
 
-  return owner;
-});
+  return logs;
+};
 
-export const loginMailbox = Effect.fn(function* (address: string) {
-  const logs: string[] = [];
-  const runtime = yield* (yield* nativeLoginPlatform)("1000000000", logs);
-  const owner = yield* establishedMailbox(runtime, address);
-  const { post, pair } = browser(runtime);
-  const pairing = (): ReturnType<Mailbox["pairing"]> => pair;
+type Stores = Readonly<{ exec: Exec; directory: Exec; subject: NativeSubject }>;
 
-  const start = (
-    proof: { pairingId: string; privateVerifier: string },
-    email = address
-  ): ReturnType<typeof post> => post("/web/email/authentication/start", { ...proof, email });
+type Observations = Readonly<{
+  proof: (pairing: Pairing) => ReturnType<Exec>;
+  handoff: (pairing: Pairing) => ReturnType<Exec>;
+  windows: Effect.Effect<ReadonlyArray<unknown>>;
+  proofs: Effect.Effect<unknown>;
+  mailbox: ReturnType<Exec>;
+  routes: ReturnType<Exec>;
+}>;
 
-  const namespace = yield* native(() => runtime.getDurableObjectNamespace("USER_STORE", "core"));
-  const user = namespace.getByName(alice.user);
+const observationsOf = ({ exec, directory, subject }: Stores): Observations => {
+  const used = (store: Exec): Effect.Effect<unknown> =>
+    Effect.map(store("SELECT used FROM login_email_window"), (rows) => rows[0]?.["used"] ?? 0);
 
-  const deliver = (work: typeof NativeLoginEmailWork.Type): Effect.Effect<number> =>
-    native(() =>
-      user
-        .fetch(loginDeliverUrl, { method: "POST", body: JSON.stringify(work) })
-        .then((reply) => reply.status)
-    );
+  return {
+    proof: ({ pairingId }) =>
+      exec(
+        "SELECT state,wrong_attempts AS attempts,length(selector) AS selector,length(digest) AS digest FROM login_email_proofs WHERE pairing_id=?",
+        pairingId
+      ),
+    handoff: ({ pairingId }) =>
+      exec(
+        "SELECT state,wrong_attempts AS attempts,claim_id AS claim FROM browser_handoffs WHERE pairing_id=?",
+        pairingId
+      ),
+    windows: Effect.all([used(exec), used(directory)]),
+    proofs: Effect.map(
+      exec("SELECT count(*) AS total FROM login_email_proofs"),
+      (rows) => rows[0]?.["total"]
+    ),
+    mailbox: exec("SELECT normalized_address AS address,revision FROM verified_email_credentials"),
+    routes: directory(
+      "SELECT normalized_address AS address,revision FROM verified_email_routes WHERE user_id=?",
+      subject.user
+    ),
+  };
+};
 
-  const work = (): Effect.Effect<typeof NativeLoginEmailWork.Type, Schema.SchemaError> =>
-    owner.exec("SELECT work_id AS id FROM login_email_proofs").pipe(
+type LoginJourney = Readonly<{
+  start: (pairing: Pairing, email?: string) => Effect.Effect<Reply>;
+  complete: (pairing: Pairing, combinedCode: string) => Effect.Effect<Reply>;
+  redeem: (pairing: Pairing, cookie?: string) => Effect.Effect<Reply>;
+  work: (pairing: Pairing) => Effect.Effect<Work>;
+  begin: Effect.Effect<Readonly<{ pairing: Pairing; work: Work }>>;
+  issue: Effect.Effect<Readonly<{ pairing: Pairing; work: Work; code: string }>>;
+  approve: Effect.Effect<Pairing>;
+}>;
+
+const journeyOf = ({
+  runtime,
+  stores: { exec, subject },
+  address,
+  deliver,
+}: Readonly<{
+  runtime: Miniflare;
+  stores: Stores;
+  address: string;
+  deliver: (work: Work) => Effect.Effect<number>;
+}>): LoginJourney => {
+  const send = postOf(exchangeOf(runtime));
+
+  const start: LoginJourney["start"] = (pairing, email = address) =>
+    send("/web/email/authentication/start", { ...pairing, email });
+
+  const complete: LoginJourney["complete"] = (pairing, combinedCode) =>
+    send("/web/email/authentication/complete", { ...pairing, combinedCode });
+
+  const work: LoginJourney["work"] = ({ pairingId }) =>
+    exec("SELECT work_id AS id FROM login_email_proofs WHERE pairing_id=?", pairingId).pipe(
       Effect.flatMap((rows) =>
         Schema.decodeUnknownEffect(NativeLoginEmailWork)({
           kind: "browser-pairing-email",
           version: 2,
-          userId: alice.user,
-          id: rows[0]?.id,
+          userId: subject.user,
+          id: rows[0]?.["id"],
         })
-      )
+      ),
+      Effect.orDie
     );
 
-  const directory = (
-    ...args: Parameters<typeof owner.directory.exec>
-  ): ReturnType<typeof owner.exec> => native(() => owner.directory.exec(...args));
+  const begin = Effect.gen(function* () {
+    const pairing = yield* Effect.orDie(browser(runtime).pair);
+    expect((yield* start(pairing)).status).toBe(accepted);
 
-  const hold = owner.exec(
-    "CREATE TRIGGER hold_queue_offer AFTER INSERT ON login_email_proofs BEGIN UPDATE login_email_proofs SET offer_at_ms=expires_at_ms; END"
+    return { pairing, work: yield* work(pairing) };
+  });
+
+  const issue = Effect.gen(function* () {
+    const begun = yield* begin;
+    expect(yield* deliver(begun.work)).toBe(delivered);
+
+    return { ...begun, code: (yield* codesSentTo(runtime)(address)).at(-1) ?? "" };
+  });
+
+  const approve = Effect.gen(function* () {
+    const { pairing, code } = yield* issue;
+    expect((yield* complete(pairing, code)).status).toBe(approved);
+
+    return pairing;
+  });
+
+  return {
+    start,
+    complete,
+    redeem: (pairing, cookie = "") =>
+      postOf(exchangeOf(runtime, { cookie }))("/web/pairings/redeem", pairing),
+    work,
+    begin,
+    issue,
+    approve,
+  };
+};
+
+type ReplacementJourney = Readonly<{
+  ask: (candidateEmail: string) => Effect.Effect<Reply>;
+  verify: (candidateEmail: string, combinedCode: string) => Effect.Effect<Reply>;
+}>;
+
+export const replacementOf = ({
+  runtime,
+  subject,
+}: Readonly<{ runtime: Miniflare; subject: NativeSubject }>): ReplacementJourney => {
+  const send = postOf(
+    exchangeOf(runtime, {
+      cookie: `__Host-fidy_session=${subject.bearer}`,
+      "Fidy-Session-Binding": subject.session,
+    })
   );
 
-  const mailbox: Mailbox = {
-    ...(yield* providerMailbox(runtime, address)),
-    owner,
-    start,
-    pairing,
-    post,
-    logs,
-    runtime,
+  return {
+    ask: (candidateEmail) => send("/email/replacement", { candidateEmail }),
+    verify: (candidateEmail, combinedCode) =>
+      send("/web/email/replacement/verify", { candidateEmail, combinedCode }),
+  };
+};
+
+type LoginUser = Stores &
+  Observations &
+  LoginJourney &
+  ReplacementJourney &
+  Readonly<{
+    pair: Effect.Effect<Pairing>;
+    address: string;
+    now: number;
+    codes: (address?: string, atLeast?: number) => Effect.Effect<ReadonlyArray<string>>;
+    deliver: (work: Work) => Effect.Effect<number>;
+    checkOwner: Effect.Effect<number>;
+    binding: (cookie: string) => Effect.Effect<Reply>;
+  }>;
+
+export const loginUser = Effect.fn(function* (
+  runtime: Miniflare,
+  subject: NativeSubject = alice,
+  address: string = "owner@example.test"
+) {
+  const owner = yield* seed(runtime, subject, false);
+  const store = yield* userStoreOf(runtime)(subject.user);
+  const directory: Exec = (...args) => native(() => owner.directory.exec(...args));
+  const stores = { exec: owner.exec, directory, subject };
+
+  yield* owner.exec(
+    "INSERT INTO verified_email_credentials VALUES(?,?,1,?)",
+    subject.user,
     address,
+    owner.now
+  );
+  yield* directory(
+    "INSERT INTO verified_email_routes VALUES(?,?,?,1)",
+    address,
+    subject.user,
+    subject.session
+  );
+
+  const postToOwner = (url: string, init: {} | { body: string }): Effect.Effect<number> =>
+    native(() => store.fetch(url, { method: "POST", ...init }).then((reply) => reply.status));
+
+  const deliver: LoginUser["deliver"] = (work) =>
+    postToOwner(loginDeliverUrl, { body: JSON.stringify(work) });
+
+  const user: LoginUser = {
+    ...stores,
+    ...observationsOf(stores),
+    ...journeyOf({ runtime, stores, address, deliver }),
+    ...replacementOf({ runtime, subject }),
+    pair: Effect.orDie(browser(runtime).pair),
+    address,
+    now: owner.now,
+    codes: (recipient = address, atLeast = 0) => codesSentTo(runtime)(recipient, atLeast),
     deliver,
-    work,
-    directory,
-    hold,
-    checkOwner: native(() =>
-      user.fetch(ownerCheckUrl, { method: "POST" }).then((reply) => reply.status)
-    ),
+    checkOwner: postToOwner(ownerCheckUrl, {}),
+    binding: (cookie) => exchangeOf(runtime, { cookie })("/web/session/binding", {}),
   };
 
-  return mailbox;
+  return user;
 });
+
+export const loginWorld: Effect.Effect<
+  Readonly<{ world: InProcessPlatform; user: LoginUser; forgetAlarm: Effect.Effect<void> }>,
+  never,
+  Scope.Scope
+> = Effect.gen(function* () {
+  const world = yield* inProcessLoginPlatform;
+
+  return {
+    world,
+    user: yield* loginUser(world.runtime),
+    forgetAlarm: Effect.sync(() => {
+      world.objects.UserStore.getByName(alice.user).storage.alarm = Option.none();
+    }),
+  };
+});
+
+export const secondLoginUser = (world: InProcessPlatform): Effect.Effect<LoginUser> =>
+  loginUser(world.runtime, bob, "other@example.test");

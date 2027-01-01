@@ -1,6 +1,6 @@
-# fidy-ai
+# fidy
 
-fidy-ai has not been released, it is in development phase. Any backward compatibility or anything similar to that is completely unnecessary.
+fidy has not been released, it is in development phase. Any backward compatibility or anything similar to that is completely unnecessary.
 
 ## Agent skills
 
@@ -11,7 +11,7 @@ For Debian-based Codex cloud setup and native CLI test sessions, see
 
 ### Issue tracker
 
-Issues and PRDs live as **GitHub issues** in `B4rz99/fidy-ai`, managed via the `gh` CLI. See `docs/agents/issue-tracker.md`.
+Issues and PRDs live as **GitHub issues** in `B4rz99/fidy`, managed via the `gh` CLI. See `docs/agents/issue-tracker.md`.
 
 ### Domain docs
 
@@ -37,6 +37,42 @@ Then read the architecture document for every application the change touches:
 - **`apps/server/ARCHITECTURE.md`** for server changes.
 - **`apps/web/ARCHITECTURE.md`** for web changes.
 - **Both application documents** for cross-application changes.
+
+## Feedback loop
+
+This repository runs oxlint, `tsc` and Vitest through Bun scripts. It does not use Vite+ (`vp`).
+oxlint and Vitest detect agents and shorten their own output, so do not set `reporters` or pass
+`--reporter`.
+
+After each edit, run the lines that match it from the repository root, in this order:
+
+```bash
+bunx oxlint --config .oxlintrc.json --type-aware <edited files>
+bun run --cwd apps/web test --since-last-run
+bun run --cwd apps/server test:coverage --coverage.enabled=false --since-last-run
+bun run --cwd apps/server test:cloudflare src/<slice>
+bunx tsc --build --checkers 1
+```
+
+- `--since-last-run` is experimental and sees only modules that Vitest loaded. It misses server
+  source bundled into Workers and any file a test reads from disk, such as a fixture.
+- Drop the flag and run the whole suite after editing such a file, when unsure, or when it prints
+  "No changed files found". That message exits 0 and proves nothing.
+- For server source, always run the slice's `test:cloudflare` tests too. Other slices that use the
+  code are covered only by the gate below. A slice without adapter tests, such as `kernel`, exits 1
+  with "No test files found"; leave it to the gate.
+- Never pass `--since-last-run` to `test:cloudflare`, `apps/cli`, `apps/mobile` or
+  `infra/cloudflare`, whose tests start processes or Workers. Run those by path or in full.
+- Put path filters before `--since-last-run`. A path after it is ignored and the whole suite runs.
+- Use `--last-failed` only to retry known failures, never to select tests after a new edit.
+
+Before finishing, run the complete gate. Fix every failure your change causes, and report any that
+also fails without it. The gate covers lint, formatting, types, module graph, generated contracts,
+builds, and the unit, adapter and infrastructure suites:
+
+```bash
+bun run verify
+```
 
 ## Source-backed references
 

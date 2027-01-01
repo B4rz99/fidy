@@ -16,7 +16,7 @@ export const inspectUncertainty = Effect.gen(function* () {
 
   const writers =
     yield* sql`SELECT 'sample' family,count(*) samples,min(decided_at_ms) oldest FROM (SELECT d.decided_at_ms FROM (SELECT sample_id FROM ingest_sample_reservations LIMIT 33) r JOIN ingest_sample_decisions d ON d.sample_id=r.sample_id)
-    UNION ALL SELECT 'original-write',count(*),NULL FROM (SELECT nonce FROM original_writers LIMIT 33)`;
+    UNION ALL SELECT 'original-write',count(*),min(started_ms) FROM (SELECT started_ms FROM original_writers LIMIT 33)`;
 
   const sampled = [...rows, ...writers];
 

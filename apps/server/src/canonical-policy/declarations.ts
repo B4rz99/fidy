@@ -3,7 +3,7 @@ import { OpenApi } from "effect/http-api";
 import { CanonicalCapability } from "~/canonical-operations/model.pure";
 import type { AccessTier } from "~/access-tier/model.pure";
 
-export const AgentConfirmation = Schema.Literals(["not-required", "required"]);
+export const AgentConfirmation = Schema.Literals(["not-required", "hosted-only", "required"]);
 
 export type AgentConfirmation = typeof AgentConfirmation.Type;
 

@@ -1,239 +1,225 @@
 import { expect, layer } from "@effect/vitest";
-import { Cause, ConfigProvider, Deferred, Effect, Exit, Fiber, Layer, Schema } from "effect";
-import { FetchHttpClient, type HttpClient } from "effect/http";
+import { ConfigProvider, Effect, Fiber, Predicate } from "effect";
 import { TestClock } from "effect/testing";
+import { FetchHttpClient, type HttpClient } from "effect/http";
 import { deleteProofWorker } from "./hosted-worker";
 import { ProofHttpLive } from "./local-workerd-http";
 
-const name = "xlsx-proof-0123abcd";
+const accessMarker = "access-marker";
 
-const token = "synthetic-cloudflare-proof-secret";
+const providerMarker = "provider-marker";
 
-const privateDetail = "private-provider-diagnostic";
+const refusal = (...codes: ReadonlyArray<string>): ReadonlyArray<unknown> => [
+  "HostedProofCommandFailed",
+  "delete",
+  1,
+  codes,
+];
 
-const maximumResponseBytes = 65_536;
+const encode = (text: string): Uint8Array<ArrayBuffer> => new TextEncoder().encode(text);
 
-const isRequest = Schema.is(Schema.instanceOf(Request));
+type TrackedBody = Readonly<{
+  stream: ReadableStream<Uint8Array<ArrayBuffer>>;
+  drained: Promise<void>;
+  state: () => Readonly<{ cancelled: boolean; locked: boolean; unread: number }>;
+}>;
 
-const nativeFetch = (
-  handle: (request: Request, init?: RequestInit) => Promise<Response>
-): typeof fetch =>
-  Object.assign(
-    (input: string | URL | Request, init?: RequestInit): Promise<Response> =>
-      handle(isRequest(input) ? new Request(input, init) : new Request(String(input), init), init),
-    { preconnect: (): void => undefined }
+const trackedBody = (...chunks: ReadonlyArray<Uint8Array<ArrayBuffer>>): TrackedBody => {
+  const pending = [...chunks];
+  const drained = Promise.withResolvers<void>();
+  const never = Promise.withResolvers<void>().promise;
+  let cancelled = false;
+
+  const stream = new ReadableStream<Uint8Array<ArrayBuffer>>(
+    {
+      pull: (controller): Promise<void> => {
+        const chunk = pending.shift();
+
+        if (chunk === undefined) {
+          drained.resolve();
+
+          return never;
+        }
+
+        controller.enqueue(chunk);
+
+        return Promise.resolve();
+      },
+      cancel: (): Promise<void> => {
+        cancelled = true;
+
+        return never;
+      },
+    },
+    { highWaterMark: 0 }
   );
 
-const expectClosedRefusal = <A, E>(result: Exit.Exit<A, E>): void => {
-  expect(Exit.isFailure(result)).toBe(true);
-
-  if (Exit.isSuccess(result)) return;
-  expect(Cause.hasFails(result.cause)).toBe(true);
-  const diagnostics = String(result);
-  expect(diagnostics).toContain("HostedProofCommandFailed");
-  expect(diagnostics).not.toContain(privateDetail);
-  expect(diagnostics).not.toContain(token);
+  return {
+    stream,
+    drained: drained.promise,
+    state: () => ({ cancelled, locked: stream.locked, unread: pending.length }),
+  };
 };
 
-let currentFetch: typeof fetch = nativeFetch(() =>
-  Promise.reject(new Error("The isolated proof provider was not configured"))
-);
+const released = { cancelled: true, locked: false, unread: 0 };
 
-const providerLayer = ProofHttpLive.pipe(
-  Layer.provide(
-    Layer.succeed(
-      FetchHttpClient.Fetch,
-      nativeFetch((request, init) => currentFetch(request, init))
-    )
-  )
-);
+const addressOf = (input: string | URL | Request): string =>
+  Predicate.isString(input) || !("url" in input) ? input.toString() : input.url;
 
-const terminationVerifiers: Readonly<
-  Record<"timeout" | "interruption", (result: Exit.Exit<void, unknown>) => void>
-> = {
-  timeout: expectClosedRefusal,
-  interruption: (result) =>
-    expect(Exit.isFailure(result) && Cause.hasInterrupts(result.cause)).toBe(true),
+type Deletion = Readonly<{
+  requests: ReadonlyArray<Request>;
+  deletion: Effect.Effect<void, ReadonlyArray<unknown>, HttpClient.HttpClient>;
+}>;
+
+const deleteWith = (name: string, respond: () => Response): Deletion => {
+  const requests: Array<Request> = [];
+
+  const answer = Object.assign(
+    (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+      requests.push(new Request(addressOf(input), init));
+
+      return Promise.resolve(respond());
+    },
+    { preconnect: fetch.preconnect }
+  );
+
+  const environment = ConfigProvider.fromUnknown({
+    CLOUDFLARE_ACCOUNT_ID: "account/7",
+    CLOUDFLARE_API_TOKEN: accessMarker,
+  });
+
+  return {
+    requests,
+    deletion: deleteProofWorker(name).pipe(
+      Effect.provideService(FetchHttpClient.Fetch, answer),
+      Effect.provideService(ConfigProvider.ConfigProvider, environment),
+      Effect.mapError((failure) => {
+        const shown = Bun.inspect(failure, { depth: 20 });
+        expect(shown).not.toContain(accessMarker);
+        expect(shown).not.toContain(providerMarker);
+
+        return [failure._tag, failure.operation, failure.exitCode, failure.codes];
+      })
+    ),
+  };
 };
 
-layer(providerLayer, { concurrent: false })("hosted proof Worker deletion security", (it) => {
-  const deletion = (
-    worker: string,
-    native: typeof fetch
-  ): Effect.Effect<
-    void,
-    Effect.Error<ReturnType<typeof deleteProofWorker>>,
-    HttpClient.HttpClient
-  > =>
-    Effect.sync(() => {
-      currentFetch = native;
-    }).pipe(
-      Effect.andThen(() => deleteProofWorker(worker)),
-      Effect.provideService(
-        ConfigProvider.ConfigProvider,
-        ConfigProvider.fromUnknown({
-          CLOUDFLARE_ACCOUNT_ID: "isolated-account",
-          CLOUDFLARE_API_TOKEN: token,
-        })
-      )
-    );
+const failureOf = (
+  respond: () => Response
+): Effect.Effect<ReadonlyArray<unknown>, void, HttpClient.HttpClient> =>
+  Effect.flip(deleteWith("xlsx-proof-0123abcd", respond).deletion);
 
+layer(ProofHttpLive)((it) => {
   it.effect.each([
+    "xlsx-proof-0123abc",
+    "xlsx-proof-0123abcde",
+    "xlsx-proof-0123ABCD",
+    "xlsx-proof-0123abcg",
+    "my-xlsx-proof-0123abcd",
     "production",
-    "../../production",
-    "xlsx-proof-0123abcd/foreign",
-    "xlsx-proof-ABCDEF01",
-  ])("refuses invalid proof Worker identity %s before provider I/O", (invalid) =>
+  ])("refuses to delete %s before any request", (name) =>
     Effect.gen(function* () {
-      let calls = 0;
+      const { requests, deletion } = deleteWith(name, () => new Response());
 
-      const result = yield* deletion(
-        invalid,
-        nativeFetch(() => {
-          calls += 1;
-
-          return Promise.resolve(new Response(null, { status: 204 }));
-        })
-      ).pipe(Effect.exit);
-
-      expect(Exit.isFailure(result)).toBe(true);
-      expect(calls).toBe(0);
-      expect(String(result)).not.toContain(token);
+      expect(yield* Effect.flip(deletion)).toEqual(refusal());
+      expect(requests).toEqual([]);
     })
   );
 
-  it.effect("refuses provider redirects without forwarding the deletion credential", () =>
+  it.effect("deletes the named script of the account with one authenticated request", () =>
     Effect.gen(function* () {
-      const requests: Request[] = [];
+      const { requests, deletion } = deleteWith("xlsx-proof-0123abcd", () => new Response());
+      yield* deletion;
 
-      const result = yield* deletion(
-        name,
-        nativeFetch((request, init) => {
-          requests.push(request);
+      expect(
+        requests.map(({ method, url, headers }) => [method, url, headers.get("authorization")])
+      ).toEqual([
+        [
+          "DELETE",
+          "https://api.cloudflare.com/client/v4/accounts/account%2F7/workers/scripts/xlsx-proof-0123abcd",
+          `Bearer ${accessMarker}`,
+        ],
+      ]);
+    })
+  );
 
-          if (init?.redirect !== "manual") {
-            requests.push(
-              new Request("https://foreign.example/workers", { headers: request.headers })
-            );
-
-            return Promise.resolve(new Response(null, { status: 204 }));
-          }
-
-          return Promise.resolve(
-            Response.json(
-              { errors: [{ code: 3030, message: privateDetail }] },
-              {
-                status: 302,
-                headers: { location: "https://foreign.example/workers" },
-              }
-            )
-          );
-        })
-      ).pipe(Effect.exit);
-
-      expectClosedRefusal(result);
-      expect(requests).toHaveLength(1);
-      expect(requests[0]?.method).toBe("DELETE");
-      expect(requests[0]?.url).toBe(
-        `https://api.cloudflare.com/client/v4/accounts/isolated-account/workers/scripts/${name}`
+  it.effect("refuses a redirect without following it", () =>
+    Effect.gen(function* () {
+      const { requests, deletion } = deleteWith("xlsx-proof-0123abcd", () =>
+        Response.redirect("https://elsewhere.invalid/", 307)
       );
-      expect(requests[0]?.headers.get("authorization")).toBe(`Bearer ${token}`);
+
+      expect(yield* Effect.flip(deletion)).toEqual(refusal());
+      expect(requests.map(({ redirect }) => redirect)).toEqual(["manual"]);
+    })
+  );
+
+  it.effect("reads an error response of 64 KiB and refuses one byte more", () =>
+    Effect.gen(function* () {
+      const largest = encode(`{"errors":[{"code":10000}]}`.padEnd(65_536));
+      const headers = { "content-length": "65536" };
+      const accepted = yield* failureOf(() => new Response(largest, { status: 403, headers }));
+      expect(accepted).toEqual(refusal("10000"));
+
+      const streamed = trackedBody(largest, encode(" "), encode(" "));
+      const overflow = yield* failureOf(() => new Response(streamed.stream, { status: 403 }));
+      expect(overflow).toEqual(refusal());
+      expect(streamed.state()).toEqual({ ...released, unread: 1 });
+
+      const declared = trackedBody(encode(`{"errors":[{"code":10000}]}`));
+
+      const early = yield* failureOf(
+        () => new Response(declared.stream, { status: 403, headers: { "content-length": "65537" } })
+      );
+
+      expect(early).toEqual(refusal());
+      expect(declared.state()).toEqual({ ...released, unread: 1 });
     })
   );
 
   it.effect.each([
-    { declared: false, label: "streamed" },
-    { declared: true, label: "declared" },
-  ])("refuses $label oversized provider bytes without waiting for cancellation", ({ declared }) =>
+    providerMarker,
+    `{"errors":"${providerMarker}"}`,
+    `{"errors":[{"code":"${providerMarker}"}]}`,
+  ])("hides the malformed error body %s", (body) =>
     Effect.gen(function* () {
-      let cancelled = false;
-      let pulls = 0;
-
-      const body = new ReadableStream<Uint8Array>(
-        {
-          pull: (controller): void => {
-            pulls += 1;
-            controller.enqueue(new Uint8Array(maximumResponseBytes + 1));
-          },
-          cancel: (): Promise<void> => {
-            cancelled = true;
-
-            return Promise.withResolvers<void>().promise;
-          },
-        },
-        { highWaterMark: 0 }
-      );
-
-      const result = yield* deletion(
-        name,
-        nativeFetch(() =>
-          Promise.resolve(
-            new Response(body, {
-              status: 403,
-              headers: declared ? { "content-length": String(maximumResponseBytes + 1) } : {},
-            })
-          )
-        )
-      ).pipe(Effect.exit);
-
-      expectClosedRefusal(result);
-      expect(cancelled).toBe(true);
-      expect(body.locked).toBe(false);
-      expect(pulls).toBe(declared ? 0 : 1);
+      const failure = yield* failureOf(() => new Response(body, { status: 500 }));
+      expect(failure).toEqual(refusal());
     })
   );
 
-  it.effect.each([privateDetail, `{"errors":[{"code":"${privateDetail}","message":"${token}"}]}`])(
-    "maps malformed provider JSON to closed deletion diagnostics",
-    (body) =>
-      Effect.gen(function* () {
-        const result = yield* deletion(
-          name,
-          nativeFetch(() => Promise.resolve(new Response(body, { status: 403 })))
-        ).pipe(Effect.exit);
+  it.effect("gives a stalled error body 10 seconds", () =>
+    Effect.gen(function* () {
+      const body = trackedBody();
 
-        expectClosedRefusal(result);
-      })
+      const failing = yield* failureOf(() => new Response(body.stream, { status: 500 })).pipe(
+        Effect.forkChild
+      );
+
+      yield* Effect.tryPromise(() => body.drained);
+      yield* TestClock.adjust("9999 millis");
+      expect(body.state()).toEqual({ cancelled: false, locked: true, unread: 0 });
+      yield* TestClock.adjust("1 millis");
+
+      expect(yield* Fiber.join(failing)).toEqual(refusal());
+      expect(body.state()).toEqual(released);
+    })
   );
 
-  it.effect.each(["timeout", "interruption"] as const)(
-    "releases stalled provider ownership after %s without awaiting native cancellation",
-    (termination) =>
-      Effect.gen(function* () {
-        const started = yield* Deferred.make<void>();
-        const runPromise = Effect.runPromiseWith(yield* Effect.context<never>());
-        let cancelled = false;
+  it.effect("releases a stalled error body on interruption", () =>
+    Effect.gen(function* () {
+      const body = trackedBody();
 
-        const body = new ReadableStream<Uint8Array>(
-          {
-            pull: (): Promise<void> => {
-              runPromise(Deferred.succeed(started, undefined)).catch(() => undefined);
+      const { deletion } = deleteWith(
+        "xlsx-proof-0123abcd",
+        () => new Response(body.stream, { status: 500 })
+      );
 
-              return Promise.withResolvers<void>().promise;
-            },
-            cancel: (): Promise<void> => {
-              cancelled = true;
+      const deleting = yield* Effect.forkChild(deletion);
+      yield* Effect.tryPromise(() => body.drained);
+      yield* Fiber.interrupt(deleting);
 
-              return Promise.withResolvers<void>().promise;
-            },
-          },
-          { highWaterMark: 0 }
-        );
-
-        const fiber = yield* deletion(
-          name,
-          nativeFetch(() => Promise.resolve(new Response(body, { status: 403 })))
-        ).pipe(Effect.forkChild);
-
-        yield* Deferred.await(started);
-
-        if (termination === "timeout") yield* TestClock.adjust("10 seconds");
-        else yield* Fiber.interrupt(fiber);
-        const result = yield* Fiber.await(fiber);
-
-        terminationVerifiers[termination](result);
-        expect(cancelled).toBe(true);
-        expect(body.locked).toBe(false);
-      })
+      expect(body.state()).toEqual(released);
+    })
   );
 });

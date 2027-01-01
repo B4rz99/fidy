@@ -1,176 +1,164 @@
-import { afterEach, expect } from "vitest";
-import { it } from "@effect/vitest";
-import { Data, Effect } from "effect";
+import { BunFileSystem } from "@effect/platform-bun";
+import { layer } from "@effect/vitest";
+import { Effect, FileSystem, Stream } from "effect";
+import { expect } from "vitest";
 
-class FixtureUnavailable extends Data.TaggedError("FixtureUnavailable") {}
+const script = Bun.fileURLToPath(new URL("./verify.ts", import.meta.url));
 
-const fixtures: Array<string> = [];
+const cliTests = "CLI behavior tests";
 
-afterEach(() => {
-  for (const fixture of fixtures.splice(0)) Bun.spawnSync(["rm", "-rf", fixture]);
+const serverTests = "Server coverage tests";
+
+const fakeBun = `#!/bin/sh
+printf '%s %s\\n' "\${GOMAXPROCS-unset}" "$*" >> "$VERIFY_CALLS"
+case "$*" in *apps/cli*) read -r released ;; esac
+case "$VERIFY_FAILURES" in *"|$*|"*) exit 1 ;; esac
+`;
+
+type Progress = Readonly<{ events: ReadonlyArray<string>; running: ReadonlyArray<string> }>;
+
+const follow = ({ events, running }: Progress, line: string): Progress => {
+  const started = /^=== (.+) ===$/u.exec(line)?.[1];
+  const ended = /^Timing: (.+): \d+ms$/u.exec(line)?.[1];
+
+  if (started !== undefined) {
+    return { events: [...events, `start ${started}`], running: [...running, started] };
+  }
+
+  return ended === undefined
+    ? { events, running }
+    : {
+        events: [...events, `end ${ended}`],
+        running: running.filter((label) => label !== ended),
+      };
+};
+
+const idle: Progress = { events: [], running: [] };
+
+const releasesCli = ({ events, running }: Progress): boolean =>
+  [cliTests, serverTests].every((label) => events.includes(`start ${label}`)) ||
+  (running.length === 1 && events.at(-1) === `start ${cliTests}`);
+
+const verify = Effect.fn(function* (group: string, failures: ReadonlyArray<string>) {
+  const fs = yield* FileSystem.FileSystem;
+  const root = yield* fs.makeTempDirectoryScoped({ prefix: "fidy-verify-" });
+  yield* fs.makeDirectory(`${root}/bin`);
+  yield* fs.writeFileString(`${root}/bin/bun`, fakeBun, { mode: 0o755 });
+
+  const child = yield* Effect.acquireRelease(
+    Effect.sync(() =>
+      Bun.spawn([process.execPath, script, "--group", group], {
+        env: {
+          PATH: `${root}/bin:${Bun.env.PATH ?? ""}`,
+          VERIFY_CALLS: `${root}/calls`,
+          VERIFY_FAILURES: `|${failures.join("|")}|`,
+        },
+        stdin: "pipe",
+        stdout: "pipe",
+        stderr: "pipe",
+      })
+    ),
+    (running) => Effect.sync(() => running.kill())
+  );
+
+  const { events, peak } = yield* Stream.fromReadableStream({
+    evaluate: () => child.stdout,
+    onError: () => "stdout failed" as const,
+  }).pipe(
+    Stream.decodeText,
+    Stream.splitLines,
+    Stream.scan(() => idle, follow),
+    Stream.tap((progress) =>
+      releasesCli(progress)
+        ? Effect.tryPromise(() => Promise.resolve(child.stdin.end()))
+        : Effect.void
+    ),
+    Stream.runFold(
+      () => ({ ...idle, peak: 0 }),
+      ({ peak: before }, progress) => ({
+        ...progress,
+        peak: Math.max(before, progress.running.length),
+      })
+    )
+  );
+
+  return yield* Effect.tryPromise(() =>
+    Promise.all([
+      child.exited,
+      new Response(child.stderr).text(),
+      Bun.file(`${root}/calls`).text(),
+    ]).then(([exitCode, stderr, calls]) => ({
+      exitCode,
+      failed: stderr.trim().split("\n").toSorted(),
+      calls: calls.trimEnd().split("\n").toSorted(),
+      events,
+      peak,
+    }))
+  );
 });
 
-it.effect("overlaps unit suites within four workers and propagates either suite's failure", () =>
-  Effect.gen(function* () {
-    const temporary = Bun.spawnSync(["mktemp", "-d"]);
-    expect(temporary.exitCode).toBe(0);
-    const directory = new TextDecoder().decode(temporary.stdout).trim();
-    fixtures.push(directory);
-    yield* Effect.tryPromise({
-      try: () =>
-        Bun.write(
-          `${directory}/bun`,
-          `#!/usr/bin/env bash
-set -eu
-[[ "$*" == *"--maxWorkers=2"* ]] || exit 3
-suite=other
-if [[ "$*" == *"apps/cli"* ]]; then suite=cli; fi
-if [[ "$*" == *"test:coverage"* ]]; then suite=coverage; fi
-printf 'CHECK %s\\n' "$*"
-if [[ "$suite" == other ]]; then exit 0; fi
-touch "\${UNIT_RENDEZVOUS}/$suite"
-for attempt in {1..100}; do
-  if [[ -e "\${UNIT_RENDEZVOUS}/cli" && -e "\${UNIT_RENDEZVOUS}/coverage" ]]; then break; fi
-  sleep 0.01
-done
-[[ -e "\${UNIT_RENDEZVOUS}/cli" && -e "\${UNIT_RENDEZVOUS}/coverage" ]] || exit 2
-[[ "\${FAIL_SUITE:-}" != "$suite" ]] || exit 1
-`
-        ),
-      catch: () => new FixtureUnavailable(),
-    });
-    expect(Bun.spawnSync(["chmod", "+x", `${directory}/bun`]).exitCode).toBe(0);
+const serially = (label: string): ReadonlyArray<string> => [`start ${label}`, `end ${label}`];
 
-    const decode = (output: Uint8Array): string => new TextDecoder().decode(output);
-
-    for (const [failure, verifyOutput] of [
-      [
-        "",
-        (result: Bun.SyncSubprocess<"pipe", "pipe">): void =>
-          expect(decode(result.stdout).match(/^CHECK /gmu)).toHaveLength(6),
-      ],
-      [
-        "cli",
-        (result: Bun.SyncSubprocess<"pipe", "pipe">): void =>
-          expect(decode(result.stderr)).toContain("CLI behavior tests"),
-      ],
-      [
-        "coverage",
-        (result: Bun.SyncSubprocess<"pipe", "pipe">): void =>
-          expect(decode(result.stderr)).toContain("Server coverage tests"),
-      ],
-    ] as const) {
-      Bun.spawnSync(["rm", "-f", `${directory}/cli`, `${directory}/coverage`]);
-
-      const result = Bun.spawnSync(
-        [
-          process.execPath,
-          Bun.fileURLToPath(new URL("./verify.ts", import.meta.url)),
-          "--group",
-          "unit",
-        ],
-        {
-          env: {
-            ...Bun.env,
-            UNIT_RENDEZVOUS: directory,
-            FAIL_SUITE: failure,
-            PATH: `${directory}:${Bun.env.PATH}`,
-          },
-        }
-      );
-
-      expect(result.exitCode).toBe(failure === "" ? 0 : 1);
-      verifyOutput(result);
-    }
-  })
-);
-
-it.effect(
-  "installs static prerequisites before overlapping independent checks and retains failures",
-  () =>
+layer(BunFileSystem.layer, { concurrent: true })((it) => {
+  it.effect("runs the unit suites two at a time and names each one that fails", () =>
     Effect.gen(function* () {
-      const temporary = Bun.spawnSync(["mktemp", "-d"]);
-      expect(temporary.exitCode).toBe(0);
-      const directory = new TextDecoder().decode(temporary.stdout).trim();
-      fixtures.push(directory);
-      yield* Effect.tryPromise({
-        try: () =>
-          Bun.write(
-            `${directory}/bun`,
-            `#!/usr/bin/env bash
-set -eu
-if [[ "$*" == 'install --frozen-lockfile' ]]; then
-  touch "$STATIC_RENDEZVOUS/installed"
-  exit 0
-fi
-[[ -f "$STATIC_RENDEZVOUS/installed" ]] || exit 2
-[[ "\${GOMAXPROCS:-}" == 4 ]] || exit 4
-if [[ "$*" == *lint:rules* ]]; then
-  [[ ! -f "$STATIC_RENDEZVOUS/suppressions" && ! -f "$STATIC_RENDEZVOUS/types" ]] || exit 5
-  touch "$STATIC_RENDEZVOUS/rules-complete"
-  [[ "\${FAIL_STATIC:-}" != rules ]] || exit 1
-  exit 0
-fi
-[[ -f "$STATIC_RENDEZVOUS/rules-complete" ]] || exit 6
-suite=other
-if [[ "$*" == *lint:type-aware* ]]; then suite=compiler; fi
-if [[ "$*" == *lint:suppressions* ]]; then suite=suppressions; fi
-if [[ "$*" == *format:check* ]]; then suite=types; fi
-if [[ "$suite" == other ]]; then exit 0; fi
-touch "$STATIC_RENDEZVOUS/$suite"
-if [[ "$suite" != types ]]; then
-  for attempt in {1..100}; do
-    if [[ -f "$STATIC_RENDEZVOUS/suppressions" && -f "$STATIC_RENDEZVOUS/compiler" ]]; then break; fi
-    sleep 0.01
-  done
-  [[ -f "$STATIC_RENDEZVOUS/suppressions" && -f "$STATIC_RENDEZVOUS/compiler" ]] || exit 3
-fi
-[[ "\${FAIL_STATIC:-}" != "$suite" ]] || exit 1
-`
-          ),
-        catch: () => new FixtureUnavailable(),
+      const cli = "run --cwd apps/cli test --maxWorkers=2";
+      const server = "run --cwd apps/server test:coverage --maxWorkers=2";
+      const { calls, events, ...outcome } = yield* verify("unit", [cli, server]);
+
+      expect(outcome).toEqual({
+        exitCode: 1,
+        failed: [`  - ${cliTests}`, `  - ${serverTests}`, "Repository verification failed:"],
+        peak: 2,
       });
-      expect(Bun.spawnSync(["chmod", "+x", `${directory}/bun`]).exitCode).toBe(0);
-
-      for (const failure of ["", "rules", "compiler", "suppressions", "types"] as const) {
-        Bun.spawnSync([
-          "rm",
-          "-f",
-          `${directory}/installed`,
-          `${directory}/rules-complete`,
-          `${directory}/compiler`,
-          `${directory}/suppressions`,
-          `${directory}/types`,
-        ]);
-
-        const result = Bun.spawnSync(
-          [
-            process.execPath,
-            Bun.fileURLToPath(new URL("./verify.ts", import.meta.url)),
-            "--group",
-            "static",
-          ],
-          {
-            env: {
-              ...Bun.env,
-              STATIC_RENDEZVOUS: directory,
-              FAIL_STATIC: failure,
-              PATH: `${directory}:${Bun.env.PATH}`,
-            },
-          }
-        );
-
-        expect(result.exitCode).toBe(failure === "" ? 0 : 1);
-
-        const labels = {
-          "": "",
-          rules: "Lint rule regressions",
-          types: "Format",
-          compiler: "oxlint type-aware",
-          suppressions: "Lint suppressions",
-        };
-
-        expect(new TextDecoder().decode(result.stderr)).toContain(labels[failure]);
-      }
+      expect(calls).toEqual([
+        `unset ${cli}`,
+        `unset ${server}`,
+        "unset run --cwd apps/web test:coverage --maxWorkers=2",
+        "unset run test:ci-tools --maxWorkers=2",
+        "unset run test:contracts --maxWorkers=2",
+      ]);
+      expect(
+        events
+          .filter((event) => event.endsWith(cliTests) || event.endsWith(serverTests))
+          .slice(0, 2)
+      ).toEqual([`start ${cliTests}`, `start ${serverTests}`]);
     })
-);
+  );
+
+  it.effect("runs the static setup and lints alone, then every other check despite failures", () =>
+    Effect.gen(function* () {
+      const { calls, events, peak, ...outcome } = yield* verify("static", [
+        "run lint:rules",
+        "run lint:type-aware",
+        "run typecheck",
+        "run lint:suppressions",
+        "run format:check",
+      ]);
+
+      expect(outcome).toEqual({
+        exitCode: 1,
+        failed: [
+          "  - Format",
+          "  - Lint rule regressions",
+          "  - Lint suppressions",
+          "  - Project-reference build",
+          "  - oxlint type-aware",
+          "Repository verification failed:",
+        ],
+      });
+      expect(events.slice(0, 6)).toEqual([
+        ...serially("Install dependency graph analyzer"),
+        ...serially("Lint rule regressions"),
+        ...serially("oxlint type-aware"),
+      ]);
+      expect(peak).toBeGreaterThan(1);
+      expect(calls.filter((call) => !call.startsWith("4 "))).toEqual([
+        "1 run lint:type-aware",
+        "unset install --frozen-lockfile",
+      ]);
+      expect(calls).toContain("4 run lint:dependencies");
+      expect(calls).toHaveLength(events.length / 2);
+    })
+  );
+});

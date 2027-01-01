@@ -4,28 +4,23 @@ import { RefreshButton } from "@/ui/components/refresh-button";
 import { BudgetWriteFeedback } from "./write-feedback";
 import "@/ui/components/budget-layout.css";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { ArrowDown01Icon, Settings01Icon } from "@hugeicons/core-free-icons";
+import ArrowDown01Icon from "@hugeicons/core-free-icons/ArrowDown01Icon";
+import Settings01Icon from "@hugeicons/core-free-icons/Settings01Icon";
 import { lazyRouteComponent, useNavigate } from "@tanstack/react-router";
 import { Option } from "effect";
 import { type JSX, Suspense, useState } from "react";
 import { PendingRead } from "@/ui/components/pending-read";
 import { Button } from "@/ui/components/button";
-import { Badge } from "@/ui/components/badge";
 import { RecordToolbar, WorkspaceColumns, WorkspaceHeader } from "@/ui/components/workspace-layout";
 import { WorkspacePanel } from "@/ui/components/workspace-panel";
+import { defaultBudgetGroup } from "@/transport/client";
 import { BudgetBalance } from "@/ui/components/budget-meter";
-import { type BudgetStatus, budgetFigures, defaultBudgetGroup } from "./presentation";
+import { type BudgetStatus, budgetFigures } from "./presentation";
 import { BudgetRow } from "./row";
 import { BudgetTotals } from "./totals";
 import { UnbudgetedSpending } from "./unbudgeted-spending";
 import { BudgetSummary } from "./summary";
-import {
-  type BudgetEditing,
-  type WorkspaceProps,
-  categoryFor,
-  currentBudgetMonth,
-  groupFor,
-} from "./model";
+import { type BudgetEditing, type WorkspaceProps, categoryFor, currentBudgetMonth } from "./model";
 import { MonthPicker } from "@/ui/components/month-picker";
 import { monthLabel } from "@/ui/month-labels";
 
@@ -57,13 +52,15 @@ const BudgetToolbar = ({ props, controller }: ViewProps): JSX.Element => {
         disabled={controller.navigationDisabled}
         variant="outline"
       />
-      <Button
-        variant="outline"
-        disabled={controller.navigationDisabled || props.month === currentBudgetMonth(props.user)}
-        onClick={() => move(currentBudgetMonth(props.user))}
-      >
-        Hoy
-      </Button>
+      {props.month === currentBudgetMonth(props.user) ? null : (
+        <Button
+          variant="outline"
+          disabled={controller.navigationDisabled}
+          onClick={() => move(currentBudgetMonth(props.user))}
+        >
+          Hoy
+        </Button>
+      )}
       <RefreshButton
         variant="outline"
         disabled={controller.saveState === "saving"}
@@ -86,9 +83,7 @@ const BudgetFeedback = ({ props, controller }: ViewProps): JSX.Element => (
     <BudgetInlineRecovery controller={controller} />
     {props.report.initialized === false && props.report.statuses.length > 0 ? (
       <div className="flex flex-wrap items-center gap-3">
-        <p className="text-sm text-muted-foreground">
-          Plan heredado del mes anterior. Sin acumulación de saldos.
-        </p>
+        <p className="text-sm text-muted-foreground">Plan heredado del mes anterior.</p>
         <Button
           contentLayout="wrap"
           variant="outline"
@@ -153,21 +148,20 @@ const BudgetPanel = ({
     }
     onClose={controller.closeEditor}
     title="Configurar presupuesto"
-    description="Categoría, importe y grupo del plan mensual."
   >
     {Option.match(controller.draft, {
       onNone: () => <BudgetSummary report={props.report} user={props.user} />,
       onSome: (draft) => (
         <Suspense fallback={<PendingRead label="Cargando configuración" />}>
           <BudgetEditor
-            key={`${draft.category.id}:${Option.isSome(draft.groupCategoryIds) ? "group" : "category"}`}
+            key={`${Option.match(draft.budget, { onNone: () => draft.category.id, onSome: ({ id }) => id })}:${Option.isSome(draft.wholeGroup) ? "group" : "category"}`}
             draft={draft}
             month={props.month}
-            groups={groups}
-            groupCurrencies={props.report.statuses.map((status) => ({
-              group: groupFor({ status, categories: props.categories }),
-              currency: status.budget.cap.currency,
-            }))}
+            groups={Option.isNone(draft.wholeGroup) ? groups : []}
+            groupCurrencies={[
+              ...props.report.statuses.map(({ budget }) => budget),
+              ...props.budgets,
+            ].map(({ groupName, cap }) => ({ group: groupName, currency: cap.currency }))}
             disabled={controller.disabled}
             onClose={controller.closeEditor}
             onSubmit={controller.write}
@@ -194,14 +188,12 @@ const BudgetHead = (): JSX.Element => (
 
 type GroupHeadingProps = Readonly<{
   group: string;
-  currencies: ReadonlyArray<BudgetStatus["budget"]["cap"]["currency"]>;
   statuses: ReadonlyArray<BudgetStatus>;
   locale: string;
 }>;
 
 const GroupHeading = ({
   group,
-  currencies,
   statuses,
   locale,
   open,
@@ -231,15 +223,8 @@ const GroupHeading = ({
             strokeWidth={1.5}
             className={open ? "shrink-0" : "shrink-0 -rotate-90"}
           />
-          <span className="flex min-w-0 flex-wrap items-center gap-2">
-            <span className="budget-name" title={group}>
-              {group}
-            </span>
-            {currencies.map((currency) => (
-              <Badge key={currency} variant="secondary">
-                {currency}
-              </Badge>
-            ))}
+          <span className="budget-name" title={group}>
+            {group}
           </span>
         </Button>
       </h2>
@@ -258,7 +243,7 @@ const Unbudgeted = ({
 }: ViewProps & Readonly<{ group: string }>): JSX.Element => {
   const categories = props.categories.filter(
     (category) =>
-      defaultBudgetGroup(category.label) === group &&
+      defaultBudgetGroup(category.id) === group &&
       !props.report.statuses.some((status) => status.budget.categoryId === category.id)
   );
 
@@ -329,9 +314,7 @@ const BudgetGroup = ({
 }: ViewProps & Readonly<{ group: string }>): JSX.Element => {
   const [open, setOpen] = useState(props.report.statuses.length <= expandedRowLimit);
 
-  const statuses = props.report.statuses.filter(
-    (status) => groupFor({ status, categories: props.categories }) === group
-  );
+  const statuses = props.report.statuses.filter((status) => status.budget.groupName === group);
 
   const currencies = [...new Set(statuses.map((status) => status.budget.cap.currency))];
 
@@ -342,7 +325,6 @@ const BudgetGroup = ({
     >
       <GroupHeading
         group={group}
-        currencies={currencies}
         statuses={statuses}
         locale={props.user.locale}
         open={open}
@@ -399,10 +381,6 @@ export const BudgetWorkspace = (props: WorkspaceProps): JSX.Element => {
           <BudgetToolbar props={props} controller={controller} />
           <div className="budget-table-container">
             <div className="budget-table gap-4">
-              <p className="col-span-full text-sm text-muted-foreground">
-                Los grupos muestran solo categorías con presupuesto en la moneda del plan. El total
-                del mes incluye también los gastos sin presupuesto.
-              </p>
               <BudgetHead />
               {groups.map((group) => (
                 <BudgetGroup key={group} group={group} props={props} controller={controller} />
@@ -448,11 +426,11 @@ const GroupFigures = ({
 
 const workspaceGroups = (props: WorkspaceProps): ReadonlyArray<string> => [
   ...new Set([
-    ...props.report.statuses.map((status) => groupFor({ status, categories: props.categories })),
+    ...props.report.statuses.map((status) => status.budget.groupName),
     ...props.categories.flatMap((category) =>
       props.report.statuses.some((status) => status.budget.categoryId === category.id)
         ? []
-        : [defaultBudgetGroup(category.label)]
+        : [defaultBudgetGroup(category.id)]
     ),
   ]),
 ];

@@ -12,7 +12,7 @@ export const UserId = Schema.String.check(Schema.isUUID())
 
 export type UserId = typeof UserId.Type;
 
-export const AuthenticationProvider = Schema.Literals(["google", "microsoft"]);
+export const AuthenticationProvider = Schema.Literals(["google", "microsoft", "apple"]);
 
 export type AuthenticationProvider = typeof AuthenticationProvider.Type;
 

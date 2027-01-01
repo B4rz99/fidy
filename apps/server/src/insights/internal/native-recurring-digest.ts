@@ -14,10 +14,10 @@ import {
   ScheduleVersion,
 } from "~/insights/model.pure";
 import { captureConfirmationDay, recurringDigestTiming } from "~/insights/decisions.pure";
-import { UserContext, type UserId } from "~/identity/model.pure";
+import { UserContext, UserId } from "~/identity/model.pure";
 import { IanaTimeZone } from "~/kernel/context.pure";
 import { RecurringSeriesConfirmed } from "~/recurring/model.pure";
-import { protectConsentStatement } from "~/consent/operations";
+import { laterProcessingRenewal, protectConsentStatement } from "~/consent/operations";
 import { preserveStoreAlarm, withStoreAdmission } from "~/runtime/sqlite/sqlite";
 import { newId } from "~/secret-material/secret-material";
 import { presentation, sortedDigestItems } from "./recurring-presentation";
@@ -39,12 +39,12 @@ const sourceRow = Schema.Struct({
   confirmed_at_ms: Schema.Int,
   valid: Schema.Literals([0, 1]),
   digest_excluded: Schema.NullOr(Schema.Literals([0, 1])),
-  context: Schema.fromJsonString(Schema.toCodecJson(UserContext)),
+  context: UserContext.pipe(Schema.toCodecJson, Schema.fromJsonString),
   confirmation_json: Schema.NullOr(Schema.String),
 });
 
 const instruction = Schema.Struct({
-  user_id: Schema.String,
+  user_id: UserId,
   id: ScheduleId,
   revision: ScheduleVersion,
   grant_id: Schema.String,
@@ -68,7 +68,7 @@ const eligible = Effect.fn(function* (row: Source) {
   }
 
   const original = yield* Schema.decodeEffect(
-    Schema.fromJsonString(Schema.toCodecJson(RecurringSeriesConfirmed))
+    RecurringSeriesConfirmed.pipe(Schema.toCodecJson, Schema.fromJsonString)
   )(row.confirmation_json);
 
   if (
@@ -109,10 +109,19 @@ const freezeDay = Effect.fn(function* (
   const [closed] =
     yield* sql`SELECT event_id FROM recurring_digest_days WHERE from_ms=${day.from.epochMilliseconds} AND to_ms=${day.toExclusive.epochMilliseconds}`;
 
+  const timing = recurringDigestTiming(day);
+
+  const renewal = laterProcessingRenewal({
+    user: held.user_id,
+    scheduledAtMs: timing.scheduledAt.epochMilliseconds,
+  });
+
+  const missed = (yield* sql.unsafe(renewal.sql, renewal.params)).length > 0;
+
   const matches = yield* Effect.forEach(
     sources,
     Effect.fnUntraced(function* (row) {
-      const match = yield* eligible(row);
+      const match = missed ? Option.none() : yield* eligible(row);
       const included = Option.isSome(match) && closed === undefined;
       const disposition = sourceDecision(included, row);
       yield* sql`INSERT INTO recurring_digest_claims VALUES(${row.confirmation_id},${day.from.epochMilliseconds},${day.toExclusive.epochMilliseconds},${disposition})`;
@@ -140,11 +149,11 @@ const freezeDay = Effect.fn(function* (
       serviceMarket: first.context.serviceMarket,
       locale: first.context.locale,
       payload,
-      ...recurringDigestTiming(day),
+      ...timing,
     });
 
     const event = yield* Schema.encodeEffect(
-      Schema.fromJsonString(Schema.toCodecJson(InsightEvent))
+      InsightEvent.pipe(Schema.toCodecJson, Schema.fromJsonString)
     )({
       id,
       kind: "new-recurring-series",
@@ -157,7 +166,7 @@ const freezeDay = Effect.fn(function* (
     });
 
     yield* sql`INSERT INTO insight_events(user_id,id,schedule_id,revision,scheduled_ms,event_json) VALUES(${held.user_id},${id},${held.id},${held.revision},${report.scheduledAt.epochMilliseconds},${event})`;
-    yield* sql`INSERT INTO recurring_digest_reports VALUES(${id},${yield* Schema.encodeEffect(Schema.fromJsonString(Schema.toCodecJson(RecurringDigestReport)))(report)})`;
+    yield* sql`INSERT INTO recurring_digest_reports VALUES(${id},${yield* Schema.encodeEffect(RecurringDigestReport.pipe(Schema.toCodecJson, Schema.fromJsonString))(report)})`;
     yield* sql`INSERT INTO category_alert_groups VALUES(${id},${held.grant_id},${presentation(report)},${report.expiresAt.epochMilliseconds},${report.scheduledAt.epochMilliseconds})`;
   }
 

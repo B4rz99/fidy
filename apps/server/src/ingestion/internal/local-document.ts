@@ -7,8 +7,14 @@ import { activeProUserCondition } from "~/access-tier/operations";
 import { protectConsentStatement } from "~/consent/operations";
 import { ConsentSubject } from "~/consent/declarations";
 import { UserId } from "~/identity/model.pure";
-import { knownUnsupportedStatementBytes, statementSourceFormat } from "~/ingestion/operations";
+import { hourMs } from "~/kernel/time.pure";
 import {
+  knownUnsupportedStatementBytes,
+  receiptPhotoType,
+  statementSourceFormat,
+} from "~/ingestion/operations";
+import {
+  SubmittedFileFormat,
   maximumOutstandingStatementSubmissions,
   maximumStatementSubmissionsPerHour,
   statementParserRevision,
@@ -18,17 +24,23 @@ import { OutboundHttp } from "~/outbound-http/operations";
 import { settleObservedOriginal, trackOriginalPut } from "./original-writers";
 import { resumePrivateUpload, userPrivateObjectPrefix } from "~/private-objects/private-objects";
 import { preserveStoreAlarm, withStoreCapacity } from "~/runtime/sqlite/sqlite";
+import type { StoreAlarm } from "~/runtime/sqlite/sqlite-contract";
 import { newId } from "~/secret-material/secret-material";
 
 import {
   type LocalIngestionEnvironment,
   NativeStatementDocument,
 } from "~/ingestion/ingestion-contract";
-import { retrieveHeldStatementMedia } from "./statement-document";
+import { retrieveWhatsAppMedia } from "./statement-document";
 
 const isResponse = Schema.is(Schema.instanceOf(Response));
 
+const statementIds = Schema.Array(Schema.String).pipe(Schema.fromJsonString);
+
 const timestampResolutionMs = 1000;
+
+export const newStatementKey = (user: UserId): string =>
+  userPrivateObjectPrefix(user) + "staging/statement/v1/" + newId();
 
 const serverErrorStatus = 500,
   forbidden = 403,
@@ -37,11 +49,9 @@ const serverErrorStatus = 500,
 
 export const stageRetryMs = 60000;
 
-const hourMs = 3_600_000;
-
 const rowSchema = Schema.Struct({
   id: Schema.String,
-  media_id: Schema.String,
+  media_id: Schema.NullOr(Schema.String),
   endpoint: Schema.String,
   occurred_at_ms: Schema.Int,
   expires_at_ms: Schema.Int,
@@ -52,10 +62,19 @@ const rowSchema = Schema.Struct({
 
 type Document = typeof NativeStatementDocument.Type;
 
+export type CapacityRefusal = "free-statement-used" | "too-many-files";
+
 type Origin = (
-  doc: Document,
-  storage: DurableObjectStorage
-) => Effect.Effect<Option.Option<Response>, CanonicalAdmissionUnavailable, SqliteClient>;
+  arrival: Readonly<{
+    doc: Document;
+    refusal: Option.Option<CapacityRefusal>;
+    storage: DurableObjectStorage;
+  }>
+) => Effect.Effect<
+  Option.Option<Response>,
+  CanonicalAdmissionUnavailable,
+  SqliteClient | StoreAlarm
+>;
 
 const live = Effect.fn(function* (doc: Document, current: number) {
   const sql = yield* SqliteClient;
@@ -110,15 +129,19 @@ const resumeDocument = Effect.fn(function* (
   return submission === undefined ? row : new Response(null, { status: 202 });
 });
 
-const availableCapacity = Effect.fn(function* (doc: Document, current: number) {
+export const capacityRefusal = Effect.fn(function* (
+  userId: UserId,
+  current: number,
+  kind: "statement" | "photo" = "statement"
+) {
   const sql = yield* SqliteClient;
-  const pro = activeProUserCondition({ userId: doc.userId, nowEpochMs: current });
+  const pro = activeProUserCondition({ userId, nowEpochMs: current });
 
   const [admission] = yield* sql.unsafe(
     `SELECT ${pro.sql} AS pro,EXISTS(SELECT 1 FROM statement_backfill WHERE user_id=?) AS reserved,
-    (SELECT COUNT(*) FROM statement_documents WHERE user_id=? AND received_at_ms>?) AS recent,
-    (SELECT count(*) FROM statement_documents d LEFT JOIN statement_submissions s ON s.id=d.id WHERE d.user_id=? AND d.expires_at_ms>? AND d.unsupported=0 AND d.disposition=0 AND (s.id IS NULL OR s.status IN ('queued','processing'))) AS pending`,
-    [...pro.params, doc.userId, doc.userId, current - hourMs, doc.userId, current]
+    (SELECT COUNT(*) FROM statement_documents WHERE user_id=? AND kind=? AND received_at_ms>?) AS recent,
+    (SELECT count(*) FROM statement_documents d LEFT JOIN statement_submissions s ON s.id=d.id WHERE d.user_id=? AND d.kind=? AND d.expires_at_ms>? AND d.unsupported=0 AND d.disposition=0 AND (s.id IS NULL OR s.status IN ('queued','processing'))) AS pending`,
+    [...pro.params, userId, userId, kind, current - hourMs, userId, kind, current]
   );
 
   const budget = yield* Schema.decodeUnknownEffect(
@@ -130,18 +153,116 @@ const availableCapacity = Effect.fn(function* (doc: Document, current: number) {
     })
   )(admission);
 
-  if (budget.pro === 0 && budget.reserved === 1) {
-    return { refused: new Response(null, { status: 402 }) };
+  if (kind === "statement" && budget.pro === 0 && budget.reserved === 1) {
+    return Option.some<CapacityRefusal>("free-statement-used");
   }
 
-  if (
-    budget.recent >= maximumStatementSubmissionsPerHour ||
+  return budget.recent >= maximumStatementSubmissionsPerHour ||
     budget.pending >= maximumOutstandingStatementSubmissions
-  ) {
-    return { refused: new Response(null, { status: 429 }) };
+    ? Option.some<CapacityRefusal>("too-many-files")
+    : Option.none<CapacityRefusal>();
+});
+
+export const holdFreeStatement = Effect.fn(function* ({
+  id,
+  user,
+  current,
+}: Readonly<{ id: string; user: UserId; current: number }>) {
+  const sql = yield* SqliteClient;
+  const pro = activeProUserCondition({ userId: user, nowEpochMs: current });
+
+  yield* sql.unsafe(
+    `INSERT INTO statement_backfill(user_id,submission_id) SELECT ?,? WHERE NOT(${pro.sql})`,
+    [user, id, ...pro.params]
+  );
+});
+
+type RestoredStatements = Readonly<{
+  statements: ReadonlySet<string>;
+  user: UserId;
+  current: number;
+}>;
+
+const ReleasedStatement = Schema.Struct({ id: Schema.String, taken: Schema.Int });
+
+const releasedFreeStatements = Effect.fn(function* ({
+  statements,
+  user,
+  current,
+}: RestoredStatements) {
+  const sql = yield* SqliteClient;
+  const pro = activeProUserCondition({ userId: user, nowEpochMs: current });
+  const ids = yield* Schema.encodeEffect(statementIds)([...statements]);
+
+  const released = yield* sql.unsafe(
+    `SELECT s.id,EXISTS(SELECT 1 FROM statement_backfill WHERE user_id=s.user_id) AS taken FROM statement_submissions s
+    WHERE s.user_id=? AND s.used_free_statement=1 AND s.id IN(SELECT value FROM json_each(?)) AND NOT(${pro.sql})
+    AND NOT EXISTS(SELECT 1 FROM statement_backfill WHERE submission_id=s.id)`,
+    [user, ids, ...pro.params]
+  );
+
+  return yield* Schema.decodeUnknownEffect(Schema.Array(ReleasedStatement))(released);
+});
+
+const isTaken = (released: ReadonlyArray<typeof ReleasedStatement.Type>): boolean =>
+  released.length > 1 || released.some(({ taken }) => taken === 1);
+
+export const mayReclaimFreeStatement = Effect.fn(function* (restored: RestoredStatements) {
+  return !isTaken(yield* releasedFreeStatements(restored));
+});
+
+export const reclaimFreeStatement = Effect.fn(function* (restored: RestoredStatements) {
+  const released = yield* releasedFreeStatements(restored);
+
+  if (isTaken(released)) {
+    return yield* new CanonicalAdmissionUnavailable({ cause: "free_statement" });
   }
 
-  return budget;
+  yield* Effect.forEach(released, ({ id }) => holdFreeStatement({ ...restored, id }), {
+    discard: true,
+  });
+});
+
+export const releaseFreeStatement = Effect.fn(function* (current: number) {
+  const sql = yield* SqliteClient;
+
+  yield* sql`DELETE FROM statement_backfill WHERE consumed_at_ms IS NULL AND NOT EXISTS(SELECT 1 FROM statement_documents WHERE id=submission_id AND expires_at_ms>${current}) AND NOT EXISTS(SELECT 1 FROM ingestion_review_items r WHERE r.statement_submission_id=submission_id AND coalesce(r.workspace_state,'pending')='pending' AND r.evidence_expires_at_ms>${current})`;
+});
+
+const holdDocument = Effect.fn(function* (
+  doc: Document,
+  { current, attemptedAt }: Readonly<{ current: number; attemptedAt: number }>,
+  storage: DurableObjectStorage
+) {
+  const sql = yield* SqliteClient;
+
+  const id = newId(),
+    expires = doc.occurredAt + statementStagingLifetimeMilliseconds,
+    key = newStatementKey(UserId.make(doc.userId));
+
+  yield* sql`INSERT INTO statement_documents VALUES(${id},${doc.userId},${doc.portfolio},${doc.bsuid},${doc.message},${doc.endpoint},${doc.mediaId},${doc.occurredAt},${doc.receivedAt},${expires},${key},${attemptedAt},0,0,'statement',0)`;
+
+  yield* holdFreeStatement({ id, user: UserId.make(doc.userId), current });
+  yield* preserveStoreAlarm(storage, Math.min(expires, attemptedAt + stageRetryMs));
+
+  return {
+    id,
+    object_key: key,
+    unsupported: 0,
+    disposition: 0,
+    expires_at_ms: expires,
+    media_id: doc.mediaId,
+    endpoint: doc.endpoint,
+    occurred_at_ms: doc.occurredAt,
+  };
+});
+
+export const holdWaitingDocument = Effect.fn(function* (
+  doc: Document,
+  current: number,
+  storage: DurableObjectStorage
+) {
+  yield* holdDocument(doc, { current, attemptedAt: current - stageRetryMs }, storage);
 });
 
 const reserve = Effect.fn(function* (
@@ -160,40 +281,85 @@ const reserve = Effect.fn(function* (
     return yield* resumeDocument(yield* Schema.decodeUnknownEffect(rowSchema)(prior), doc, current);
   }
 
-  const budget = yield* availableCapacity(doc, current);
-
-  if ("refused" in budget) return budget.refused;
-
   if (Option.isNone(origin)) return new Response(null, { status: conflict });
-  const refused = yield* origin.value(doc, storage);
+  const refusal = yield* capacityRefusal(UserId.make(doc.userId), current);
+  const answered = yield* origin.value({ doc, refusal, storage });
 
-  if (Option.isSome(refused)) return refused.value;
-
-  const id = newId(),
-    expires = doc.occurredAt + statementStagingLifetimeMilliseconds,
-    key = userPrivateObjectPrefix(UserId.make(doc.userId)) + "staging/statement/v1/" + newId();
-
-  yield* sql`INSERT INTO statement_documents VALUES(${id},${doc.userId},${doc.portfolio},${doc.bsuid},${doc.message},${doc.endpoint},${doc.mediaId},${doc.occurredAt},${doc.receivedAt},${expires},${key},${current},0,0)`;
-
-  if (budget.pro === 0) yield* sql`INSERT INTO statement_backfill VALUES(${doc.userId},${id},NULL)`;
-  yield* preserveStoreAlarm(storage, Math.min(expires, current + stageRetryMs));
-
-  return {
-    id,
-    object_key: key,
-    unsupported: 0,
-    disposition: 0,
-    expires_at_ms: expires,
-    media_id: doc.mediaId,
-    endpoint: doc.endpoint,
-    occurred_at_ms: doc.occurredAt,
-  };
+  return Option.isSome(answered)
+    ? answered.value
+    : yield* holdDocument(doc, { current, attemptedAt: current }, storage);
 });
 
 const storedMaterial = Schema.Struct({
   sha256: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)),
-  format: Schema.Literals(["csv", "xlsx"]),
+  format: SubmittedFileFormat,
   purpose: Schema.Literal("statement"),
+});
+
+type TrackedPut = ReturnType<typeof trackOriginalPut>;
+
+type Original = Readonly<{ user: UserId; key: string; expiresAt: number }>;
+
+export const observeOriginal = Effect.fn(function* (bucket: R2Bucket, key: string) {
+  const head = Option.fromNullOr(yield* Effect.tryPromise(() => bucket.head(key)));
+
+  yield* settleObservedOriginal("statement", key, head);
+
+  const material = Option.gen(function* () {
+    const object = yield* head;
+    const stored = yield* Schema.decodeUnknownOption(storedMaterial)(object.customMetadata);
+    const checksum = yield* Option.fromUndefinedOr(object.checksums.sha256);
+
+    return new Uint8Array(checksum).toHex() === stored.sha256
+      ? { sha256: stored.sha256, sourceFormat: stored.format, byteLength: object.size }
+      : yield* Option.none();
+  });
+
+  return { head, material };
+});
+
+export const storeOriginal = Effect.fn(function* <E, R>(
+  { user, key, expiresAt }: Original,
+  { bytes, sha256 }: Readonly<{ bytes: Uint8Array; sha256: string }>,
+  {
+    bucket,
+    head,
+    authorise,
+  }: Readonly<{
+    bucket: R2Bucket;
+    head: Option.Option<R2Object>;
+    authorise: Effect.Effect<boolean, E, R>;
+  }>
+) {
+  const sourceFormat = Option.isSome(receiptPhotoType(bytes))
+    ? "photo"
+    : statementSourceFormat(bytes);
+
+  yield* resumePrivateUpload<E | Effect.Error<TrackedPut>, R | Effect.Services<TrackedPut>>(
+    {
+      bucket,
+      userId: user,
+      put: (target, content, options) =>
+        trackOriginalPut(
+          { bucket, kind: "statement", user },
+          { key: target, bytes: content, options }
+        ),
+      key,
+      bytes,
+      metadata: {
+        purpose: "statement",
+        format: sourceFormat,
+        sha256,
+        expiresAtMs: String(expiresAt),
+      },
+      digest: Option.some(Uint8Array.fromHex(sha256)),
+      predecessor: Option.none(),
+      authorise,
+    },
+    head
+  );
+
+  return { sha256, sourceFormat, byteLength: bytes.length };
 });
 
 const stageDocument = Effect.fn(function* (
@@ -202,74 +368,68 @@ const stageDocument = Effect.fn(function* (
   { env, current }: { env: LocalIngestionEnvironment; current: number }
 ) {
   const bucket = env.STATEMENT_STAGING_BUCKET;
+  const user = UserId.make(doc.userId);
 
-  if (
-    !row.object_key.startsWith(
-      userPrivateObjectPrefix(UserId.make(doc.userId)) + "staging/statement/v1/"
-    )
-  ) {
+  if (!row.object_key.startsWith(userPrivateObjectPrefix(user) + "staging/statement/v1/")) {
     return new Response(null, { status: 409 });
   }
 
-  const head = yield* Effect.tryPromise(() => bucket.head(row.object_key));
-  yield* settleObservedOriginal("statement", row.object_key, Option.fromNullOr(head));
-  const stored = Schema.decodeUnknownOption(storedMaterial)(head?.customMetadata);
+  const { head, material } = yield* observeOriginal(bucket, row.object_key);
 
-  if (
-    head !== null &&
-    Option.isSome(stored) &&
-    head.checksums.sha256 !== undefined &&
-    new Uint8Array(head.checksums.sha256).toHex() === stored.value.sha256
-  ) {
-    return {
-      sha256: stored.value.sha256,
-      sourceFormat: stored.value.format,
-      byteLength: head.size,
-    };
-  }
+  if (Option.isSome(material)) return material.value;
 
   const httpClient = yield* HttpClient.HttpClient;
 
-  const media = yield* retrieveHeldStatementMedia({
+  const media = yield* retrieveWhatsAppMedia({
     outbound: OutboundHttp.kapso({ httpClient, apiKey: Redacted.make(env.KAPSO_API_KEY) }),
     mediaId: doc.mediaId,
     businessPhoneNumberId: doc.endpoint,
     current,
-  });
-
-  if (knownUnsupportedStatementBytes(media.bytes)) return new Response(null, { status: 422 });
-  const sha = media.sha256;
-  const format = statementSourceFormat(media.bytes);
-  yield* resumePrivateUpload(
-    {
-      bucket,
-      userId: doc.userId,
-      put: (key, bytes, options) =>
-        trackOriginalPut({ bucket, kind: "statement", user: doc.userId }, { key, bytes, options }),
-      key: row.object_key,
-      bytes: media.bytes,
-      metadata: {
-        purpose: "statement",
-        format,
-        sha256: sha,
-        expiresAtMs: String(row.expires_at_ms),
-      },
-      digest: Option.some(Uint8Array.fromHex(sha)),
-      predecessor: Option.none(),
-      authorise: Effect.flatMap(Clock.currentTimeMillis, (now) => live(doc, now)),
-    },
-    Option.fromNullOr(head)
+  }).pipe(
+    Effect.catchTag("WhatsAppMediaTooLarge", () =>
+      Effect.succeed(new Response(null, { status: unprocessable }))
+    )
   );
 
-  return { sha256: sha, sourceFormat: format, byteLength: media.bytes.length };
+  if (isResponse(media)) return media;
+
+  if (knownUnsupportedStatementBytes(media.bytes)) return new Response(null, { status: 422 });
+
+  return yield* storeOriginal({ user, key: row.object_key, expiresAt: row.expires_at_ms }, media, {
+    bucket,
+    head,
+    authorise: Effect.flatMap(Clock.currentTimeMillis, (now) => live(doc, now)),
+  });
 });
 
-const refuseUnsupported = Effect.fn(function* (id: string, user: string) {
+export const insertSubmission = Effect.fn(function* (
+  { id, user, key, expiresAt }: Original & Readonly<{ id: string }>,
+  { sha256, sourceFormat, byteLength }: Effect.Success<ReturnType<typeof storeOriginal>>,
+  {
+    message,
+    stagedAt,
+    current,
+  }: Readonly<{ message: Option.Option<string>; stagedAt: number; current: number }>
+) {
+  const sql = yield* SqliteClient;
+
+  yield* sql`INSERT INTO statement_staging_objects(id,user_id,object_key,byte_length,sha256,status,created_at_ms,expires_at_ms,published_submission_id,source_format)
+      VALUES(${id},${user},${key},${byteLength},${sha256},'published',${stagedAt},${expiresAt},${id},${sourceFormat}) ON CONFLICT(id) DO NOTHING`;
+  yield* sql`INSERT INTO statement_submissions(id,user_id,idempotency_key,staging_id,submitted_at_ms,source_format,parser_revision,service_market,locale,time_zone,retention_expires_at_ms,work_published_at_ms,hosted_session_id,hosted_turn_id,hosted_expires_at_ms,used_free_statement)
+      SELECT ${id},id,${id},${id},${current},${sourceFormat},${statementParserRevision},service_market,locale,time_zone,${expiresAt},${current},origin.session_id,origin.turn_id,min(origin.expires_at_ms,${expiresAt}),EXISTS(SELECT 1 FROM statement_backfill WHERE submission_id=${id}) FROM users LEFT JOIN statement_document_origins origin ON origin.user_id=users.id AND origin.message=${Option.getOrNull(message)} WHERE users.id=${user} ON CONFLICT(id) DO NOTHING`;
+});
+
+const refuseUnsupported = Effect.fn(function* (
+  id: string,
+  user: string,
+  storage: DurableObjectStorage
+) {
   const sql = yield* SqliteClient;
   yield* withStoreCapacity("required")(
     Effect.gen(function* () {
       yield* sql`UPDATE statement_documents SET unsupported=1,last_stage_attempt_at_ms=expires_at_ms WHERE id=${id} AND user_id=${user}`;
       yield* sql`DELETE FROM statement_backfill WHERE user_id=${user} AND submission_id=${id} AND consumed_at_ms IS NULL`;
+      yield* preserveStoreAlarm(storage, yield* Clock.currentTimeMillis);
     })
   );
 
@@ -304,11 +464,10 @@ const publishDocument = Effect.fn(function* (
 
   if (isResponse(material)) {
     return material.status === unprocessable
-      ? yield* refuseUnsupported(row.id, doc.userId)
+      ? yield* refuseUnsupported(row.id, doc.userId, storage)
       : material;
   }
 
-  const { sha256, sourceFormat, byteLength } = material;
   const sql = yield* SqliteClient;
 
   return yield* withStoreCapacity("growth")(
@@ -324,10 +483,16 @@ const publishDocument = Effect.fn(function* (
         return new Response(null, { status: 403 });
       }
 
-      yield* sql`INSERT INTO statement_staging_objects(id,user_id,object_key,byte_length,sha256,status,created_at_ms,expires_at_ms,published_submission_id,source_format)
-      VALUES(${row.id},${doc.userId},${row.object_key},${byteLength},${sha256},'published',${doc.occurredAt},${row.expires_at_ms},${row.id},${sourceFormat}) ON CONFLICT(id) DO NOTHING`;
-      yield* sql`INSERT INTO statement_submissions(id,user_id,idempotency_key,staging_id,submitted_at_ms,source_format,parser_revision,service_market,locale,time_zone,retention_expires_at_ms,work_published_at_ms,hosted_session_id,hosted_turn_id,hosted_expires_at_ms)
-      SELECT ${row.id},id,${row.id},${row.id},${now},${sourceFormat},${statementParserRevision},service_market,locale,time_zone,${row.expires_at_ms},${now},origin.session_id,origin.turn_id,min(origin.expires_at_ms,${row.expires_at_ms}) FROM users LEFT JOIN statement_document_origins origin ON origin.user_id=users.id AND origin.message=${doc.message} WHERE users.id=${doc.userId} ON CONFLICT(id) DO NOTHING`;
+      yield* insertSubmission(
+        {
+          id: row.id,
+          user: UserId.make(doc.userId),
+          key: row.object_key,
+          expiresAt: row.expires_at_ms,
+        },
+        material,
+        { message: Option.some(doc.message), stagedAt: doc.occurredAt, current: now }
+      );
       yield* preserveStoreAlarm(storage, now);
 
       return new Response(null, { status: 202 });
@@ -389,7 +554,7 @@ export const recoverDocumentStages = Effect.fn(function* (
   const sql = yield* SqliteClient;
 
   const rows = yield* withStoreCapacity("required")(
-    sql`UPDATE statement_documents SET last_stage_attempt_at_ms=${current} WHERE id IN(SELECT d.id FROM statement_documents d WHERE d.last_stage_attempt_at_ms<=${current - stageRetryMs} AND d.expires_at_ms>${current} AND NOT EXISTS(SELECT 1 FROM statement_submissions s WHERE s.id=d.id) ORDER BY d.last_stage_attempt_at_ms LIMIT 8) RETURNING id,user_id AS userId,portfolio,bsuid,message,endpoint,media_id AS mediaId,occurred_at_ms AS occurredAt,received_at_ms AS receivedAt`
+    sql`UPDATE statement_documents SET last_stage_attempt_at_ms=${current} WHERE id IN(SELECT d.id FROM statement_documents d WHERE NOT EXISTS(SELECT 1 FROM erasure_requests) AND d.message IS NOT NULL AND d.last_stage_attempt_at_ms<=${current - stageRetryMs} AND d.expires_at_ms>${current} AND NOT EXISTS(SELECT 1 FROM statement_submissions s WHERE s.id=d.id) ORDER BY d.last_stage_attempt_at_ms LIMIT 8) RETURNING id,user_id AS userId,portfolio,bsuid,message,endpoint,media_id AS mediaId,occurred_at_ms AS occurredAt,received_at_ms AS receivedAt`
   );
 
   let failed = 0;

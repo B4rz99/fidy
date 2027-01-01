@@ -12,18 +12,6 @@ export type Category = CanonicalSuccess<"categories.listCategories">["data"][num
 
 export type CurrentUser = CanonicalSuccess<"identity.getCurrentUser">["data"];
 
-export const defaultBudgetGroup = (label: string): string => {
-  if (["Vivienda", "Servicios"].includes(label)) return "Hogar";
-
-  if (["Restaurantes", "Domicilios", "Mercado"].includes(label)) return "Alimentación";
-
-  if (["Transporte", "Viajes"].includes(label)) return "Movilidad";
-
-  if (["Salud", "Educación"].includes(label)) return "Bienestar";
-
-  return "Otros gastos";
-};
-
 export const budgetRemaining = (status: BudgetStatus): BigDecimal.BigDecimal =>
   BigDecimal.subtract(status.budget.cap.amount, status.spent.amount);
 
@@ -38,8 +26,10 @@ export const budgetPercentage = ({
     100,
     Math.max(
       0,
-      BigDecimal.toNumberUnsafe(
-        BigDecimal.multiply(BigDecimal.divideUnsafe(spent, cap), BigDecimal.make(100n, 0))
+      spent.pipe(
+        BigDecimal.divideUnsafe(cap),
+        BigDecimal.multiply(BigDecimal.make(100n, 0)),
+        BigDecimal.toNumberUnsafe
       )
     )
   );
@@ -80,8 +70,6 @@ export type SummaryFigure = Readonly<{
   currency: Budget["cap"]["currency"];
   income: string;
   expenses: string;
-  budgetedExpenses: string;
-  unbudgetedExpenses: string;
   budgeted: string;
   balance: string;
   unallocated: string;
@@ -132,25 +120,11 @@ export const summaryFigures = ({
         currency,
         income: format(income),
         expenses: format(expenses),
-        budgetedExpenses: format(
-          BigDecimal.sumAll(
-            report.statuses.flatMap((status) =>
-              status.spent.currency === currency ? [status.spent.amount] : []
-            )
-          )
-        ),
-        unbudgetedExpenses: format(
-          BigDecimal.sumAll(
-            report.unbudgetedExpenses.flatMap((expense) =>
-              expense.spent.currency === currency ? [expense.spent.amount] : []
-            )
-          )
-        ),
         budgeted: format(cap),
-        balance: format(BigDecimal.subtract(income, expenses)),
-        unallocated: format(BigDecimal.subtract(income, cap)),
+        balance: income.pipe(BigDecimal.subtract(expenses), format),
+        unallocated: income.pipe(BigDecimal.subtract(cap), format),
         overallocated: BigDecimal.isGreaterThan(cap, income),
-        allocationAmount: format(BigDecimal.abs(BigDecimal.subtract(income, cap))),
+        allocationAmount: income.pipe(BigDecimal.subtract(cap), BigDecimal.abs, format),
         remaining: format(remaining),
         over: BigDecimal.isNegative(remaining),
         percentage: BigDecimal.isZero(cap) ? 0 : budgetPercentage({ cap, spent: expenses }),

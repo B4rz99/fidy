@@ -1,118 +1,118 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
-import { test } from "node:test";
+import { readFileSync } from "node:fs";
+import test from "node:test";
 
-/** @type {(html: string, name: string) => string} */
-const propertyRow = (html, name) => {
-  const table = html.match(/<table\b[^>]*>[\s\S]*?<\/table>/u)?.[0];
-  assert.ok(table, "Missing property table");
-  const rows = Array.from(table.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gu), (match) => match[1]);
-  const row = rows.find((candidate) => candidate.includes(`<code>${name}</code>`));
-  assert.ok(row, `Missing property row: ${name}`);
+const reference = new URL("../dist/reference/", import.meta.url);
 
-  return row;
+const read = (path = "") => readFileSync(new URL(path, reference), "utf8");
+
+const operationPage = (id = "") => read(`${id.toLowerCase()}/index.html`);
+
+const textOf = (html = "") => html.replace(/<[^>]+>/gu, "");
+
+const captures = (text = "", pattern = /()/gu) =>
+  Array.from(text.matchAll(pattern), ([, capture]) => capture);
+
+const region = (html = "", heading = "") => {
+  const [, ...regions] = html.split(`<section aria-labelledby="${heading}">`);
+
+  assert.equal(regions.length, 1, `one ${heading} region`);
+
+  return (regions[0] ?? "").split("</section>", 1)[0] ?? "";
 };
 
-/** @type {(html: string, name: string) => void} */
-const assertRequired = (html, name) => {
-  assert.match(propertyRow(html, name), /<span[^>]*>\s*obligatorio\s*<\/span>/u);
-};
+const requiredRow = (name = "") =>
+  `<td><code>${name}</code><span class="reference-required is-required">obligatorio</span></td>`;
 
-await test("readers can identify required transaction fields without interpreting the raw contract", async () => {
-  const html = await readFile(
-    new URL("../dist/reference/transactions.createtransaction/index.html", import.meta.url),
-    "utf8"
-  );
+const catalog = read("index.html");
 
-  assertRequired(html, "occurredAt");
-  assert.match(html, /Cuerpo HTTP/u);
-  assert.match(html, /Respuestas y errores/u);
-  assert.match(html, /Unavailable/u);
+const schemas = read("../referencia/esquemas/index.html");
+
+const createTransaction = operationPage("transactions.createTransaction");
+
+const batch = operationPage("operations.executeAtomicBatch");
+
+const updateTransaction = operationPage("transactions.updateTransaction");
+
+const operations = read("openapi.json")
+  .split('\n        "operationId": "')
+  .slice(1)
+  .map((declaration) => ({
+    operationId: declaration.slice(0, declaration.indexOf('"')),
+    onlyDeclaresBody:
+      declaration.includes('\n        "parameters": []') &&
+      declaration.includes('\n        "requestBody": {'),
+  }));
+
+await test("marks the required properties of operation bodies and schemas", () => {
+  assert.ok(region(createTransaction, "cuerpo-http").includes(requiredRow("occurredAt")));
+  assert.ok(region(batch, "cuerpo-http").includes(requiredRow("calls")));
+  assert.ok(schemas.includes(requiredRow("cap")));
 });
 
-await test("the operation catalog provides a searchable domain index without hiding any operation from static readers", async () => {
-  const html = await readFile(new URL("../dist/reference/index.html", import.meta.url), "utf8");
-  assert.ok(html.includes('aria-label="Filtrar operaciones"'));
-  assert.ok(html.includes("Filtrar 62 operaciones"));
-  assert.ok(/<h2[^>]*>budgets[\s\S]*?<\/h2>/u.test(html));
-  assert.ok(html.includes('href="/reference/transactions.updatetransaction"'));
-  assert.ok(html.includes('href="/reference/subscription.cancelsubscription"'));
+await test("shows the body, the responses and the errors of an operation", () => {
+  assert.match(region(createTransaction, "cuerpo-http"), /^<h2 [^>]*>Cuerpo HTTP<\/h2>/u);
+  const responses = region(createTransaction, "respuestas-y-errores");
+  assert.match(responses, /^<h2 [^>]*>Respuestas y errores<\/h2>/u);
+  assert.ok(
+    captures(responses, /<summary>(.*?)<\/summary>/gsu)
+      .map(textOf)
+      .includes("503Unavailable")
+  );
 });
 
-await test("all published schemas remain individually readable with named properties and complete JSON", async () => {
-  const html = await readFile(
-    new URL("../dist/referencia/esquemas/index.html", import.meta.url),
-    "utf8"
-  );
+await test("offers a filterable operation catalog grouped by domain", () => {
+  const links = captures(catalog, /<li data-reference-item="[^"]*"><a href="([^"]*)"/gu);
 
-  assert.ok(html.includes('aria-label="Buscar por nombre de esquema"'));
-  assert.equal(Array.from(html.matchAll(/id="schema-[a-zA-Z0-9_]+"/gu)).length, 286);
-  assert.ok(html.includes('id="schema-ValidationFailedEncoded"'));
-  assert.ok(html.includes('id="schema-TransactionOccurredAt"'));
-  assert.ok(html.includes("JSON completo"));
-  assertRequired(html, "cap");
+  assert.match(catalog, /aria-label="Filtrar operaciones" placeholder="Filtrar 62 operaciones…"/u);
+  assert.match(catalog, /<h2 id="dominio-budgets" [^>]*>budgets <span [^>]*>6<\/span><\/h2><ul>/u);
+  assert.deepEqual(
+    links,
+    operations.map(({ operationId }) => `/reference/${operationId.toLowerCase()}`).sort()
+  );
 });
 
-await test("path parameters, inline batch permissions and union bodies remain explicit beside request bodies", async () => {
-  const update = await readFile(
-    new URL("../dist/reference/transactions.updatetransaction/index.html", import.meta.url),
-    "utf8"
-  );
+await test("lists every schema once under its own anchor with a search", () => {
+  const anchors = captures(schemas, /<details class="schema-entry" id="([^"]*)"/gu);
 
-  assert.ok(update.includes("id (path, obligatorio)"));
-  assert.ok(update.includes('id="parametros-http"'));
-  assert.ok(update.includes("expectedRevision"));
+  assert.match(schemas, /<input type="search" aria-label="Buscar por nombre de esquema"/u);
+  assert.equal(new Set(anchors).size, 286);
+  assert.equal(anchors.length, 286);
+  assert.ok(anchors.includes("schema-ValidationFailedEncoded"));
+  assert.ok(anchors.includes("schema-TransactionOccurredAt"));
+  assert.equal(captures(schemas, /(<h3 [^>]*>JSON completo<\/h3>)/gu).length, 286);
+});
 
-  const batch = await readFile(
-    new URL("../dist/reference/operations.executeatomicbatch/index.html", import.meta.url),
-    "utf8"
-  );
+await test("presents path parameters, union bodies and batch permissions", () => {
+  assert.ok(textOf(updateTransaction).includes("id (path, obligatorio)"));
+  assert.ok(region(updateTransaction, "cuerpo-http").includes(requiredRow("expectedRevision")));
 
-  assert.ok(batch.includes("Se evalúan los permisos de cada operación del lote."));
-  assertRequired(batch, "calls");
-
-  const union = await readFile(
-    new URL("../dist/reference/dashboard.applydashboardedit/index.html", import.meta.url),
-    "utf8"
-  );
-
+  const union = textOf(region(operationPage("dashboard.applyDashboardEdit"), "cuerpo-http"));
   assert.ok(union.includes("Una de estas variantes del contrato:"));
-  assert.ok(union.includes("variantes; la definición completa conserva todas sus condiciones."));
+  assert.ok(union.includes("la definición completa conserva todas sus condiciones."));
+  assert.ok(batch.includes("<p>Se evalúan los permisos de cada operación del lote.</p>"));
 });
 
-await test("operations without HTTP parameters retain their explicit empty parameter contract beside the body", async () => {
-  const html = await readFile(
-    new URL("../dist/reference/transactions.createtransaction/index.html", import.meta.url),
-    "utf8"
-  );
+await test("gives every operation one parameter region that says when it is empty", () => {
+  const empty = "Esta operación no declara parámetros HTTP.";
 
-  assert.ok(html.includes("Esta operación no declara parámetros HTTP."));
-  assert.ok(html.includes('id="parametros-http"'));
+  const regions = operations.map(({ operationId }) => {
+    const parameters = region(operationPage(operationId), "parametros-http");
+    assert.ok(parameters.startsWith('<h2 id="parametros-http">Parámetros HTTP</h2>'), operationId);
+
+    return { operationId, onlyDeclaresBody: parameters.includes(empty) };
+  });
+
+  assert.equal(operations.length, 62);
+  assert.deepEqual(regions, operations);
 });
 
-await test("parameter-only operations label their parameter region with its own heading", async () => {
-  const html = await readFile(
-    new URL("../dist/reference/budgets.listbudgets/index.html", import.meta.url),
-    "utf8"
-  );
+await test("lets the keyboard reach JSON blocks and hides the scrolling hint until it is needed", () => {
+  const blocks = captures(createTransaction, /<pre class="astro-code([^>]*)>/gu);
+  const hints = captures(createTransaction, /<div class="reference-json-footer"([^>]*)>/gu);
 
-  assert.match(
-    html,
-    /<section aria-labelledby="parametros-http">\s*<h2 id="parametros-http">\s*Parámetros HTTP\s*<\/h2>/u
-  );
-});
-
-await test("empty parameter JSON stays keyboard readable without an unconditional scrolling instruction", async () => {
-  const html = await readFile(
-    new URL("../dist/reference/budgets.listbudgets/index.html", import.meta.url),
-    "utf8"
-  );
-
-  const parameters = html.match(
-    /<section aria-labelledby="parametros-http">[\s\S]*?<\/section>/u
-  )?.[0];
-
-  assert.ok(parameters, "Missing parameters region");
-  assert.match(parameters, /<pre\b[^>]*tabindex="0"/u);
-  assert.match(parameters, /<div class="reference-json-footer" hidden>/u);
+  assert.ok(blocks.length > 0);
+  assert.ok(blocks.every((attributes) => attributes.includes('tabindex="0"')));
+  assert.deepEqual(new Set(hints), new Set([" hidden"]));
+  assert.equal(hints.length, blocks.length);
 });

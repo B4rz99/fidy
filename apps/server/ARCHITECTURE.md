@@ -20,13 +20,20 @@ and mobile apps render amounts with, so an exact amount reads the same on every 
 
 Public ingress owns edge HTTP policy. Private Core composes each transport and routes User data to its named SQLite Durable Object. Directory, Pricing, Maintenance and Erasure hold their own shared state. Infrastructure supplies bindings and resources. Domain policy stays with its server owner.
 
+Every Vitest suite loads `src/test-support/egress-guard.setup.ts`, and tests construct Miniflare
+through `src/test-support/local-runtime.ts`. A request that would leave the machine fails the test,
+whether it comes from the test process, a followed redirect, a WebSocket dispatch, a Worker without
+a fixture outbound service or a child process, which runs behind a local proxy that refuses it.
+
 ## 2. Ownership and privacy
 
 A slice owns its data and invariants; a process coordinates slices through their interfaces. Pure
 files are independent of slice interfaces and native adapters. A slice's `internal/` directories
 are importable only from that slice; every other production file in the slice is part of its
 interface, and an interface file may re-export a private value. Private storage and provider
-representations stay behind that interface.
+representations stay behind that interface. Worker entrypoints live in `src/workers/` and are roots:
+nothing imports them. Only Worker entries themselves, tests and test fixtures that boot a Worker,
+and the deployment configuration may name an entrypoint.
 
 | Domain area                  | Ownership                                                                     |
 | ---------------------------- | ----------------------------------------------------------------------------- |
@@ -99,8 +106,8 @@ Maintenance checks the retained revision and repairs the alarm when needed.
 
 WebSession, PAT, OAuth MCP and hosted Turns compose eligible mutations from one initial UserStore
 snapshot. Each child keeps its authority, tier and conflicting-target checks. Guarded writes,
-per-child accountability and the batch result share one commit. PAT replay uses the original
-24-hour window and rechecks current authority. Raw one-time credential results stay out of
+per-child accountability and the batch result share one commit. PAT and app WebSession replay uses the
+original 24-hour window and rechecks current authority. Raw one-time credential results stay out of
 retained response bodies. Hosted confirmation binds ordered child effects and revisions to the
 original Session. The confirming Turn records each child outcome with the parent tool call.
 
@@ -128,8 +135,9 @@ establishes the routes; a failed commit releases the reservation. While the User
 ProviderCredential, the application session context reports it.
 
 Onboarding, WhatsApp connection and email-capture announcements are Notices from one closed set:
-the welcome, the WhatsApp connection, the Forwarding address, a Manual forward outcome, an
-unsupported-sender explanation, the Gmail forwarding verification, the trial-end linking
+the welcome, the WhatsApp connection, the Forwarding address, a Manual forward outcome, a photo
+outcome, the hour's photo limit, the end of the day's Turns, an unsupported-sender explanation, the
+Gmail forwarding verification, the trial-end linking
 reminder, the OAuthConnection-expiry warning, the TrialPeriod-ending warning, the
 supported-senders change and the capture that needs review. The next-day onboarding offer, the weekly summary and the reminders are proactive
 messages outside that set; Insights delivers them with their own Consent decision, caps and
@@ -144,16 +152,20 @@ granted and the TrialPeriod-ending warning when the User registers, each with a 
 and the listing and delivery recheck the per-kind staleness decision against live facts.
 Staging is idempotent per User, kind
 and natural key and enforces the daily caps (three unsupported-sender explanations, five Gmail
-verifications). The User's alarm delivers due Notices
+verifications, 64 photo outcomes). A WhatsApp photo is not kept once 50 photos of the User were
+accepted in the last hour or are still being read; the User is told at most once an hour. A WhatsApp
+message that finds no Turn left in the day, which starts at midnight in Bogotá, is not kept; the
+User is told once per day and limit. The User's alarm delivers due Notices
 before it offers a Turn answer; answers that mention a Notice do not depend on that order.
 WhatsApp is only a delivery channel for Notices: the notices slice drives the state machine and
 the channel answers `whatsappNoticeReach` and `sendWhatsAppOnce`, whose `beforeStart` runs inside
 the start transaction so a started send is never cancelled.
-Delivery waits for the User's established WhatsApp route in the Directory, charges shared and
-User spend, records delivery evidence and starts the send in one transaction that rechecks
-Consent, erasure and the 24-hour window. A failure before the start is logged and retried until the
+Delivery waits for the User's established WhatsApp route in the Directory, charges the User's spend
+and then the shared spend, and keeps both charges when nothing is sent. It then records delivery
+evidence and starts the send in one transaction that rechecks Consent, erasure and the 24-hour
+window. A failure before the start is logged and retried until the
 Notice expires; a started send is never repeated, so ambiguous and rejected sends are final. Window
-text outside the 24-hour window is dropped and logged. The Gmail verification, the linking
+text outside the 24-hour window, which a photo opens like any other WhatsApp message, is dropped and logged. The Gmail verification, the linking
 reminder, the OAuthConnection-expiry warning and the TrialPeriod-ending warning use the approved
 templates of the single `NOTICE_TEMPLATES_JSON` configuration; the linking reminder waits for the
 last three days of the TrialPeriod and the delivery window, and is withdrawn when a
@@ -165,6 +177,14 @@ paid Subscription is active. Agents read the fixed listing: agent-visible, due, 
 and still wanted, newest first, at most fifty, each with its seen state; unread suggestions use a
 cheap existence check rather than the listing. Signup replies to an unknown caller are not
 Notices; they answer that caller's message directly.
+A WhatsApp login confirmation is not a Notice either. The Directory decides an approval message and a
+tapped number before any onboarding admission, holds the request in `channel_confirmations`, and asks
+the User Store to approve only after the matching tap; onboarding's WhatsApp ingress sends the three
+numbers, the result, or an answer to wait when the User asks too often. Each request charges a
+window of ten minutes per User and the global WhatsApp send window, and allows one result message.
+With five charges in the User's window the next message is charged too but only answers to wait; with
+six, or once the global window is full, nothing is sent. A redelivered request that got its numbers
+and a redelivered tap send nothing again; any other redelivery is a new message to these windows.
 One onboarding owner answers every WhatsApp caller and decides the welcome, Activation, the email
 offer, the next-day offer and the trial-end reminder. It changes other owners' data only through
 their published operations (Directory routes, Identity's User and WhatsAppIdentity writes, Consent's
@@ -186,7 +206,8 @@ transaction as the User's first Transaction. The first
 committed WhatsApp answer after Activation asks once about email capture, and every forwarding
 enablement, direct, single or in a batch, stages the Forwarding address as its own Notice inside the
 ingestion commit. Each forwarded Email receipt records whether it arrived as a Manual forward or Automatic
-forwarding; only a Manual forward gets a Notice with its capture or NeedsReview outcome.
+forwarding; only a Manual forward gets a Notice with its capture or NeedsReview outcome. A receipt photo
+sent by WhatsApp within the hour's limit gets one Notice with its outcome or its spent allowance; an app photo gets none.
 Email capture is one ingestion module entered only through the Email Worker's reception, the User's
 private arrival and work hops, and the User alarm. A capture whose direction, Money, minute and
 Counterparty match an earlier accepted Email capture of the User links that Transaction as a
@@ -209,7 +230,8 @@ portfolio, endpoint, recipient, provider message, and event time before recordin
 Verified delivery can resume the Agent’s retained Turn or proactive occurrence through its private
 User store. In-flight and rejected effects keep their original identity.
 
-The User stages signed WhatsApp statement documents and eligible private Email in its R2 prefix.
+The User stages signed WhatsApp statement documents, files sent from an app WebSession and eligible
+private Email in its R2 prefix.
 User SQLite retains each source identity, digest, original deadline, and processing intent. Queue
 messages and Workflow activities carry the User and source IDs. User alarms recover unfinished
 stages and remove expired originals and derived material. A forwarded Email's deadline is 90 days
@@ -232,7 +254,10 @@ generation whose claim acknowledgement was lost. A stale release preserves the c
 
 Hosted Agent admission can call `retainLocalStatementDocumentOrigin` in its User transaction
 before staging a document. The retained message, Session, Turn, occurrence and deadline bind later
-statement decisions to that origin. Browser and batch review owners enforce the same boundary.
+hosted statement decisions to that origin. The User can also answer each review from the app or the
+web through `ingestion.applyReviewEdit`; the pending state and revision admit one answer. For a
+hosted statement that operation admits only a WebSession: hosted Turns, PATs and OAuth agents cannot
+use it.
 
 Eligible Email interpretation can retain a structural IngestSample candidate with its receipt,
 revision, market, parser revision, anonymization revision and expiry. Private human review owns
@@ -249,6 +274,11 @@ See [atomic accountability](../../docs/adr/0029-atomic-batch-accountability-boun
 
 Connections retains each User’s ConnectionAttempts, encrypted grants, Accounts, and Synchronization progress in that User’s SQLite store. Account discovery commits the grant generation and first eligible Synchronization with its recovery alarm. Queue messages and Workflow instances carry the User and job identities. The User claims one read of the captured Account and cursor, releases SQLite during the provider wait, and checks the grant, cursor, registration, erasure standing, and original deadline again before committing a page. The financial owner commits each new institution movement with its source attestation. A unique Account and movement reference prevents a later page from duplicating a Transaction. Recurring admissions check live processing Consent. The deployed institution registry stays closed and the Bancolombia sandbox exposes only its implemented capabilities.
 
+A Synchronization read lease gives one worker a time-limited claim on a single page request.
+If the lease expires, another worker can claim the same job with a fresh token while the first
+request is still in flight. Committing the page requires the current token and an unexpired lease.
+Reclaiming the job leaves the original Synchronization deadline unchanged.
+
 ## 6. Hosted execution and delivery
 
 Agent owns hosted context, inference, canonical tool use, confirmation and Turn settlement. Memory
@@ -257,7 +287,15 @@ provides lossy session continuity. Model output never supplies execution authori
 
 Channels own authenticated routing and delivery evidence. Agent uses that evidence to settle Turns;
 provider acceptance alone does not prove visible delivery. Recovery resolves abandoned work using
-retained outcomes without replaying uncertain mutations. See [hosted Turn ownership](../../docs/adr/0014-deep-hosted-turn-modules.md)
+retained outcomes without replaying uncertain mutations.
+
+One deadline bounds a Turn. Compaction, model rounds and tool calls share it, and its last ten
+seconds stay reserved for the reply. A WhatsApp Turn that fails, exhausts the deadline or is found
+abandoned receives a fixed reply through ordinary durable delivery. That reply reports a retained
+committed mutation without repeating it. The server holds a browser progress read until the Turn
+settles or the hold expires; retained state stays authoritative when a wakeup is lost. A document
+Turn wakes when its statement settles and rechecks as a backstop.
+See [hosted Turn ownership](../../docs/adr/0014-deep-hosted-turn-modules.md)
 and [inference](../../docs/adr/0038-openai-hosted-inference.md).
 
 ## 7. Background execution and availability

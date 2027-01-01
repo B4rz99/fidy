@@ -24,7 +24,7 @@ import {
   PreparedProactivityTemplate,
   type ProactivityTemplateSender,
 } from "~/whatsapp/declarations";
-import { protectConsentStatement } from "~/consent/operations";
+import { laterProcessingRenewal, protectConsentStatement } from "~/consent/operations";
 import { digestBytes, newId } from "~/secret-material/secret-material";
 import {
   chargeLocalProvider,
@@ -58,7 +58,7 @@ const snapshotRow = Schema.Struct({
   ...Contact.fields,
   user_id: UserId,
   grant_id: Schema.String,
-  snapshot_json: Schema.fromJsonString(Schema.toCodecJson(ReminderSchedule)),
+  snapshot_json: ReminderSchedule.pipe(Schema.toCodecJson, Schema.fromJsonString),
 });
 
 const dueRow = Effect.fn(function* (now: number) {
@@ -109,12 +109,19 @@ const materialize = Effect.fn(function* (
   });
 
   const instructions = yield* Schema.encodeEffect(
-    Schema.fromJsonString(Schema.toCodecJson(ReminderSchedule))
+    ReminderSchedule.pipe(Schema.toCodecJson, Schema.fromJsonString)
   )({ ...schedule, nextScheduledAt: next });
 
   yield* sql`UPDATE reminder_schedules SET next_at_ms=${next.epochMilliseconds},snapshot_json=${instructions} WHERE user_id=${held.user_id} AND revision=${schedule.version}`;
 
   if (until.epochMilliseconds <= now) return;
+
+  const renewal = laterProcessingRenewal({
+    user: held.user_id,
+    scheduledAtMs: at.epochMilliseconds,
+  });
+
+  if ((yield* sql.unsafe(renewal.sql, renewal.params)).length > 0) return;
 
   const charged = yield* chargeLocalProvider(
     { phase: "reminderGeneration", units: 1 },
@@ -125,20 +132,20 @@ const materialize = Effect.fn(function* (
   if (!charged) return;
   const id = InsightEventId.make(newId());
 
-  const event = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.toCodecJson(InsightEvent)))(
-    {
-      id,
-      kind: "manual-entry-reminder",
-      scheduleId: schedule.id,
-      scheduleVersion: schedule.version,
-      serviceMarket: schedule.serviceMarket,
-      locale: schedule.locale,
-      timeZone: schedule.timeZone,
-      scheduledAt: at,
-      moneyGroups: [],
-      lifecycleState: "pending",
-    }
-  );
+  const event = yield* Schema.encodeEffect(
+    InsightEvent.pipe(Schema.toCodecJson, Schema.fromJsonString)
+  )({
+    id,
+    kind: "manual-entry-reminder",
+    scheduleId: schedule.id,
+    scheduleVersion: schedule.version,
+    serviceMarket: schedule.serviceMarket,
+    locale: schedule.locale,
+    timeZone: schedule.timeZone,
+    scheduledAt: at,
+    moneyGroups: [],
+    lifecycleState: "pending",
+  });
 
   const template = yield* sender.prepare("Recuerda registrar tus movimientos manuales en Fidy.");
 
@@ -172,7 +179,7 @@ export const repairReminder = Effect.fn(function* (
   });
 
   const [time] = yield* sql.unsafe(
-    `SELECT min(at) AS at FROM (SELECT min(at) AS at FROM (${schedule.sql} UNION ALL SELECT d.offer_ms FROM reminder_deliveries d JOIN proactive_grants g ON g.id=d.grant_id WHERE d.state='ready' AND g.kind<>'weekly-summary' UNION ALL SELECT attempt_ms FROM reminder_disclosures WHERE state='ready' AND kind<>'weekly-summary' UNION ALL SELECT due_ms FROM category_alert_groups UNION ALL SELECT i.next_ms FROM recurring_digest_instructions i JOIN proactive_grants g ON g.id=i.grant_id AND g.revoked_at_ms IS NULL WHERE i.next_ms IS NOT NULL) UNION ALL SELECT next_ms FROM category_opportunities WHERE next_ms IS NOT NULL)`,
+    `SELECT min(at) AS at FROM (SELECT min(at) AS at FROM (${schedule.sql} UNION ALL SELECT d.offer_ms FROM reminder_deliveries d JOIN proactive_grants g ON g.id=d.grant_id WHERE d.state='ready' AND g.kind<>'weekly-summary' UNION ALL SELECT attempt_ms FROM reminder_disclosures WHERE state='ready' AND kind<>'weekly-summary' UNION ALL SELECT due_ms FROM category_alert_groups UNION ALL SELECT i.next_ms FROM recurring_digest_instructions i JOIN proactive_grants g ON g.id=i.grant_id AND g.revoked_at_ms IS NULL WHERE i.next_ms IS NOT NULL) UNION ALL SELECT next_ms FROM category_opportunities WHERE next_ms IS NOT NULL) WHERE NOT EXISTS(SELECT 1 FROM erasure_requests)`,
     schedule.params
   );
 
@@ -208,7 +215,11 @@ const postOffer = Effect.fn(function* (
           id: row.id,
         });
 
-  yield* sql`UPDATE reminder_deliveries SET offer_ms=min(deadline_ms,${now + secondOfferMs}) WHERE id=${row.id} AND state='ready'`;
+  const claimed =
+    yield* sql`UPDATE reminder_deliveries SET offer_ms=min(deadline_ms,${now + secondOfferMs}) WHERE id=${row.id} AND user_id=${row.user_id} AND state='ready' AND offer_ms<=${now} AND NOT EXISTS(SELECT 1 FROM erasure_requests) RETURNING id`;
+
+  if (claimed.length !== 1) return;
+
   yield* Effect.tryPromise(() => queue.send(work));
 });
 
@@ -219,7 +230,7 @@ export const offerDeliveries = Effect.fn(function* (env: QueueEnv, now: number, 
   const rows = yield* Schema.decodeUnknownEffect(
     Schema.Array(Schema.Struct({ id: InsightEventId, user_id: UserId, weekly: Schema.Int }))
   )(
-    yield* sql`SELECT d.id,d.user_id,(g.kind='weekly-summary') AS weekly FROM reminder_deliveries d JOIN proactive_grants g ON g.id=d.grant_id WHERE d.state='ready' AND d.offer_ms<=${now} AND (g.kind='weekly-summary')=${Number(weekly)} ORDER BY d.offer_ms,d.id LIMIT ${offerPage}`
+    yield* sql`SELECT d.id,d.user_id,(g.kind='weekly-summary') AS weekly FROM reminder_deliveries d JOIN proactive_grants g ON g.id=d.grant_id WHERE NOT EXISTS(SELECT 1 FROM erasure_requests) AND d.state='ready' AND d.offer_ms<=${now} AND (g.kind='weekly-summary')=${Number(weekly)} ORDER BY d.offer_ms,d.id LIMIT ${offerPage}`
   );
 
   const queue = env.WEEKLY_DELIVERY_QUEUE;
@@ -290,7 +301,7 @@ const deliveryRow = Schema.Struct({
   correlation: HostedDeliveryCorrelationToken,
   deadline_ms: Schema.Int,
   body: Schema.String,
-  event_json: Schema.fromJsonString(Schema.toCodecJson(InsightEvent)),
+  event_json: InsightEvent.pipe(Schema.toCodecJson, Schema.fromJsonString),
 });
 
 const sendBinding = (held: typeof deliveryRow.Type): Parameters<typeof claimRegisteredSend>[1] => ({
@@ -343,7 +354,7 @@ export const deliverReminder = Effect.fn(function* (
     now = yield* DateTime.now;
 
   const [raw] =
-    yield* sql`SELECT d.*,e.event_json FROM reminder_deliveries d JOIN insight_events e ON e.user_id=d.user_id AND e.id=d.id JOIN proactive_grants g ON g.id=d.grant_id AND g.user_id=d.user_id AND g.revoked_at_ms IS NULL WHERE d.user_id=${work.userId} AND d.id=${work.id} AND d.state='ready' AND (g.kind='weekly-summary')=${Number("weekly" in sender)}`;
+    yield* sql`SELECT d.*,e.event_json FROM reminder_deliveries d JOIN insight_events e ON e.user_id=d.user_id AND e.id=d.id JOIN proactive_grants g ON g.id=d.grant_id AND g.user_id=d.user_id AND g.revoked_at_ms IS NULL WHERE NOT EXISTS(SELECT 1 FROM erasure_requests) AND d.user_id=${work.userId} AND d.id=${work.id} AND d.state='ready' AND (g.kind='weekly-summary')=${Number("weekly" in sender)}`;
 
   if (raw === undefined) return ActivityResult.Done();
   const held = yield* Schema.decodeUnknownEffect(deliveryRow)(raw);

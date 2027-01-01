@@ -4,7 +4,7 @@ import {
   browserSessionBindingHeader,
   browserSessionBindingPath,
 } from "~/browser-transport/declarations";
-import { BrowserSessionBinding } from "~/web-session/declarations";
+import { BrowserSessionBinding, logoutEverywherePath } from "~/web-session/declarations";
 import { CurrentUserMetadata } from "~/identity/declarations";
 import { prepareSelectedCurrentUser } from "~/identity/operations";
 import { listCategoriesResponse } from "~/categories/operations";
@@ -24,7 +24,12 @@ import { readLocalTransactionPage } from "~/transactions/transactions";
 import { newId } from "~/secret-material/secret-material";
 import { withStoreCapacity } from "~/runtime/sqlite/sqlite";
 import { onboardingStanding } from "~/onboarding/onboarding";
-import { absentSessionResponse, sessionCookie, sessionDigest } from "~/web-session/web-session";
+import {
+  absentSessionResponse,
+  loggedOutResponse,
+  sessionCookie,
+  sessionDigest,
+} from "~/web-session/web-session";
 import { WebSessionId } from "~/web-session/model.pure";
 import { appLoginPaths } from "~/browser-login/declarations";
 
@@ -41,8 +46,8 @@ const json = <Body>(body: Body, status = 200): Response =>
 
 const initialPage = Effect.fn(function* (user: UserId, zone: string, now: number) {
   const local = DateTime.setZone(DateTime.makeUnsafe(now), DateTime.zoneMakeNamedUnsafe(zone));
-  const from = DateTime.toUtc(DateTime.startOf(local, "month"));
-  const to = DateTime.toUtc(DateTime.add(DateTime.startOf(local, "month"), { months: 1 }));
+  const from = local.pipe(DateTime.startOf("month"), DateTime.toUtc);
+  const to = local.pipe(DateTime.startOf("month"), DateTime.add({ months: 1 }), DateTime.toUtc);
   const url = new URL("https://user.invalid/transactions");
   url.search = new URLSearchParams({
     from: DateTime.formatIso(from),
@@ -66,7 +71,7 @@ const profileRead = Effect.fn(function* ({ session, now }: Observation) {
   const sql = yield* SqliteClient;
 
   const renewed =
-    yield* sql`UPDATE web_sessions SET idle_expires_at_ms=min(hard_expires_at_ms,max(idle_expires_at_ms,${DateTime.toEpochMillis(webSessionIdleRenewalCandidate(DateTime.makeUnsafe(now)))})) WHERE id=${session.id} AND user_id=${session.user_id} AND revoked_at_ms IS NULL AND idle_expires_at_ms>${now} AND hard_expires_at_ms>${now} RETURNING id`;
+    yield* sql`UPDATE web_sessions SET idle_expires_at_ms=min(hard_expires_at_ms,max(idle_expires_at_ms,${DateTime.makeUnsafe(now).pipe(webSessionIdleRenewalCandidate, DateTime.toEpochMillis)})) WHERE id=${session.id} AND user_id=${session.user_id} AND revoked_at_ms IS NULL AND idle_expires_at_ms>${now} AND hard_expires_at_ms>${now} RETURNING id`;
 
   if (renewed.length !== 1) return yield* new SessionWriteUnavailable();
 
@@ -171,6 +176,17 @@ const observe = Effect.fn(function* (input: Observation) {
 
 const logoutPaths = new Set<string>(["/web/session/logout", appLoginPaths.logout]);
 
+const revokeEverywhere = Effect.fn(function* (session: typeof Session.Type, now: number) {
+  const sql = yield* SqliteClient;
+
+  const revoked =
+    yield* sql`UPDATE web_sessions SET revoked_at_ms=${now} WHERE user_id=${session.user_id} AND revoked_at_ms IS NULL RETURNING id`;
+
+  if (!revoked.some((row) => row["id"] === session.id)) return yield* new SessionWriteUnavailable();
+
+  return loggedOutResponse();
+});
+
 const bareBinding = (url: URL): boolean =>
   url.pathname === browserSessionBindingPath && !url.searchParams.has("context");
 
@@ -196,6 +212,8 @@ export const browserSessionRequest = Effect.fn(
       const expected = request.headers.get(browserSessionBindingHeader);
 
       if (expected !== session.id) return noAuthority();
+
+      if (url.pathname === logoutEverywherePath) return yield* revokeEverywhere(session, now);
 
       if (logoutPaths.has(url.pathname)) {
         const revoked =

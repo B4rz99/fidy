@@ -8,7 +8,12 @@ import {
 import { RequestBodyPolicy } from "~/http/http-contract";
 import { boundedJsonBody } from "~/http/http";
 import { budgetParameters } from "./budget-queries";
-import { deleteLocalBudget, missingBudget, saveLocalBudget } from "./sqlite-planning";
+import {
+  changeLocalBudget,
+  createLocalBudget,
+  deleteLocalBudget,
+  missingBudget,
+} from "./sqlite-planning";
 import { queryLocalBudget } from "./sqlite-workspace";
 
 const policy = Schema.decodeSync(RequestBodyPolicy)({
@@ -47,14 +52,12 @@ const dispatch = Effect.fn(function* (unit: Unit) {
 
   const update = (
     target: BudgetId
-  ): Effect.Effect<Option.Option<{ id: Option.Option<BudgetId>; input: UpdateBudgetInput }>> =>
+  ): Effect.Effect<Option.Option<{ id: BudgetId; input: UpdateBudgetInput }>> =>
     boundedJsonBody({
       request,
       policy,
       schema: Schema.toCodecJson(UpdateBudgetInput),
-    }).pipe(
-      Effect.map((input) => Option.map(input, (input) => ({ id: Option.some(target), input })))
-    );
+    }).pipe(Effect.map((input) => Option.map(input, (input) => ({ id: target, input }))));
 
   switch (operation.id) {
     case "budgets.createBudget":
@@ -64,14 +67,14 @@ const dispatch = Effect.fn(function* (unit: Unit) {
           request,
           policy,
           schema: Schema.toCodecJson(CreateBudgetInput),
-        }).pipe(Effect.map(Option.map((input) => ({ input, id: Option.none<BudgetId>() })))),
-        work: saveLocalBudget,
+        }),
+        work: createLocalBudget,
       });
     case "budgets.updateBudget":
       return yield* runLocalMutation({
         ...unit,
         input: target.pipe(Effect.flatMap(update)),
-        work: saveLocalBudget,
+        work: changeLocalBudget,
       });
     case "budgets.deleteBudget":
       return yield* runLocalMutation({
@@ -82,10 +85,9 @@ const dispatch = Effect.fn(function* (unit: Unit) {
     default:
       return yield* runLocalMutation({
         ...unit,
-        input: Effect.succeed(
-          Option.flatMap(Schema.decodeUnknownOption(queryOperation)(operation.id), (operation) =>
-            budgetParameters({ operation, url })
-          )
+        input: Schema.decodeUnknownOption(queryOperation)(operation.id).pipe(
+          Option.flatMap((operation) => budgetParameters({ operation, url })),
+          Effect.succeed
         ),
         work: queryLocalBudget,
       });

@@ -1,7 +1,13 @@
-import { type ConfirmationRead, describeConfirmation } from "./confirmation-description";
+import {
+  type ConfirmationRead,
+  type Context,
+  describeConfirmation,
+} from "./confirmation-description";
+import { reviewCard } from "./confirmation-facts";
 import { meterHistory } from "./local-history";
 import { stageChallenge } from "./local-challenge";
 import {
+  CanonicalAdmissionUnavailable,
   type CanonicalRejection,
   type CanonicalWireOutcome,
   type LocalMutationPlan,
@@ -19,6 +25,7 @@ import {
   type CanonicalToolOutcome,
   ToolCallId,
   type TranscriptEntry,
+  TranscriptText,
 } from "~/agent/model.pure";
 import type { HostedContinuationEvent, HostedTextToolCall } from "~/hosted-inference/declarations";
 import type { ConsentSubject } from "~/consent/declarations";
@@ -37,7 +44,7 @@ import {
 import type { LocalTurn, ToolRound } from "./local-turn";
 import { appendEntry, entryIdentity, liveTurn } from "./local-turn-store";
 import { AgentUnavailable } from "~/agent/agent-contract";
-import { operationRequiresConfirmation } from "~/canonical-operations/operations";
+import { needsHostedConfirmation } from "~/canonical-policy/operations";
 import type { StoreAlarm } from "~/runtime/sqlite/sqlite-contract";
 import { unreadNoticesNext } from "~/notices/notices";
 import { OperationAccessCaller } from "~/canonical-policy/declarations";
@@ -107,25 +114,6 @@ const decodedOutcome = Effect.fn(function* (
   return Outcome.Succeeded({ output: classified.body });
 });
 
-const approve = Effect.fn(function* (
-  plan: LocalMutationPlan,
-  tool: HostedTextToolCall,
-  { action, required }: { action: Action; required: boolean }
-) {
-  if (!required) return true;
-
-  if (Option.isNone(plan.review)) return false;
-  const fresh = yield* plan.review.value;
-
-  if (action.confirmed !== undefined) {
-    return action.confirmed.effect === fresh.effect && action.confirmed.revision === fresh.revision;
-  }
-
-  yield* stageChallenge(action.turn, tool, fresh);
-
-  return false;
-});
-
 const channelContext = (
   turn: LocalTurn
 ): { accountability: { turnId: string; sessionId: string } } & Partial<{ hostedTurn: string }> => {
@@ -137,7 +125,7 @@ const channelContext = (
   });
 };
 
-const describeBatchChild = Effect.fnUntraced(function* (
+export const changeContext = Effect.fnUntraced(function* (
   { turn, storage, catalog: allowed }: Action,
   current: number
 ) {
@@ -163,7 +151,7 @@ const describeBatchChild = Effect.fnUntraced(function* (
         Effect.catchIf(isCanonicalRejection, (rejection) =>
           Effect.logDebug({
             component: "agent",
-            operation: "describeBatchChild",
+            operation: "readForAnswer",
             outcome: rejection.code,
           }).pipe(Effect.as(Option.none<Schema.Json>()))
         )
@@ -172,18 +160,74 @@ const describeBatchChild = Effect.fnUntraced(function* (
       Effect.tapError(() =>
         Effect.logWarning({
           component: "agent",
-          operation: "describeBatchChild",
+          operation: "readForAnswer",
           outcome: "undescribed",
         })
       ),
       Effect.orElseSucceed(() => Option.none())
     );
 
+  return { timeZone: user.timeZone, read } satisfies Context;
+});
+
+const describeChange = Effect.fnUntraced(function* (action: Action, current: number) {
+  const context = yield* changeContext(action, current);
+
   return (
     operation: string,
     input: Schema.Json
   ): Effect.Effect<Option.Option<string>, never, SqliteClient | StoreAlarm> =>
-    describeConfirmation({ context: { timeZone: user.timeZone, read }, operation, input });
+    describeConfirmation({ context, operation, input });
+});
+
+export const reviewedChange = Effect.fn(function* (
+  { operation, params }: HostedTextToolCall,
+  action: Action
+) {
+  const context = yield* changeContext(action, yield* Clock.currentTimeMillis);
+
+  return yield* reviewCard({ context, operation, input: params });
+});
+
+const confirmationFacts = Effect.fnUntraced(function* (
+  facts: LocalReviewFacts,
+  { operation, params }: Readonly<{ operation: string; params: unknown }>,
+  { action, now }: { action: Action; now: number }
+) {
+  if (operation === atomicBatchOperation) return facts;
+  const describe = yield* describeChange(action, now);
+
+  const text = yield* describe(
+    operation,
+    yield* Schema.decodeUnknownEffect(CanonicalToolEvidence)(params)
+  );
+
+  return { ...facts, effect: Option.getOrElse(text, () => facts.effect) };
+});
+
+const isPresentable = Schema.is(TranscriptText);
+
+const approve = Effect.fn(function* (
+  plan: LocalMutationPlan,
+  tool: HostedTextToolCall,
+  { action, now, required }: { action: Action; now: number; required: boolean }
+) {
+  if (!required) return Option.none();
+
+  if (Option.isNone(plan.review)) return Option.some("user_action_required");
+  const fresh = yield* confirmationFacts(yield* plan.review.value, tool, { action, now });
+
+  if (action.confirmed !== undefined) {
+    return action.confirmed.effect === fresh.effect && action.confirmed.revision === fresh.revision
+      ? Option.none()
+      : Option.some("user_action_required");
+  }
+
+  if (!isPresentable(fresh.effect)) return Option.some("confirmation_too_long");
+
+  yield* stageChallenge(action.turn, tool, fresh);
+
+  return Option.some("user_action_required");
 });
 
 const ownerForTool = Effect.fnUntraced(function* (
@@ -209,7 +253,11 @@ const ownerForTool = Effect.fnUntraced(function* (
           ...context,
           turnId: turn.id,
           toolCallId: tool.id,
-          describe: yield* describeBatchChild(action, now),
+          describe: yield* describeChange(action, now),
+          present: (facts, child) =>
+            confirmationFacts(facts, child, { action, now }).pipe(
+              Effect.mapError((cause) => new CanonicalAdmissionUnavailable({ cause }))
+            ),
           allowed: (child) => action.catalog.some((op) => op.id === child.id),
         })
       )
@@ -222,8 +270,9 @@ const refusedOutcome = Effect.fn(function* (
   rejection: CanonicalRejection
 ) {
   if (
-    operation.policy.agentConfirmation === "required" &&
-    tool.operation !== atomicBatchOperation
+    needsHostedConfirmation(operation.policy) &&
+    tool.operation !== atomicBatchOperation &&
+    rejection.code !== "not_found"
   ) {
     return failure("user_action_required");
   }
@@ -290,20 +339,13 @@ const executeOwner = Effect.fn(function* (
 
   if (Option.isNone(prepared.plan)) return failure("unavailable");
 
-  const requiresConfirmation = operationRequiresConfirmation({
-    operation,
-    input,
-    catalog: action.catalog,
+  const withheld = yield* approve(prepared.plan.value, tool, {
+    action,
+    now,
+    required: needsHostedConfirmation(operation.policy),
   });
 
-  if (
-    !(yield* approve(prepared.plan.value, tool, {
-      action,
-      required: requiresConfirmation,
-    }))
-  ) {
-    return failure("user_action_required");
-  }
+  if (Option.isSome(withheld)) return failure(withheld.value);
 
   const result = yield* settleLocalPlan(prepared.plan.value);
 

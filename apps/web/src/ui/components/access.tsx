@@ -1,19 +1,15 @@
-import {
-  ArrowLeft01Icon,
-  Copy01Icon,
-  Mail01Icon,
-  Moon02Icon,
-  Sun03Icon,
-  WhatsappIcon,
-} from "@hugeicons/core-free-icons";
+import ArrowLeft01Icon from "@hugeicons/core-free-icons/ArrowLeft01Icon";
+import Mail01Icon from "@hugeicons/core-free-icons/Mail01Icon";
+import Moon02Icon from "@hugeicons/core-free-icons/Moon02Icon";
+import Sun03Icon from "@hugeicons/core-free-icons/Sun03Icon";
+import WhatsappIcon from "@hugeicons/core-free-icons/WhatsappIcon";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ComponentProps, type JSX, type ReactNode, type RefCallback, useState } from "react";
-import { Effect, Option, Predicate } from "effect";
-import { writeClipboardText } from "@/browser/clipboard";
+import { type ComponentProps, type JSX, type ReactNode, type RefCallback } from "react";
 import { fidyLogoUrl } from "@/ui/brand";
 import { Button } from "./button";
 import { Input } from "./input";
 import { ProviderIcon } from "./provider-icon";
+import { providerLabels } from "./provider-labels";
 import { useTheme } from "./theme";
 import "./access.css";
 
@@ -21,10 +17,12 @@ const mascot = new URL("../assets/access/mascot.webp", import.meta.url).href;
 
 const habitat = new URL("../assets/access/habitat-ceiba.webp", import.meta.url).href;
 
-export type AccessMethod = "google" | "microsoft" | "email" | "whatsapp";
+type ProviderMethod = keyof typeof providerLabels;
+
+export type AccessMethod = ProviderMethod | "email" | "whatsapp";
 
 export const AccessMethodIcon = ({ method }: Readonly<{ method: AccessMethod }>): JSX.Element =>
-  method === "google" || method === "microsoft" ? (
+  method === "apple" || method === "google" || method === "microsoft" ? (
     <ProviderIcon provider={method} />
   ) : (
     <HugeiconsIcon
@@ -69,8 +67,7 @@ export const AccessHeading = (props: AccessHeadingProps): JSX.Element => (
 );
 
 const methodLabels: Readonly<Record<AccessMethod, string>> = {
-  google: "Google",
-  microsoft: "Microsoft",
+  ...providerLabels,
   email: "correo verificado",
   whatsapp: "WhatsApp",
 };
@@ -85,7 +82,7 @@ export const AccessAlternatives = ({
   choose,
 }: Readonly<{ exclude: AccessMethod; choose: (method: AccessMethod) => void }>): JSX.Element => (
   <nav data-access-alternatives="" aria-label="Otros métodos de inicio de sesión">
-    {(["google", "microsoft", exclude === "email" ? "whatsapp" : "email"] as const).map(
+    {(["apple", "google", "microsoft", exclude === "email" ? "whatsapp" : "email"] as const).map(
       (method) => (
         <AccessAction
           key={method}
@@ -101,39 +98,27 @@ export const AccessAlternatives = ({
   </nav>
 );
 
+export const AccessExpiredCode = ({ code }: Readonly<{ code: string }>): JSX.Element => (
+  <div data-access-expired-code="">{code}</div>
+);
+
+export const AccessNumber = ({ number }: Readonly<{ number: number }>): JSX.Element => (
+  <p data-access-number="">
+    <span>Toca este número en WhatsApp</span> <strong>{number}</strong>
+  </p>
+);
+
 export const AccessCode = ({
   code,
-  expired,
-}: Readonly<{ code: string; expired: boolean }>): JSX.Element => {
-  const [feedback, setFeedback] = useState("");
-
-  const copy = (): void => {
-    Effect.runCallback(writeClipboardText(Option.fromUndefinedOr(navigator.clipboard), code), {
-      onExit: (outcome): void =>
-        setFeedback(
-          Predicate.isTagged(outcome, "Success")
-            ? "Código copiado"
-            : "No pudimos copiarlo. Selecciona el código para copiarlo."
-        ),
-    });
-  };
-
-  return (
-    <>
-      <div data-access-code="" data-expired={expired}>
-        <span>{code}</span>
-        {expired ? null : (
-          <AccessAction kind="icon" aria-label="Copiar código" title="Copiar código" onClick={copy}>
-            <HugeiconsIcon aria-hidden="true" icon={Copy01Icon} strokeWidth={1.5} />
-          </AccessAction>
-        )}
-      </div>
-      <output data-access-copy-status="" aria-live="polite">
-        {feedback}
-      </output>
-    </>
-  );
-};
+  remaining,
+}: Readonly<{ code: string; remaining: ReactNode }>): JSX.Element => (
+  <div data-access-meta="code">
+    <span>Código {code}</span>
+    <span>
+      Válido durante <span data-access-remaining="">{remaining}</span>
+    </span>
+  </div>
+);
 
 const AccessBackground = (): JSX.Element => (
   <>
@@ -195,17 +180,6 @@ export const AccessLayout = ({ children }: Readonly<{ children: ReactNode }>): J
         </header>
         <div data-access-layout="">
           <section data-access-brand="" aria-label="Fidy">
-            <p data-access-slogan="">
-              Tu plata,
-              <br />
-              más clara.
-              <br />
-              <span>
-                Tu vida,
-                <br />
-                más tranquila.
-              </span>
-            </p>
             <div data-access-mascot-scene="">
               <img data-access-mascot="" src={mascot} alt="Fidy, el tití cabeciblanco" />
             </div>

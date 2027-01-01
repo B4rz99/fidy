@@ -1,4 +1,6 @@
-import { Alert02Icon, AlertCircleIcon, CheckmarkCircle02Icon } from "@hugeicons/core-free-icons";
+import Alert02Icon from "@hugeicons/core-free-icons/Alert02Icon";
+import AlertCircleIcon from "@hugeicons/core-free-icons/AlertCircleIcon";
+import CheckmarkCircle02Icon from "@hugeicons/core-free-icons/CheckmarkCircle02Icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Option, Redacted } from "effect";
 import { type JSX, type ReactNode, useId, useState } from "react";
@@ -174,58 +176,58 @@ const choiceState = (
     input.signIn.state.provider === input.provider,
 });
 
+type ProviderPresentation = "full" | "compact";
+
+const ProviderChoice = ({
+  signIn,
+  provider,
+  presentation,
+}: Readonly<{
+  signIn: ProviderSignIn;
+  provider: AuthenticationProvider;
+  presentation: ProviderPresentation;
+}>): JSX.Element => {
+  const state = choiceState({ signIn, provider });
+  const label = `Continuar con ${providerCatalog[provider].label}`;
+  const compact = presentation === "compact";
+
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      data-provider-choice=""
+      data-gated={state.gated ? "" : undefined}
+      aria-label={compact ? label : undefined}
+      aria-busy={state.waiting || undefined}
+      title={compact ? providerCatalog[provider].label : undefined}
+      disabled={state.disabled}
+      onClick={() => signIn.choose(provider)}
+    >
+      <ProviderIcon provider={provider} />
+      {compact ? null : <span>{state.waiting ? "Esperando confirmación…" : label}</span>}
+    </Button>
+  );
+};
+
 export const ProviderChoices = ({
   signIn,
   presentation,
-  verb,
 }: Readonly<{
   signIn: ProviderSignIn;
-  presentation: "full" | "compact";
-  verb: "Continuar con" | "Vincular con";
+  presentation: ProviderPresentation;
 }>): JSX.Element => (
   <div data-provider-choices="" data-presentation={presentation}>
-    {AuthenticationProvider.literals.map((provider) => {
-      const state = choiceState({ signIn, provider });
-      const label = `${verb} ${providerCatalog[provider].label}`;
-
-      if (presentation === "compact") {
-        return (
-          <Button
-            key={provider}
-            type="button"
-            size="icon-round"
-            variant="outline"
-            data-provider-choice=""
-            data-presentation="compact"
-            data-gated={state.gated ? "" : undefined}
-            aria-label={label}
-            aria-busy={state.waiting || undefined}
-            title={label}
-            disabled={state.disabled}
-            onClick={() => signIn.choose(provider)}
-          >
-            <ProviderIcon provider={provider} />
-          </Button>
-        );
-      }
-
-      return (
-        <Button
+    {presentation === "compact" && <p>Continúa con</p>}
+    <div>
+      {AuthenticationProvider.literals.map((provider) => (
+        <ProviderChoice
           key={provider}
-          type="button"
-          variant="ghost"
-          data-provider-choice=""
-          data-presentation="full"
-          data-gated={state.gated ? "" : undefined}
-          aria-busy={state.waiting || undefined}
-          disabled={state.disabled}
-          onClick={() => signIn.choose(provider)}
-        >
-          <ProviderIcon provider={provider} />
-          {state.waiting ? "Esperando confirmación…" : label}
-        </Button>
-      );
-    })}
+          signIn={signIn}
+          provider={provider}
+          presentation={presentation}
+        />
+      ))}
+    </div>
   </div>
 );
 
@@ -233,8 +235,6 @@ export const ProviderSignInRegion = ({
   signIn,
   title,
   description,
-  presentation,
-  verb,
   purpose,
   action,
   children,
@@ -242,8 +242,6 @@ export const ProviderSignInRegion = ({
   signIn: ProviderSignIn;
   title: string;
   description: ReactNode;
-  presentation: "full" | "compact";
-  verb: "Continuar con" | "Vincular con";
   purpose: ProviderPurpose["_tag"];
   action: Option.Option<ReactNode>;
   children: ReactNode;
@@ -256,7 +254,7 @@ export const ProviderSignInRegion = ({
       {description === null ? null : <p>{description}</p>}
       <ProviderConsentCheck signIn={signIn} />
       <ProviderFeedback signIn={signIn} announcePending={false} purpose={purpose} action={action} />
-      <ProviderChoices signIn={signIn} presentation={presentation} verb={verb} />
+      <ProviderChoices signIn={signIn} presentation="full" />
       {children}
     </section>
   );
@@ -286,7 +284,9 @@ export const ProviderRecoveryCode = ({
               Este es tu código de recuperación. Se muestra una sola vez: guárdalo fuera de Fidy y
               no lo compartas.
             </span>
-            <code className="break-all text-base font-semibold">{Redacted.value(code)}</code>
+            <code aria-label="Código de recuperación" className="break-all text-base font-semibold">
+              {Redacted.value(code)}
+            </code>
           </AlertDescription>
           <AlertActions>
             <Button

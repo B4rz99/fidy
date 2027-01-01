@@ -57,6 +57,7 @@ const pairingReply: Reply = immediate({
   pairingId: requestId,
   privateVerifier: "a".repeat(43),
   publicCode: "BCDF-GHJK",
+  confirmationNumber: 47,
   expiresAt: "2026-11-10T13:10:00Z",
   pollingIntervalSeconds: 5,
 });
@@ -166,6 +167,7 @@ const fixture = (
       settled.push(result);
     },
     onAuthenticated: options?.onAuthenticated ?? ((): void => undefined),
+    sessionIssued: Effect.succeed(false),
   });
 
   const unsubscribe = owner.subscribe(() => {

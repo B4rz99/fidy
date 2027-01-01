@@ -46,17 +46,22 @@ ordinary Corrections.
   Directory claim and leaves no connection, route or ConsentRecord. A withdrawal racing after that
   pre-claim check is refused inside the approval transaction, leaving no connection or ConsentRecord;
   the claimed review and its unexchangeable code route lapse with the review.
-- **Agent confirmation is narrowed to what an agent cannot undo.** The operations that keep it:
+- **Agent confirmation for the User's own agents is narrowed to what an agent cannot undo.** The
+  operations that keep it over OAuth:
   - deletions: `deleteTransaction`, `deleteBudget`, `deleteKeywordRule`, `forget`;
   - `abandonStatementSubmission`;
   - `updateReminderSchedule`, which opts into proactive messages;
-  - account security: `approvePairing`, `revokePAT`, `revokeAllPATs`;
+  - account security: `revokePAT`, `revokeAllPATs`;
   - an atomic batch only when it contains one of these.
 
   Corrections, NeedsReview resolution, Memory revision, Budget, keyword-rule, recurring and
-  Dashboard edits, and InsightEvent state no longer require it. On hosts without native
-  confirmation the confirmed set is refused with a pointer to the web app. MCP Apps confirmation is
-  a possible later upgrade, under the same client-asserted trust ADR 0033 accepted in #1564.
+  Dashboard edits, InsightEvent state and Subscription cancellation no longer require it there.
+  They are `hosted-only` in the canonical policy: Fidy's own hosted agent, in the app and on
+  WhatsApp, still shows the change and waits, because it can always ask and the product owner chose
+  those reviews for the app conversation on 31 December 2026 (#2566). A hosted atomic batch always
+  asks. On OAuth hosts without native confirmation the confirmed set is refused with a pointer to
+  the web app. MCP Apps confirmation is a possible later upgrade, under the same client-asserted
+  trust ADR 0033 accepted in #1564.
 
 - **Agents learn Fidy from the server, not from a skill.** The MCP server publishes `instructions`
   at initialize, generated from the canonical declarations. A canonical onboarding query returns the

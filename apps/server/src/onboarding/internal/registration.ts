@@ -4,14 +4,19 @@ import { DisclosureSnapshot } from "~/consent/model.pure";
 import type { UserId } from "~/identity/model.pure";
 import { Notice } from "~/notices/model.pure";
 import {
+  matchesDisclosure,
   recordWhatsAppGrant,
   recordedWhatsAppGrantQuery,
   whatsappSignupDisclosure,
 } from "~/consent/operations";
 import { registerUser } from "~/identity/identity";
 import { withStoreCapacity } from "~/runtime/sqlite/sqlite";
-import { RegistrationRefused, type SignupReservation } from "~/onboarding/onboarding-contract";
 import { stageNotice } from "~/notices/notices";
+import {
+  RegistrationRefused,
+  type SignupCancellation,
+  type SignupReservation,
+} from "~/onboarding/onboarding-contract";
 
 const requireWrite = (written: boolean): Effect.Effect<void, RegistrationRefused> =>
   written ? Effect.void : Effect.fail(new RegistrationRefused());
@@ -27,7 +32,7 @@ export const isCurrentSignup = Effect.fn(function* (reservation: typeof SignupRe
     reservation.consent.disclosure
   );
 
-  return disclosure.revision === whatsappSignupDisclosure().revision;
+  return matchesDisclosure(disclosure, whatsappSignupDisclosure());
 });
 
 export const isSignupRecorded = Effect.fn(function* (reservation: typeof SignupReservation.Type) {
@@ -49,7 +54,8 @@ const createUser = Effect.fn(function* (reservation: typeof SignupReservation.Ty
 
   if (yield* isSignupRecorded(reservation)) return "created" as const;
 
-  const [occupied] = yield* sql`SELECT 1 FROM users UNION ALL SELECT 1 FROM erasure_requests`;
+  const [occupied] =
+    yield* sql`SELECT 1 FROM users UNION ALL SELECT 1 FROM erasure_requests UNION ALL SELECT 1 FROM cancelled_signups`;
 
   if (occupied !== undefined) return "refused" as const;
   const now = yield* Clock.currentTimeMillis;
@@ -82,4 +88,16 @@ export const registerWhatsAppUser = Effect.fn(function* (
   const sql = yield* SqliteClient;
 
   return yield* sql.withTransaction(createUser(reservation)).pipe(withStoreCapacity("growth"));
+});
+
+export const cancelWhatsAppSignup = Effect.fn(function* ({
+  exchange,
+}: typeof SignupCancellation.Type) {
+  const sql = yield* SqliteClient;
+
+  const cancelled = yield* withStoreCapacity("required")(
+    sql`INSERT INTO cancelled_signups(exchange) SELECT ${exchange} WHERE NOT EXISTS(SELECT 1 FROM users) ON CONFLICT(exchange) DO UPDATE SET exchange=excluded.exchange RETURNING 1`
+  );
+
+  return cancelled.length === 1;
 });

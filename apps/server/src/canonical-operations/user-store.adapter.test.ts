@@ -1,397 +1,321 @@
 import { NodeFileSystem } from "@effect/platform-node";
 import { it } from "@effect/vitest";
 import { Clock, Effect, Schema } from "effect";
-import { expect } from "vitest";
+import { afterAll, expect } from "vitest";
 import {
-  alice,
-  bob,
+  type NativeSubject,
   category,
-  nativeTransactionJourney,
+  closeSharedNativeRuntimes,
   seedNativePAT,
+  sharedNativeTransactionJourney,
 } from "~/test-support/financial-user-store.test-fixture";
 import { native } from "~/test-support/user-store.test-fixture";
 import { canonicalRequestProtection } from "~/canonical-admission/canonical-admission-contract";
 
-const successfulBody = (response: Response): Effect.Effect<string> => {
-  expect(response.status).toBe(200);
+afterAll(closeSharedNativeRuntimes);
 
-  return native(() => response.text());
-};
+const retryLifetime = 86_400_000;
 
-it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
-  test.effect("a capture in the same atomic batch sees the original keyword rules", () =>
-    Effect.gen(function* () {
-      const journey = yield* nativeTransactionJourney;
+const batch = "operations.executeAtomicBatch";
 
+const domicilios = "10000000-0000-4000-8000-000000000002";
+
+const impuestos = "10000000-0000-4000-8000-000000000012";
+
+const ruleId = "30000000-0000-4000-8000-000000000001";
+
+type Child = Readonly<{ callId: string; operation: string; input: Schema.Json }>;
+
+const calls = (
+  ...children: ReadonlyArray<readonly [operation: string, input: Schema.Json]>
+): ReadonlyArray<Child> =>
+  children.map(([operation, input], index) => ({
+    callId: `20000000-0000-4000-8000-00000000000${index}`,
+    operation,
+    input,
+  }));
+
+const budget = (amount: string): readonly [string, Schema.Json] => [
+  "budgets.createBudget",
+  { payload: { categoryId: category, cap: { amount, currency: "COP" }, month: "2026-09" } },
+];
+
+const dashboard = ["dashboard.initializeDashboard", {}] as const;
+
+const purchase = [
+  "transactions.createTransaction",
+  {
+    payload: {
+      money: { amount: "25000", currency: "COP" },
+      direction: "outflow",
+      occurredAt: "2026-09-06T00:00:00Z",
+      counterparty: "Cafe Central",
+    },
+  },
+] as const;
+
+const preferences = [
+  "identity.updateUserPreferences",
+  { payload: { locale: "es-CO", timeZone: "America/Lima" } },
+] as const;
+
+const insertRule = (
+  categoryId: string
+): string => `INSERT INTO keyword_rules(id,user_id,keyword,category_id,category_revision,created_at_ms,updated_at_ms)
+  SELECT '${ruleId}',id,'cafe','${categoryId}','co-1',0,0 FROM users`;
+
+const domainState = `SELECT (SELECT group_concat(cap) FROM budgets) AS budgets,
+  (SELECT count(*) FROM user_documents) AS dashboards,(SELECT count(*) FROM keyword_rules) AS rules,
+  (SELECT count(*) FROM transactions) AS transactions`;
+
+const accounting = `SELECT (SELECT count(*) FROM commercial_allowance_consumptions) AS charges,
+  (SELECT count(*) FROM canonical_request_receipts) AS receipts,
+  (SELECT count(*) FROM audit_entries WHERE outcome='accepted') AS accepted`;
+
+const untouched = { budgets: null, dashboards: 0, rules: 0, transactions: 0 };
+
+const setup = Effect.gen(function* () {
+  const db = yield* sharedNativeTransactionJourney;
+
+  const exec = (
+    { user }: NativeSubject,
+    sql: string
+  ): Effect.Effect<Awaited<ReturnType<typeof db.exec>>> => native(() => db.owner(user).exec(sql));
+
+  const sendAs = (
+    credential: Readonly<Record<string, string>>
+  ): ((
+    children: ReadonlyArray<Child>
+  ) => Effect.Effect<Readonly<{ status: number; text: string }>>) =>
+    Effect.fn(function* (children: ReadonlyArray<Child>) {
       const response = yield* native(() =>
-        journey.send(
+        db.send(
           new Request("https://api.fidyapp.com/operations/atomic-batch", {
             method: "POST",
             headers: {
-              origin: "https://app.fidyapp.com",
-              cookie: "__Host-fidy_session=" + alice.bearer,
-              "Fidy-Session-Binding": alice.session,
-              "Fidy-Retry-Key": "unused-browser-key",
+              ...credential,
               "content-type": "application/json",
+              "Fidy-Retry-Key": "shared-key",
             },
-            body: JSON.stringify({
-              calls: [
-                {
-                  callId: "10000000-0000-4000-8000-000000000011",
-                  operation: "categories.createKeywordRule",
-                  input: {
-                    payload: {
-                      keyword: "Café",
-                      categoryId: "10000000-0000-4000-8000-000000000003",
-                    },
-                  },
-                },
-                {
-                  callId: "10000000-0000-4000-8000-000000000012",
-                  operation: "transactions.createTransaction",
-                  input: {
-                    payload: {
-                      money: { amount: "42", currency: "COP" },
-                      direction: "outflow",
-                      counterparty: "Café del centro",
-                      occurredAt: "2023-10-01T00:00:00.000Z",
-                    },
-                  },
-                },
-              ],
-            }),
+            body: JSON.stringify({ calls: children }),
           })
         )
       );
 
-      const body = yield* native(() => response.json());
-      expect(
-        yield* native(() =>
-          journey.exec("SELECT count(*) AS receipts FROM canonical_request_receipts")
-        )
-      ).toEqual([{ receipts: 0 }]);
-      expect({ status: response.status, body }).toMatchObject({
-        status: 200,
-        body: {
-          data: {
-            results: [
-              {
-                callId: "10000000-0000-4000-8000-000000000011",
-                output: { data: { keyword: "cafe" } },
-              },
-              {
-                callId: "10000000-0000-4000-8000-000000000012",
-                output: { data: { categoryId: category } },
-              },
-            ],
-          },
-        },
-      });
-    })
+      const text = yield* native(() => response.text());
+
+      return { status: response.status, text };
+    });
+
+  const agent = Effect.fn(function* ({ user }: NativeSubject, shortId: string) {
+    const token = `fin_${shortId}_${"p".repeat(43)}`;
+    yield* seedNativePAT({
+      db,
+      userId: user,
+      token,
+      scopes: ["write", "dashboard"],
+      current: yield* Clock.currentTimeMillis,
+    });
+
+    return sendAs({ authorization: `Bearer ${token}` });
+  });
+
+  const browser = ({ bearer, session }: NativeSubject): ReturnType<typeof sendAs> =>
+    sendAs({
+      origin: "https://app.fidyapp.com",
+      cookie: `__Host-fidy_session=${bearer}`,
+      "Fidy-Session-Binding": session,
+    });
+
+  return { db, exec, agent, browser };
+});
+
+const BatchReply = Schema.fromJsonString(
+  Schema.Struct({
+    data: Schema.Struct({
+      results: Schema.Tuple([
+        Schema.Unknown,
+        Schema.Struct({
+          output: Schema.Struct({ data: Schema.Struct({ categoryId: Schema.String }) }),
+        }),
+      ]),
+    }),
+  })
+);
+
+const Refusal = Schema.fromJsonString(
+  Schema.Struct({
+    error: Schema.Struct({
+      failedCallIndex: Schema.Int,
+      operation: Schema.String,
+      code: Schema.String,
+      message: Schema.String,
+    }),
+  })
+);
+
+const ineligible = "Each child must identify one eligible mutation and its inputs.";
+
+const refusals = [
+  {
+    child: ["transactions.listTransactions", {}],
+    code: "validation_failed",
+    message: ineligible,
+  },
+  {
+    child: [batch, { payload: { calls: calls(dashboard) } }],
+    code: "validation_failed",
+    message: ineligible,
+  },
+  {
+    child: ["categories.deleteKeywordRule", { params: { id: ruleId } }],
+    code: "not_found",
+    message: `No keyword rule ${ruleId} belongs to you. List your keyword rules to find an id you can change.`,
+  },
+] as const;
+
+const replaysForOneDay = Effect.fn(function* (
+  { db, exec, agent }: Effect.Success<typeof setup>,
+  owner: NativeSubject
+) {
+  yield* exec(
+    owner,
+    "UPDATE users SET trial_started_at_ms=created_at_ms,trial_ends_at_ms=created_at_ms+604800000"
   );
+  yield* exec(
+    owner,
+    "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms) SELECT id,id,'processing_grant',1 FROM users"
+  );
+  const send = yield* agent(owner, "bbbbbbbb");
+  const { intervalMs } = canonicalRequestProtection;
+  const children = calls(purchase, preferences);
+  const original = yield* send(children);
+  expect(original.status).toBe(200);
+
+  const sendAtAge = Effect.fn(function* (age: number) {
+    yield* native(() => db.refillRequestBurst(owner.user));
+    yield* exec(
+      owner,
+      `CREATE TRIGGER age_receipt AFTER INSERT ON canonical_request_buckets BEGIN
+        UPDATE canonical_request_receipts SET accepted_at_ms=NEW.virtual_at_ms-${intervalMs + age}; END`
+    );
+    const response = yield* send(children);
+    yield* exec(owner, "DROP TRIGGER age_receipt");
+
+    const [state] = yield* exec(
+      owner,
+      `SELECT virtual_at_ms-${intervalMs}-accepted_at_ms AS age,(SELECT count(*) FROM transactions) AS transactions
+        FROM canonical_request_receipts,canonical_request_buckets`
+    );
+
+    return { response, state };
+  });
+
+  expect(yield* sendAtAge(retryLifetime - 1)).toEqual({
+    response: original,
+    state: { age: retryLifetime - 1, transactions: 1 },
+  });
+  expect(yield* sendAtAge(retryLifetime)).toMatchObject({
+    response: { status: 200 },
+    state: { age: 0, transactions: 2 },
+  });
+});
+
+it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
   test.effect(
-    "rolls back every child and its accounting on an interrupted commit, then recovers a lost response under current authority",
+    "a WebSession batch categorizes from earlier rules and refuses invalid children",
     () =>
       Effect.gen(function* () {
-        const db = yield* nativeTransactionJourney;
-        const token = "fin_abcdefgh_" + "x".repeat(43);
-        yield* seedNativePAT({
-          db,
-          userId: alice.user,
-          token,
-          scopes: ["write", "dashboard"],
-          current: yield* Clock.currentTimeMillis,
-        });
+        const { db, exec, browser } = yield* setup;
+        const [alice, bob] = db.subjects;
+        const send = browser(alice);
+        yield* exec(bob, insertRule(category));
 
-        const call = (calls: ReadonlyArray<unknown>, key = "original"): Effect.Effect<Response> =>
-          native(() =>
-            db.send(
-              new Request("https://api.fidyapp.com/operations/atomic-batch", {
-                method: "POST",
-                headers: {
-                  authorization: "Bearer " + token,
-                  "content-type": "application/json",
-                  "Fidy-Retry-Key": key,
-                },
-                body: JSON.stringify({ calls }),
-              })
-            )
-          );
-
-        const first = {
-          callId: alice.user,
-          operation: "budgets.createBudget",
-          input: { payload: { categoryId: category, cap: { amount: "19", currency: "COP" } } },
-        };
-
-        const second = { callId: bob.user, operation: "dashboard.initializeDashboard", input: {} };
-
-        const counts = (): Effect.Effect<ReadonlyArray<unknown>> =>
-          native(() =>
-            db.exec(
-              "SELECT (SELECT count(*) FROM budgets) AS budgets,(SELECT count(*) FROM user_documents WHERE kind='dashboard') AS dashboards,(SELECT count(*) FROM audit_entries WHERE record_type='credential_call' AND outcome='accepted') AS accepted,(SELECT count(*) FROM commercial_allowance_consumptions) AS charges,(SELECT count(*) FROM canonical_request_receipts) AS receipts"
-            )
-          );
-
-        yield* native(() =>
-          db.exec(
-            "CREATE TRIGGER interrupt_child_audit BEFORE INSERT ON audit_entries WHEN NEW.operation='dashboard.initializeDashboard' AND NEW.record_type='credential_call' BEGIN SELECT RAISE(IGNORE); END"
-          )
-        );
-        expect((yield* call([first, second])).status).toBe(503);
-        expect(yield* counts()).toEqual([
-          { budgets: 0, dashboards: 0, accepted: 0, charges: 0, receipts: 0 },
-        ]);
-        yield* native(() => db.exec("DROP TRIGGER interrupt_child_audit"));
-
-        const [committed, retry] = yield* Effect.all(
-          [call([first, second]), call([first, second])],
-          {
-            concurrency: 2,
-          }
+        yield* Effect.forEach(
+          refusals,
+          Effect.fnUntraced(function* ({ child, code, message }) {
+            const { status, text } = yield* send(calls(budget("100"), child));
+            expect(status).toBe(400);
+            expect(yield* Schema.decodeEffect(Refusal)(text)).toEqual({
+              error: { failedCallIndex: 1, operation: child[0], code, message },
+            });
+          }),
+          { concurrency: 3, discard: true }
         );
 
-        expect([committed.status, retry.status]).toEqual([200, 200]);
-        const bytes = yield* native(() => committed.text());
-        expect(yield* native(() => retry.text())).toBe(bytes);
-        expect(yield* counts()).toEqual([
-          { budgets: 1, dashboards: 1, accepted: 4, charges: 1, receipts: 1 },
-        ]);
-        const own = yield* native(() => db.browser(0, "/budgets"));
-        expect(yield* native(() => own.json())).toMatchObject({ data: [{ categoryId: category }] });
+        expect(yield* exec(alice, domainState)).toEqual([untouched]);
+        expect(yield* exec(bob, domainState)).toEqual([{ ...untouched, rules: 1 }]);
         expect(
-          yield* native(() =>
-            db.exec(
-              "SELECT operation,count(*) AS calls FROM audit_entries WHERE record_type='credential_call' AND outcome='accepted' GROUP BY operation ORDER BY operation"
-            )
+          yield* exec(alice, "SELECT operation FROM audit_entries WHERE outcome='not_found'")
+        ).toEqual([{ operation: "categories.deleteKeywordRule" }]);
+
+        yield* exec(alice, insertRule(impuestos));
+
+        const { status, text } = yield* send(
+          calls(
+            [
+              "categories.createKeywordRule",
+              { payload: { keyword: "cafe central", categoryId: domicilios } },
+            ],
+            purchase
           )
-        ).toEqual([
-          { operation: "budgets.createBudget", calls: 1 },
-          { operation: "dashboard.initializeDashboard", calls: 1 },
-          { operation: "operations.executeAtomicBatch", calls: 2 },
+        );
+
+        expect(status).toBe(200);
+        const { data } = yield* Schema.decodeEffect(BatchReply)(text);
+        expect(data.results[1].output.data.categoryId).toBe(impuestos);
+        expect(yield* exec(alice, domainState)).toEqual([
+          { ...untouched, rules: 2, transactions: 1 },
         ]);
-        expect((yield* call([second, first])).status).toBe(400);
-        yield* native(() => db.exec("UPDATE pats SET scopes_json='[\"write\"]'"));
-        const denied = yield* call([first, second]);
-        expect(denied.status).toBe(403);
-        expect(yield* native(() => denied.text())).not.toBe(bytes);
-        yield* native(() => db.exec("UPDATE pats SET revoked_at_ms=issued_at_ms"));
-        expect((yield* call([first, second])).status).toBe(401);
-        expect(yield* counts()).toEqual([
-          { budgets: 1, dashboards: 1, accepted: 4, charges: 1, receipts: 1 },
-        ]);
+        expect(yield* exec(alice, accounting)).toMatchObject([{ receipts: 0 }]);
       })
   );
-  test.effect(
-    "rejects an ineligible child and an attempted foreign edit with no partial domain changes",
-    Effect.fnUntraced(function* () {
-      const db = yield* nativeTransactionJourney;
 
-      const send = (
-        subject: typeof alice,
-        path: string,
-        ...[method, body]: [method: string, body: unknown]
-      ): Effect.Effect<Response> =>
-        native(() =>
-          db.send(
-            new Request("https://api.fidyapp.com" + path, {
-              method,
-              headers: {
-                origin: "https://app.fidyapp.com",
-                cookie: "__Host-fidy_session=" + subject.bearer,
-                "Fidy-Session-Binding": subject.session,
-                "content-type": "application/json",
-              },
-              body: JSON.stringify(body),
-            })
-          )
-        );
-
-      const keyword = { keyword: "reserved", categoryId: category };
-      const created = yield* send(bob, "/category-keyword-rules", "POST", keyword);
-
-      const foreign = (yield* Schema.decodeUnknownEffect(
-        Schema.Struct({ data: Schema.Struct({ id: Schema.String }) })
-      )(yield* native(() => created.json()))).data.id;
-
-      const first = {
-        callId: alice.user,
-        operation: "categories.createKeywordRule",
-        input: { payload: keyword },
-      };
-
-      yield* Effect.forEach(
-        [
-          {
-            operation: "categories.listKeywordRules",
-            input: {},
-            code: "validation_failed",
-            message: "Each child must identify one eligible mutation and its inputs.",
-          },
-          {
-            operation: "operations.executeAtomicBatch",
-            input: { payload: { calls: [] } },
-            code: "validation_failed",
-            message: "Each child must identify one eligible mutation and its inputs.",
-          },
-          {
-            operation: "categories.deleteKeywordRule",
-            input: { params: { id: foreign } },
-            code: "not_found",
-            message: `No keyword rule ${foreign} belongs to you. List your keyword rules to find an id you can change.`,
-          },
-        ],
-        Effect.fnUntraced(function* (child) {
-          const refusal = yield* send(alice, "/operations/atomic-batch", "POST", {
-            calls: [first, { callId: bob.user, operation: child.operation, input: child.input }],
-          });
-
-          expect(refusal.status).toBe(400);
-          expect(yield* native(() => refusal.json())).toMatchObject({
-            error: {
-              failedCallIndex: 1,
-              operation: child.operation,
-              code: child.code,
-              message: child.message,
-            },
-          });
-        }),
-        { discard: true }
+  test.effect("a PAT batch commits once per User and retry key under its current authority", () =>
+    Effect.gen(function* () {
+      const harness = yield* setup;
+      const { db, exec, agent } = harness;
+      const [alice, bob] = db.subjects;
+      const send = yield* agent(alice, "aaaaaaaa");
+      const children = calls(budget("100"), dashboard);
+      yield* exec(
+        alice,
+        `CREATE TRIGGER lose_audit BEFORE INSERT ON audit_entries WHEN NEW.operation='${dashboard[0]}' BEGIN SELECT RAISE(IGNORE); END`
       );
+      expect((yield* send(children)).status).toBe(503);
+      expect(yield* exec(alice, domainState)).toEqual([untouched]);
+      expect(yield* exec(alice, accounting)).toEqual([{ charges: 0, receipts: 0, accepted: 0 }]);
+      yield* exec(alice, "DROP TRIGGER lose_audit");
 
-      const own = yield* native(() => db.browser(0, "/category-keyword-rules"));
-      const other = yield* native(() => db.browser(1, "/category-keyword-rules"));
-      expect(yield* native(() => own.json())).toMatchObject({ data: [] });
-      expect(yield* native(() => other.json())).toMatchObject({
-        data: [{ id: foreign, keyword: "reserved" }],
+      const [first, second] = yield* Effect.all([send(children), send(children)], {
+        concurrency: 2,
       });
+
+      expect(first.status).toBe(200);
+      expect(second).toEqual(first);
+      const committed = [{ ...untouched, budgets: "100", dashboards: 1 }];
+      expect(yield* exec(alice, domainState)).toEqual(committed);
+      expect(yield* exec(alice, accounting)).toEqual([{ charges: 1, receipts: 1, accepted: 4 }]);
       expect(
-        yield* native(() =>
-          db.exec(
-            "SELECT operation,outcome FROM audit_entries WHERE operation='categories.deleteKeywordRule'"
-          )
+        yield* exec(
+          alice,
+          "SELECT operation,count(*) AS n FROM audit_entries WHERE outcome='accepted' GROUP BY operation ORDER BY operation"
         )
-      ).toEqual([{ operation: "categories.deleteKeywordRule", outcome: "not_found" }]);
-    })
-  );
-  test.effect(
-    "PAT retry keys belong to the authenticated User and expire at the original 24-hour deadline",
-    Effect.fnUntraced(function* () {
-      const db = yield* nativeTransactionJourney;
+      ).toEqual([
+        { operation: "budgets.createBudget", n: 1 },
+        { operation: dashboard[0], n: 1 },
+        { operation: batch, n: 2 },
+      ]);
 
-      const capture = {
-        calls: [
-          {
-            callId: alice.session,
-            operation: "transactions.createTransaction",
-            input: {
-              payload: {
-                money: { amount: "12", currency: "COP" },
-                direction: "outflow",
-                categoryId: category,
-                occurredAt: "2025-01-01T00:00:00Z",
-              },
-            },
-          },
-        ],
-      };
-
-      const aliceToken = "fin_abcdefgh_" + "x".repeat(43);
-      const bobToken = "fin_bcdefghi_" + "y".repeat(43);
-
-      yield* Effect.forEach(
-        [
-          [alice.user, aliceToken],
-          [bob.user, bobToken],
-        ] as const,
-        Effect.fnUntraced(function* ([userId, token]) {
-          yield* native(() =>
-            db
-              .owner(userId)
-              .exec(
-                "UPDATE users SET trial_started_at_ms=created_at_ms,trial_ends_at_ms=created_at_ms+604800000"
-              )
-          );
-          yield* native(() =>
-            db
-              .owner(userId)
-              .exec(
-                "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms) VALUES(?,?,'processing_grant',1)",
-                userId,
-                userId
-              )
-          );
-          yield* seedNativePAT({
-            db,
-            userId,
-            token,
-            scopes: ["write"],
-            current: yield* Clock.currentTimeMillis,
-          });
-        }),
-        { discard: true }
-      );
-
-      const submit = (token: string): Effect.Effect<string> =>
-        native(() =>
-          db.send(
-            new Request("https://api.fidyapp.com/operations/atomic-batch", {
-              method: "POST",
-              headers: {
-                authorization: "Bearer " + token,
-                "content-type": "application/json",
-                "Fidy-Retry-Key": "same-pat-key",
-              },
-              body: JSON.stringify({
-                calls: [
-                  ...capture.calls,
-                  {
-                    callId: bob.session,
-                    operation: "identity.updateUserPreferences",
-                    input: { payload: { locale: "es-CO", timeZone: "America/Lima" } },
-                  },
-                ],
-              }),
-            })
-          )
-        ).pipe(Effect.flatMap(successfulBody));
-
-      const original = yield* submit(aliceToken);
-      expect(yield* submit(bobToken)).not.toBe(original);
-      yield* native(() =>
-        db.exec("UPDATE canonical_request_receipts SET accepted_at_ms=accepted_at_ms-86300000")
-      );
-
-      const before = yield* native(() =>
-        db.exec("SELECT accepted_at_ms FROM canonical_request_receipts")
-      );
-
-      expect(yield* submit(aliceToken)).toBe(original);
-      expect(
-        yield* native(() => db.exec("SELECT accepted_at_ms FROM canonical_request_receipts"))
-      ).toEqual(before);
-      const originalWindowMs = 86_400_000;
-      yield* native(() => db.exec("UPDATE canonical_request_buckets SET virtual_at_ms=0"));
-      yield* native(() =>
-        db.exec("CREATE TABLE fixture_receipt_boundary(remaining_ms INTEGER NOT NULL)")
-      );
-      yield* native(() => db.exec("INSERT INTO fixture_receipt_boundary VALUES(1)"));
-      yield* native(() =>
-        db.exec(`CREATE TRIGGER fixture_receipt_boundary_at_admission AFTER UPDATE ON canonical_request_buckets WHEN NEW.virtual_at_ms>0
-          BEGIN UPDATE canonical_request_receipts SET accepted_at_ms=NEW.virtual_at_ms-${canonicalRequestProtection.intervalMs}-${originalWindowMs}+(SELECT remaining_ms FROM fixture_receipt_boundary); END`)
-      );
-      expect(yield* submit(aliceToken)).toBe(original);
-      yield* native(() => db.exec("UPDATE fixture_receipt_boundary SET remaining_ms=0"));
-      yield* native(() => db.exec("UPDATE canonical_request_buckets SET virtual_at_ms=0"));
-      expect(yield* submit(aliceToken)).not.toBe(original);
-      expect(
-        yield* native(() => db.exec("SELECT count(*) AS movements FROM transactions"))
-      ).toEqual([{ movements: 2 }]);
-      expect(
-        yield* native(() =>
-          db.owner(bob.user).exec("SELECT count(*) AS movements FROM transactions")
-        )
-      ).toEqual([{ movements: 1 }]);
+      expect((yield* send(calls(budget("200"), dashboard))).status).toBe(400);
+      yield* exec(alice, `UPDATE pats SET scopes_json='["write"]'`);
+      const unscoped = yield* send(children);
+      expect(unscoped.status).toBe(403);
+      expect(unscoped.text).not.toContain("results");
+      yield* exec(alice, "UPDATE pats SET revoked_at_ms=issued_at_ms");
+      expect((yield* send(children)).status).toBe(401);
+      yield* replaysForOneDay(harness, bob);
+      expect(yield* exec(alice, domainState)).toEqual(committed);
     })
   );
 });

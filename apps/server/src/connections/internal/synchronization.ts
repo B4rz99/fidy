@@ -122,7 +122,7 @@ const currentJob = Effect.fn(function* (work: SynchronizationWork, now: number) 
     : Option.some(yield* Schema.decodeUnknownEffect(workRow)(row));
 });
 
-const abandon = Effect.fn(function* (work: SynchronizationWork, now: number) {
+const invalidateJob = Effect.fn(function* (work: SynchronizationWork, now: number) {
   const sql = yield* SqliteClient;
   yield* sql`UPDATE connection_synchronizations SET state='cancelled',claim_token=NULL,claim_until_ms=NULL WHERE id=${work.jobId} AND state IN ('pending','running') AND NOT EXISTS(SELECT 1 FROM erasure_requests WHERE state<>'Draining')`;
   yield* sql`UPDATE connection_refresh SET next_refresh_ms=${now + offerRetryMs} WHERE account_id IN (SELECT account_id FROM connection_synchronizations WHERE id=${work.jobId} AND state='cancelled') AND next_refresh_ms IS NULL AND NOT EXISTS(SELECT 1 FROM erasure_requests WHERE user_id=${work.userId})`;
@@ -153,6 +153,8 @@ const fetchPage = Effect.fn(function* (
     onExcessProperty: "error",
   })(body);
 
+  if (page.nextCursor !== null && page.nextCursor === job.cursor) return yield* failed();
+
   return page;
 });
 
@@ -166,14 +168,15 @@ const commitPage = Effect.fn(function* (
     Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis;
 
-      if (
-        Option.isNone(yield* currentJob(work, now)) ||
-        !(yield* institutionsForUser(work.userId)).includes(InstitutionId.make("bancolombia"))
-      ) {
-        yield* abandon(work, now);
+      if (Option.isNone(yield* currentJob(work, now))) {
+        yield* invalidateJob(work, now);
         yield* repairSynchronizationAlarm(storage);
 
         return;
+      }
+
+      if (!(yield* institutionsForUser(work.userId)).includes(InstitutionId.make("bancolombia"))) {
+        return yield* failed();
       }
 
       yield* Effect.forEach(
@@ -220,18 +223,22 @@ export const executeSynchronization = Effect.fn(function* (input: PageExecution)
       const now = yield* Clock.currentTimeMillis;
       const job = yield* currentJob(work, now);
 
-      if (
-        Option.isNone(job) ||
-        !(yield* institutionsForUser(work.userId)).includes(InstitutionId.make("bancolombia"))
-      ) {
-        yield* abandon(work, now);
+      if (Option.isNone(job)) {
+        yield* invalidateJob(work, now);
         yield* repairSynchronizationAlarm(storage);
 
         return Option.none<typeof workRow.Type>();
       }
 
+      if (!(yield* institutionsForUser(work.userId)).includes(InstitutionId.make("bancolombia"))) {
+        return yield* failed();
+      }
+
       yield* one(
-        yield* sql`UPDATE connection_synchronizations SET state='running',claim_token=${token},claim_until_ms=${now + readLeaseMs} WHERE id=${work.jobId} AND (state='pending' OR (state='running' AND claim_until_ms<=${now})) RETURNING id`
+        yield* sql`UPDATE connection_synchronizations SET state='running',claim_token=${token},claim_until_ms=${now + readLeaseMs} WHERE id=${work.jobId} AND NOT EXISTS (
+          SELECT 1 FROM connection_synchronizations busy JOIN connection_accounts a ON a.id=busy.account_id
+          WHERE a.connection_id=${job.value.connectionId} AND busy.state='running' AND busy.claim_until_ms>${now}
+        ) AND (state='pending' OR (state='running' AND claim_until_ms<=${now})) RETURNING id`
       );
 
       return job;
@@ -244,7 +251,11 @@ export const executeSynchronization = Effect.fn(function* (input: PageExecution)
     Effect.timeout("45 seconds"),
     Effect.flatMap((page) => commitPage(input, { job, token }, page)),
     Effect.onError(() =>
-      sql`UPDATE connection_synchronizations SET state='pending',claim_token=NULL,claim_until_ms=NULL WHERE id=${work.jobId} AND state='running' AND claim_token=${token} AND NOT EXISTS(SELECT 1 FROM erasure_requests WHERE state<>'Draining')`.pipe(
+      Clock.currentTimeMillis.pipe(
+        Effect.flatMap(
+          (now) =>
+            sql`UPDATE connection_synchronizations SET state='pending',claim_token=NULL,claim_until_ms=NULL WHERE id=${work.jobId} AND state='running' AND claim_token=${token} AND claim_until_ms>${now} AND NOT EXISTS(SELECT 1 FROM erasure_requests WHERE state<>'Draining')`
+        ),
         Effect.asVoid,
         Effect.orDie
       )

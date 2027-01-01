@@ -1,14 +1,9 @@
-import { Brand, Clock, Effect, Option, Result } from "effect";
+import { Clock, Effect, Option, Result } from "effect";
 import { TranscriptText } from "~/agent/model.pure";
 import type { Sha256Digest } from "~/consent/model.pure";
 import type { UserId } from "~/identity/model.pure";
-import { readModelSafeText, toModelSafeText, withoutRedactions } from "~/ingestion/model.pure";
 import { Notice } from "~/notices/model.pure";
-import {
-  formatWhatsAppCategory,
-  formatWhatsAppCounterparty,
-  formatWhatsAppMoney,
-} from "~/whatsapp/operations";
+import { formatWhatsAppCategory, formatWhatsAppMoney } from "~/whatsapp/operations";
 import { GmailForwardingHttp } from "~/outbound-http/operations";
 import { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
 import {
@@ -17,23 +12,11 @@ import {
 } from "~/resource-admission/resource-admission";
 import { withStoreCapacity } from "~/runtime/sqlite/sqlite";
 import type { LocalIngestionEnvironment } from "~/ingestion/ingestion-contract";
+import { echoedCounterparty } from "~/ingestion/internal/counterparty-echo";
 import { EmailOutcome } from "./reading";
 import { previewNoticeAdmission, stageNotice } from "~/notices/notices";
 
 const gmailForwardingGuide = "https://docs.fidyapp.com/correo/gmail";
-
-type EchoSafeName = string & Brand.Brand<"EchoSafeName">;
-
-const brandEchoSafe = Brand.nominal<EchoSafeName>();
-
-const toEchoSafeName = (name: string): Option.Option<EchoSafeName> =>
-  Option.map(
-    formatWhatsAppCounterparty(withoutRedactions(readModelSafeText(toModelSafeText(name)))),
-    brandEchoSafe
-  );
-
-const echoed = (name: Option.Option<EchoSafeName>): string =>
-  Option.match(name, { onNone: () => "", onSome: (safe) => " en " + safe });
 
 const reviewReply = TranscriptText.make(
   "Recibí tu correo, pero no pude registrarlo automáticamente, así que lo dejé en Por revisar. Escríbeme «¿Qué tengo por revisar?» y lo completamos aquí."
@@ -50,11 +33,11 @@ const manualForwardText = (outcome: EmailOutcome): TranscriptText =>
     Uncategorized: () => reviewReply,
     Duplicate: ({ extraction }) =>
       TranscriptText.make(
-        `El gasto de ${formatWhatsAppMoney(extraction.money)}${echoed(Option.flatMap(extraction.counterparty, toEchoSafeName))} ya estaba registrado, así que no lo registré otra vez.`
+        `El gasto de ${formatWhatsAppMoney(extraction.money)}${echoedCounterparty(extraction.counterparty)} ya estaba registrado, así que no lo registré otra vez.`
       ),
     Captured: ({ extraction, categoryId }) =>
       TranscriptText.make(
-        `Registré ${formatWhatsAppMoney(extraction.money)}${echoed(Option.flatMap(extraction.counterparty, toEchoSafeName))}` +
+        `Registré ${formatWhatsAppMoney(extraction.money)}${echoedCounterparty(extraction.counterparty)}` +
           Option.match(formatWhatsAppCategory(categoryId), {
             onNone: () => "",
             onSome: (label) => ` (${label})`,

@@ -36,6 +36,7 @@ export const RecurringWorkspace = Schema.Struct({
   invalidFulfillmentIds: Schema.Array(Schema.String),
   matches: Schema.Array(Schema.Struct({ item: RecurringOccurrence, fact: RecurringMatchFact })),
   matchesComplete: Schema.Boolean,
+  monthMatchesComplete: Schema.Boolean,
 });
 
 const RecurringCommandRequest = Schema.Struct({
@@ -73,13 +74,13 @@ export const RecurringPlansGroup = HttpApiGroup.make("recurringPlans")
     })
       .annotate(
         OpenApi.Description,
-        "Create/edit plans, lifecycle, occurrences, tracking, Transaction associations or suggestions. Read recurringPlans.getRecurringWorkspace for the revision and plan ID, then propose the edit; the host obtains exact approval. Reread unknown outcomes; never replay blindly. Tracking creates no Transactions and never cancels external services. Set view to compact for a response containing only the latest revision per plan; stored history is preserved."
+        "Create/edit plans, lifecycle, occurrences, tracking, Transaction associations or suggestions. Read recurringPlans.getRecurringWorkspace for the revision and plan ID, then propose the edit; the host obtains exact approval. Send the revision you read: latest is for the app, and saves over whatever is there, changing nothing when the result already is. Reread unknown outcomes; never replay blindly. Tracking creates no Transactions and never cancels external services. Set view to compact for a response containing only the latest revision per plan; stored history is preserved."
       )
       .annotateMerge(
         operationPolicy({
           access: userOwnedAgentScoped("write"),
           requiredTier: "free",
-          agentConfirmation: "not-required",
+          agentConfirmation: "hosted-only",
           kind: "mutation",
         })
       )

@@ -10,12 +10,12 @@ import { ProviderMessageEvidence } from "~/provider-evidence/model.pure";
 import { UtcTimestamp } from "~/kernel/time.pure";
 import { Direction, TransactionExtraction, TransactionId } from "~/transactions/model.pure";
 
+const calendarDatePattern = /^[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])$/u;
+
 export const CaptureOccurrence = Schema.Union([
   Schema.TaggedStruct("Instant", { value: UtcTimestamp }),
   Schema.TaggedStruct("LocalDate", {
-    date: Schema.String.check(
-      Schema.isPattern(/^[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])$/u)
-    ),
+    date: Schema.String.check(Schema.isPattern(calendarDatePattern)),
     time: Schema.OptionFromOptionalKey(
       Schema.String.check(Schema.isPattern(/^(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]$/u))
     ),
@@ -24,14 +24,12 @@ export const CaptureOccurrence = Schema.Union([
 
 export type CaptureOccurrence = typeof CaptureOccurrence.Type;
 
+const StatedCurrency = Schema.String.check(Schema.isPattern(/^[A-Z]{3}$/u));
+
 export const CaptureProposal = Schema.Union([
   Schema.TaggedStruct("SingleMovement", {
-    completion: Schema.Literals(["completed", "pending", "rejected", "cancelled", "unclear"]),
-    money: Schema.OptionFromOptionalKey(
-      Money.mapFields(
-        Struct.evolve({ currency: () => Schema.OptionFromOptionalKey(Money.fields.currency) })
-      )
-    ),
+    amount: Schema.OptionFromOptionalKey(Money.fields.amount),
+    currency: Schema.OptionFromOptionalKey(StatedCurrency),
     direction: Schema.OptionFromOptionalKey(TransactionExtraction.fields.direction),
     counterparty: TransactionExtraction.fields.counterparty,
     occurrence: Schema.OptionFromOptionalKey(CaptureOccurrence),
@@ -42,8 +40,29 @@ export const CaptureProposal = Schema.Union([
 
 export type CaptureProposal = typeof CaptureProposal.Type;
 
+export const ReceiptReading = Schema.Struct({
+  outcome: Schema.Literals(["single", "multiple", "unreadable"]),
+  amount: Schema.NullOr(Schema.String.check(Schema.isPattern(/^[0-9]{1,15}([.][0-9]{1,4})?$/u))),
+  currency: Schema.NullOr(StatedCurrency),
+  direction: Schema.NullOr(Direction),
+  counterparty: Schema.NullOr(Schema.String),
+  date: Schema.NullOr(Schema.String.check(Schema.isPattern(calendarDatePattern))),
+  time: Schema.NullOr(Schema.String.check(Schema.isPattern(/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/u))),
+  category: Schema.NullOr(Schema.String),
+}).annotate({ identifier: "ReceiptReading" });
+
+export type ReceiptReading = typeof ReceiptReading.Type;
+
+const CurrencyBasis = Schema.Literals(["explicit", "default"]);
+
+export type CurrencyBasis = typeof CurrencyBasis.Type;
+
+export const StatementLineInterpretation = Schema.fromJsonString(
+  Schema.Struct({ currencyBasis: Schema.Union([CurrencyBasis, Schema.Literal("reviewed")]) })
+);
+
 export const CaptureInterpretationEvidence = Schema.Struct({
-  currencyBasis: Schema.Literals(["explicit", "default"]),
+  currencyBasis: CurrencyBasis,
   dateBasis: Schema.Literals(["explicit", "submission-date-default"]),
   revision: InterpretationRevision,
 }).annotate({ identifier: "CaptureInterpretationEvidence" });
@@ -59,7 +78,6 @@ export const CaptureInterpretation = Schema.Union([
     reason: Schema.Literals([
       "unparseable-material",
       "multiple-movements",
-      "movement-not-completed",
       "missing-required-fact",
       "canonical-validation-failed",
       "invalid-occurrence",
@@ -342,11 +360,16 @@ export const StatementFailureReason = Schema.Literals([
   "malformed-file",
   "mapping-unavailable",
   "retention-expired",
+  "several-movements",
+  "unreadable-photo",
+  "reading-unavailable",
 ]);
+
+export const SubmittedFileFormat = Schema.Literals([...StatementSourceFormat.literals, "photo"]);
 
 const StatementSubmissionBase = Schema.Struct({
   id: StatementSubmissionId,
-  sourceFormat: StatementSourceFormat,
+  sourceFormat: SubmittedFileFormat,
   parserRevision: Schema.NonEmptyString,
   submittedAt: UtcTimestamp,
 });
@@ -589,9 +612,13 @@ export type EmailNeedsReviewItem = typeof EmailNeedsReviewItem.Type;
 export const MediaNeedsReviewItem = Schema.Struct({
   id: NeedsReviewItemId,
   mediaSubmissionId: Schema.String.check(Schema.isUUID()).pipe(Schema.brand("MediaSubmissionId")),
-  reason: Schema.Literals(["extraction-unavailable", "unparseable-material"]),
+  reason: Schema.Literals([
+    "missing-required-fact",
+    "canonical-validation-failed",
+    "invalid-occurrence",
+  ]),
   ...CapturedInterpretationContext.fields,
-  sourceChannel: Schema.Literal("whatsapp"),
+  sourceChannel: Schema.Literals(["whatsapp", "app"]),
   sourceFormat: Schema.Literal("image"),
   status: Schema.Literals(["pending", "expired"]),
   createdAt: UtcTimestamp,
@@ -607,86 +634,40 @@ export const NeedsReviewItem = Schema.Union([
 
 export type NeedsReviewItem = typeof NeedsReviewItem.Type;
 
-const StatementColumnMappingFields = Schema.Struct({
-  dateColumn: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
-  amountColumn: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
-  counterpartyColumn: Schema.OptionFromOptionalKey(
-    Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+const LayoutColumn = Schema.NullOr(Schema.Int);
+
+export const StatementLayout = Schema.Struct({
+  isStatement: Schema.Boolean,
+  header: LayoutColumn,
+  date: LayoutColumn,
+  description: LayoutColumn,
+  amount: LayoutColumn,
+  debit: LayoutColumn,
+  credit: LayoutColumn,
+  type: LayoutColumn,
+  currency: LayoutColumn,
+  currencyCode: Schema.NullOr(Schema.String),
+  dateOrder: Schema.NullOr(Schema.Literals(["day-first", "month-first", "year-first"])),
+  movements: Schema.Array(
+    Schema.Struct({
+      row: Schema.Int,
+      direction: Schema.Literals(["inflow", "outflow", "unclear"]),
+    })
   ),
-  currencyColumn: Schema.OptionFromOptionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
-  currencyLiteral: Schema.OptionFromOptionalKey(Money.fields.currency),
-  directionColumn: Schema.OptionFromOptionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
-  inflowMarkers: Schema.Array(Schema.String),
-  outflowMarkers: Schema.Array(Schema.String),
-  positiveDirection: Schema.Literals(["inflow", "outflow"]),
-  dateFormat: Schema.Literals(["yyyy-MM-dd", "dd/MM/yyyy", "MM/dd/yyyy"]),
-  decimalSeparator: Schema.Literals([".", ","]),
-  groupingSeparator: Schema.OptionFromOptionalKey(Schema.Literals([".", ",", " ", "'"])),
-});
+}).annotate({ identifier: "StatementLayout" });
 
-const validStatementColumnStrategies = Schema.makeFilter<typeof StatementColumnMappingFields.Type>(
-  (mapping) => {
-    if (Option.isSome(mapping.currencyColumn) === Option.isSome(mapping.currencyLiteral)) {
-      return { path: ["currencyColumn"], issue: "Expected exactly one Currency source" };
-    }
+export type StatementLayout = typeof StatementLayout.Type;
 
-    if (
-      Option.isNone(mapping.directionColumn) &&
-      (mapping.inflowMarkers.length > 0 || mapping.outflowMarkers.length > 0)
-    ) {
-      return { path: ["directionColumn"], issue: "Expected a column when markers are configured" };
-    }
-
-    return undefined;
-  }
-);
-
-export const StatementColumnMapping = StatementColumnMappingFields.check(
-  validStatementColumnStrategies
-).annotate({ identifier: "StatementColumnMapping" });
-
-export type StatementColumnMapping = typeof StatementColumnMapping.Type;
-
-const ParsedStatementRowFields = Schema.Struct({
-  recordNumber: Schema.Int.check(Schema.isGreaterThan(0)),
-  fields: Schema.Array(Schema.String),
-  evidence: StatementRowEvidence,
-});
-
-const matchingCsvRowEvidence = Schema.makeFilter<typeof ParsedStatementRowFields.Type>((row) => {
-  const evidence = row.evidence;
-
-  if (evidence.sourceFormat !== "csv") return undefined;
-
-  return row.recordNumber === evidence.recordNumber &&
-    row.fields.length === evidence.fields.length &&
-    row.fields.every((field, index) => field === evidence.fields[index])
-    ? undefined
-    : { path: ["evidence"], issue: "Expected matching parsed CSV row facts" };
-});
-
-export const ParsedStatementRow = ParsedStatementRowFields.check(matchingCsvRowEvidence);
-
-export type ParsedStatementRow = typeof ParsedStatementRow.Type;
-
-export type NeedsReviewStatementRow = Readonly<{
-  outcome: "needs-review";
+export type ParsedStatementRow = Readonly<{
   recordNumber: number;
-  reason: NeedsReviewReason;
-  knownMoney: Option.Option<Money>;
-  suggestions: Option.Option<ReviewDraft>;
-  issues: ReadonlyArray<typeof CapturedFieldIssue.Type>;
+  fields: ReadonlyArray<string>;
   evidence: StatementRowEvidence;
 }>;
 
-export type InterpretedStatementRow<Extraction> =
-  | Readonly<{
-      outcome: "accepted";
-      recordNumber: number;
-      extraction: Extraction;
-      evidence: StatementRowEvidence;
-    }>
-  | NeedsReviewStatementRow;
+export type StatementSheet = Readonly<{
+  name: Option.Option<string>;
+  rows: readonly [ParsedStatementRow, ...ReadonlyArray<ParsedStatementRow>];
+}>;
 
 const hoursPerDay = 24;
 
@@ -709,7 +690,7 @@ export const maximumOutstandingStatementSubmissions = maximumOutstandingSubmissi
 
 export const maximumStatementSubmissionsPerHour = maximumSubmissionsPerHour;
 
-export const statementParserRevision = InterpretationRevision.make("statement-parser-v1");
+export const statementParserRevision = InterpretationRevision.make("statement-reading-v2");
 
 export const ReviewStatus = Schema.Literals(["pending", "created", "skipped", "expired"]);
 
@@ -789,6 +770,33 @@ export const ReviewDraft = Schema.Struct({
 });
 
 export type ReviewDraft = typeof ReviewDraft.Type;
+
+const statementRowFields = {
+  recordNumber: Schema.Int.check(Schema.isGreaterThan(0)),
+  evidence: StatementRowEvidence,
+};
+
+const NeedsReviewStatementRow = Schema.Struct({
+  ...statementRowFields,
+  outcome: Schema.Literal("needs-review"),
+  reason: NeedsReviewReason,
+  issues: Schema.Array(CapturedFieldIssue),
+  suggestions: Schema.OptionFromOptionalKey(ReviewDraft),
+});
+
+export type NeedsReviewStatementRow = typeof NeedsReviewStatementRow.Type;
+
+export const InterpretedStatementRow = Schema.Union([
+  Schema.Struct({
+    ...statementRowFields,
+    outcome: Schema.Literal("accepted"),
+    currencyBasis: CurrencyBasis,
+    extraction: TransactionExtraction,
+  }),
+  NeedsReviewStatementRow,
+]);
+
+export type InterpretedStatementRow = typeof InterpretedStatementRow.Type;
 
 export const ReviewReference = Schema.Struct({
   id: NeedsReviewItemId,
@@ -913,10 +921,14 @@ const withoutCompleteNumber = (span: string): string =>
     ? span
     : span.replace(exposedCore, (core) => (isExempt(core) ? core : redactionMarker));
 
+const longMarkRun =
+  /(?:(?!\u{034F})[\p{M}\u{FF9E}\u{FF9F}]){30}(?=(?!\u{034F})[\p{M}\u{FF9E}\u{FF9F}])/gu;
+
+export const toStreamSafeText = (text: string): string =>
+  text.replaceAll(longMarkRun, "$&\u{034F}");
+
 const removeCompleteNumbers = (text: string): string =>
-  text
-    .normalize("NFKC")
-    .replaceAll(/\p{Cf}/gu, "")
+  toStreamSafeText(text.normalize("NFKC").replaceAll(/\p{Cf}/gu, ""))
     .replaceAll(/\p{White_Space}+/gu, " ")
     .trim()
     .replaceAll(letterFree, withoutCompleteNumber);

@@ -1,6 +1,12 @@
 import { Data, Schema, type Types } from "effect";
 import type { SqlClient } from "effect/sql";
 import type { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
+import {
+  BrowserLoginPublicCode,
+  LoginConfirmationId,
+  LoginConfirmationNumber,
+  LoginConfirmationNumbers,
+} from "~/browser-login/model.pure";
 import { committedPendingAttempt } from "~/directory/directory-contract";
 import type { WhatsAppInboundContent } from "~/whatsapp/declarations";
 import type { StoreCapacity } from "~/runtime/sqlite/sqlite-contract";
@@ -53,6 +59,8 @@ export const restoreConnectionUrl = "https://directory.invalid/onboarding/connec
 
 export const localSignupUrl = "https://user.invalid/onboarding/signup";
 
+export const localSignupCancelUrl = "https://user.invalid/onboarding/signup/cancel";
+
 export const localConnectionOfferUrl = "https://user.invalid/onboarding/connection/offer";
 
 export const localConnectionSetbackUrl = "https://user.invalid/onboarding/connection/setback";
@@ -60,6 +68,7 @@ export const localConnectionSetbackUrl = "https://user.invalid/onboarding/connec
 export const CallerInboundContent = Schema.TaggedUnion({
   Text: { text: Schema.String },
   Accept: {},
+  ConfirmationNumberTap: { confirmation: LoginConfirmationId, number: LoginConfirmationNumber },
   Other: {},
 });
 
@@ -93,12 +102,21 @@ export type CallerOutcome = typeof CallerOutcome.Type;
 export const CallerAnswer = Schema.TaggedUnion({
   Routed: { user: UserId },
   Reply: { kind: CallerReplyKind },
+  ConfirmLogin: {
+    confirmation: LoginConfirmationId,
+    publicCode: BrowserLoginPublicCode,
+    numbers: LoginConfirmationNumbers,
+  },
+  LoginReply: { kind: Schema.Literals(["approved", "refused", "limited"]) },
   Answered: { outcome: CallerOutcome },
 });
 
 export type CallerAnswer = typeof CallerAnswer.Type;
 
-export type MemberContent = Types.ExcludeTag<WhatsAppInboundContent, "ConsentChoice" | "Other">;
+export type MemberContent = Types.ExcludeTag<
+  WhatsAppInboundContent,
+  "ConsentChoice" | "ConfirmationNumberTap" | "Other"
+>;
 
 export type CallerAdmission = Data.TaggedEnum<{
   Member: { readonly user: UserId; readonly content: MemberContent };
@@ -125,6 +143,11 @@ export const SignupReservation = Schema.Struct({
   user: UserId,
   caller: WhatsAppAddress,
   consent: ConsentEvidence,
+});
+
+export const SignupCancellation = Schema.Struct({
+  user: UserId,
+  exchange: PendingConsentExchangeId,
 });
 
 export const WhatsAppConnectionOffer = Schema.Struct({

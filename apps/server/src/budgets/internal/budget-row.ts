@@ -8,7 +8,7 @@ const Row = Schema.Struct({
   cap: Budget.fields.cap.fields.amount,
   created_at_ms: Schema.DateTimeUtcFromMillis,
   updated_at_ms: Schema.DateTimeUtcFromMillis,
-  group_name: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  group_name: Budget.fields.groupName,
 });
 
 const decodeRow = Schema.decodeUnknownEffect(Row);
@@ -17,17 +17,14 @@ const decodeRows = Schema.decodeUnknownEffect(Schema.Array(Row));
 
 const decodeBudgets = Schema.decodeUnknownEffect(Schema.Array(Schema.toType(Budget)));
 
-const toBudget = (row: typeof Row.Type): Budget => {
-  const budget = {
-    id: row.id,
-    categoryId: row.category_id,
-    cap: { amount: row.cap, currency: row.currency },
-    createdAt: row.created_at_ms,
-    updatedAt: row.updated_at_ms,
-  };
-
-  return row.group_name == null ? budget : { ...budget, groupName: row.group_name };
-};
+const toBudget = (row: typeof Row.Type): Budget => ({
+  id: row.id,
+  categoryId: row.category_id,
+  cap: { amount: row.cap, currency: row.currency },
+  createdAt: row.created_at_ms,
+  updatedAt: row.updated_at_ms,
+  groupName: row.group_name,
+});
 
 const decodeBudget = Schema.decodeUnknownEffect(Schema.toType(Budget));
 

@@ -1,0 +1,50 @@
+name: Android development client
+
+on:
+  push:
+    branches: [trunk]
+    paths:
+      - apps/mobile/**
+      - package.json
+      - bun.lock
+      - bunfig.toml
+      - patches/**
+      - scripts/android-dev-client.ts
+      - scripts/install-bun.sh
+      - scripts/install-workspace.sh
+      - .github/actions/android-dev-client/**
+      - .github/actions/bun-install/**
+      - .github/actions/bun-runtime/**
+      - .github/workflows/android-dev-client.yml
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  cache:
+    name: Cache the trunk development client
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+      - uses: ./.github/actions/bun-install
+      - uses: ./.github/actions/android-dev-client
+        id: client
+      - name: Cache Gradle downloads once, for every pull request to restore
+        if: ${{ steps.client.outputs.built == 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ steps.client.outputs.key }}

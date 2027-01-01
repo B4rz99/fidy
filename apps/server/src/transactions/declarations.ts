@@ -13,7 +13,11 @@ import {
   TransactionSearchQuery,
   UpdateTransactionInput,
 } from "./model.pure";
-import { SourceAttestation, SourceAttestationKind } from "~/source-attestation/model.pure";
+import {
+  SourceAttestation,
+  SourceAttestationCommon,
+  SourceAttestationKind,
+} from "~/source-attestation/model.pure";
 import { AppliedDashboardPeriod, DashboardPeriod } from "~/kernel/time.pure";
 import {
   NotFound,
@@ -23,6 +27,13 @@ import {
   createdStatus,
 } from "~/public-http/declarations";
 import { operationPolicy, userOwnedAgentScoped } from "~/canonical-policy/declarations";
+
+export const PublicSource = Schema.Struct({
+  ...SourceAttestationCommon.fields,
+  kind: SourceAttestationKind,
+  statementRecordNumber: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
+  sourceFormat: Schema.optionalKey(Schema.Literals(["csv", "xlsx"])),
+}).annotate({ identifier: "TransactionSource" });
 
 const CaptureSource = Schema.Struct({
   transactionId: TransactionId,
@@ -52,6 +63,13 @@ const unconfirmedWrite = operationPolicy({
   access: userOwnedAgentScoped("write"),
   requiredTier: "free",
   agentConfirmation: "not-required",
+  kind: "mutation",
+});
+
+const hostedConfirmedWrite = operationPolicy({
+  access: userOwnedAgentScoped("write"),
+  requiredTier: "free",
+  agentConfirmation: "hosted-only",
   kind: "mutation",
 });
 
@@ -89,7 +107,10 @@ export const UpdateTransactionsResult = Schema.Struct({
 
 export const CreateTransactionResponse = OperationResponse(Transaction);
 
-export const TransactionListResponse = OperationResponse(Schema.Array(Transaction));
+export const TransactionListResponse = Schema.Struct({
+  ...Transaction.pipe(Schema.Array, OperationResponse).fields,
+  restarted: Schema.optionalKey(Schema.Literal(true)),
+}).annotate({ operationResponse: true });
 
 export const TransactionTotalsQuery = Schema.Struct({ period: DashboardPeriod }).annotate({
   identifier: "TransactionTotalsQuery",
@@ -115,7 +136,7 @@ export const TransactionsGroup = HttpApiGroup.make("transactions")
         OpenApi.Description,
         "Apply the same supplied corrections to an explicit selection of owned Transactions in one all-or-nothing save. Supply every selected id and its observed revision; missing, foreign, deleted, duplicate or stale selections never partially change history. Omitted fields retain each Transaction's existing value. SourceAttestations remain unchanged."
       )
-      .annotateMerge(unconfirmedWrite)
+      .annotateMerge(hostedConfirmedWrite)
   )
   .add(
     HttpApiEndpoint.post("createTransaction", "/transactions", {
@@ -137,7 +158,7 @@ export const TransactionsGroup = HttpApiGroup.make("transactions")
     })
       .annotate(
         OpenApi.Description,
-        "List the caller's visible Transactions, newest occurrence first. Any combination of from (inclusive), to (exclusive), Category id, counterparty text, direction, Currency, and exact nominal amount narrows the history; omit every filter for all visible history. limit optionally bounds each response to 1–100 records (default 100); the keyset continuation remains valid when the limit changes."
+        "List the caller's visible Transactions, newest occurrence first. Any combination of from (inclusive), to (exclusive), Category id, counterparty text, direction, Currency, exact nominal amount, and submissionId narrows the history; submissionId keeps what one submitted statement or receipt photo recorded; omit every filter for all visible history. limit optionally bounds each response to 1–100 records (default 100); the keyset continuation remains valid when the limit changes. If history changed, restarted=true returns the first page with the same filters. Replace previously collected results. Your own changes restart it too, so read every page before you change any Transaction."
       )
       .annotateMerge(read)
   )
@@ -149,7 +170,7 @@ export const TransactionsGroup = HttpApiGroup.make("transactions")
     })
       .annotate(
         OpenApi.Description,
-        "Search the caller's FinancialRecord by literal Counterparty or notes text. Supply 2–80 characters and optionally combine the history date, direction, Currency, exact nominal amount and Category filters. limit bounds each response to 1–100 records (default 100). Results use effective Transactions and are ordered newest first; amounts compare exactly without currency conversion. Follow the returned continuation to browse further matches."
+        "Search the caller's FinancialRecord by literal Counterparty or notes text, ignoring case and Spanish accents. Supply 2–80 characters and optionally combine the history date, direction, Currency, exact nominal amount and Category filters. limit bounds each response to 1–100 records (default 100). Results use effective Transactions and are ordered newest first; amounts compare exactly without currency conversion. Follow the returned continuation to browse further matches. If history changed, restarted=true returns the first page with the same filters. Replace previously collected results. Your own changes restart it too, so read every page before you change any Transaction."
       )
       .annotateMerge(read)
   )
@@ -212,7 +233,7 @@ export const TransactionsGroup = HttpApiGroup.make("transactions")
         OpenApi.Description,
         "Correct only the supplied normalized facts on the same Transaction. Supply its current revision (zero at capture); stale revisions fail. Null clears Counterparty or notes. Explicit User decisions remain authoritative over later provider metadata. Keyword rule edits do not change past Transactions. SourceAttestations remain unchanged."
       )
-      .annotateMerge(unconfirmedWrite)
+      .annotateMerge(hostedConfirmedWrite)
   )
   .add(
     HttpApiEndpoint.delete("deleteTransaction", "/transactions/:id", {
@@ -229,7 +250,7 @@ export const TransactionsGroup = HttpApiGroup.make("transactions")
   .add(
     HttpApiEndpoint.get("listSourceAttestations", "/transactions/:id/source-attestations", {
       params: Schema.Struct({ id: TransactionId }),
-      success: OperationResponse(Schema.Array(SourceAttestation)),
+      success: PublicSource.pipe(Schema.Array, OperationResponse),
       error: NotFound,
     })
       .annotate(

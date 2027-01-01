@@ -68,7 +68,7 @@ export const renewalPeriod = (
   const zone = DateTime.zoneMakeNamedUnsafe(input.timeZone);
   const original = DateTime.setZone(input.originalStartsAt, zone);
   const start = DateTime.toParts(original);
-  const boundary = DateTime.toParts(DateTime.setZone(input.previousEndsAt, zone));
+  const boundary = input.previousEndsAt.pipe(DateTime.setZone(zone), DateTime.toParts);
   const years = boundary.year - start.year;
   const monthsPerYear = 12;
 
@@ -151,3 +151,29 @@ export const decideEnrollmentPreparation: {
     return EnrollmentPreparationDecision.Observe();
   }
 );
+
+export const matchesCardVoid = ({
+  input,
+  data,
+}: Readonly<{
+  input: Readonly<{
+    transactionId: string;
+    originalCents: number;
+    originalReference: string;
+    sourceId: number;
+  }>;
+  data: Readonly<{
+    id: string;
+    status: string;
+    amount_in_cents: number;
+    reference: string;
+    currency: string;
+    payment_source_id: number;
+  }>;
+}>): boolean =>
+  data.id === input.transactionId &&
+  data.status === "VOIDED" &&
+  data.amount_in_cents === input.originalCents &&
+  data.reference === input.originalReference &&
+  data.currency === "COP" &&
+  data.payment_source_id === input.sourceId;

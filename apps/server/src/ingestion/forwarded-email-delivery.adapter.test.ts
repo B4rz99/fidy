@@ -1,164 +1,140 @@
 import { it } from "@effect/vitest";
-import { Clock, Deferred, Effect, Fiber, Option, Schema } from "effect";
-import { expect } from "vitest";
+import { Clock, Effect, Exit, Schema } from "effect";
+import { afterEach, expect, vi } from "vitest";
+import { newId } from "~/secret-material/secret-material";
+import type { ForwardedEmailWork } from "./ingestion-contract";
 import { receiveForwardedEmailWork } from "./ingestion-runtime";
 
-const heldFetchResponse = (
-  release: Deferred.Deferred<void>,
-  status: number,
-  finished: () => void
-): Promise<Response> =>
-  Effect.runPromise(
-    Deferred.await(release).pipe(
-      Effect.as(new Response(null, { status })),
-      Effect.ensuring(Effect.sync(finished))
+const dayMs = 86_400_000;
+
+type Delivery = Readonly<{ coordinator: string; request: Request }>;
+
+const nextTurn = (): Promise<void> => Effect.runPromise(Effect.yieldNow);
+
+const decodeBody = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
+
+const deliver = Effect.fn(function* (
+  bodies: ReadonlyArray<unknown>,
+  answer: (delivery: Delivery) => Promise<Response> = () =>
+    Promise.resolve(new Response(null, { status: 204 }))
+) {
+  const deliveries: Delivery[] = [];
+  const acknowledged: number[] = [];
+
+  const outcome = yield* Effect.exit(
+    Effect.tryPromise(() =>
+      receiveForwardedEmailWork({
+        messages: bodies.map((body, index) => ({
+          body,
+          ack: (): number => acknowledged.push(index),
+        })),
+        coordinator: {
+          getByName: (coordinator) => ({
+            fetch: (input, init): Promise<Response> => {
+              const delivery = { coordinator, request: new Request(input, init) };
+              deliveries.push(delivery);
+
+              return answer(delivery);
+            },
+          }),
+        },
+      })
     )
   );
 
-it.live("bounds coordinator deliveries while leaving failed messages eligible for redelivery", () =>
+  const received = yield* Effect.forEach(deliveries, ({ coordinator, request }) =>
+    Effect.map(
+      Effect.tryPromise(() => request.text()),
+      (body) => ({
+        coordinator,
+        body: decodeBody(body),
+        parent: request.headers.get("x-fidy-traceparent"),
+      })
+    )
+  );
+
+  return {
+    accepted: Exit.isSuccess(outcome),
+    received,
+    acknowledged: acknowledged.toSorted((left, right) => left - right),
+  };
+});
+
+type Work = Omit<typeof ForwardedEmailWork.Type, "traceContext">;
+
+const work = (): Work => ({
+  receiptId: newId(),
+  userId: newId(),
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+it.live("attempts every message once, four at a time, and acknowledges only the delivered", () =>
   Effect.gen(function* () {
-    const firstWave = yield* Deferred.make<void>();
-    const pending = yield* Deferred.make<void>();
-    let active = 0;
+    const batch = Array.from({ length: 10 }, work);
+    const [refused, unreachable] = [batch[1]?.userId, batch[4]?.userId];
+    let running = 0;
     let peak = 0;
-    const acknowledged: number[] = [];
 
-    const messages = Array.from({ length: 12 }, (_, index) => ({
-      body: {
-        userId: "10000000-0000-4000-8000-000000000101",
-        receiptId: `10000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
-      },
-      ack: (): void => {
-        acknowledged.push(index);
-      },
-    }));
+    const { accepted, received, acknowledged } = yield* deliver(batch, ({ coordinator }) => {
+      running += 1;
+      peak = Math.max(peak, running);
 
-    let requested = 0;
+      return nextTurn().then(() => {
+        running -= 1;
 
-    const coordinator = {
-      getByName: (): Pick<Fetcher, "fetch"> => ({
-        fetch: (): Promise<Response> => {
-          const index = requested++;
-          active += 1;
-          peak = Math.max(peak, active);
+        if (coordinator === unreachable) throw new Error("The coordinator is unreachable");
 
-          if (active === 4) Deferred.doneUnsafe(firstWave, Effect.void);
+        return new Response(null, { status: coordinator === refused ? 503 : 204 });
+      });
+    });
 
-          return heldFetchResponse(pending, index === 0 ? 503 : 200, () => {
-            active -= 1;
-          });
-        },
-      }),
-    };
-
-    const delivery = yield* Effect.tryPromise(() =>
-      receiveForwardedEmailWork({ messages, coordinator })
-    ).pipe(Effect.exit, Effect.forkScoped);
-
-    yield* Effect.ensuring(
-      Deferred.await(firstWave).pipe(Effect.timeout("5 seconds")),
-      Deferred.succeed(pending, undefined)
+    expect(peak).toBe(4);
+    expect(received).toEqual(
+      batch.map((body) => ({ coordinator: body.userId, body, parent: null }))
     );
-    const outcome = yield* Fiber.join(delivery);
-    expect(outcome._tag).toBe("Failure");
-    expect(peak).toBeLessThanOrEqual(4);
-    expect(requested).toBe(12);
-    expect(acknowledged.toSorted((left, right) => left - right)).toEqual(
-      Array.from({ length: 11 }, (_, index) => index + 1)
-    );
+    expect(acknowledged).toEqual([0, 2, 3, 5, 6, 7, 8, 9]);
+    expect(accepted).toBe(false);
   })
 );
 
-it.live(
-  "forwards only validated fresh correlation while malformed metadata never rejects domain work",
-  () =>
-    Effect.gen(function* () {
-      const now = yield* Clock.currentTimeMillis;
-      const traceId = "0123456789abcdef0123456789abcdef";
-      const spanId = "0123456789abcdef";
-      const headers: Array<Option.Option<string>> = [];
-      const forwarded: Request[] = [];
-      let acknowledged = 0;
+it.live("forwards only a valid trace context captured within a day", () =>
+  Effect.gen(function* () {
+    const now = yield* Clock.currentTimeMillis;
+    vi.useFakeTimers({ toFake: ["Date"], now });
 
-      const contexts = [
-        {
-          version: 1,
-          traceId,
-          parentSpanId: spanId,
-          sampled: true,
-          capturedAtUnixMilliseconds: now,
-        },
-        {
-          version: 1,
-          traceId: "private-user-credential",
-          parentSpanId: spanId,
-          sampled: true,
-          capturedAtUnixMilliseconds: now,
-        },
-        {
-          version: 1,
-          traceId,
-          parentSpanId: spanId,
-          sampled: true,
-          capturedAtUnixMilliseconds: now - 86_400_001,
-        },
-        {
-          version: 1,
-          traceId,
-          parentSpanId: spanId,
-          sampled: true,
-          capturedAtUnixMilliseconds: now,
-          credentials: "secret-body-content-sentinel",
-        },
-      ];
+    const traceContext = {
+      version: 1,
+      traceId: "a".repeat(32),
+      parentSpanId: "b".repeat(16),
+      sampled: true,
+      capturedAtUnixMilliseconds: now - dayMs,
+    };
 
-      yield* Effect.tryPromise(() =>
-        receiveForwardedEmailWork({
-          messages: contexts.map((traceContext) => ({
-            body: {
-              userId: "10000000-0000-4000-8000-000000000101",
-              receiptId: "10000000-0000-4000-8000-000000000102",
-              traceContext,
-            },
-            ack: (): void => {
-              acknowledged++;
-            },
-          })),
-          coordinator: {
-            getByName: (): Pick<Fetcher, "fetch"> => ({
-              fetch: (request): Promise<Response> => {
-                forwarded.push(new Request(request));
-                headers.push(
-                  Option.fromNullOr(new Request(request).headers.get("x-fidy-traceparent"))
-                );
+    const traced = { ...work(), traceContext };
+    const plain = work();
 
-                return Promise.resolve(new Response(null, { status: 200 }));
-              },
-            }),
-          },
-        })
-      );
-      expect(acknowledged).toBe(4);
-      expect(headers.flatMap((header) => Option.toArray(header))).toEqual([
-        `00-${traceId}-${spanId}-01`,
-      ]);
+    const { accepted, received, acknowledged } = yield* deliver([
+      traced,
+      { ...plain, traceContext: { ...traceContext, traceId: "0".repeat(32) } },
+      { ...plain, traceContext: { ...traceContext, capturedAtUnixMilliseconds: now - dayMs - 1 } },
+      { ...plain, traceContext: { ...traceContext, baggage: "user@example.com" } },
+    ]);
 
-      const bodies = yield* Effect.forEach(forwarded, (request) =>
-        Effect.tryPromise(() => request.text()).pipe(
-          Effect.flatMap(Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown)))
-        )
-      );
-
-      const identity = {
-        userId: "10000000-0000-4000-8000-000000000101",
-        receiptId: "10000000-0000-4000-8000-000000000102",
-      };
-
-      expect(bodies).toEqual([
-        { ...identity, traceContext: contexts[0] },
-        identity,
-        identity,
-        identity,
-      ]);
-    })
+    const dropped = { coordinator: plain.userId, body: plain, parent: null };
+    expect(received).toEqual([
+      {
+        coordinator: traced.userId,
+        body: traced,
+        parent: `00-${"a".repeat(32)}-${"b".repeat(16)}-01`,
+      },
+      dropped,
+      dropped,
+      dropped,
+    ]);
+    expect(acknowledged).toEqual([0, 1, 2, 3]);
+    expect(accepted).toBe(true);
+  })
 );

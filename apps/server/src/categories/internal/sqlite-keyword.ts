@@ -5,6 +5,7 @@ import {
   type CategoryFailure,
   CategoryKeyword,
   CategoryNotFound,
+  type CategoryReference,
   type CreateKeywordRuleInput,
   KeywordRule,
   KeywordRuleId,
@@ -16,7 +17,7 @@ import { normalizeSearchText } from "~/search/decisions.pure";
 import type { UserId } from "~/identity/model.pure";
 import {
   type CanonicalRejection,
-  CurrentSuggestionCaller,
+  CurrentCaller,
   canonicalRejectionStatus,
   rejection,
 } from "~/canonical-admission/canonical-admission-contract";
@@ -57,7 +58,7 @@ export const localKeywordRules = Effect.fn(function* (user: UserId) {
     status: 200,
     outcome: "success" as const,
     body: {
-      data: yield* Schema.encodeEffect(Schema.toCodecJson(Schema.Array(KeywordRule)))(rules),
+      data: yield* Schema.encodeEffect(KeywordRule.pipe(Schema.Array, Schema.toCodecJson))(rules),
       next: [],
     },
   } satisfies LocalMutationResult;
@@ -160,8 +161,10 @@ const savedKeyword = Effect.fn(function* (row: unknown, create: boolean) {
   } satisfies LocalMutationResult;
 });
 
+type KeywordRuleRemovalCommand = Extract<Command, { operation: "categories.deleteKeywordRule" }>;
+
 type NormalizedCommand =
-  | Extract<Command, { operation: "categories.deleteKeywordRule" }>
+  | KeywordRuleRemovalCommand
   | (Extract<
       Command,
       { operation: "categories.createKeywordRule" | "categories.updateKeywordRule" }
@@ -175,19 +178,36 @@ const normalizedCommand = (command: Command): NormalizedCommand =>
         keyword: CategoryKeyword.make(normalizeSearchText(command.payload.keyword)),
       };
 
+const changeReview = (
+  { operation, ruleId, keyword }: Exclude<NormalizedCommand, KeywordRuleRemovalCommand>,
+  user: UserId,
+  category: CategoryReference
+): {} | { review: ReturnType<typeof localRuleReview> } =>
+  operation === "categories.updateKeywordRule"
+    ? {
+        review: localRuleReview(
+          user,
+          KeywordRuleChange.make({ operation, ruleId, keyword, category })
+        ),
+      }
+    : {};
+
 export const prepareLocalKeywordRule = Effect.fn(function* (
   command: Command,
-  user: UserId,
-  current: number
+  {
+    user,
+    current,
+    earlierOperations = [],
+  }: { user: UserId; current: number } & Partial<{ earlierOperations: ReadonlyArray<string> }>
 ) {
-  const suggestionCaller = yield* CurrentSuggestionCaller;
+  const suggestionCaller = yield* CurrentCaller;
   const { operation, ruleId } = command;
   const sql = yield* SqliteClient;
   const rules = yield* rulesFor(user);
 
   const change = normalizedCommand(command);
 
-  const failure = yield* validateKeywordRuleChange({ rules, change });
+  const failure = yield* validateKeywordRuleChange({ rules, change, earlierOperations });
 
   if (Option.isSome(failure)) return yield* refusal(failure.value, suggestionCaller);
 
@@ -212,15 +232,7 @@ export const prepareLocalKeywordRule = Effect.fn(function* (
 
   return prepareLocalWrite({
     targets: [target, "keyword:" + keyword],
-    review: localRuleReview(
-      user,
-      KeywordRuleChange.make({
-        operation: change.operation,
-        ruleId,
-        keyword,
-        categoryId: payload.categoryId,
-      })
-    ),
+    ...changeReview(change, user, reference.value),
     commit: Effect.gen(function* () {
       yield* retainLocalCategory(reference.value);
       const create = operation === "categories.createKeywordRule";

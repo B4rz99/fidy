@@ -1,56 +1,83 @@
 import { expect, it } from "@effect/vitest";
-import { Data, Effect } from "effect";
-import { whatsappConnectDisclosure, whatsappSignupDisclosure } from "./operations";
+import { Effect, Result, Schema } from "effect";
+import { ProcessingConsentStatus } from "~/processing-consent/declarations";
+import {
+  webSignupDisclosure,
+  whatsappConnectDisclosure,
+  whatsappSignupDisclosure,
+} from "./operations";
 
-class PolicyFixtureUnavailable extends Data.TaggedError("PolicyFixtureUnavailable")<{}> {}
-
-const sha256 = (content: string | Uint8Array): string =>
+const sha256 = (content: string | ArrayBuffer): string =>
   new Bun.CryptoHasher("sha256").update(content).digest("hex");
 
-it.effect("pins the web-owned policy metadata the signup disclosure cites", () =>
+const web = webSignupDisclosure();
+
+const signup = whatsappSignupDisclosure();
+
+const connect = whatsappConnectDisclosure();
+
+it.effect("cites the policy page that the site publishes from every signup channel", () =>
   Effect.gen(function* () {
-    const disclosure = whatsappSignupDisclosure();
+    const page = yield* Effect.tryPromise(() =>
+      Bun.file(new URL("../../../site/src/assets/policy.html", import.meta.url)).arrayBuffer()
+    );
 
-    const policy = yield* Effect.tryPromise({
-      try: () => Bun.file(new URL("../../../site/src/assets/policy.html", import.meta.url)).bytes(),
-      catch: () => new PolicyFixtureUnavailable(),
-    });
-
-    expect(sha256(policy)).toBe(disclosure.policy.contentSha256);
+    expect(web.policy.contentSha256).toBe(sha256(page));
+    expect(web.policy.publicUrl).toBe("https://app.fidyapp.com/politica");
+    expect(signup.policy).toEqual(web.policy);
+    expect(connect.policy).toEqual(web.policy);
   })
 );
 
-it("uses the canonical stable policy URL and complete Colombia-first facts", () => {
-  const disclosure = whatsappSignupDisclosure();
-
-  expect(disclosure.policy.publicUrl).toBe("https://app.fidyapp.com/politica");
-  expect(disclosure.serviceMarket).toBe("CO");
-  expect(disclosure.locale).toBe("es-CO");
-  expect(disclosure.revocationMethod).toContain("obarboza@fidyapp.com");
+it.each([
+  ["web signup", web],
+  ["WhatsApp signup", signup],
+  ["WhatsApp connection", connect],
+])("records the SHA-256 of the exact %s text", (_, disclosure) => {
+  expect(disclosure.contentSha256).toBe(sha256(disclosure.text));
 });
 
-it("pins the exact WhatsApp signup disclosure within one reply-button body", () => {
-  const disclosure = whatsappSignupDisclosure();
-
-  expect(sha256(disclosure.text)).toBe(disclosure.contentSha256);
-  expect(disclosure.text.length).toBeLessThanOrEqual(1024);
-  expect(disclosure.text).toContain(disclosure.policy.publicUrl);
-  expect(disclosure.text).toContain("90 días");
+it("tells a WhatsApp caller the policy, retention and revocation inside one reply-button body", () => {
+  expect(signup.text.length).toBeLessThanOrEqual(1024);
+  expect(connect.text.length).toBeLessThanOrEqual(1024);
+  expect(signup.text).toContain("https://app.fidyapp.com/politica");
+  expect(signup.text).toContain("90 días");
+  expect(signup).toMatchObject({ serviceMarket: "CO", locale: "es-CO" });
+  expect(signup.revocationMethod).toContain("obarboza@fidyapp.com");
 });
 
-it("pins a separate WhatsApp connection disclosure that differs from signup only in its action lines", () => {
-  const signup = whatsappSignupDisclosure();
-  const connection = whatsappConnectDisclosure();
-  const paragraphs = (text: string): ReadonlyArray<string> => text.split("\n\n");
+it("changes only the authorization request and the closing paragraph to connect a WhatsApp", () => {
+  const paragraphs = connect.text.split("\n\n");
+  const changed = paragraphs.filter((paragraph) => !signup.text.split("\n\n").includes(paragraph));
 
-  expect(connection.revision).toMatch(/^whatsapp-connect-\d{4}-\d{2}-\d{2}$/u);
-  expect(sha256(connection.text)).toBe(connection.contentSha256);
-  expect(connection.text.length).toBeLessThanOrEqual(1024);
-  expect(paragraphs(connection.text)).toEqual([
-    paragraphs(signup.text)[0],
-    "Para conectar este WhatsApp a tu cuenta de Fidy necesito tu autorización previa, expresa e informada para tratar tus datos personales según la política: https://app.fidyapp.com/politica",
-    paragraphs(signup.text)[2],
-    "Toca «Acepto» para conectarlo. Escribir un mensaje no cuenta como aceptación. No compartas contraseñas ni números de tarjeta o cuenta por WhatsApp.",
+  expect(connect.revision).toMatch(/^whatsapp-connect-\d{4}-\d{2}-\d{2}$/u);
+  expect(paragraphs).toHaveLength(signup.text.split("\n\n").length);
+  expect(changed).toEqual([paragraphs[1], paragraphs.at(-1)]);
+  expect(changed[0]).toContain("Para conectar este WhatsApp a tu cuenta de Fidy");
+  expect(changed[0]).toContain("autorización previa, expresa e informada");
+  expect(changed[1]).toContain("Toca «Acepto» para conectarlo.");
+  expect(connect.text).not.toContain("crear tu cuenta");
+});
+
+it("pairs a withdrawal receipt with Revoked and with no other processing Consent status", () => {
+  const withdrawal = { reference: "10000000-0000-4000-8000-000000000001", occurredAtMs: 1 };
+
+  const statuses = [
+    { status: "Granted", decisionReference: "grant" },
+    { status: "Missing" },
+    { status: "Revoked" },
+  ];
+
+  const accepted = [null, withdrawal].map((receipt) =>
+    statuses.map((status) =>
+      Result.isSuccess(
+        Schema.decodeUnknownResult(ProcessingConsentStatus)({ ...status, withdrawal: receipt })
+      )
+    )
+  );
+
+  expect(accepted).toEqual([
+    [true, true, false],
+    [false, false, true],
   ]);
-  expect(connection.text).not.toContain("crear tu cuenta");
 });

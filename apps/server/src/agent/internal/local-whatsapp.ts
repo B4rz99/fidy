@@ -1,46 +1,32 @@
 import type { OpenAiEnvironment } from "~/ai/ai-contract";
 import { preflightRefusal, validateAdmission } from "./local-inference";
-import { observedReminderChoice } from "~/insights/insights-runtime";
+import { observedReminderChoice, proactivityOfferOpen } from "~/insights/insights-runtime";
+import { withdrawThroughWhatsApp } from "~/consent/consent-runtime";
+import { withdrawsConsent } from "~/consent/decisions.pure";
+import { OutboundHttpLive } from "~/outbound-http/outbound-http-runtime";
+import { whatsAppDirectSender } from "~/whatsapp/runtime";
 import type { NativeReminderEnvironment } from "~/insights/insights-contract";
 import { CanonicalAdmissionUnavailable } from "~/canonical-admission/canonical-admission-contract";
 import { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
-import { Clock, Effect, Option, Schema } from "effect";
+import { Clock, Context, Effect, Layer, Option, Predicate, Redacted, Schema } from "effect";
+import { HttpClient } from "effect/http";
 import { TranscriptText } from "~/agent/model.pure";
-import { hostedSessionIdleMilliseconds } from "~/agent/decisions.pure";
-import { UserId } from "~/identity/model.pure";
 import type { NativeStatementDocument } from "~/ingestion/ingestion-contract";
-import { retainLocalStatementDocumentOrigin } from "~/ingestion/ingestion";
+import type { StatementCapacityRefusal } from "~/ingestion/ingestion";
 import { WhatsAppTurnAdmission } from "~/whatsapp/whatsapp-contract";
-import { newId } from "~/secret-material/secret-material";
 import { withStoreCapacity } from "~/runtime/sqlite/sqlite";
-import { AgentUnavailable } from "~/agent/agent-contract";
-import {
-  beginTurn,
-  channelReply,
-  channelStatus,
-  isResponse,
-  unavailable,
-} from "./local-turn-store";
+import { channelReply, channelStatus, isResponse, unavailable } from "./local-turn-store";
+import { type Inbound, dayMs, receiveInbound } from "./local-waiting";
+import { documentRequest, refuseDocument, retainOrigin } from "./local-document-reply";
+import { challengeOpen } from "./local-challenge";
 
-const dayMs = 86400000,
-  futureToleranceMs = 300000,
+const futureToleranceMs = 300000,
   timestampResolutionMs = 1000;
 
-type Inbound = {
-  userId: string;
-  portfolio: string;
-  bsuid: string;
-  message: string;
-  endpoint: string;
-  occurredAt: number;
-  receivedAt: number;
-  text: TranscriptText;
-  reply: Option.Option<string>;
-  phone: Option.Option<string>;
-  media: Option.Option<string>;
-};
-
-const accept = Effect.fn(function* (event: Inbound, storage: DurableObjectStorage) {
+const accept = Effect.fn(function* (
+  event: Inbound & Readonly<{ receivedAt: number }>,
+  storage: DurableObjectStorage
+) {
   const sql = yield* SqliteClient,
     now = yield* Clock.currentTimeMillis;
 
@@ -55,29 +41,33 @@ const accept = Effect.fn(function* (event: Inbound, storage: DurableObjectStorag
     return channelReply(channelStatus.forbidden)({ status: "user_action_required" });
   }
 
-  const [prior] =
-    yield* sql`SELECT t.id,(i.bsuid=${event.bsuid} AND i.endpoint=${event.endpoint} AND i.occurred_ms=${event.occurredAt} AND i.media_id IS ${Option.getOrNull(event.media)} AND i.sandbox_phone IS ${Option.getOrNull(event.phone)} AND i.reply_to IS ${Option.getOrNull(event.reply)} AND t.request_text=${event.text}) AS exact FROM hosted_whatsapp_inbound i JOIN hosted_turns t ON t.id=i.turn_id AND t.user_id=i.user_id WHERE i.user_id=${event.userId} AND i.portfolio=${event.portfolio} AND i.message=${event.message}`;
+  const [prior] = yield* sql`SELECT max(exact) AS exact FROM (
+      SELECT (i.bsuid=${event.bsuid} AND i.endpoint=${event.endpoint} AND i.occurred_ms=${event.occurredAt} AND i.media_id IS ${Option.getOrNull(event.media)} AND i.sandbox_phone IS ${Option.getOrNull(event.phone)} AND i.reply_to IS ${Option.getOrNull(event.reply)} AND t.request_text=${event.text}) AS exact FROM hosted_whatsapp_inbound i JOIN hosted_turns t ON t.id=i.turn_id AND t.user_id=i.user_id WHERE i.user_id=${event.userId} AND i.portfolio=${event.portfolio} AND i.message=${event.message}
+      UNION ALL SELECT (w.bsuid=${event.bsuid} AND w.endpoint=${event.endpoint} AND w.occurred_ms=${event.occurredAt} AND w.media_id IS ${Option.getOrNull(event.media)} AND w.sandbox_phone IS ${Option.getOrNull(event.phone)} AND w.reply_to IS ${Option.getOrNull(event.reply)} AND w.text=${event.text}) FROM hosted_whatsapp_waiting w WHERE w.user_id=${event.userId} AND w.portfolio=${event.portfolio} AND w.message=${event.message})`;
 
-  if (prior !== undefined) {
+  if (Predicate.isNumber(prior?.exact)) {
     return channelReply(prior.exact === 1 ? channelStatus.accepted : channelStatus.conflict)({
       status: "retained",
     });
   }
 
-  const turn = yield* beginTurn({ userId: event.userId, id: Option.none() }, event.text, storage);
-
-  if (isResponse(turn)) return turn;
-  yield* sql`INSERT INTO hosted_whatsapp_inbound(turn_id,user_id,portfolio,bsuid,message,endpoint,occurred_ms,reply_to,sandbox_phone,media_id,correlation) VALUES(${turn.id},${turn.user_id},${event.portfolio},${event.bsuid},${event.message},${event.endpoint},${event.occurredAt},${Option.getOrNull(event.reply)},${Option.getOrNull(event.phone)},${Option.getOrNull(event.media)},${newId()})`;
-
-  return turn;
+  return yield* receiveInbound(event, storage);
 });
 
 export const hostedDocument = Effect.fn(
-  function* (doc: typeof NativeStatementDocument.Type, storage: DurableObjectStorage) {
+  function* ({
+    doc,
+    refusal,
+    storage,
+  }: Readonly<{
+    doc: typeof NativeStatementDocument.Type;
+    refusal: Option.Option<StatementCapacityRefusal>;
+    storage: DurableObjectStorage;
+  }>) {
     const turn = yield* accept(
       {
         ...doc,
-        text: TranscriptText.make("Adjunté un estado de cuenta para procesar."),
+        text: documentRequest,
         media: Option.some(doc.mediaId),
         reply: Option.none(),
         phone: Option.none(),
@@ -87,23 +77,77 @@ export const hostedDocument = Effect.fn(
 
     if (isResponse(turn)) return Option.some(turn);
 
-    if (
-      !(yield* retainLocalStatementDocumentOrigin({
-        user: UserId.make(doc.userId),
-        sessionId: turn.session_id,
-        turnId: turn.id,
-        message: doc.message,
-        occurredAt: doc.occurredAt,
-        expiresAt: doc.occurredAt + hostedSessionIdleMilliseconds,
-      }))
-    ) {
-      return yield* new AgentUnavailable();
+    if (Option.isSome(refusal)) {
+      yield* refuseDocument(turn, refusal.value, storage);
+
+      return Option.some(channelReply(channelStatus.accepted)({ status: "refused" }));
     }
+
+    yield* retainOrigin(turn, doc);
 
     return Option.none<Response>();
   },
   Effect.mapError((cause) => new CanonicalAdmissionUnavailable({ cause }))
 );
+
+type HostedTextEnvironment = NativeReminderEnvironment &
+  OpenAiEnvironment &
+  Readonly<{ BROWSER_ORIGIN: string; KAPSO_API_KEY: string }> &
+  Partial<Readonly<{ WHATSAPP_SANDBOX_PHONE_NUMBER_ID: string }>>;
+
+const confirmWithdrawal = Effect.fn(
+  function* (event: WhatsAppTurnAdmission, env: HostedTextEnvironment) {
+    const clients = yield* Layer.build(OutboundHttpLive);
+
+    const send = whatsAppDirectSender({
+      apiKey: Redacted.make(env.KAPSO_API_KEY),
+      httpClient: Context.get(clients, HttpClient.HttpClient),
+      sandboxPhoneNumberId: Option.fromUndefinedOr(env.WHATSAPP_SANDBOX_PHONE_NUMBER_ID),
+    });
+
+    yield* send({
+      contact: {
+        businessPhoneNumberId: event.businessPhoneNumberId,
+        recipient: event.bsuid,
+        sandboxPhone: event.sandboxPhone,
+      },
+      text: TranscriptText.make(
+        `Retiraste tu autorización. No trataré datos nuevos ni responderé por este chat. Tu cuenta y tus datos siguen guardados. Para autorizarme de nuevo o eliminar tu cuenta, entra a ${env.BROWSER_ORIGIN}/settings/privacy`
+      ),
+      confirmation: Option.none(),
+    });
+  },
+  Effect.scoped,
+  Effect.catchCause(() =>
+    Effect.logWarning({
+      component: "agent",
+      operation: "confirmWithdrawal",
+      outcome: "unavailable",
+    })
+  )
+);
+
+const otherDecisionOpen = Effect.gen(function* () {
+  return (yield* challengeOpen) || (yield* proactivityOfferOpen);
+});
+
+const observedWithdrawal = Effect.fn(function* (
+  event: WhatsAppTurnAdmission,
+  env: HostedTextEnvironment
+) {
+  if (!withdrawsConsent(event.text)) return Option.none<Response>();
+
+  const withdrawal = yield* otherDecisionOpen.pipe(
+    Effect.flatMap((open) => withdrawThroughWhatsApp(event, open)),
+    withStoreCapacity("required")
+  );
+
+  if (withdrawal === "none") return Option.none<Response>();
+
+  if (withdrawal === "recorded") yield* confirmWithdrawal(event, env);
+
+  return Option.some(channelReply(channelStatus.accepted)({ status: "consent_withdrawn" }));
+});
 
 export const hostedText = Effect.fn(
   function* (
@@ -114,7 +158,7 @@ export const hostedText = Effect.fn(
       env,
     }: {
       storage: DurableObjectStorage;
-      env: NativeReminderEnvironment & OpenAiEnvironment;
+      env: HostedTextEnvironment;
     }
   ) {
     const event = yield* Schema.decodeUnknownEffect(WhatsAppTurnAdmission)(
@@ -124,6 +168,10 @@ export const hostedText = Effect.fn(
     if (!owns(event.userId)) {
       return channelReply(channelStatus.forbidden)({ status: "unauthenticated" });
     }
+
+    const withdrawal = yield* observedWithdrawal(event, env);
+
+    if (Option.isSome(withdrawal)) return withdrawal.value;
 
     const choice = yield* observedReminderChoice(event, env, storage);
 
@@ -149,7 +197,7 @@ export const hostedText = Effect.fn(
       withStoreCapacity("growth")
     );
   },
-  Effect.catchTag("HostedInferenceError", (err) => Effect.succeed(preflightRefusal(err))),
+  Effect.catchTag("HostedInferenceError", (err) => err.pipe(preflightRefusal, Effect.succeed)),
   Effect.tapCause(() =>
     Effect.logWarning({ component: "agent", operation: "hostedText", outcome: "unavailable" })
   ),

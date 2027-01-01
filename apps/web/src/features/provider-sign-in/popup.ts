@@ -1,14 +1,32 @@
-import { Clock, DateTime, Effect, Option, Redacted } from "effect";
-import type { AuthenticationProvider, WebAuthClient, WebAuthSuccess } from "@/transport/client";
+import {
+  Clock,
+  DateTime,
+  Effect,
+  Option,
+  Queue,
+  Schema,
+  type Scope,
+} from "effect";
+import { HttpClientError } from "effect/http";
+import { providerReturnChannelName, providerReturnMessage } from "@/session/authentication-channel";
+import {
+  type AuthenticationProvider,
+  type WebAuthClient,
+  type WebAuthSuccess,
+} from "@/transport/client";
+import { type ProviderPairing, pairingProof, whenAdmitted } from "@/browser/pairing-proof";
+import { isUnanswered } from "@/transport/unanswered-request";
 
 type Client = WebAuthClient["Service"];
 
-export type ProviderPairing = WebAuthSuccess<"browserLogin", "startPairing">;
-
 export type ProviderEndpoints = Pick<
   Client["providerAuthentication"],
-  "start" | "status" | "complete" | "link"
+  "start" | "status" | "complete"
 >;
+
+export type LinkProvider = Exclude<AuthenticationProvider, "apple">;
+
+export type LinkEndpoints = ProviderEndpoints & Pick<Client["providerAuthentication"], "link">;
 
 export const providerEndpoints = ({
   client,
@@ -16,25 +34,24 @@ export const providerEndpoints = ({
 }: Readonly<{ client: Client; provider: AuthenticationProvider }>): ProviderEndpoints => {
   const api = client.providerAuthentication;
 
-  return provider === "google"
-    ? api
-    : {
-        start: api.startMicrosoft,
-        status: api.statusMicrosoft,
-        complete: api.completeMicrosoft,
-        link: api.linkMicrosoft,
-      };
+  if (provider === "google") return api;
+
+  return provider === "microsoft"
+    ? { start: api.startMicrosoft, status: api.statusMicrosoft, complete: api.completeMicrosoft }
+    : { start: api.startApple, status: api.statusApple, complete: api.completeApple };
 };
 
-type PairingProof = Readonly<{
-  pairingId: ProviderPairing["pairingId"];
-  privateVerifier: Redacted.Redacted.Value<ProviderPairing["privateVerifier"]>;
-}>;
+export const linkEndpoints = ({
+  client,
+  provider,
+}: Readonly<{ client: Client; provider: LinkProvider }>): LinkEndpoints => {
+  const api = client.providerAuthentication;
 
-export const pairingProof = (pairing: ProviderPairing): PairingProof => ({
-  pairingId: pairing.pairingId,
-  privateVerifier: Redacted.value(pairing.privateVerifier),
-});
+  return {
+    ...providerEndpoints({ client, provider }),
+    link: provider === "google" ? api.link : api.linkMicrosoft,
+  };
+};
 
 export type ProviderPopup = {
   closed: boolean;
@@ -53,8 +70,8 @@ export type ProviderPoll = (
   input: Readonly<{ pairing: ProviderPairing }>
 ) => Effect.Effect<WebAuthSuccess<"providerAuthentication", "status">, StatusError>;
 
-export const createProviderPoll = (): ProviderPoll => {
-  const intervalMilliseconds = 1_000;
+export const makeProviderPoller = (): ProviderPoll => {
+  const minimumIntervalMilliseconds = 1_000;
   let readyAt = 0;
 
   return (status, { pairing }): ReturnType<ProviderPoll> =>
@@ -62,9 +79,9 @@ export const createProviderPoll = (): ProviderPoll => {
       const current = yield* Clock.currentTimeMillis;
 
       if (readyAt > current) yield* Effect.sleep(readyAt - current);
-      readyAt = (yield* Clock.currentTimeMillis) + intervalMilliseconds;
+      readyAt = (yield* Clock.currentTimeMillis) + minimumIntervalMilliseconds;
       const result = yield* status({ payload: pairingProof(pairing) });
-      readyAt = (yield* Clock.currentTimeMillis) + intervalMilliseconds;
+      readyAt = (yield* Clock.currentTimeMillis) + minimumIntervalMilliseconds;
 
       return result;
     });
@@ -76,17 +93,56 @@ export type ProviderVerification = Readonly<{
   poll: ProviderPoll;
 }>;
 
+const ProviderReturn = Schema.Literal(providerReturnMessage);
+
+const openReturnChannel = (returned: () => void): BroadcastChannel => {
+  const channel = new BroadcastChannel(providerReturnChannelName);
+  channel.onmessage = (event): void => {
+    if (Option.isSome(Schema.decodeUnknownOption(ProviderReturn)(event.data))) returned();
+  };
+
+  return channel;
+};
+
+const observeReturnSignals: Effect.Effect<Queue.Dequeue<void>, never, Scope.Scope> = Effect.gen(
+  function* () {
+    const returnSignals = yield* Queue.sliding<void>(1);
+
+    if (typeof BroadcastChannel === "undefined") return returnSignals;
+
+    yield* Effect.acquireRelease(
+      Effect.sync(() => openReturnChannel(() => Queue.offerUnsafe(returnSignals, undefined))),
+      (channel) => Effect.sync(() => channel.close())
+    );
+
+    return returnSignals;
+  }
+);
+
+const backupInterval = "5 seconds";
+
 const pollVerification = (
-  input: ProviderVerification
+  input: ProviderVerification,
+  returnSignals: Queue.Dequeue<void>
 ): Effect.Effect<void, StatusError | "rejected"> =>
   Effect.gen(function* () {
-    const result = yield* input.poll(input.status, { pairing: input.pairing });
+    const status = yield* input.poll(input.status, { pairing: input.pairing }).pipe(
+      whenAdmitted(input.pairing),
+      Effect.map((result) => result.status),
+      Effect.tapError(Effect.logDebug),
+      Effect.catchIf(
+        (failure) => HttpClientError.isHttpClientError(failure) && isUnanswered(failure),
+        () => Effect.succeed("pending" as const)
+      )
+    );
 
-    if (result.status === "verified") return;
+    if (status === "verified") return;
 
-    if (result.status === "rejected") return yield* Effect.fail("rejected" as const);
+    if (status === "rejected") return yield* Effect.fail("rejected" as const);
 
-    return yield* pollVerification(input);
+    yield* Queue.take(returnSignals).pipe(Effect.timeoutOption(backupInterval));
+
+    return yield* pollVerification(input, returnSignals);
   });
 
 export const awaitProviderVerification = (
@@ -98,7 +154,9 @@ export const awaitProviderVerification = (
 
     if (remaining <= 0) return yield* Effect.fail("rejected" as const);
 
-    return yield* pollVerification(input).pipe(
+    return yield* observeReturnSignals.pipe(
+      Effect.flatMap((returnSignals) => pollVerification(input, returnSignals)),
+      Effect.scoped,
       Effect.timeoutOrElse({ duration: remaining, orElse: () => Effect.fail("rejected" as const) }),
       Effect.mapError(() => "rejected" as const)
     );

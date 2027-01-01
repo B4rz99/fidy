@@ -28,8 +28,12 @@ const ownedPaths: ReadonlyArray<{
   readonly jobs: ReadonlyArray<ConditionalJob>;
 }> = [
   { prefix: "apps/server/", jobs: runtimeJobs },
-  { prefix: "apps/cli/", jobs: runtimeJobs },
-  { prefix: "apps/mobile/", jobs: runtimeJobs },
+  { prefix: "apps/cli/", jobs: ["builds", "unit", "security-sast"] },
+  {
+    prefix: "apps/mobile/",
+    jobs: ["builds", "unit", "cloudflare-infra", "security-sast"],
+  },
+  { prefix: "apps/docs/", jobs: ["builds", "security-sast"] },
   { prefix: "infra/cloudflare/", jobs: runtimeJobs },
   {
     prefix: "apps/site/",
@@ -38,7 +42,13 @@ const ownedPaths: ReadonlyArray<{
   { prefix: "apps/web/", jobs: ["builds", "unit", "cloudflare-infra", "security-sast"] },
 ];
 
-const scannerPaths = {
+const configurationPaths = {
+  ".oxlintrc.json": ["unit"],
+  ".oxlintrc.ui.json": [],
+  ".oxfmtrc.json": [],
+  "lefthook.yml": [],
+  "dependency-policy.json": ["unit"],
+  "scripts/comment-baseline.txt": [],
   ".fluidattacks/sca.yaml": ["security-sca"],
   ".fluidattacks/sast.yaml": ["security-sast"],
   ".gitleaks.toml": [],
@@ -54,18 +64,35 @@ const isProse = (path: string): boolean =>
     ) ||
     path.endsWith("/ARCHITECTURE.md"));
 
-const isDependencyInput = (path: string): boolean =>
-  /(?:^|\/)(?:package\.json|bunfig\.toml|[^/]*lock[^/]*|requirements[^/]*\.txt|pyproject\.toml|Pipfile|setup\.(?:py|cfg)|Cargo\.toml|go\.(?:mod|sum)|composer\.json|Gemfile|[^/]*\.gemspec|pom\.xml|[^/]*\.gradle(?:\.kts)?|gradle\.properties|pubspec\.yaml|[^/]*\.(?:csproj|fsproj)|packages\.config|Dockerfile[^/]*)$/u.test(
+export const isDependencyInput = (path: string): boolean =>
+  /(?:^|\/)(?:package\.json|bunfig\.toml|[^/]*\.lock(?:b|file|\.json)?|[^/]*-lock\.(?:json|ya?ml)|requirements[^/]*\.txt|pyproject\.toml|Pipfile|setup\.(?:py|cfg)|Cargo\.toml|go\.(?:mod|sum)|composer\.json|Gemfile|[^/]*\.gemspec|pom\.xml|[^/]*\.gradle(?:\.kts)?|gradle\.properties|pubspec\.yaml|[^/]*\.(?:csproj|fsproj)|packages\.config|Dockerfile[^/]*)$/u.test(
     path
   );
+
+const isStandaloneTool = (path: string): boolean =>
+  /^tools\/(?:mutation|mcp-inspector)\//u.test(path);
+
+const isServerTest = (path: string): boolean => /^apps\/server\/src\/.+\.test\.ts$/u.test(path);
+
+const checksForServerTest = (path: string): ReadonlyArray<ConditionalJob> => [
+  path.endsWith(".adapter.test.ts") ? "cloudflare-adapters" : "unit",
+  "security-sast",
+];
 
 const checksForPath = (path: string): ReadonlyArray<ConditionalJob> => {
   if (isProse(path)) return [];
 
-  if (isDependencyInput(path)) return conditionalJobs;
-  const scanner = Object.entries(scannerPaths).find(([scannerPath]) => scannerPath === path);
+  if (isStandaloneTool(path)) return ["security-sast", "security-sca"];
 
-  if (scanner !== undefined) return scanner[1];
+  if (isDependencyInput(path)) return conditionalJobs;
+
+  const configuration = Object.entries(configurationPaths).find(
+    ([configurationPath]) => configurationPath === path
+  );
+
+  if (configuration !== undefined) return configuration[1];
+
+  if (isServerTest(path)) return checksForServerTest(path);
 
   return ownedPaths.find(({ prefix }) => path.startsWith(prefix))?.jobs ?? conditionalJobs;
 };
@@ -125,31 +152,61 @@ export const selectStackPlans = (
 
 export const selectNativeChecks = (paths: ReadonlyArray<string>): boolean =>
   paths.some((path) => {
-    if (isProse(path)) return false;
+    if (isProse(path) || isStandaloneTool(path) || isServerTest(path)) return false;
 
     if (isDependencyInput(path)) return true;
 
-    if (Object.hasOwn(scannerPaths, path)) return false;
+    if (Object.hasOwn(configurationPaths, path)) return false;
 
     return !["apps/web/", "apps/site/", "apps/docs/", "infra/", ".patterns/", ".repos/"].some(
       (prefix) => path.startsWith(prefix)
     );
   });
 
-const mobileInputs = [
-  "apps/mobile/",
-  "scripts/dev-app-api.ts",
-  "scripts/install-",
-  "patches/",
+const nativeHarnessInputs = [
+  "apps/cli/test/",
+  "scripts/cli-release/test-",
   ".github/actions/",
   ".github/workflows/ci.yml",
 ] as const;
+
+export const selectNativeHarness = (paths: ReadonlyArray<string>): boolean =>
+  paths.some(
+    (path) => !path.endsWith(".md") && nativeHarnessInputs.some((prefix) => path.startsWith(prefix))
+  );
+
+const mobileInputs = [
+  "apps/mobile/",
+  "patches/",
+  "scripts/android-dev-client.ts",
+  "scripts/dev-app-api.ts",
+  "scripts/dev-browser-api.ts",
+  "scripts/install-bun.sh",
+  "scripts/install-workspace.sh",
+  ".github/actions/android-dev-client/",
+  ".github/actions/bun-install/",
+  ".github/actions/bun-runtime/",
+  ".github/workflows/android-emulator.yml",
+] as const;
+
+const isAppServerContract = (path: string): boolean =>
+  /^apps\/server\/src\/(?:api|client|(?:.+\/)?declarations|.+\.pure)\.ts$/u.test(path);
+
+const workspaceRootInputs = new Set([
+  "package.json",
+  "bun.lock",
+  "bunfig.toml",
+  "tsconfig.base.json",
+]);
 
 export const selectMobileChecks = (paths: ReadonlyArray<string>): boolean =>
   paths.some(
     (path) =>
       !path.endsWith(".md") &&
-      (isDependencyInput(path) || mobileInputs.some((prefix) => path.startsWith(prefix)))
+      !/\.test\.tsx?$/u.test(path) &&
+      (workspaceRootInputs.has(path) ||
+        isAppServerContract(path) ||
+        mobileInputs.some((prefix) => path.startsWith(prefix)))
   );
 
 if (import.meta.main) {
@@ -179,14 +236,18 @@ if (import.meta.main) {
   const plan = selectChecks(paths);
   const lines = Object.entries(plan).map(([job, selected]) => `${job}=${selected}`);
   const native = selectNativeChecks(paths);
-  lines.push(`cli-native=${native}`, `mobile-android=${selectMobileChecks(paths)}`);
+  lines.push(
+    `cli-native=${native}`,
+    `cli-native-harness=${selectNativeHarness(paths)}`,
+    `mobile-android=${selectMobileChecks(paths)}`
+  );
 
   const stacks = Object.entries(selectStackPlans(paths)).flatMap(([stack, planned]) =>
     planned ? [stack] : []
   );
 
   lines.push(`plan-stacks=${JSON.stringify(stacks)}`);
-  const source = sourceScanPlan({ native, sca: plan["security-sca"] });
+  const source = sourceScanPlan({ sca: plan["security-sca"] });
   lines.push(`source-partitions=${source.count}`, `source-sca-partition=${source.sca}`);
   const file = Bun.file(output);
   await Bun.write(output, `${(await file.exists()) ? await file.text() : ""}${lines.join("\n")}\n`);

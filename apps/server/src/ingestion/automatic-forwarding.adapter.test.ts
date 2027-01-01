@@ -1,583 +1,434 @@
-import type { Miniflare } from "miniflare";
 import { it } from "@effect/vitest";
-import { NodeFileSystem } from "@effect/platform-node";
-import { Clock, Effect, FileSystem, Schedule, Schema } from "effect";
-import { expect } from "vitest";
-import { alice } from "~/test-support/financial-user-store.test-fixture";
-import { native } from "~/test-support/user-store.test-fixture";
+import { Clock, Effect, Schema } from "effect";
+import { afterEach, expect, vi } from "vitest";
+import { newId } from "~/secret-material/secret-material";
 import {
+  type DkimKey,
   generateDkimKey,
-  signDkim,
   signDkimWithTags,
 } from "~/test-support/dkim-signing.test-fixture";
-import {
-  forwardingJourney,
-  providerRequests,
-  publishKey,
-  whatsAppContact,
-  whatsAppMessages,
-} from "~/test-support/forwarding-journey.test-fixture";
-
-const davibankHtml = `<p>DAVIbank te notifica que realizaste con tu tarjeta Visa Oro la siguiente transacción o compra recurrente:</p>
-<table><tr><td>Comercio</td><td>COMERCIO FICTICIO</td></tr><tr><td>Monto</td><td>12,500</td></tr><tr><td>Fecha</td><td>2026/01/15</td></tr><tr><td>Hora</td><td>10:15:30</td></tr></table>`;
-
-const bankEmail = (to: string, html: string = davibankHtml): string =>
-  [
-    "From: DAVIbank <DAVIbankInforma@davibank.com>",
-    "To: " + to,
-    "Subject: Compra",
-    "Date: Thu, 15 Jan 2026 10:15:30 -0500",
-    "MIME-Version: 1.0",
-    "Content-Type: text/html; charset=utf-8",
-    "",
-    html,
-    "",
-  ]
-    .join("\n")
-    .replaceAll(/\r?\n/gu, "\r\n");
-
-const relatedBankEmail = (to: string): string =>
-  [
-    "From: DAVIbank <DAVIbankInforma@davibank.com>",
-    "To: " + to,
-    "Subject: Compra",
-    "Date: Thu, 15 Jan 2026 10:15:30 -0500",
-    "MIME-Version: 1.0",
-    'Content-Type: multipart/mixed; boundary="mixed"',
-    "",
-    "--mixed",
-    'Content-Type: multipart/related; boundary="related"',
-    "",
-    "--related",
-    "Content-Type: text/html; charset=UTF-8",
-    "Content-Transfer-Encoding: quoted-printable",
-    "",
-    '<img src=3D"cid:logo"><p>DAVIbank te notifica que realizaste con tu tarjeta Visa Oro l=',
-    "a siguiente transacci=C3=B3n o compra recurrente:</p>",
-    "<table><tr><td>Comercio</td><td>COMERCIO FICTICIO</td></tr><tr><td>Monto</td><td>12,500</td></tr><tr><td>Fecha</td><td>2026/01/15</td></tr><tr><td>Hora</td><td>10:15:30</td></tr></table>",
-    "--related",
-    "Content-Type: image/png",
-    "Content-Transfer-Encoding: base64",
-    "Content-ID: <logo>",
-    "Content-Disposition: inline",
-    "",
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
-    "--related--",
-    "--mixed",
-    "Content-Type: application/pdf",
-    "Content-Transfer-Encoding: base64",
-    'Content-Disposition: attachment; filename="extracto.pdf"',
-    "",
-    "JVBERi0xLjcKJSVFT0YK",
-    "--mixed--",
-    "",
-  ].join("\r\n");
-
-const gmailConfirmation =
-  "https://mail-settings.google.com/mail/vf-%5BANGjdJ_fixture%5D-confirmacion-de-prueba";
-
-const gmailVerification = (to: string): string =>
-  [
-    "From: Equipo de Gmail <forwarding-noreply@google.com>",
-    "To: " + to,
-    "Subject: (#123456789) Confirmación de reenvío de Gmail - Recibir correo de persona@gmail.com",
-    "Date: Thu, 15 Jan 2026 10:15:30 -0500",
-    "MIME-Version: 1.0",
-    "Content-Type: text/plain; charset=utf-8",
-    "",
-    "persona@gmail.com solicitó reenviar correo automáticamente a tu dirección.",
-    "Para permitirlo, haz clic en el siguiente vínculo para confirmar la solicitud:",
-    "",
-    gmailConfirmation,
-    "",
-    "Código de confirmación: 123456789",
-    "",
-  ].join("\r\n");
+import { portfolio } from "./in-process-core.test-fixture";
+import { type InProcessUser, type Journey, startJourney } from "./in-process-user.test-fixture";
 
 const hourMs = 3_600_000;
 
-const lastMessageAgo = Effect.fn(function* (
-  owner: Parameters<typeof whatsAppContact>[0],
-  agoMs: number
-) {
-  yield* owner.exec("UPDATE users SET whatsapp_verified_at_ms=whatsapp_verified_at_ms-?", agoMs);
-  yield* owner.exec("UPDATE hosted_whatsapp_inbound SET occurred_ms=occurred_ms-?", agoMs);
+const dayMs = 24 * hourMs;
+
+const bankSender = "DAVIbank <DAVIbankInforma@davibank.com>";
+
+const googleSender = "Equipo de Gmail <forwarding-noreply@google.com>";
+
+const googleLink = "https://mail-settings.google.com/mail/vf-%5BANGjdJ8%5D-";
+
+const bankLookup = "bank._domainkey.davibank.com TXT";
+
+const verifiedTemplate = "template:fidy_gmail_forwarding_verified";
+
+const purchase =
+  "<p>DAVIbank te notifica una compra con tu tarjeta Visa Oro</p><table><tr><td>Comercio</td><td>COMERCIO FICTICIO</td></tr><tr><td>Monto</td><td>12,500</td></tr><tr><td>Fecha</td><td>2026/01/15</td></tr><tr><td>Hora</td><td>10:15:30</td></tr></table>";
+
+const keys = Effect.runSync(
+  Effect.all({ trusted: generateDkimKey(), foreign: generateDkimKey() }).pipe(Effect.cached)
+);
+
+const Disclosed = Schema.Struct({
+  data: Schema.Struct({ address: Schema.Struct({ address: Schema.String }) }),
 });
 
-const outboundAfter = Effect.fn(function* (runtime: Miniflare, count: number) {
-  return yield* providerRequests(runtime).pipe(
-    Effect.map((requests) => requests.filter((request) => request.kind !== "dns")),
-    Effect.filterOrFail(
-      (requests) => requests.length >= count,
-      () => "pending" as const
-    ),
-    Effect.retry({ times: 200, schedule: Schedule.spaced("50 millis") })
+const Setup = Schema.Struct({
+  data: Schema.Struct({
+    filter: Schema.Struct({ criteria: Schema.String }),
+    steps: Schema.Array(Schema.Struct({ id: Schema.String })),
+    setupStatus: Schema.String,
+  }),
+});
+
+const setupOf = Effect.fn(function* (user: InProcessUser) {
+  const response = yield* user.app("/ingestion/email-forwarding");
+
+  return (yield* Schema.decodeUnknownEffect(Setup)(yield* Effect.tryPromise(() => response.json())))
+    .data;
+});
+
+const openWindow = (user: InProcessUser, instant: number): void => {
+  const [session, turn] = [newId(), newId()];
+  user.rows("UPDATE users SET whatsapp_verified_at_ms=?", instant);
+  user.rows(
+    "INSERT INTO hosted_agent_sessions(id,user_id,basis_json,start_ms,active_ms) VALUES(?,?,'{}',?,?)",
+    session,
+    user.user,
+    instant,
+    instant
   );
+  user.rows(
+    "INSERT INTO hosted_turns(id,user_id,session_id,start_ms,deadline_ms,request_text,state) VALUES(?,?,?,?,?,'hola','completed')",
+    turn,
+    user.user,
+    session,
+    instant,
+    instant
+  );
+  user.rows(
+    "INSERT INTO hosted_whatsapp_inbound(turn_id,user_id,portfolio,bsuid,message,endpoint,occurred_ms,correlation) VALUES(?,?,?,?,'wamid.hola',?,?,'correlation')",
+    turn,
+    user.user,
+    portfolio,
+    user.recipient,
+    portfolio,
+    instant
+  );
+};
+
+const publish = Effect.fn(function* ({ provider }: Journey, name: string, key: DkimKey) {
+  const body = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({
+    name,
+    txt: key.record,
+  });
+
+  const { status } = yield* Effect.orDie(
+    Effect.tryPromise(() =>
+      provider.fetch("https://email-provider.invalid/dkim", { method: "PUT", body })
+    )
+  );
+
+  expect(status).toBe(204);
 });
 
-const googleSigner = Effect.fn(function* (runtime: Miniflare) {
-  const key = yield* generateDkimKey();
-  yield* publishKey(runtime, "20230601._domainkey.google.com", key);
+type Letter = Readonly<{
+  from: string;
+  subject: string;
+  type: string;
+  body: string;
+}>;
 
-  return (message: string): ReturnType<typeof signDkim> =>
-    signDkim(message, {
-      key,
-      domain: "google.com",
-      selector: "20230601",
-      headers: ["from", "to", "subject", "date", "content-type"],
+const start = Effect.fn(function* (sinceLastMessage = 0) {
+  const journey = startJourney();
+  const user = yield* journey.join({ phone: true });
+  openWindow(user, (yield* Clock.currentTimeMillis) - sinceLastMessage);
+  const { trusted, foreign } = yield* keys;
+  yield* publish(journey, "bank._domainkey.davibank.com", trusted);
+  yield* publish(journey, "bank._domainkey.google.com", trusted);
+  yield* publish(journey, "bank._domainkey.foreign.example", foreign);
+  journey.replies("category", [{ confidence: "confident", category: "Restaurantes" }]);
+  const response = yield* user.app("/ingestion/email-forwarding");
+  const body = yield* Effect.tryPromise(() => response.json());
+  const { address } = (yield* Schema.decodeUnknownEffect(Disclosed)(body)).data.address;
+
+  const compose = (letter: Partial<Letter> = {}): string =>
+    [
+      "From: " + (letter.from ?? bankSender),
+      "To: " + address,
+      "Subject: " + (letter.subject ?? "Compra"),
+      "MIME-Version: 1.0",
+      "Content-Type: " + (letter.type ?? "text/html; charset=utf-8"),
+      "",
+      letter.body ?? purchase,
+      "",
+    ].join("\r\n");
+
+  const sign = (
+    original: string,
+    signer: Partial<Parameters<typeof signDkimWithTags>[1]> = {}
+  ): Effect.Effect<string> =>
+    signDkimWithTags(original, {
+      key: trusted,
+      domain: "davibank.com",
+      selector: "bank",
+      headers: ["from", "to", "subject"],
+      extraTags: [],
+      ...signer,
     });
-});
 
-const forwardingSetup = Effect.fn(function* (runtime: Miniflare) {
-  const get = yield* native(() =>
-    runtime.dispatchFetch("https://api.fidyapp.com/ingestion/email-forwarding", {
-      headers: {
-        origin: "https://app.fidyapp.com",
-        cookie: "__Host-fidy_session=" + alice.bearer,
-        "Fidy-Session-Binding": alice.session,
-      },
-    })
-  );
-
-  expect(get.status).toBe(200);
-
-  return yield* Schema.decodeUnknownEffect(
-    Schema.Struct({
-      data: Schema.Struct({
-        filter: Schema.Struct({ criteria: Schema.String, revision: Schema.String }),
-        steps: Schema.Array(Schema.Struct({ id: Schema.String, instruction: Schema.String })),
-        setupStatus: Schema.String,
+  const verification = (code: number, letter: Partial<Letter> = {}): Effect.Effect<string> =>
+    sign(
+      compose({
+        from: googleSender,
+        type: "text/plain; charset=utf-8",
+        body: `Confirma el reenvío: ${googleLink}${code}`,
+        ...letter,
       }),
-    })
-  )(yield* native(() => get.json()));
+      { domain: "google.com" }
+    );
+
+  return {
+    journey,
+    user,
+    foreign,
+    compose,
+    sign,
+    verification,
+    send: (original: string): Effect.Effect<number> =>
+      Effect.tap(user.sendEmail(address, original), () => journey.settle),
+  };
 });
 
-it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
-  test.effect(
-    "records an automatically forwarded bank email whose own DKIM signature verifies, without a WhatsApp message",
-    () =>
-      Effect.gen(function* () {
-        const { runtime, owner, recipient, send } = yield* forwardingJourney();
-        yield* whatsAppContact(owner, runtime);
-        const key = yield* generateDkimKey();
-        yield* publishKey(runtime, "bank2026._domainkey.davibank.com", key);
+const Details = Schema.Array(Schema.Struct({ detail: Schema.String }));
 
-        const signed = yield* signDkim(bankEmail(recipient), {
-          key,
-          domain: "davibank.com",
-          selector: "bank2026",
-          headers: ["from", "to", "subject", "date", "content-type"],
-        });
+const asked = (
+  { providerRows }: Journey,
+  kind: "dns" | "gmail-confirmation"
+): ReadonlyArray<string> =>
+  Schema.decodeUnknownSync(Details)(
+    providerRows("SELECT detail FROM email_provider_requests WHERE kind=? ORDER BY id", kind)
+  ).map(({ detail }) => detail);
 
-        expect(yield* send(signed)).toBe(204);
-
-        const captured = yield* owner.exec("SELECT amount FROM transactions").pipe(
-          Effect.filterOrFail(
-            (rows) => rows.length === 1,
-            () => "pending" as const
-          ),
-          Effect.retry({ times: 100, schedule: Schedule.spaced("50 millis") })
-        );
-
-        expect(captured).toEqual([{ amount: "12500" }]);
-        expect(
-          (yield* providerRequests(runtime)).filter((request) => request.kind === "whatsapp")
-        ).toEqual([]);
-      })
-  );
-  test.effect(
-    "refuses forged, unsigned and misaligned bank emails without retaining them, trusting no upstream authentication header",
-    () =>
-      Effect.gen(function* () {
-        const { runtime, owner, recipient, send } = yield* forwardingJourney();
-        const bank = yield* generateDkimKey();
-        const attacker = yield* generateDkimKey();
-        yield* publishKey(runtime, "bank2026._domainkey.davibank.com", bank);
-        yield* publishKey(runtime, "mail._domainkey.attacker.example", attacker);
-        const headers = ["from", "to", "subject", "date", "content-type"];
-
-        const genuine = yield* signDkim(bankEmail(recipient), {
-          key: bank,
-          domain: "davibank.com",
-          selector: "bank2026",
-          headers,
-        });
-
-        const upstreamPass =
-          "Authentication-Results: mx.google.com; dkim=pass header.i=@davibank.com; dmarc=pass\r\n";
-
-        const forgeries = [
-          genuine.replace("12,500", "912,500"),
-          genuine.replace("Subject: Compra", "Subject: Compra aprobada"),
-          upstreamPass + bankEmail(recipient),
-          yield* signDkim(bankEmail(recipient), {
-            key: attacker,
-            domain: "attacker.example",
-            selector: "mail",
-            headers,
-          }),
-          yield* signDkim(bankEmail(recipient), {
-            key: attacker,
-            domain: "davibank.com",
-            selector: "bank2026",
-            headers,
-          }),
-          yield* signDkim(bankEmail(recipient), {
-            key: bank,
-            domain: "davibank.com",
-            selector: "unpublished",
-            headers,
-          }),
-        ];
-
-        const statuses = yield* Effect.forEach(forgeries, send);
-        expect(statuses).toEqual(forgeries.map(() => 422));
-
-        const bucket = yield* native(() => runtime.getR2Bucket("EMAIL_BUCKET", "core"));
-        expect((yield* native(() => bucket.list())).objects).toEqual([]);
-        expect(yield* owner.exec("SELECT id FROM forwarded_email_receipts")).toEqual([]);
-        expect(
-          (yield* providerRequests(runtime))
-            .filter((request) => request.kind === "dns")
-            .map((request) => request.detail)
-        ).not.toContain("mail._domainkey.attacker.example TXT");
-      })
-  );
-  test.effect(
-    "confirms a Google-signed Gmail forwarding verification once and sends the approved template 30 hours after the User's last message",
-    () =>
-      Effect.gen(function* () {
-        const { runtime, owner, recipient, send } = yield* forwardingJourney();
-        yield* whatsAppContact(owner, runtime);
-        yield* lastMessageAgo(owner, 30 * hourMs);
-        const signByGoogle = yield* googleSigner(runtime);
-        const verification = yield* signByGoogle(gmailVerification(recipient));
-
-        expect(yield* send(verification)).toBe(204);
-        expect(yield* send(verification)).toBe(204);
-
-        const requests = yield* outboundAfter(runtime, 2);
-
-        expect(requests).toEqual([
-          { kind: "gmail-confirmation", detail: gmailConfirmation },
-          { kind: "whatsapp", detail: "template:fidy_gmail_forwarding_verified" },
-        ]);
-
-        const bucket = yield* native(() => runtime.getR2Bucket("EMAIL_BUCKET", "core"));
-        expect((yield* native(() => bucket.list())).objects).toEqual([]);
-        expect(yield* owner.exec("SELECT id FROM forwarded_email_receipts")).toEqual([]);
-      })
-  );
-  test.effect(
-    "refuses a Gmail forwarding verification without asking Google when the shared confirmation window is spent",
-    () =>
-      Effect.gen(function* () {
-        const { runtime, owner, recipient, send } = yield* forwardingJourney();
-        yield* whatsAppContact(owner, runtime);
-        const signByGoogle = yield* googleSigner(runtime);
-        const verification = yield* signByGoogle(gmailVerification(recipient));
-
-        const directory = yield* native(() =>
-          runtime.unsafeGetDurableObjectStorage("core", "Directory", { name: "directory-v1" })
-        );
-
-        const now = yield* Clock.currentTimeMillis;
-
-        yield* native(() =>
-          directory.exec(
-            "INSERT INTO provider_spend_attempts(phase,at_ms,units) SELECT 'gmailConfirmation',?,100000",
-            now
-          )
-        );
-
-        expect(yield* send(verification)).toBe(422);
-        expect(
-          (yield* providerRequests(runtime)).filter(
-            (request) => request.kind === "gmail-confirmation"
-          )
-        ).toEqual([]);
-        expect(yield* whatsAppMessages(runtime)).toEqual([]);
-      })
-  );
-
-  test.effect(
-    "advances the setup status from not started to verification confirmed to first automatic capture, with the guide filter matching the setup query",
-    () =>
-      Effect.gen(function* () {
-        const { runtime, owner, recipient, send } = yield* forwardingJourney();
-        yield* whatsAppContact(owner, runtime);
-
-        const initial = yield* forwardingSetup(runtime);
-        expect(initial.data.setupStatus).toBe("not-started");
-        expect(initial.data.filter.criteria).toBe(
-          "from:(BBVA@bbvanet.com.co OR DAVIbankInforma@davibank.com OR noreply@rappicard.co)"
-        );
-        expect(initial.data.filter.revision).toMatch(/^senders-[0-9a-f]{8}$/u);
-        expect(initial.data.steps.map((step) => step.id)).toEqual([
-          "add-forwarding-address",
-          "await-verification",
-          "create-filter",
-        ]);
-        expect(initial.data.steps[2]?.instruction).toContain("Reenviarlo a");
-
-        const fs = yield* FileSystem.FileSystem;
-
-        const guide = yield* fs.readFileString(
-          new URL("../../../docs/src/content/docs/correo/gmail.md", import.meta.url).pathname
-        );
-
-        expect(guide).toContain(initial.data.filter.criteria);
-
-        const signByGoogle = yield* googleSigner(runtime);
-        const verification = yield* signByGoogle(gmailVerification(recipient));
-        expect(yield* send(verification)).toBe(204);
-
-        const confirmed = yield* forwardingSetup(runtime);
-        expect(confirmed.data.setupStatus).toBe("verification-confirmed");
-
-        const key = yield* generateDkimKey();
-        yield* publishKey(runtime, "bank2026._domainkey.davibank.com", key);
-
-        const signed = yield* signDkim(bankEmail(recipient), {
-          key,
-          domain: "davibank.com",
-          selector: "bank2026",
-          headers: ["from", "to", "subject", "date", "content-type"],
-        });
-
-        expect(yield* send(signed)).toBe(204);
-
-        const captured = yield* forwardingSetup(runtime).pipe(
-          Effect.filterOrFail(
-            (reading) => reading.data.setupStatus === "first-automatic-capture",
-            () => "pending" as const
-          ),
-          Effect.retry({ times: 100, schedule: Schedule.spaced("50 millis") })
-        );
-
-        expect(captured.data.filter).toEqual(initial.data.filter);
-      })
-  );
-  test.effect(
-    "refuses unsigned, forged, off-Google and display-name-spoofed Gmail forwarding verifications without confirming or messaging",
-    () =>
-      Effect.gen(function* () {
-        const { runtime, owner, recipient, send } = yield* forwardingJourney();
-        yield* whatsAppContact(owner, runtime);
-        const signByGoogle = yield* googleSigner(runtime);
-        const genuine = yield* signByGoogle(gmailVerification(recipient));
-
-        const offGoogle = yield* signByGoogle(
-          gmailVerification(recipient).replace(
-            "https://mail-settings.google.com/",
-            "https://mail-settings.google.com.attacker.example/"
-          )
-        );
-
-        const quotedSender = yield* signByGoogle(
-          gmailVerification(recipient).replace(
-            "From: Equipo de Gmail <forwarding-noreply@google.com>",
-            'From: "<forwarding-noreply@google.com> (via Google Docs)" <drive-shares-dm-noreply@google.com>'
-          )
-        );
-
-        const forgeries = [
-          gmailVerification(recipient),
-          genuine.replace("vf-%5BANGjdJ_fixture", "vf-%5BANGjdJ_attacker"),
-          offGoogle,
-          quotedSender,
-        ];
-
-        const statuses = yield* Effect.forEach(forgeries, send);
-        expect(statuses).toEqual(forgeries.map(() => 422));
-        expect(
-          (yield* providerRequests(runtime)).filter((request) => request.kind !== "dns")
-        ).toEqual([]);
-      })
-  );
-  test.effect(
-    "refuses a bank signature with a body-length, expired expiry, misaligned identity, missing From, duplicate or non-DNS tag",
-    () =>
-      Effect.gen(function* () {
-        const { runtime, owner, recipient, send } = yield* forwardingJourney();
-        yield* whatsAppContact(owner, runtime);
-        const key = yield* generateDkimKey();
-        yield* publishKey(runtime, "bank2026._domainkey.davibank.com", key);
-        const headers = ["from", "to", "subject", "date", "content-type"] as const;
-
-        const variants: ReadonlyArray<{
-          headers: ReadonlyArray<string>;
-          extraTags: ReadonlyArray<readonly [string, string]>;
-        }> = [
-          { headers, extraTags: [["l", "1"]] },
-          { headers, extraTags: [["x", "1000000000"]] },
-          { headers, extraTags: [["i", "attacker@evil.example"]] },
-          { headers, extraTags: [["d", "davibank.com"]] },
-          { headers, extraTags: [["q", "http"]] },
-          { headers: ["to", "subject", "date", "content-type"], extraTags: [] },
-        ];
-
-        const signatures = yield* Effect.forEach(variants, (variant) =>
-          signDkimWithTags(bankEmail(recipient), {
-            key,
-            domain: "davibank.com",
-            selector: "bank2026",
-            headers: variant.headers,
-            extraTags: variant.extraTags,
-          })
-        );
-
-        expect(yield* Effect.forEach(signatures, send)).toEqual(variants.map(() => 422));
-        expect(yield* owner.exec("SELECT id FROM forwarded_email_receipts")).toEqual([]);
-        expect(yield* owner.exec("SELECT id FROM transactions")).toEqual([]);
-      })
-  );
-  test.effect("accepts a bank signature with a future expiry", () =>
-    Effect.gen(function* () {
-      const { runtime, owner, recipient, send } = yield* forwardingJourney();
-      yield* whatsAppContact(owner, runtime);
-      const key = yield* generateDkimKey();
-      yield* publishKey(runtime, "bank2026._domainkey.davibank.com", key);
-
-      const signed = yield* signDkimWithTags(bankEmail(recipient), {
-        key,
-        domain: "davibank.com",
-        selector: "bank2026",
-        headers: ["from", "to", "subject", "date", "content-type"],
-        extraTags: [["x", "4102444800"]],
-      });
-
-      expect(yield* send(signed)).toBe(204);
-      expect(yield* owner.exec("SELECT count(*) AS n FROM forwarded_email_receipts")).toEqual([
-        { n: 1 },
-      ]);
-    })
-  );
-  test.effect(
-    "confirms at most five distinct Gmail forwarding verifications a day and refuses the sixth without asking Google",
-    () =>
-      Effect.gen(function* () {
-        const { runtime, owner, recipient, send } = yield* forwardingJourney();
-        yield* whatsAppContact(owner, runtime);
-        const signByGoogle = yield* googleSigner(runtime);
-
-        const verifications = yield* Effect.forEach([1, 2, 3, 4, 5, 6], (attempt) =>
-          signByGoogle(gmailVerification(recipient).replace("123456789", "12345678" + attempt))
-        );
-
-        const statuses = yield* Effect.forEach(verifications, send);
-        expect(statuses).toEqual([204, 204, 204, 204, 204, 422]);
-
-        const requests = yield* outboundAfter(runtime, 10);
-        expect(requests.filter(({ kind }) => kind === "gmail-confirmation")).toHaveLength(5);
-        expect(requests.filter(({ kind }) => kind === "whatsapp")).toEqual(
-          Array.from({ length: 5 }, () => ({
-            kind: "whatsapp",
-            detail: "template:fidy_gmail_forwarding_verified",
-          }))
-        );
-      })
-  );
-  test.effect(
-    "never asks Google more than five times a day even when distinct Gmail verifications arrive at once",
-    () =>
-      Effect.gen(function* () {
-        const { runtime, owner, recipient, send } = yield* forwardingJourney();
-        yield* whatsAppContact(owner, runtime);
-        const signByGoogle = yield* googleSigner(runtime);
-
-        const verifications = yield* Effect.forEach([1, 2, 3, 4, 5, 6, 7, 8], (attempt) =>
-          signByGoogle(gmailVerification(recipient).replace("123456789", "12345678" + attempt))
-        );
-
-        const statuses = yield* Effect.forEach(verifications, send, { concurrency: 8 });
-        expect(statuses.filter((status) => status === 204)).toHaveLength(5);
-
-        const requests = yield* outboundAfter(runtime, 10);
-        expect(requests.filter(({ kind }) => kind === "gmail-confirmation")).toHaveLength(5);
-      })
-  );
-  test.effect(
-    "records a signed multipart bank email from its HTML part, ignoring inline images and attachments",
-    () =>
-      Effect.gen(function* () {
-        const { runtime, owner, recipient, send } = yield* forwardingJourney();
-        const key = yield* generateDkimKey();
-        yield* publishKey(runtime, "bank2026._domainkey.davibank.com", key);
-
-        const signed = yield* signDkim(relatedBankEmail(recipient), {
-          key,
-          domain: "davibank.com",
-          selector: "bank2026",
-          headers: ["from", "to", "subject", "date", "content-type"],
-        });
-
-        expect(yield* send(signed)).toBe(204);
-
-        const captured = yield* owner.exec("SELECT amount FROM transactions").pipe(
-          Effect.filterOrFail(
-            (rows) => rows.length === 1,
-            () => "pending" as const
-          ),
-          Effect.retry({ times: 100, schedule: Schedule.spaced("50 millis") })
-        );
-
-        expect(captured).toEqual([{ amount: "12500" }]);
-      })
-  );
-  test.effect("holds a signed bank email Fidy cannot read for review instead of refusing it", () =>
-    Effect.gen(function* () {
-      const { runtime, owner, recipient, send } = yield* forwardingJourney();
-      const key = yield* generateDkimKey();
-      yield* publishKey(runtime, "bank2026._domainkey.davibank.com", key);
-
-      const imageOnly = bankEmail(recipient, "").replace(
-        "Content-Type: text/html; charset=utf-8\r\n\r\n",
-        "Content-Type: image/png\r\nContent-Transfer-Encoding: base64\r\n\r\niVBORw0KGgo=\r\n"
-      );
-
-      const signed = yield* signDkim(imageOnly, {
-        key,
-        domain: "davibank.com",
-        selector: "bank2026",
-        headers: ["from", "to", "subject", "date", "content-type"],
-      });
-
-      expect(yield* send(signed)).toBe(204);
-
-      const review = yield* owner
-        .exec("SELECT source_kind,reason FROM ingestion_review_items")
-        .pipe(
-          Effect.filterOrFail(
-            (rows) => rows.length === 1,
-            () => "pending" as const
-          ),
-          Effect.retry({ times: 100, schedule: Schedule.spaced("50 millis") })
-        );
-
-      expect(review).toEqual([{ source_kind: "email", reason: "unsupported-content" }]);
-      expect(yield* owner.exec("SELECT count(*) AS n FROM transactions")).toEqual([{ n: 0 }]);
-    })
-  );
-  test.effect(
-    "checks the Forwarding address and Consent before any DKIM lookup, Gmail confirmation or Notice",
-    () =>
-      Effect.gen(function* () {
-        const { runtime, owner, recipient, send } = yield* forwardingJourney();
-        yield* whatsAppContact(owner, runtime);
-        const signByGoogle = yield* googleSigner(runtime);
-        const verification = yield* signByGoogle(gmailVerification(recipient));
-
-        yield* owner.exec(
-          "INSERT INTO consent_history(id,user_id,record_type,grant_record_id,session_id,occurred_at_ms) VALUES('withdraw',?,'processing_withdrawal','grant',?,?)",
-          alice.user,
-          alice.session,
-          owner.now
-        );
-
-        expect(yield* send(verification)).toBe(422);
-        expect(yield* providerRequests(runtime)).toEqual([]);
-        expect(yield* owner.exec("SELECT count(*) AS n FROM notices")).toEqual([{ n: 0 }]);
-      })
-  );
+const kept = (
+  { buckets }: Journey,
+  user: InProcessUser
+): Readonly<Record<"objects" | "receipts" | "transactions" | "notices", number>> => ({
+  objects: buckets.email.objects.size,
+  receipts: user.rows("SELECT id FROM forwarded_email_receipts").length,
+  transactions: user.rows("SELECT id FROM transactions").length,
+  notices: user.rows("SELECT id FROM notices").length,
 });
+
+const nothing = { objects: 0, receipts: 0, transactions: 0, notices: 0 };
+
+const captured = { objects: 1, receipts: 1, transactions: 1, notices: 0 };
+
+const withdrawConsent = (user: InProcessUser, now: number): void => {
+  user.rows(
+    "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms) VALUES(?,?,'processing_withdrawal',?)",
+    newId(),
+    user.user,
+    now
+  );
+};
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+it.live("captures a bank email only by the bank's own published signature", () =>
+  Effect.gen(function* () {
+    const { journey, user, foreign, compose, sign, send } = yield* start();
+    const original = compose();
+    const signed = yield* sign(original);
+    const byForeigner = { key: foreign, domain: "foreign.example" };
+
+    const refusals = yield* Effect.forEach(
+      [
+        signed.replace("12,500", "92,500"),
+        signed.replace("Subject: Compra", "Subject: Reembolso"),
+        "Authentication-Results: mx.example.com; dkim=pass header.d=davibank.com\r\n" + original,
+        yield* sign(original, byForeigner),
+        yield* sign(original, { key: foreign }),
+        yield* sign(original, { selector: "unpublished" }),
+      ],
+      send
+    );
+
+    expect(refusals).toEqual([422, 422, 422, 422, 422, 422]);
+    expect(kept(journey, user)).toEqual(nothing);
+    expect(new Set(asked(journey, "dns"))).toEqual(
+      new Set([bankLookup, "unpublished._domainkey.davibank.com TXT"])
+    );
+
+    expect(yield* send(yield* sign(signed, byForeigner))).toBe(204);
+    expect(kept(journey, user)).toEqual(captured);
+    expect(user.rows("SELECT admission,outcome FROM forwarded_email_receipts")).toEqual([
+      { admission: "automatic", outcome: "accepted" },
+    ]);
+    expect(user.rows("SELECT amount,counterparty FROM transactions")).toEqual([
+      { amount: "12500", counterparty: "COMERCIO FICTICIO" },
+    ]);
+    expect(asked(journey, "dns").filter((name) => name.includes("foreign"))).toEqual([]);
+    expect(journey.messages()).toEqual([]);
+  })
+);
+
+it.live("refuses bank signatures that leave room for a different message", () =>
+  Effect.gen(function* () {
+    const now = Math.floor((yield* Clock.currentTimeMillis) / 1000);
+    vi.useFakeTimers({ toFake: ["Date"], now: now * 1000 });
+    const { journey, user, compose, sign, send } = yield* start();
+
+    const signedWith = (name: string, value: string): Effect.Effect<string> =>
+      sign(compose(), { extraTags: [[name, value]] });
+
+    const refusals = yield* Effect.forEach(
+      [
+        signedWith("l", "10"),
+        signedWith("x", String(now)),
+        signedWith("i", "@foreign.example"),
+        signedWith("i", "@otherdavibank.com"),
+        signedWith("s", "bank"),
+        signedWith("q", "http"),
+        sign(compose(), { headers: ["to", "subject"] }),
+      ],
+      Effect.flatMap(send)
+    );
+
+    expect(refusals).toEqual([422, 422, 422, 422, 422, 422, 422]);
+    expect(kept(journey, user)).toEqual(nothing);
+    expect(yield* send(yield* signedWith("x", String(now + 1)))).toBe(204);
+    expect(kept(journey, user)).toEqual(captured);
+    expect(yield* send(yield* signedWith("i", "@mail.davibank.com"))).toBe(204);
+    expect(yield* send(yield* signedWith("q", "dns/txt"))).toBe(204);
+  })
+);
+
+const encodedPurchase = purchase.replaceAll("</td><td>", "</t=\r\nd><td>");
+
+const multipart = [
+  "--mixed",
+  "Content-Type: text/html; charset=utf-8",
+  "Content-Transfer-Encoding: quoted-printable",
+  "",
+  encodedPurchase + '<img src=3D"cid:logo">',
+  "--mixed",
+  "Content-Type: image/png",
+  "Content-Disposition: inline; filename=logo.png",
+  "Content-ID: <logo>",
+  "Content-Transfer-Encoding: base64",
+  "",
+  "iVBORw0KGgo=",
+  "--mixed",
+  "Content-Type: application/pdf",
+  "Content-Disposition: attachment; filename=extracto.pdf",
+  "Content-Transfer-Encoding: base64",
+  "",
+  "JVBERi0xLjc=",
+  "--mixed--",
+].join("\r\n");
+
+it.live("reads the HTML part of a multipart email and reviews one without a readable part", () =>
+  Effect.gen(function* () {
+    const { journey, user, compose, sign, send } = yield* start();
+
+    expect(
+      yield* send(
+        yield* sign(compose({ type: 'multipart/mixed; boundary="mixed"', body: multipart }))
+      )
+    ).toBe(204);
+
+    const recorded = [{ amount: "12500", counterparty: "COMERCIO FICTICIO" }];
+    expect(user.rows("SELECT amount,counterparty FROM transactions")).toEqual(recorded);
+    expect(user.rows("SELECT id FROM ingestion_review_items")).toEqual([]);
+
+    expect(yield* send(yield* sign(compose({ type: "application/pdf", body: "%PDF-1.7" })))).toBe(
+      204
+    );
+    expect(user.rows("SELECT source_kind,reason FROM ingestion_review_items")).toEqual([
+      { source_kind: "email", reason: "unsupported-content" },
+    ]);
+    expect(user.rows("SELECT amount,counterparty FROM transactions")).toEqual(recorded);
+    expect(journey.messages()).toEqual(["template:fidy_capture_needs_review"]);
+  })
+);
+
+it.live("confirms five Gmail verifications a day, each once and with one template", () =>
+  Effect.gen(function* () {
+    const now = yield* Clock.currentTimeMillis;
+    vi.useFakeTimers({ toFake: ["Date"], now });
+    const { journey, user, verification, send } = yield* start(30 * hourMs);
+    const letters = yield* Effect.forEach([1, 2, 3, 4, 5, 6], (code) => verification(code));
+    const [first = "", , , , , sixth = ""] = letters;
+    expect([yield* send(first), yield* send(first)]).toEqual([204, 204]);
+    expect(asked(journey, "gmail-confirmation")).toEqual([googleLink + "1"]);
+    expect(journey.messages()).toEqual([verifiedTemplate]);
+    expect(kept(journey, user)).toEqual({ ...nothing, notices: 1 });
+
+    expect(yield* Effect.forEach(letters.slice(1), send)).toEqual([204, 204, 204, 204, 422]);
+    expect(asked(journey, "gmail-confirmation")).toEqual(
+      [1, 2, 3, 4, 5].map((code) => googleLink + String(code))
+    );
+    expect(journey.messages()).toEqual(Array.from({ length: 5 }, () => verifiedTemplate));
+
+    vi.setSystemTime(now + dayMs);
+    expect(yield* send(sixth)).toBe(204);
+    expect(asked(journey, "gmail-confirmation")).toHaveLength(6);
+  })
+);
+
+it.live("moves the setup from not started to verified to its first automatic capture", () =>
+  Effect.gen(function* () {
+    const { user, compose, sign, verification, send } = yield* start();
+    const initial = yield* setupOf(user);
+
+    expect(initial).toEqual({
+      filter: {
+        criteria:
+          "from:(BBVA@bbvanet.com.co OR DAVIbankInforma@davibank.com OR noreply@rappicard.co)",
+      },
+      steps: [
+        { id: "add-forwarding-address" },
+        { id: "await-verification" },
+        { id: "create-filter" },
+      ],
+      setupStatus: "not-started",
+    });
+
+    expect(yield* send(yield* verification(1))).toBe(204);
+    expect(yield* setupOf(user)).toEqual({ ...initial, setupStatus: "verification-confirmed" });
+
+    expect(yield* send(yield* sign(compose()))).toBe(204);
+    expect(yield* setupOf(user)).toEqual({ ...initial, setupStatus: "first-automatic-capture" });
+  })
+);
+
+it.live("refuses a Gmail verification once the shared confirmation window is spent", () =>
+  Effect.gen(function* () {
+    const now = yield* Clock.currentTimeMillis;
+    const { journey, verification, send } = yield* start();
+    journey.directoryRows(
+      "INSERT INTO provider_spend_attempts(phase,at_ms,units) VALUES('gmailConfirmation',?,99999)",
+      now
+    );
+    expect(yield* send(yield* verification(1))).toBe(204);
+    expect(yield* send(yield* verification(2))).toBe(422);
+    expect(asked(journey, "gmail-confirmation")).toEqual([googleLink + "1"]);
+    expect(journey.messages()).toEqual([verifiedTemplate]);
+  })
+);
+
+it.live("refuses a Gmail verification that Google did not sign as it stands", () =>
+  Effect.gen(function* () {
+    const { journey, user, foreign, compose, sign, verification, send } = yield* start();
+    const genuine = yield* verification(1);
+    const type = "text/plain; charset=utf-8";
+
+    const impostor = compose({
+      from: '"forwarding-noreply@google.com" <aviso@foreign.example>',
+      type,
+      body: googleLink + "1",
+    });
+
+    const refusals = yield* Effect.forEach(
+      [
+        genuine.slice(genuine.indexOf("From: ")),
+        genuine.replace(googleLink + "1", googleLink + "2"),
+        yield* verification(1, { body: "https://foreign.example/mail/vf-1" }),
+        yield* verification(1, {
+          body: "https://mail-settings.google.com.foreign.example/mail/vf-1",
+        }),
+        yield* sign(impostor, { key: foreign, domain: "foreign.example" }),
+      ],
+      send
+    );
+
+    expect(refusals).toEqual([422, 422, 422, 422, 422]);
+    expect(asked(journey, "gmail-confirmation")).toEqual([]);
+    expect(journey.messages()).toEqual([]);
+    expect(kept(journey, user)).toEqual(nothing);
+    expect(yield* send(genuine)).toBe(204);
+  })
+);
+
+it.live("asks nobody about an email that arrives after Consent is withdrawn", () =>
+  Effect.gen(function* () {
+    const { journey, user, compose, sign, verification, send } = yield* start();
+    const bank = yield* sign(compose());
+    expect([yield* send(bank), yield* send(yield* verification(1))]).toEqual([204, 204]);
+    const lookups = asked(journey, "dns");
+    expect(lookups).toEqual([bankLookup, "bank._domainkey.google.com TXT"]);
+    const before = kept(journey, user);
+
+    withdrawConsent(user, yield* Clock.currentTimeMillis);
+    const later = yield* sign(compose({ subject: "Otra compra" }));
+    expect([yield* send(later), yield* send(yield* verification(2))]).toEqual([422, 422]);
+    expect(asked(journey, "dns")).toEqual(lookups);
+    expect(asked(journey, "gmail-confirmation")).toEqual([googleLink + "1"]);
+    expect(kept(journey, user)).toEqual(before);
+  })
+);

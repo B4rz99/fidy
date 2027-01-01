@@ -1,4 +1,5 @@
 import { Clock, Effect } from "effect";
+import { reconcileLocalHostedReceipt } from "~/agent/agent";
 import { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
 import { protectConsentStatement } from "~/consent/operations";
 import { ConsentSubject } from "~/consent/declarations";
@@ -122,4 +123,8 @@ export const recordDeliveryReply = Effect.fn(function* (work: typeof SendReply.T
   const sql = yield* SqliteClient;
   yield* sql`UPDATE whatsapp_deliveries SET state=${work.state},provider_message_id=coalesce(provider_message_id,${work.message}) WHERE user_id=${work.userId} AND family=${work.family} AND operation_id=${work.operationId} AND correlation=${work.correlation}
     AND endpoint=${work.endpoint} AND started_ms IS NOT NULL AND state='sending' AND (provider_message_id IS NULL OR provider_message_id=${work.message}) AND NOT EXISTS(SELECT 1 FROM erasure_requests WHERE state<>'Draining')`;
+
+  if (work.family === "hosted") {
+    yield* reconcileLocalHostedReceipt(work.userId, work.operationId);
+  }
 });

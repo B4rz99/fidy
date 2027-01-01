@@ -82,9 +82,9 @@ export type NotificationInterpretationEvidence = typeof NotificationInterpretati
 
 const zero = BigDecimal.make(0n, 0);
 
-const maximumTransactionNotesLength = 500;
+export const maximumTransactionNotesLength = 500;
 
-const maximumCounterpartyLength = 120;
+export const maximumCounterpartyLength = 120;
 
 const positiveTransactionMoney = Schema.makeFilter<{
   readonly money: { readonly amount: Readonly<BigDecimal.BigDecimal> };
@@ -263,14 +263,10 @@ export const UpdateTransactionInput = Schema.Struct({
     money: Schema.optionalKey(Money),
     direction: Schema.optionalKey(Direction),
     categoryId: Schema.optionalKey(CategoryId),
-    counterparty: Schema.optionalKey(Schema.NullOr(Counterparty)),
-    notes: Schema.optionalKey(
-      Schema.NullOr(
-        Schema.NonEmptyString.check(Schema.isTrimmed()).check(
-          Schema.isMaxLength(maximumTransactionNotesLength)
-        )
-      )
-    ),
+    counterparty: Counterparty.pipe(Schema.NullOr, Schema.optionalKey),
+    notes: Schema.NonEmptyString.check(Schema.isTrimmed())
+      .check(Schema.isMaxLength(maximumTransactionNotesLength))
+      .pipe(Schema.NullOr, Schema.optionalKey),
     occurredAt: Schema.optionalKey(OccurredAt),
   }),
 }).annotate({ identifier: "UpdateTransactionInput" });
@@ -299,9 +295,10 @@ export const TransactionQueryValues = Schema.Struct({
   direction: Direction,
   currency: Currency,
   amount: Money.fields.amount,
+  submissionId: Schema.String.check(Schema.isUUID()),
   cursor: Schema.String.check(
     Schema.isPattern(
-      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\|\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\|[0-9a-f-]{36}$/u
+      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\|\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\|[0-9a-f-]{36}\|[1-9]\d{0,18}$/u
     )
   ),
 });
@@ -334,10 +331,15 @@ export const CurrencyTotals = Schema.Struct({
 
 export type CurrencyTotals = typeof CurrencyTotals.Type;
 
-const maximumSearchLength = 80;
+export const maximumSearchLength = 80;
+
+export const minimumSearchLength = 2;
 
 export const TransactionSearchQuery = Schema.Struct({
-  q: Schema.String.check(Schema.isMinLength(2), Schema.isMaxLength(maximumSearchLength)),
+  q: Schema.String.check(
+    Schema.isMinLength(minimumSearchLength),
+    Schema.isMaxLength(maximumSearchLength)
+  ),
   ...TransactionQueryValues.mapFields(Struct.map(Schema.optionalKey)).fields,
 });
 

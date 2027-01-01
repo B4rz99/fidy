@@ -91,7 +91,7 @@ const cancelSubscription = HttpApiEndpoint.post(
     operationPolicy({
       access: userOwnedAgentScoped("write"),
       requiredTier: "free",
-      agentConfirmation: "not-required",
+      agentConfirmation: "hosted-only",
       kind: "mutation",
     })
   );
@@ -269,7 +269,7 @@ export const SubscriptionEnrollmentGroup = HttpApiGroup.make("subscriptionEnroll
 
 export class SubscriptionEnrollmentApi extends HttpApi.make("subscriptionEnrollmentApi")
   .add(SubscriptionEnrollmentGroup)
-  .annotate(OpenApi.Title, "fidy-ai Subscription enrollment API") {}
+  .annotate(OpenApi.Title, "fidy Subscription enrollment API") {}
 
 export type SubscriptionEnrollmentApiGroups =
   typeof SubscriptionEnrollmentApi extends HttpApi.HttpApi<infer _Identifier, infer Groups>

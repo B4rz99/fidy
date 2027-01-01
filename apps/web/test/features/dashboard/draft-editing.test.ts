@@ -1,248 +1,188 @@
-import { type Cause, Effect, Option, Schema } from "effect";
-import {
-  RouterProvider,
-  createMemoryHistory,
-  createRootRoute,
-  createRoute,
-  createRouter,
-} from "@tanstack/react-router";
+import { RouterContextProvider, createRootRoute, createRouter } from "@tanstack/react-router";
+import { DateTime, Effect, Option, Schema } from "effect";
 import { act, createElement } from "react";
-import { createRoot } from "react-dom/client";
-import { afterEach, expect, it, vi } from "vitest";
-import { DashboardEdit, WidgetId } from "@/transport/client";
-import { DashboardView } from "@fidy/server/client";
+import { type Root, createRoot } from "react-dom/client";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { type DashboardEditor, DashboardViewComponent } from "@/features/dashboard/view";
+import { DashboardEdit, IanaTimeZone, WidgetId } from "@/transport/client";
 
-const flushReact = (work: () => void): Effect.Effect<void, Cause.UnknownError> =>
-  Effect.tryPromise(() => Promise.resolve(act(work)));
+type View = Parameters<typeof DashboardViewComponent>[0]["view"];
 
-const decodeEdit = Schema.decodeUnknownSync(DashboardEdit);
+const timeZone = IanaTimeZone.make("America/Bogota");
 
-const firstId = WidgetId.make("f1d1a000-0000-4000-8000-000000000801");
-
-const view = Schema.decodeSync(DashboardView)({
-  title: "Tablero",
+const view: View = {
+  title: "Mi tablero",
   context: {
     serviceMarket: "CO",
-    timeZone: "America/Bogota",
     locale: "es-CO",
-    calculatedAt: "2026-12-05T22:35:05.771Z",
+    timeZone,
+    calculatedAt: DateTime.makeUnsafe("2026-11-08T12:00:00Z"),
   },
   layout: {
     kind: "leaf",
     widget: {
-      widget: { id: firstId, type: "transaction-list", limit: 10, title: "Movimientos" },
-      result: { transactions: [] },
+      widget: {
+        id: WidgetId.make("24000000-0000-4000-8000-000000000301"),
+        type: "spending-chart",
+        title: "Gastos por categoría",
+        groupBy: "category",
+        period: "this-month",
+      },
+      result: {
+        appliedPeriod: {
+          requested: "this-month",
+          from: DateTime.makeUnsafe("2026-11-01T05:00:00Z"),
+          toExclusive: DateTime.makeUnsafe("2026-12-01T05:00:00Z"),
+          timeZone,
+        },
+        buckets: [],
+      },
     },
   },
-});
-
-const addWidgetEdit = decodeEdit({
-  op: "add-widget",
-  widget: {
-    id: WidgetId.make("f1d1a000-0000-4000-8000-000000000802"),
-    type: "transaction-list",
-    limit: 10,
-    title: "Nuevo widget",
-  },
-  at: "bottom",
-});
-
-type Harness = Readonly<{
-  editor: DashboardEditor;
-  saved: { count: number };
-  discarded: { count: number };
-}>;
-
-const makeEditor = (overrides: Partial<DashboardEditor>): Harness => {
-  const saved = { count: 0 };
-  const discarded = { count: 0 };
-
-  const editor: DashboardEditor = {
-    catalog: [],
-    error: Option.none(),
-    onGesture: (): void => undefined,
-    save: (): Promise<boolean> => {
-      saved.count += 1;
-
-      return Promise.resolve(true);
-    },
-    discard: (): void => {
-      discarded.count += 1;
-    },
-    saving: false,
-    dirty: true,
-    disabled: false,
-    draftEdits: [],
-    ...overrides,
-  };
-
-  return { editor, saved, discarded };
 };
 
-afterEach(() => {
-  vi.unstubAllGlobals();
-  document.body.replaceChildren();
+const addition = Schema.decodeSync(DashboardEdit)({
+  op: "add-widget",
+  at: "bottom",
+  widget: {
+    id: "24000000-0000-4000-8000-000000000302",
+    type: "transaction-list",
+    title: "Compras recientes",
+    limit: 5,
+  },
 });
 
-const render = (
-  harness: Harness,
-  initialEditing: boolean
-): Effect.Effect<HTMLElement, Cause.UnknownError> =>
-  Effect.gen(function* () {
-    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+const router = createRouter({ routeTree: createRootRoute() });
 
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
+let container: HTMLElement;
 
-    const rootRoute = createRootRoute();
+let root: Root;
 
-    const indexRoute = createRoute({
-      getParentRoute: () => rootRoute,
-      path: "/",
-      component: () =>
-        createElement(DashboardViewComponent, {
-          editor: Option.some(harness.editor),
-          view,
-          initialEditing,
-        }),
-    });
+const reactWork = (work: () => void): Promise<void> =>
+  Promise.resolve(act(() => Promise.resolve(work())));
 
-    const router = createRouter({
-      routeTree: rootRoute.addChildren([indexRoute]),
-      history: createMemoryHistory({ initialEntries: ["/"] }),
-    });
-
-    yield* flushReact(() => root.render(createElement(RouterProvider, { router })));
-
-    return container;
+const page = (editor: Partial<DashboardEditor> = {}): ReturnType<typeof createElement> =>
+  createElement(RouterContextProvider, {
+    router,
+    children: createElement(DashboardViewComponent, {
+      view,
+      initialEditing: false,
+      editor: Option.some({
+        catalog: [],
+        error: Option.none(),
+        onGesture: () => undefined,
+        save: () => Promise.resolve(true),
+        discard: () => undefined,
+        saving: false,
+        dirty: false,
+        disabled: false,
+        draftEdits: [],
+        ...editor,
+      }),
+    }),
   });
 
-const click = (element: Element): Effect.Effect<void, Cause.UnknownError> =>
-  flushReact(() => element.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+const show = (editor: Partial<DashboardEditor> = {}): Promise<void> =>
+  reactWork(() => root.render(page(editor)));
 
-const findButton = (container: HTMLElement, label: string): Option.Option<HTMLElement> =>
-  Option.fromUndefinedOr(
-    [...container.querySelectorAll("button")].find(
-      (candidate) => candidate.textContent.trim() === label
-    )
+const buttons = (): ReadonlyArray<string> =>
+  Array.from(
+    container.querySelectorAll("button"),
+    (button) => button.getAttribute("aria-label") ?? button.textContent
   );
 
-const button = (
-  container: HTMLElement,
-  label: string
-): Effect.Effect<HTMLElement, Cause.UnknownError> =>
-  Effect.tryPromise(() =>
-    vi.waitFor(() => {
-      const found = findButton(container, label);
-
-      if (Option.isNone(found)) throw new Error(`missing button: ${label}`);
-
-      return found.value;
-    })
+const button = (name: string): HTMLButtonElement => {
+  const found = Array.from(container.querySelectorAll("button")).find(
+    (candidate) => (candidate.getAttribute("aria-label") ?? candidate.textContent) === name
   );
 
-const absent = (container: HTMLElement, label: string): boolean =>
-  Option.isNone(findButton(container, label));
+  if (found === undefined) throw new Error(`Missing ${name}`);
 
-it("shows Personalizar outside editing and Guardar/Cancelar inside it", () =>
+  return found;
+};
+
+const press = (name: string): Promise<void> => reactWork(() => button(name).click());
+
+beforeAll(() => DashboardViewComponent.preloadInteractions());
+
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+});
+
+afterEach(() =>
+  reactWork(() => root.unmount()).then(() => {
+    container.remove();
+    vi.unstubAllGlobals();
+  })
+);
+
+it("explains a spending Widget without spending before any chart code arrives", () => {
+  act(() => root.render(page()));
+
+  expect(container.querySelector("h2")?.textContent).toBe("Gastos por categoría");
+  expect(container.textContent).toContain("No hay transacciones en este periodo");
+});
+
+it("offers saving only while editing a changed draft, and leaves editing only when it applies", () =>
   Effect.runPromise(
     Effect.gen(function* () {
-      const harness = makeEditor({});
-      const container = yield* render(harness, false);
+      const [rejected, accepted] = [
+        Promise.withResolvers<boolean>(),
+        Promise.withResolvers<boolean>(),
+      ];
 
-      expect(button(container, "Personalizar")).toBeDefined();
-      expect(
-        [...container.querySelectorAll("button")].some(
-          (control) => control.textContent === "Guardar"
-        )
-      ).toBe(false);
+      const save = vi
+        .fn<DashboardEditor["save"]>()
+        .mockReturnValueOnce(rejected.promise)
+        .mockReturnValueOnce(accepted.promise);
 
-      const editing = yield* render(harness, true);
+      yield* Effect.tryPromise(() => show({ save }));
+      expect(buttons()).toEqual(["Personalizar"]);
+      yield* Effect.tryPromise(() => press("Personalizar"));
+      expect(buttons()).not.toContain("Personalizar");
+      expect(button("Cancelar").disabled).toBe(false);
+      expect(button("Guardar").disabled).toBe(true);
 
-      expect(button(editing, "Guardar")).toBeDefined();
-      expect(button(editing, "Cancelar")).toBeDefined();
+      yield* Effect.tryPromise(() => show({ save, dirty: true, draftEdits: [addition] }));
+      expect(container.textContent).toContain("Compras recientes");
+      expect(container.textContent).toContain("Los datos se calculan al guardar.");
+      yield* Effect.tryPromise(() => press("Guardar"));
+      expect(save).toHaveBeenCalledOnce();
+      expect(buttons()).toContain("Guardar");
+      yield* Effect.tryPromise(() => reactWork(() => rejected.resolve(false)));
+      expect(buttons()).toContain("Guardar");
+      yield* Effect.tryPromise(() => press("Guardar"));
+      yield* Effect.tryPromise(() => reactWork(() => accepted.resolve(true)));
+      expect(buttons()).toEqual(["Personalizar"]);
+      expect(save).toHaveBeenCalledTimes(2);
     })
   ));
 
-it("keeps Guardar disabled without draft edits and enables it with a draft", () =>
+it("discards the draft once and leaves editing on cancel", () =>
   Effect.runPromise(
     Effect.gen(function* () {
-      const clean = yield* render(makeEditor({ dirty: false, draftEdits: [] }), true);
-      const cleanSave = yield* button(clean, "Guardar");
-      expect(cleanSave.hasAttribute("disabled")).toBe(true);
-
-      const dirty = yield* render(makeEditor({ draftEdits: [addWidgetEdit] }), true);
-      const dirtySave = yield* button(dirty, "Guardar");
-      expect(dirtySave.hasAttribute("disabled")).toBe(false);
+      const discard = vi.fn();
+      yield* Effect.tryPromise(() => show({ discard, dirty: true, draftEdits: [addition] }));
+      yield* Effect.tryPromise(() => press("Personalizar"));
+      expect(discard).not.toHaveBeenCalled();
+      yield* Effect.tryPromise(() => press("Cancelar"));
+      expect(discard).toHaveBeenCalledOnce();
+      expect(buttons()).toEqual(["Personalizar"]);
     })
   ));
 
-it("commits the draft through save and exits editing when the batch applies", () =>
+it("returns focus to the rename control only after its rename is cancelled", () =>
   Effect.runPromise(
     Effect.gen(function* () {
-      const harness = makeEditor({ draftEdits: [addWidgetEdit] });
-      const container = yield* render(harness, true);
-
-      const control = yield* button(container, "Guardar");
-      yield* click(control);
-      yield* Effect.tryPromise(() => vi.waitFor(() => expect(harness.saved.count).toBe(1)));
-
-      yield* button(container, "Personalizar");
-    })
-  ));
-
-it("stays in editing when the batch is rejected", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const harness = makeEditor({
-        draftEdits: [addWidgetEdit],
-        save: () => Promise.resolve(false),
-      });
-
-      const container = yield* render(harness, true);
-
-      const control = yield* button(container, "Guardar");
-      yield* click(control);
-      yield* Effect.tryPromise(() =>
-        vi.waitFor(() => {
-          if (Option.isNone(findButton(container, "Guardar"))) {
-            throw new Error("Guardar disappeared");
-          }
-        })
-      );
-
-      expect(absent(container, "Personalizar")).toBe(true);
-    })
-  ));
-
-it("discards the draft and exits editing through Cancelar", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const harness = makeEditor({ draftEdits: [addWidgetEdit] });
-      const container = yield* render(harness, true);
-
-      const control = yield* button(container, "Cancelar");
-      yield* click(control);
-
-      expect(harness.discarded.count).toBe(1);
-      yield* button(container, "Personalizar");
-    })
-  ));
-
-it("renders pending draft widgets as placeholders instead of inventing data", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const harness = makeEditor({ draftEdits: [addWidgetEdit] });
-      const container = yield* render(harness, true);
-
-      yield* Effect.tryPromise(() =>
-        vi.waitFor(() =>
-          expect(container.textContent).toContain("Los datos se calculan al guardar.")
-        )
-      );
-
-      expect(container.textContent).toContain("Nuevo widget");
+      yield* Effect.tryPromise(() => show());
+      yield* Effect.tryPromise(() => press("Personalizar"));
+      expect(document.activeElement).toBe(document.body);
+      yield* Effect.tryPromise(() => press("Renombrar tablero"));
+      expect(document.activeElement?.getAttribute("aria-label")).toBe("Nuevo nombre del tablero");
+      yield* Effect.tryPromise(() => press("Cancelar cambio de nombre del tablero"));
+      expect(document.activeElement).toBe(button("Renombrar tablero"));
     })
   ));

@@ -109,9 +109,9 @@ const expireEmails = Effect.fn(function* (current: number, env: LocalIngestionEn
   const sql = yield* SqliteClient;
 
   const expired =
-    yield* sql`SELECT id,user_id,object_key,state FROM forwarded_email_receipts WHERE state='discarding' OR (state IN ('storing','queued') AND expires_at_ms<=${current}) ORDER BY expires_at_ms LIMIT ${pageSize}`;
+    yield* sql`SELECT id,user_id,object_key,state FROM forwarded_email_receipts WHERE (state='discarding' OR (state IN ('storing','queued') AND expires_at_ms<=${current})) AND cleanup_after_ms<=${current} ORDER BY cleanup_after_ms,expires_at_ms,id LIMIT ${pageSize}`;
 
-  yield* Effect.forEach(
+  const outcomes = yield* Effect.forEach(
     expired,
     Effect.fnUntraced(function* (raw) {
       const target = yield* Schema.decodeUnknownEffect(
@@ -123,7 +123,9 @@ const expireEmails = Effect.fn(function* (current: number, env: LocalIngestionEn
         })
       )(raw);
 
-      yield* settleBeforeDisposal("email", env.EMAIL_BUCKET, target);
+      yield* sql`UPDATE forwarded_email_receipts SET cleanup_after_ms=${current + retryMs} WHERE id=${target.id} AND user_id=${target.user_id}`;
+
+      if (!(yield* settleBeforeDisposal("email", env.EMAIL_BUCKET, target))) return;
       yield* erasePrivateObject({
         userId: target.user_id,
         key: target.object_key,
@@ -147,9 +149,10 @@ const expireEmails = Effect.fn(function* (current: number, env: LocalIngestionEn
           yield* sql`UPDATE forwarded_email_receipts SET state='expired',object_key=NULL,deferred_checked_at_ms=NULL WHERE id=${target.id} AND user_id=${target.user_id} AND expires_at_ms<=${current}`;
         })
       );
-    }),
-    { discard: true }
+    }, Effect.result)
   );
+
+  yield* Effect.forEach(outcomes, Effect.fromResult, { discard: true });
 });
 
 const dispatchEmail = Effect.fn(function* (
@@ -247,10 +250,10 @@ export const findEmailCaptureDue = Effect.fn(function* () {
   const sql = yield* SqliteClient;
 
   const [next] = yield* sql`SELECT min(column1) AS due FROM (VALUES
-      ((SELECT min(stage_checked_at_ms) FROM forwarded_email_receipts WHERE state='discarding')),
+      ((SELECT min(max(stage_checked_at_ms,cleanup_after_ms)) FROM forwarded_email_receipts WHERE state='discarding')),
       ((SELECT min(coalesce(dispatch_sent_at_ms,received_at_ms)) FROM forwarded_email_receipts WHERE state='queued' AND outcome IS NOT NULL AND capacity_claimed=1 AND capacity_settled=0)),
-      ((SELECT min(stage_checked_at_ms+${emailStageRetryMs}) FROM forwarded_email_receipts WHERE state='storing')),
-      ((SELECT min(expires_at_ms) FROM forwarded_email_receipts WHERE state IN ('storing','queued'))),
+      ((SELECT min(max(stage_checked_at_ms+${emailStageRetryMs},cleanup_after_ms)) FROM forwarded_email_receipts WHERE state='storing')),
+      ((SELECT min(max(expires_at_ms,cleanup_after_ms)) FROM forwarded_email_receipts WHERE state IN ('storing','queued'))),
       ((SELECT min(coalesce(deferred_checked_at_ms,dispatch_sent_at_ms,received_at_ms)+CASE WHEN deferred_checked_at_ms IS NULL THEN ${retryMs} ELSE ${deferredRetryMs} END) FROM forwarded_email_receipts WHERE state='queued' AND outcome IS NULL)))`;
 
   return Option.fromNullOr(yield* Schema.decodeUnknownEffect(Schema.NullOr(Schema.Int))(next?.due));

@@ -1,7 +1,8 @@
 import type { Miniflare } from "miniflare";
-import { Effect, Schedule } from "effect";
+import { Effect } from "effect";
 import { alice } from "./financial-user-store.test-fixture";
-import { native } from "./user-store.test-fixture";
+import { native, settledCount, settledRows } from "./user-store.test-fixture";
+import { caseAlarmTable } from "~/erasure-store/case-alarm-marker.test-fixture";
 import { erasureRegistryName } from "~/erasure/erasure-contract";
 import { ownerCheckUrl } from "~/maintenance/maintenance-contract";
 import { browserOrigins, productionTopology } from "~/runtime/runtime-contract";
@@ -33,19 +34,17 @@ export const caseDriver = Effect.fn(function* (runtime: Miniflare) {
     runtime.getDurableObjectNamespace("ERASURE", "core")
   )).getByName(erasureRegistryName);
 
+  const awaitEmpty = (query: string): Effect.Effect<void> =>
+    settledCount(0)(cases, query).pipe(Effect.asVoid);
+
   const step = Effect.fn(function* () {
+    yield* settledRows(cases, "SELECT 1 FROM erasure_cases");
     yield* native(() =>
       storage.exec("UPDATE erasure_cases SET next_check_ms=1 WHERE state<>'ExternalPending'")
     );
     yield* native(() => cases.fetch(ownerCheckUrl, { method: "POST" }));
-    yield* native(() => storage.exec("SELECT 1 FROM erasure_cases WHERE next_check_ms=1")).pipe(
-      Effect.repeat({
-        until: (due) => due.length === 0,
-        times: 100,
-        schedule: Schedule.spaced("20 millis"),
-      })
-    );
-    yield* Effect.sleep("400 millis");
+    yield* awaitEmpty("SELECT 1 FROM erasure_cases WHERE next_check_ms=1");
+    yield* awaitEmpty(`SELECT 1 FROM sqlite_schema WHERE name='${caseAlarmTable}'`);
 
     return (yield* native(() => storage.exec("SELECT state FROM erasure_cases")))[0]?.state;
   });

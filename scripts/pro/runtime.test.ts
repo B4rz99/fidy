@@ -1,100 +1,138 @@
-import { it } from "@effect/vitest";
-import { Effect, Schema } from "effect";
+import { layer } from "@effect/vitest";
+import { Effect, Result, Schema } from "effect";
 import { SecureRandom } from "effect/crypto";
 import { expect } from "vitest";
 import {
   ProCommand,
   ProGrantFailure,
   type ProOperatorCommand,
+  type ProPage,
+  maximumProGrants,
 } from "../../apps/server/src/pro-grants/declarations";
 import { runProCommand } from "./runtime";
 
-const userId = "10000000-0000-4000-8000-000000000001",
-  other = "10000000-0000-4000-8000-000000000002";
+type Request = typeof ProOperatorCommand.Type;
 
-const unavailable = (): ProGrantFailure => new ProGrantFailure({ reason: "unavailable" });
+type Grant = Readonly<{ userId: string; action: "grant" }>;
 
-const oversized = Array.from({ length: 1001 }, (_, index) => ({
-  userId: "10000000-0000-4000-8000-" + String(index).padStart(12, "0"),
+type Reply = Effect.Effect<unknown, ProGrantFailure>;
+
+const userId = (index: number): string =>
+  `00000000-0000-4000-8000-${String(index).padStart("000000000000".length, "0")}`;
+
+const granted = (index: number): Grant => ({
+  userId: userId(index),
   action: "grant",
-}));
+});
 
-const run = it.layer(SecureRandom.layerWebCrypto);
+const failure = (reason: ProGrantFailure["reason"]): ProGrantFailure =>
+  new ProGrantFailure({ reason });
 
-run((test) => {
-  test.effect(
-    "resolves a verified mailbox once and retries exactly its original command, User and mailbox generation",
+const run = Effect.fnUntraced(function* (command: ProCommand, replies: ReadonlyArray<Reply>) {
+  const requests: Array<Request> = [];
+
+  const result = yield* Effect.result(
+    runProCommand(command, (request) => {
+      const reply = replies[requests.length] ?? Effect.fail(failure("conflict"));
+      requests.push(request);
+
+      return reply;
+    })
+  );
+
+  return { result, requests };
+});
+
+const list: ProCommand = { action: "list" };
+
+const page = (users: ReadonlyArray<number>, next: (typeof ProPage.Type)["next"]): Reply =>
+  Effect.succeed({ entries: users.map(granted), next });
+
+const usersUpTo = (count: number): ReadonlyArray<number> =>
+  Array.from({ length: count }, (_, index) => index);
+
+const grantByEmail = Schema.decodeSync(ProCommand)({
+  action: "grant",
+  selector: { email: " Ana@Example.COM " },
+});
+
+const anyUuid: unknown = expect.stringMatching(/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/u);
+
+layer(SecureRandom.layerWebCrypto)((it) => {
+  it.effect(
+    "resolves a mailbox once and repeats the same grant when the server is unavailable",
     () =>
       Effect.gen(function* () {
-        const sent: Array<typeof ProOperatorCommand.Type> = [];
+        const { result, requests } = yield* run(grantByEmail, [
+          Effect.succeed({ userId: userId(1), revision: 3 }),
+          Effect.fail(failure("unavailable")),
+          Effect.succeed(granted(1)),
+        ]);
 
-        const command = yield* Schema.decodeEffect(ProCommand)({
-          action: "grant",
-          selector: { email: " Example@EXAMPLE.test " },
-        });
-
-        const result = yield* runProCommand(command, (request) => {
-          sent.push(request);
-
-          if (request.action === "resolve") return Effect.succeed({ userId, revision: 2 });
-
-          return sent.length === 2
-            ? Effect.fail(unavailable())
-            : Effect.succeed({ userId, action: "grant" });
-        });
-
-        expect(result).toEqual([{ userId, action: "grant" }]);
-        expect(sent[0]).toEqual({ action: "resolve", email: "example@example.test" });
-        expect(sent[1]).toEqual(sent[2]);
-        expect(sent[1]).toMatchObject({
-          action: "grant",
-          userId,
-          mailbox: { email: "example@example.test", revision: 2 },
-        });
+        expect(result).toStrictEqual(Result.succeed([granted(1)]));
+        expect(requests).toEqual([
+          { action: "resolve", email: "ana@example.com" },
+          {
+            action: "grant",
+            userId: userId(1),
+            mailbox: { email: "ana@example.com", revision: 3 },
+            requestId: anyUuid,
+          },
+          requests[1],
+        ]);
       })
   );
-  test.effect(
-    "emits a complete sorted list only after every page succeeds and refuses a broken or overflowing traversal",
-    () =>
-      Effect.gen(function* () {
-        const first = {
-          entries: [{ userId: other, action: "grant" }],
-          next: { after: 16, through: 32 },
-        };
 
-        const second = { entries: [{ userId, action: "grant" }], next: null };
-        expect(
-          yield* runProCommand({ action: "list" }, (cmd) =>
-            Effect.succeed(cmd.action === "list" && cmd.cursor !== undefined ? second : first)
-          )
-        ).toEqual([second.entries[0], first.entries[0]]);
+  it.effect("lists every page sorted by User ID", () =>
+    Effect.gen(function* () {
+      const { result, requests } = yield* run(list, [
+        page([3], { after: 1, through: 3 }),
+        page([1], { after: 2, through: 3 }),
+        page([2], null),
+      ]);
 
-        const invalid = yield* Effect.result(
-          runProCommand({ action: "list" }, () => Effect.succeed(first))
-        );
+      expect(result).toStrictEqual(Result.succeed([granted(1), granted(2), granted(3)]));
+      expect(requests).toEqual([
+        { action: "list" },
+        { action: "list", cursor: { after: 1, through: 3 } },
+        { action: "list", cursor: { after: 2, through: 3 } },
+      ]);
+    })
+  );
 
-        expect(invalid._tag).toBe("Failure");
+  it.effect("accepts a list at its limit", () =>
+    Effect.gen(function* () {
+      const { result } = yield* run(list, [page(usersUpTo(maximumProGrants), null)]);
 
-        const overflow = yield* Effect.result(
-          runProCommand({ action: "list" }, () =>
-            Effect.succeed({
-              entries: oversized,
-              next: null,
-            })
-          )
-        );
+      expect(result).toStrictEqual(Result.succeed(usersUpTo(maximumProGrants).map(granted)));
+    })
+  );
 
-        expect(overflow._tag).toBe("Failure");
-
-        const incomplete = yield* Effect.result(
-          runProCommand({ action: "list" }, (cmd) =>
-            cmd.action === "list" && cmd.cursor !== undefined
-              ? Effect.fail(unavailable())
-              : Effect.succeed(first)
-          )
-        );
-
-        expect(incomplete._tag).toBe("Failure");
-      })
+  it.effect.each<
+    Readonly<{ name: string; replies: ReadonlyArray<Reply>; failed: ProGrantFailure }>
+  >([
+    {
+      name: "a page that does not advance",
+      replies: [
+        page([1], { after: 1, through: 3 }),
+        page([2], { after: 1, through: 3 }),
+        page([3], null),
+      ],
+      failed: failure("unavailable"),
+    },
+    {
+      name: "a list over its limit",
+      replies: [page(usersUpTo(maximumProGrants + 1), null)],
+      failed: failure("unavailable"),
+    },
+    {
+      name: "a later page that fails",
+      replies: [page([1], { after: 1, through: 3 }), Effect.fail(failure("denied"))],
+      failed: failure("denied"),
+    },
+  ])("fails for $name", ({ replies, failed }) =>
+    Effect.gen(function* () {
+      expect((yield* run(list, replies)).result).toStrictEqual(Result.fail(failed));
+    })
   );
 });

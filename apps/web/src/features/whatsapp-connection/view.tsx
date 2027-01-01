@@ -1,4 +1,5 @@
-import { CheckmarkCircle02Icon, InformationCircleIcon } from "@hugeicons/core-free-icons";
+import CheckmarkCircle02Icon from "@hugeicons/core-free-icons/CheckmarkCircle02Icon";
+import InformationCircleIcon from "@hugeicons/core-free-icons/InformationCircleIcon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Option } from "effect";
 import { type JSX, type ReactNode, useId } from "react";
@@ -90,13 +91,7 @@ export const ConnectOffer = ({
 
   return (
     <Alert aria-labelledby={title} role="note">
-      <AlertTitle id={title}>Conecta tu WhatsApp</AlertTitle>
-      <AlertDescription className="flex flex-col gap-3">
-        <span>
-          Registra tus gastos escribiéndole a Fidy por WhatsApp. Te daremos un código de un solo uso
-          que vence en 10 minutos.
-        </span>
-      </AlertDescription>
+      <AlertTitle id={title}>Registra tus gastos por WhatsApp</AlertTitle>
       {Option.match(refusal, {
         onNone: () => null,
         onSome: (shown) => <ConnectFeedback key={shown} refusal={shown} />,
@@ -144,10 +139,7 @@ export const ConnectWaiting = ({
     <HugeiconsIcon icon={InformationCircleIcon} strokeWidth={1.5} aria-hidden="true" />
     <AlertTitle>Envía el código desde WhatsApp</AlertTitle>
     <AlertDescription className="flex flex-col gap-3">
-      <span>
-        Abre WhatsApp, envía el mensaje con tu código y toca «Acepto» en la respuesta de Fidy. Esta
-        página sigue sola.
-      </span>
+      <span>Envía el mensaje con tu código y toca «Acepto» en la respuesta de Fidy.</span>
       <code className="break-all text-sm font-semibold">{message}</code>
       <PendingStatus>
         {withdrawing ? "Cancelando el código…" : "Esperando tu mensaje en WhatsApp…"}

@@ -1,10 +1,59 @@
-import { DropdownMenu, DropdownMenuItem, Host, Text, TextButton } from "@expo/ui/jetpack-compose";
+import {
+  DropdownMenu,
+  Host,
+  Icon,
+  SelectableDropdownMenuItem,
+  Spacer,
+  Text,
+  TextButton,
+} from "@expo/ui/jetpack-compose";
 import { Array as Arr, Option } from "effect";
-import { semantics, testID as testTag } from "@expo/ui/jetpack-compose/modifiers";
+import { semantics, size, testID as testTag } from "@expo/ui/jetpack-compose/modifiers";
 import { type JSX, useState } from "react";
+import tick from "../../assets/icons/tick.xml";
 import type { MenuPickerProps } from "./menu-picker";
 import { usePalette } from "./theme";
-import { fontFamily, typography } from "./tokens";
+import { fontFamily, rounded, typography } from "./tokens";
+
+const tickSize = 20;
+
+const MenuText = ({ children }: Readonly<{ children: string }>): JSX.Element => (
+  <Text
+    color={usePalette().text}
+    style={{ fontFamily: fontFamily.regular, fontSize: typography.body.fontSize }}
+  >
+    {children}
+  </Text>
+);
+
+const MenuItem = ({
+  label,
+  selected,
+  onPress,
+}: Readonly<{ label: string; selected: boolean; onPress: () => void }>): JSX.Element => {
+  const palette = usePalette();
+
+  return (
+    <SelectableDropdownMenuItem
+      selected={selected}
+      colors={{
+        containerColor: palette.raised,
+        selectedContainerColor: palette.raised,
+      }}
+      onClick={onPress}
+    >
+      <SelectableDropdownMenuItem.LeadingIcon>
+        <Spacer modifiers={[size(tickSize, tickSize)]} />
+      </SelectableDropdownMenuItem.LeadingIcon>
+      <SelectableDropdownMenuItem.SelectedLeadingIcon>
+        <Icon source={tick} size={tickSize} tint={palette.text} />
+      </SelectableDropdownMenuItem.SelectedLeadingIcon>
+      <SelectableDropdownMenuItem.Text>
+        <MenuText>{label}</MenuText>
+      </SelectableDropdownMenuItem.Text>
+    </SelectableDropdownMenuItem>
+  );
+};
 
 export const MenuPicker = <A extends string>({
   value,
@@ -16,12 +65,6 @@ export const MenuPicker = <A extends string>({
   const [expanded, setExpanded] = useState(false);
   const palette = usePalette();
 
-  const textStyle = {
-    color: palette.text,
-    fontFamily: fontFamily.regular,
-    fontSize: typography.body.fontSize,
-  };
-
   const label = Option.match(
     Arr.findFirst(choices, (choice) => choice.value === value),
     { onNone: () => "", onSome: (choice) => choice.label }
@@ -29,7 +72,12 @@ export const MenuPicker = <A extends string>({
 
   return (
     <Host matchContents>
-      <DropdownMenu expanded={expanded} onDismissRequest={() => setExpanded(false)}>
+      <DropdownMenu
+        expanded={expanded}
+        color={palette.raised}
+        cornerRadius={rounded.card}
+        onDismissRequest={() => setExpanded(false)}
+      >
         <DropdownMenu.Trigger>
           <TextButton
             onClick={() => setExpanded(true)}
@@ -39,22 +87,20 @@ export const MenuPicker = <A extends string>({
               semantics({ contentDescription: `${accessibilityLabel}: ${label}` }),
             ]}
           >
-            <Text style={textStyle}>{`${label} ▾`}</Text>
+            <MenuText>{`${label} ▾`}</MenuText>
           </TextButton>
         </DropdownMenu.Trigger>
         <DropdownMenu.Items>
           {choices.map((choice) => (
-            <DropdownMenuItem
+            <MenuItem
               key={choice.value}
-              onClick={() => {
+              label={choice.label}
+              selected={choice.value === value}
+              onPress={() => {
                 setExpanded(false);
                 onSelect(choice.value);
               }}
-            >
-              <DropdownMenuItem.Text>
-                <Text style={textStyle}>{choice.label}</Text>
-              </DropdownMenuItem.Text>
-            </DropdownMenuItem>
+            />
           ))}
         </DropdownMenu.Items>
       </DropdownMenu>

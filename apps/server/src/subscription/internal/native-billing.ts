@@ -114,7 +114,7 @@ const observe = Effect.fn(function* (
   }
 
   const [eligible] =
-    yield* sql`SELECT 1 FROM billing_attempts a WHERE id=${observation.attemptId} AND collection_sent_at_ms IS NOT NULL AND collection_state='sent'
+    yield* sql`SELECT 1 FROM billing_attempts a WHERE id=${observation.attemptId} AND collection_sent_at_ms IS NOT NULL AND collection_state IN('sent','rejected')
     AND NOT EXISTS (SELECT 1 FROM billing_provider_transactions WHERE transaction_id=${observation.transactionId} AND attempt_id<>a.id)`;
 
   if (eligible === undefined) return absent();
@@ -197,16 +197,18 @@ const observationFor = (
 ): Omit<typeof Observation.Type, "userId" | "attemptId" | "environment"> => ({
   ...found,
   sourceId: Option.getOrNull(found.sourceId),
-  finalizedAt: Option.getOrNull(Option.map(found.finalizedAt, DateTime.toEpochMillis)),
+  finalizedAt: found.finalizedAt.pipe(Option.map(DateTime.toEpochMillis), Option.getOrNull),
 });
 
-const claim = Effect.fn(function* (work: Work, captured: typeof Snapshot.Type, now: number) {
+const claim = Effect.fn(function* (work: Work, captured: typeof Snapshot.Type) {
   const sql = yield* SqliteClient;
   const current = yield* readAttempt(work);
 
   if (Option.isNone(current) || !Schema.toEquivalence(Snapshot)(current.value, captured)) {
-    return false;
+    return Option.none<number>();
   }
+
+  const now = yield* Clock.currentTimeMillis;
 
   const guard = protectConsentStatement({
     subject: ConsentSubject.User({ userId: work.userId }),
@@ -235,7 +237,7 @@ const claim = Effect.fn(function* (work: Work, captured: typeof Snapshot.Type, n
 
   const armed = yield* sql.unsafe(guard.sql + " RETURNING id", guard.params);
 
-  return armed.length === 1;
+  return armed.length === 1 ? Option.some(now) : Option.none<number>();
 });
 
 const retainCandidate = Effect.fn(function* (
@@ -272,14 +274,19 @@ const registerAttempt = Effect.fn(function* (
   });
 });
 
-const recordSubmissionFailure = Effect.fn(function* (work: Work, now: number, certainty: string) {
+const closeRefused = Effect.fn(function* (work: Work, sentAt: number) {
   const sql = yield* SqliteClient;
+  const now = yield* Clock.currentTimeMillis;
 
-  if (certainty === "rejected") {
-    yield* sql`UPDATE billing_attempts SET collection_state='rejected' WHERE id=${work.attemptId} AND collection_state='sent' AND collection_sent_at_ms=${now} AND NOT EXISTS(SELECT 1 FROM billing_provider_transactions WHERE attempt_id=${work.attemptId})`;
-  }
+  const closed =
+    yield* sql`UPDATE billing_attempts SET collection_state='rejected',status='failed',finalized_at_ms=${now},no_charge_confirmed_at_ms=${now} WHERE id=${work.attemptId} AND collection_state='sent' AND status='pending' AND collection_sent_at_ms=${sentAt} AND NOT EXISTS(SELECT 1 FROM billing_provider_transactions WHERE attempt_id=${work.attemptId}) RETURNING id`;
 
-  return absent();
+  if (closed.length === 0) return;
+
+  const audit =
+    yield* sql`INSERT INTO billing_transition_audit VALUES(${work.attemptId},'failed',${now}) RETURNING attempt_id`;
+
+  if (audit.length !== 1) return yield* Effect.fail("billing-audit-unavailable" as const);
 });
 
 type CollectionContext = {
@@ -303,10 +310,9 @@ const collect = Effect.fn(function* (work: Work, { env, transport, storage }: Co
   });
 
   const amount = yield* billingAmount(captured);
-  const now = yield* Clock.currentTimeMillis;
-  const armed = yield* claim(work, captured, now).pipe(withStoreCapacity("required"));
+  const armed = yield* claim(work, captured).pipe(withStoreCapacity("required"));
 
-  if (!armed) return absent();
+  if (Option.isNone(armed)) return absent();
 
   const sent = yield* Effect.result(
     client.createTransaction({
@@ -320,7 +326,11 @@ const collect = Effect.fn(function* (work: Work, { env, transport, storage }: Co
   );
 
   if (Result.isFailure(sent)) {
-    return yield* recordSubmissionFailure(work, now, sent.failure.certainty);
+    if (sent.failure.certainty === "rejected") {
+      yield* closeRefused(work, armed.value).pipe(withStoreCapacity("required"));
+    }
+
+    return absent();
   }
 
   if (

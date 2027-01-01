@@ -44,8 +44,8 @@ const amounts: ReadonlyArray<Readonly<{ amount: string; currency: Currency }>> =
 const defaultAmount = amounts[0] ?? { amount: "0", currency: Currency.make("COP") };
 
 const reasons = [
-  "extraction-unavailable",
-  "unparseable-material",
+  "missing-required-fact",
+  "invalid-occurrence",
   "canonical-validation-failed",
   "processing-interrupted",
 ];
@@ -81,7 +81,7 @@ const makeItem = ({
     id: NeedsReviewItemId.make(uid(index)),
     source: sources[index % sources.length] ?? "statement",
     timeZone: IanaTimeZone.make("America/Bogota"),
-    reason: reasons[index % reasons.length] ?? "extraction-unavailable",
+    reason: reasons[index % reasons.length] ?? "missing-required-fact",
     createdAt: DateTime.makeUnsafe("2026-10-15T10:00:00Z"),
     expiresAt: DateTime.makeUnsafe("2026-11-30T23:59:59Z"),
   };

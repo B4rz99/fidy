@@ -1,6 +1,8 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
-import { Clock, DateTime, Effect, Option, Schedule, Schema } from "effect";
+import { Clock, DateTime, Effect, Option, Schema } from "effect";
 import { Hex } from "effect/encoding";
+import { maximumStatementBytes } from "~/ingestion/declarations";
+import { settledRowsOf, untilRows } from "~/test-support/settled-rows.test-fixture";
 import { emailProviderResponse } from "./email-provider.test-fixture";
 import { breaksModelSafety } from "./model-safety.test-fixture";
 
@@ -60,13 +62,7 @@ const chargeFixture = Effect.fn(function* (request: Request, db: SqlStorage, pat
       )
     );
 
-    const released = Effect.sync(
-      () => db.exec("SELECT released FROM charge_control").toArray()[0]
-    ).pipe(
-      Effect.flatMap((row) => (row?.released === 1 ? Effect.void : Effect.fail("waiting" as const)))
-    );
-
-    yield* released.pipe(Effect.retry({ times: 180, schedule: Schedule.spaced("50 millis") }));
+    yield* Effect.tryPromise(() => untilRows(db, "SELECT 1 FROM charge_control WHERE released=1"));
 
     return new Response(null, { status: 503 });
   }
@@ -108,15 +104,11 @@ const createSource = Effect.fn(function* (request: Request, db: SqlStorage) {
     Schema.Struct({ type: Schema.Literals(["NEQUI", "CARD"]), token: Schema.String })
   )(yield* Effect.tryPromise(() => request.json()));
 
+  if (charge.token === "tok_test_lost_source") return new Response(null, { status: 503 });
+
   if (charge.token === "tok_test_held_source") {
     yield* Effect.sync(() => db.exec("UPDATE held_source SET issued=issued+1"));
-    yield* Effect.sync(() => db.exec("SELECT released FROM held_source").one().released).pipe(
-      Effect.repeat({
-        while: (released) => released === 0,
-        schedule: Schedule.spaced("30 millis"),
-      }),
-      Effect.timeout("12 seconds")
-    );
+    yield* Effect.tryPromise(() => untilRows(db, "SELECT 1 FROM held_source WHERE released=1"));
 
     return Response.json({ data: { id: syntheticSources[charge.type], status: "DECLINED" } });
   }
@@ -186,27 +178,40 @@ const enrollmentProvider = Effect.fn(function* (request: Request, path: string, 
   return new Response(null, { status: 404 });
 });
 
+const unsupportedRefundStatus = 422;
+
 const refundFixture = Effect.fnUntraced(function* (request: Request, db: SqlStorage) {
   const material = yield* Schema.decodeUnknownEffect(
     Schema.Struct({
       transaction_id: Schema.String,
       amount_in_cents: Schema.Int,
-      reference: Schema.String,
+      references: Schema.Tuple([Schema.String]),
     })
   )(yield* Effect.tryPromise(() => request.json()));
 
   yield* Effect.sync(() =>
     db.exec(
       "INSERT INTO refund_requests(reference,amount) VALUES(?,?)",
-      material.reference,
+      material.references[0],
       material.amount_in_cents
     )
   );
 
-  return Response.json(
-    { data: { ...material, id: 91, v2_refund_id: "verified-sandbox-refund", status: "APPROVED" } },
-    { status: 201 }
-  );
+  if (db.exec("SELECT 1 FROM sqlite_schema WHERE name='refund_unavailable'").toArray().length > 0) {
+    const { status } = db.exec("SELECT status FROM refund_unavailable").one();
+
+    if (status === unsupportedRefundStatus) {
+      return Response.json({ error: { reason: "V1 refunds unsupported. Use V2." } }, { status });
+    }
+
+    return new Response(null, { status: 503 });
+  }
+
+  if (db.exec("SELECT 1 FROM sqlite_schema WHERE name='held_refund'").toArray().length > 0) {
+    yield* Effect.tryPromise(() => untilRows(db, "SELECT 1 FROM held_refund WHERE released=1"));
+  }
+
+  return Response.json({ data: { ...material, id: 91, status: "APPROVED" } }, { status: 201 });
 });
 
 const cancellationResponse = Effect.fnUntraced(function* (
@@ -247,9 +252,27 @@ export class CancellationProviderFixture extends WorkerEntrypoint<Environment> {
 
 export default CancellationProviderFixture;
 
+const providerReleaseUrl = "https://fixture.invalid/release";
+
+const releasable = new Set(["charge_control", "held_source", "held_refund"]);
+
 export class ProviderState extends DurableObject {
+  private readonly settledRows = settledRowsOf(this.ctx.storage);
+
   override fetch(request: Request): Promise<Response> {
+    const settled = this.settledRows.answer(request);
+
+    if (Option.isSome(settled)) return settled.value;
     const db = this.ctx.storage.sql;
+
+    if (request.url === providerReleaseUrl) {
+      return request.text().then((table) => {
+        if (!releasable.has(table)) return new Response(null, { status: 400 });
+        db.exec(`UPDATE ${table} SET released=1`);
+
+        return new Response(null, { status: 204 });
+      });
+    }
 
     return Effect.runPromise(
       Effect.gen(function* () {
@@ -294,15 +317,21 @@ const openAiModel = Effect.fnUntraced(function* (request: Request, db: SqlStorag
     return structuredModel(body, db, "email_model");
   }
 
+  if (body.includes('"statement_layout"')) return structuredModel(body, db, "layout_model");
+
+  if (body.includes('"receipt_reading"')) return structuredModel(body, db, "receipt_model");
+
   return body.includes('"notification_email_categorization"')
     ? structuredModel(body, db, "category_model")
     : yield* statementModel(request);
 });
 
+const layoutRefusal = (): Response => new Response(null, { status: 400 });
+
 const structuredModel = (
   body: string,
   db: SqlStorage,
-  purpose: "email_model" | "category_model"
+  purpose: "email_model" | "category_model" | "layout_model" | "receipt_model"
 ): Response => {
   db.exec(`CREATE TABLE IF NOT EXISTS ${purpose}_requests(body TEXT NOT NULL)`);
   db.exec(`CREATE TABLE IF NOT EXISTS ${purpose}_replies(content TEXT NOT NULL)`);
@@ -319,7 +348,9 @@ const structuredModel = (
     .exec(`SELECT content FROM ${purpose}_replies ORDER BY rowid LIMIT 1`)
     .toArray();
 
-  if (reply === undefined) return new Response(null, { status: 503 });
+  if (reply === undefined) {
+    return purpose === "layout_model" ? layoutRefusal() : new Response(null, { status: 503 });
+  }
 
   return Response.json({
     choices: [{ message: { role: "assistant", content: reply.content }, finish_reason: "stop" }],
@@ -389,10 +420,29 @@ const mixedBytes = new TextEncoder().encode(
 
 const defaultBytes = new TextEncoder().encode("encabezado,valor\nprimero,20\nsegundo,50\n");
 
+const bankBytes = new TextEncoder().encode(
+  "Extracto de cuenta 4111111111111111\nFecha;Detalle;Retiros;Abonos;Saldo\n02/08/2026;PAGO PSE CLARO;$ 210.000,00;0,00;$ 790.000,00\n03/08/2026;TRANSF DE ANDRES;0,00;$ 120.000,50;$ 910.000,50\n04/08/2026;AJUSTE;0,00;0,00;$ 910.000,50\n"
+);
+
+const photo = "media_photo_receipt";
+
+const photoBytes = Uint8Array.fromBase64("/9j/wAALCAZABLABAREA/9k=");
+
+const mediaMimeTypes = new Map([
+  [photo, "image/jpeg"],
+  ["media_statement_bank", "application/octet-stream"],
+  ["media_statement_pdf", "application/pdf"],
+]);
+
+const mediaMimeType = (id: string): string => mediaMimeTypes.get(id) ?? "text/csv";
+
 const mediaVariants = new Map([
+  [photo, photoBytes],
+  ["media_statement_bank", bankBytes],
   [media, defaultBytes],
   [mixed, mixedBytes],
   ["media_statement_pdf", new TextEncoder().encode("%PDF-1.7")],
+  ["media_statement_large", new Uint8Array(maximumStatementBytes + 1)],
 ]);
 
 const voiceFixture = Effect.fn(function* (request: Request) {
@@ -407,7 +457,11 @@ const voiceFixture = Effect.fn(function* (request: Request) {
       Schema.is(
         Schema.Struct({
           text: Schema.Struct({
-            body: Schema.Literal("No pude procesar la nota de voz. Envíala de nuevo o escríbeme."),
+            body: Schema.Literals([
+              "No pude procesar la nota de voz. Envíala de nuevo o escríbeme.",
+              "No puedo ver los mensajes editados. Escríbeme el cambio en un mensaje nuevo.",
+              "Por ahora solo leo texto, notas de voz, fotos de recibos y extractos en CSV o Excel.",
+            ]),
           }),
         })
       )(payload)
@@ -436,7 +490,7 @@ const statementProvider = (request: Request): Promise<Response> =>
       if (url.pathname.endsWith("/" + id)) {
         return Response.json({
           id,
-          mime_type: "text/csv",
+          mime_type: mediaMimeType(id),
           file_size: bytes.length,
           sha256: Hex.encode(
             new Uint8Array(yield* Effect.tryPromise(() => crypto.subtle.digest("SHA-256", bytes)))

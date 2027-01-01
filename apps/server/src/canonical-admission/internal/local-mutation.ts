@@ -43,8 +43,8 @@ import {
   type CanonicalOutcome,
   type CanonicalRejection,
   type CanonicalWireOutcome,
-  CurrentSuggestionCaller,
   CurrentUpgradeDestination,
+  CurrentCaller,
   type LocalMutationResult,
   canonicalRejectionStatus,
   canonicalRequestProtection,
@@ -70,11 +70,9 @@ export const admitLocalRequest = Effect.fn(function* ({
 }: Readonly<{ user: string; current: number }>) {
   const sql = yield* SqliteClient;
   const policy = canonicalRequestProtection;
-  yield* sql`DELETE FROM canonical_request_leases WHERE user_id=${user} AND expires_at_ms<=${current}`;
 
   return yield* sql`INSERT INTO canonical_request_buckets(subject,virtual_at_ms)
-      SELECT ${"user:" + user},${current + policy.intervalMs}
-      WHERE (SELECT count(*) FROM canonical_request_leases WHERE user_id=${user}) < ${policy.concurrency}
+      VALUES(${"user:" + user},${current + policy.intervalMs})
       ON CONFLICT(subject) DO UPDATE SET virtual_at_ms=max(virtual_at_ms,${current})+${policy.intervalMs}
       WHERE virtual_at_ms<=${current + (policy.burst - 1) * policy.intervalMs} RETURNING 1`;
 });
@@ -191,6 +189,25 @@ export const localProof = Effect.fn(function* (
     resolveSession({ proof, carrier: sessionCarrier(request), owns, current, sessionLookup });
 });
 
+export const localSessionAuthority = Effect.fn(function* (
+  request: Request,
+  owns: (user: string) => boolean
+) {
+  const proof = yield* Effect.tryPromise(() => readBoundWebSessionProof(request));
+
+  return Effect.fn(function* (current: number) {
+    const session = yield* resolveSession({
+      proof,
+      carrier: sessionCarrier(request),
+      owns,
+      current,
+      sessionLookup: boundSessionLookup,
+    });
+
+    return Predicate.isString(session) ? Option.none() : Option.some(session);
+  });
+});
+
 type Mutation<A, E> = Readonly<{
   request: Request;
   storage: DurableObjectStorage;
@@ -211,7 +228,7 @@ type Subject = Exclude<
   string
 >;
 
-const suggestionCallerFor = (subject: Subject): SuggestedOperationCaller => {
+export const callerFor = (subject: Subject): SuggestedOperationCaller => {
   if ("patId" in subject) return freePatCaller(subject.scopes);
 
   if ("oauth" in subject) {
@@ -377,14 +394,19 @@ const fullReceiptBody = Effect.fn(function* ({
   return parts.map((row) => row.part).join("");
 });
 
-export const replay = Effect.fn(function* (call: Call, invocation: Invocation) {
+export const replay = Effect.fn(function* (
+  call: Call,
+  invocation: Invocation,
+  mode: "exact" | "rejectConflict" = "rejectConflict"
+) {
   if (Option.isNone(invocation.digest)) return Option.none<Response>();
   const sql = yield* SqliteClient;
   const { operation, current, subject } = call;
 
   const [stored] =
     yield* sql`SELECT r.operation,r.input_digest,r.status,coalesce(a.body,r.body) AS body FROM canonical_request_receipts r LEFT JOIN agent_operation_receipt_bodies a ON a.user_id=r.user_id AND a.retry_key_digest=r.retry_key_digest
-    WHERE r.user_id=${subject.userId} AND r.retry_key_digest=${invocation.digest.value} AND r.accepted_at_ms>${current - canonicalRetryLifetimeMs}`;
+    WHERE r.user_id=${subject.userId} AND r.retry_key_digest=${invocation.digest.value} AND r.accepted_at_ms>${current - canonicalRetryLifetimeMs}
+    AND (${mode}='rejectConflict' OR (r.operation=${operation.id} AND r.input_digest=${invocation.inputHash}))`;
 
   if (stored === undefined) return Option.none<Response>();
   const receipt = yield* Schema.decodeUnknownEffect(Receipt)(stored);
@@ -563,7 +585,7 @@ export const complete = Effect.fn(function* (
             operation: operation.id,
             user: subject.userId,
             body: outcome.body,
-            caller: yield* CurrentSuggestionCaller,
+            caller: yield* CurrentCaller,
           }),
         }
       : outcome;
@@ -616,7 +638,9 @@ const deniedAccess = (call: Pick<Call, "subject" | "operation">): boolean => {
 };
 
 export const localRetryKey = Effect.fnUntraced(function* (request: Request) {
-  return request.headers.has("authorization") || Option.isSome(yield* CurrentOAuthInvocation)
+  return request.headers.has("authorization") ||
+    sessionCarrier(request) === "app" ||
+    Option.isSome(yield* CurrentOAuthInvocation)
     ? request.headers.get("Fidy-Retry-Key")
     : null;
 });
@@ -743,20 +767,23 @@ const prepareMutation = Effect.fnUntraced(function* <A>(
 
   if (evaluated.kind === "refused") return evaluated;
 
-  return Option.match(Option.product(evaluated.value, identity), {
-    onNone: () =>
-      ({
-        kind: "refused",
-        rejection: validationRejection("Invalid canonical operation input."),
-      }) as const,
-    onSome: ([value, invocation]) =>
-      keyValid
-        ? ({ kind: "ready", value, invocation } as const)
-        : ({
-            kind: "refused",
-            rejection: validationRejection("Invalid canonical retry key."),
-          } as const),
-  });
+  return evaluated.value.pipe(
+    Option.product(identity),
+    Option.match({
+      onNone: () =>
+        ({
+          kind: "refused",
+          rejection: validationRejection("Invalid canonical operation input."),
+        }) as const,
+      onSome: ([value, invocation]) =>
+        keyValid
+          ? ({ kind: "ready", value, invocation } as const)
+          : ({
+              kind: "refused",
+              rejection: validationRejection("Invalid canonical retry key."),
+            } as const),
+    })
+  );
 });
 
 export const runLocalMutation = Effect.fn(function* <A, E>({
@@ -805,7 +832,7 @@ export const runLocalMutation = Effect.fn(function* <A, E>({
         invocation: prepared.invocation,
         admission: requiresGrowthAdmission(operation.id) ? admitGrowth : Effect.void,
         work: work.bind(null, prepared.value, subject.userId, current),
-      }).pipe(Effect.provideService(CurrentSuggestionCaller, suggestionCallerFor(subject)));
+      }).pipe(Effect.provideService(CurrentCaller, callerFor(subject)));
     })
   );
 });
@@ -874,7 +901,7 @@ export const repairReceiptAlarm = Effect.fnUntraced(function* (
   const sql = yield* SqliteClient;
 
   const [row] =
-    yield* sql`SELECT min(deadline) AS deadline FROM (SELECT min(accepted_at_ms)+${canonicalRetryLifetimeMs} AS deadline FROM canonical_request_receipts UNION ALL SELECT min(expires_at_ms) FROM canonical_request_leases UNION ALL SELECT min(virtual_at_ms)+${refilledBucketIdleMs} FROM canonical_request_buckets)`;
+    yield* sql`SELECT min(deadline) AS deadline FROM (SELECT min(accepted_at_ms)+${canonicalRetryLifetimeMs} AS deadline FROM canonical_request_receipts UNION ALL SELECT min(virtual_at_ms)+${refilledBucketIdleMs} FROM canonical_request_buckets)`;
 
   const deadline = yield* Schema.decodeUnknownEffect(Schema.OptionFromNullOr(Schema.Int))(
     row?.deadline
@@ -893,7 +920,6 @@ export const sweepReceiptWork = Effect.fnUntraced(function* (
     Effect.gen(function* () {
       yield* sweepLocalReceipts(current);
       const sql = yield* SqliteClient;
-      yield* sql`DELETE FROM canonical_request_leases WHERE id IN(SELECT id FROM canonical_request_leases WHERE expires_at_ms<=${current} ORDER BY expires_at_ms LIMIT ${receiptCleanupPageSize})`;
       yield* sql`DELETE FROM canonical_request_buckets WHERE subject IN(SELECT subject FROM canonical_request_buckets WHERE virtual_at_ms<=${current - refilledBucketIdleMs} ORDER BY virtual_at_ms LIMIT ${receiptCleanupPageSize})`;
       yield* repairReceiptAlarm(current, storage);
 

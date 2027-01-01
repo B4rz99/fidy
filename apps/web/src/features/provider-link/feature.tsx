@@ -196,7 +196,3 @@ export const ProviderLinkPrompt = (): JSX.Element => {
     </div>
   );
 };
-
-ProviderLinkPrompt.initialValue = (
-  standing: "established" | "missing"
-): readonly [Atom.Atom<unknown>, unknown] => [providerCredentialStanding, standing];

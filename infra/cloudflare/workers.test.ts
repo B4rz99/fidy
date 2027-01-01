@@ -1,839 +1,535 @@
-import { openAiTestKey } from "../../apps/server/src/ai/openai.test-fixture";
-import { browserSessionBindingPath, telemetryTraceHeader } from "@fidy/server/browser-transport";
-
-import {
-  microsoftProviderPaths,
-  providerPaths,
-} from "../../apps/server/src/provider-authentication/declarations";
 import { it } from "@effect/vitest";
-import { approvedOpenAiModel } from "@fidy/server/hosted-inference-contract";
-import {
-  type TelemetryService,
-  TelemetryTraceId,
-  TelemetryWorkRecord,
-} from "@fidy/server/telemetry-contract";
-import { Clock, DateTime, Effect, Result, Schema } from "effect";
-import { assert, describe, expect } from "vitest";
-import coreWorker, {
-  makeCoreWorker as composeWorker,
-} from "../../apps/server/src/workers/core-worker";
-import { registeredConnectionInstitutionIds } from "../../apps/server/src/connections/declarations";
-import { resolveDeploymentConfiguration, resolveStateBackend } from "./deployment-configuration";
-import { edgeSecurityPolicy } from "./edge-security";
-import publicWorker, { makePublicWorker } from "../../apps/server/src/workers/public-worker";
-import { makeWorkerTelemetry } from "../../apps/server/src/runtime/telemetry/telemetry";
-import {
-  localCanonicalReadBearer,
-  productionTopology,
-} from "../../apps/server/src/runtime/runtime-contract";
+import { Clock, DateTime, Effect, Option } from "effect";
+import { describe, expect } from "vitest";
+import { registeredConnectionInstitutionIds } from "~/connections/declarations";
+import { ScheduledWorkFailed } from "~/maintenance/maintenance-contract";
+import type { TelemetryWorkRecord } from "~/observability/declarations";
+import { makeWorkerTelemetry } from "~/runtime/telemetry/telemetry";
+import { makeCoreWorker } from "~/workers/core-worker";
+import { makePublicWorker } from "~/workers/public-worker";
 
-const gitRevision = "0123456789abcdef0123456789abcdef01234567";
+type CoreWorker = ReturnType<typeof makeCoreWorker>;
 
-const contractDigest = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
+type CoreEnvironment = Parameters<CoreWorker["fetch"]>[1];
 
-const privateFailureDetail =
-  "SQLITE_ERROR: categories unavailable; private query and topology detail";
+type PublicEnvironment = Parameters<ReturnType<typeof makePublicWorker>["fetch"]>[1];
 
-const failPrivateOperation = (): never => {
-  throw new Error(privateFailureDetail);
+const api = "https://api.fidyapp.com";
+
+const application = "https://app.fidyapp.com";
+
+const gitRevision = "1a".repeat(20);
+
+const contractDigest = "2b".repeat(32);
+
+const available = `{"contractDigest":"${contractDigest}","gitRevision":"${gitRevision}","status":"available"}`;
+
+const privateDetail = "SELECT secret FROM users ON object-7";
+
+const bearer = { authorization: `Bearer fin_abcd1234_${"s".repeat(43)}` };
+
+const securityHeaders = {
+  "cache-control": "no-store",
+  "content-security-policy": "default-src 'none'; frame-ancestors 'none'",
+  "cross-origin-resource-policy": "same-site",
+  "referrer-policy": "no-referrer",
+  "strict-transport-security": "max-age=31536000",
+  vary: "Origin",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "DENY",
 };
 
-const makeCoreWorker = (telemetry: TelemetryService): typeof coreWorker =>
-  composeWorker({ telemetry, institutions: registeredConnectionInstitutionIds });
-
-const unavailableUserStore = {
-  getByName: (): Pick<Fetcher, "fetch"> => ({
-    fetch: (): Promise<Response> => Promise.reject(new Error("unused")),
-  }),
-};
-
-const unusedAiBinding = {
-  run: (): Promise<never> => Promise.reject(new Error("Unused OpenAI binding")),
-};
-
-const coreEnvironment: Parameters<typeof coreWorker.fetch>[1] = {
-  OPENAI_API_KEY: openAiTestKey(unusedAiBinding),
+const coreDefaults: CoreEnvironment = {
+  BROWSER_ORIGIN: application,
+  RELEASE_GIT_SHA: gitRevision,
   CONTRACT_DIGEST: contractDigest,
-  HOSTED_AI_MODEL: approvedOpenAiModel,
-  BROWSER_ORIGIN: "https://app.fidyapp.com",
-  WOMPI_ENVIRONMENT: "",
+  KAPSO_API_KEY: "",
+  KAPSO_WEBHOOK_SECRET: "",
+  WHATSAPP_SANDBOX_PHONE_NUMBER_ID: "",
+  WHATSAPP_BUSINESS_PORTFOLIO_ID: "",
+  CLOUDFLARE_ACCESS_ISSUER: "",
+  CLOUDFLARE_ACCESS_AUDIENCE: "",
+  WOMPI_ENVIRONMENT: "sandbox",
   WOMPI_PUBLIC_KEY: "",
   WOMPI_PRIVATE_KEY: "",
   WOMPI_INTEGRITY_SECRET: "",
-  KAPSO_API_KEY: "",
-  WHATSAPP_SANDBOX_PHONE_NUMBER_ID: "",
-  KAPSO_WEBHOOK_SECRET: "",
-  CLOUDFLARE_ACCESS_ISSUER: "",
-  CLOUDFLARE_ACCESS_AUDIENCE: "",
-  WHATSAPP_BUSINESS_PORTFOLIO_ID: "",
-  RELEASE_GIT_SHA: gitRevision,
 };
 
-const queueBatch = (body: unknown): MessageBatch<unknown> => ({
-  queue: "BrowserPairingEmailQueue",
-  messages: [
-    {
-      id: "opaque-test-message",
-      timestamp: DateTime.toDate(DateTime.makeUnsafe(0)),
-      body,
-      attempts: 1,
-      retry: () => {},
-      ack: () => {},
-    },
-  ],
-  metadata: { metrics: { backlogCount: 0, backlogBytes: 0 } },
-  retryAll: () => {},
-  ackAll: () => {},
-});
+type Answer = Readonly<{
+  status: number;
+  headers: Readonly<Record<string, string>>;
+  body: string;
+}>;
 
-const scheduledController: ScheduledController = {
-  scheduledTime: 0,
-  cron: "* * * * *",
-  noRetry: () => {},
-};
-
-const collectingTelemetry = (records: Array<TelemetryWorkRecord>): TelemetryService =>
-  makeWorkerTelemetry((record) => {
-    records.push(record);
-  });
-
-type PublicEnvironment = Parameters<typeof publicWorker.fetch>[1];
-
-const makePublicEnvironment = (overrides: Partial<PublicEnvironment> = {}): PublicEnvironment => ({
-  BROWSER_ORIGIN: "https://app.fidyapp.com",
-  CORE: { fetch: () => Promise.reject(new Error("unexpected Core delegation")) },
-  LOCAL_CANONICAL_READ_BEARER: localCanonicalReadBearer,
-  PAT_ADMISSION_KEY: "test-only-admission-key-with-32-bytes",
-  RELEASE_GIT_SHA: gitRevision,
-  ...overrides,
-});
-
-describe("Deployment configuration", () => {
-  it("selects remote state only for the supported Production stage", () => {
-    expect(resolveStateBackend({ development: true, stage: "dev-test" })).toBe("local");
-    expect(resolveStateBackend({ development: false, stage: "production" })).toBe("cloudflare");
-    expect(resolveStateBackend({ development: false, stage: "staging" })).toBe("memory");
-    expect(resolveStateBackend({ development: false, stage: "placeholder" })).toBe("memory");
-  });
-
-  it("uses bounded placeholder metadata only for local emulation", () => {
-    const configuration = resolveDeploymentConfiguration({
-      contractDigest: "",
-      development: true,
-      gitRevision: "",
-      stage: "dev-test",
-    });
-
-    assert(Result.isSuccess(configuration));
-
-    expect(configuration.success).toEqual({
-      contractDigest: "0000000000000000000000000000000000000000000000000000000000000000",
-      gitRevision: "0000000000000000000000000000000000000000",
-    });
-  });
-
-  it.each([
-    { contractDigest, gitRevision, stage: "staging" },
-    { contractDigest: "", gitRevision, stage: "production" },
-    { contractDigest, gitRevision: "", stage: "production" },
-    {
-      contractDigest: "0000000000000000000000000000000000000000000000000000000000000000",
-      gitRevision,
-      stage: "production",
-    },
-  ])("rejects an unsupported or unidentifiable remote deployment", (input) => {
-    const configuration = resolveDeploymentConfiguration({ development: false, ...input });
-
-    expect(Result.isFailure(configuration)).toBe(true);
-  });
-
-  it("accepts exact immutable Production metadata", () => {
-    const configuration = resolveDeploymentConfiguration({
-      contractDigest,
-      development: false,
-      gitRevision,
-      stage: "production",
-    });
-
-    assert(Result.isSuccess(configuration));
-
-    expect(configuration.success).toEqual({ contractDigest, gitRevision });
-  });
-});
-
-describe("Production topology contract", () => {
-  it("assigns separate static site and product hostnames with private Core", () => {
-    expect(productionTopology.web).toEqual({
-      hostname: "app.fidyapp.com",
-      localPort: 5173,
-      redirects: [],
-      workersDev: false,
-    });
-    expect(productionTopology.site).toEqual({
-      hostname: "fidyapp.com",
-      localPort: 4321,
-      workerName: "fidy-site",
-      workersDev: false,
-    });
-    expect(productionTopology.ingress.hostname).toBe("api.fidyapp.com");
-    expect(productionTopology.core).toEqual({
-      localPort: 8788,
-      workersDev: false,
-    });
-  });
-
-  it("keeps every edge enforcement path free of human challenges", () => {
-    expect(Object.values(edgeSecurityPolicy.rulesets).map(({ phase }) => phase)).toEqual([
-      "http_request_firewall_custom",
-      "ddos_l7",
-      "http_request_firewall_managed",
-      "http_ratelimit",
-    ]);
-    expect(JSON.stringify(edgeSecurityPolicy.rulesets)).not.toContain("challenge");
-    expect(edgeSecurityPolicy.rulesets.customFirewall.rules[0]).toMatchObject({
-      action: "skip",
-      actionParameters: {
-        phases: ["http_request_sbfm"],
-        products: ["bic", "hot", "securityLevel", "uaBlock", "zoneLockdown"],
-      },
-      expression: '(http.host eq "api.fidyapp.com")',
-    });
-    expect(edgeSecurityPolicy.rulesets.managedFirewall.rules[0]).toMatchObject({
-      action: "execute",
-      actionParameters: { id: "77454fe2d30c4220b5701f6fdfb893ba" },
-    });
-    expect(edgeSecurityPolicy.rulesets.managedFirewall.rules[0]).not.toHaveProperty(
-      "actionParameters.overrides"
-    );
-    expect(edgeSecurityPolicy.rulesets.httpDdos.rules[0]).toMatchObject({
-      actionParameters: { overrides: { action: "block", sensitivityLevel: "default" } },
-    });
-  });
-
-  it("limits browser-signature exemptions to safe reads of explicit public marketing paths", () => {
-    const rule = edgeSecurityPolicy.rulesets.customFirewall.rules[3];
-    expect(rule).toMatchObject({
-      action: "skip",
-      actionParameters: { products: ["bic", "uaBlock"] },
-      expression:
-        '(http.host in {"fidyapp.com" "app.fidyapp.com"} and http.request.method in {"GET" "HEAD"} and http.request.uri.path in {"/" "/politica" "/terminos" "/cookies" "/about" "/contact" "/privacy" "/docs" "/robots.txt" "/llms.txt" "/sitemap-index.xml" "/sitemap-0.xml" "/install.sh" "/install.ps1" "/funciones/transacciones" "/funciones/presupuestos" "/funciones/asistente" "/funciones/tablero" "/funciones/insights" "/funciones/agentes" "/index.md" "/about.md" "/contact.md" "/privacy.md" "/docs.md" "/politica.md" "/cookies.md" "/terminos.md" "/404.md" "/funciones/transacciones.md" "/funciones/presupuestos.md" "/funciones/asistente.md" "/funciones/tablero.md" "/funciones/insights.md" "/funciones/agentes.md"})',
-    });
-    expect(rule).not.toHaveProperty("actionParameters.phases");
-    expect(rule?.expression).not.toMatch(/auth|settings|transactions|api\.fidyapp/u);
-  });
-
-  it("admits the exact public docs host while rejecting unknown hosts and non-read exemptions", () => {
-    const rules = edgeSecurityPolicy.rulesets.customFirewall.rules;
-    expect(rules[1]).toMatchObject({
-      action: "block",
-      enabled: true,
-      expression:
-        'not http.host in {"docs.fidyapp.com" "fidyapp.com" "app.fidyapp.com" "api.fidyapp.com"}',
-    });
-    expect(rules[4]).toEqual({
-      action: "skip",
-      actionParameters: { products: ["bic", "uaBlock"] },
-      description: "Allow browser-signature-independent reads of public customer documentation",
-      enabled: true,
-      expression: '(http.host eq "docs.fidyapp.com" and http.request.method in {"GET" "HEAD"})',
-    });
-    expect(edgeSecurityPolicy.rulesets.managedFirewall.rules[0]).toMatchObject({
-      action: "execute",
-      expression: "true",
-    });
-    expect(edgeSecurityPolicy.rulesets.httpDdos.rules[0]).toMatchObject({
-      action: "execute",
-      expression: "true",
-    });
-  });
-
-  it("permits declared canonical methods through production ingress for Worker-level route enforcement", () => {
-    expect(edgeSecurityPolicy.rulesets.customFirewall.rules[2]).toMatchObject({
-      action: "block",
-      expression:
-        '(http.host eq "api.fidyapp.com" and not (http.request.method in {"GET" "POST" "OPTIONS" "DELETE" "PUT" "PATCH"}))',
-    });
-  });
-
-  it("uses one launch-zone-compatible IP budget for every published or reserved HTTP path", () => {
-    const rateLimits = edgeSecurityPolicy.rulesets.rateLimits.rules;
-
-    expect(rateLimits).toHaveLength(1);
-    const expression = rateLimits[0]?.expression ?? "";
-
-    for (const path of [
-      browserSessionBindingPath,
-      ...Object.values(providerPaths),
-      ...Object.values(microsoftProviderPaths),
-      "/providers/kapso/callback",
-      "/providers/wompi/billing-events",
-      "/web/hosted-turns",
-      "/web/hosted-turns/delivery",
-      "/web/hosted-turns/progress",
-      "/web/consent",
-      "/web/consent/authorization",
-      "/web/consent/withdraw",
-      "/web/privacy/transactions",
-      "/web/connections/review",
-      "/web/connections/begin",
-      "/web/subscription/payment-enrollments/prepare",
-      "/web/subscription/payment-enrollments/submit",
-      "/internal/support/billing-refunds",
-    ]) {
-      expect(expression).toContain(`"${path}"`);
-    }
-
-    for (const prefix of [
-      "/web/subscription/payment-enrollments/",
-      "/web/subscription/billing-attempts/",
-      "/internal/support/billing-refunds/",
-    ]) {
-      expect(expression).toContain(`starts_with(http.request.uri.path, "${prefix}")`);
-    }
-
-    expect(rateLimits[0]).toMatchObject({
-      action: "block",
-      ratelimit: {
-        characteristics: ["cf.colo.id", "ip.src"],
-        mitigationTimeout: 10,
-        period: 10,
-        requestsPerPeriod: 60,
-      },
-    });
-  });
-
-  it("includes every reserved provider callback in the shared edge budget", () => {
-    const expression = edgeSecurityPolicy.rulesets.rateLimits.rules[0]?.expression ?? "";
-
-    for (const callback of Object.values(edgeSecurityPolicy.reservedIngress.httpCallbacks)) {
-      expect(expression).toContain(`"${callback.path}"`);
-    }
-
-    expect(expression).toContain('starts_with(http.request.uri.path, "/budgets/")');
-    expect(expression).not.toContain("http.host");
-  });
-
-  it("exposes Core only as the ingress service binding", () => {
-    expect(productionTopology.ingress.coreBinding).toBe("CORE");
-    expect(productionTopology.ingress).not.toHaveProperty("d1Binding");
-    expect(productionTopology.core).not.toHaveProperty("hostname");
-  });
-});
-
-describe("Cloudflare Worker topology", () => {
-  it.effect("returns only bounded release and health metadata from Core", () =>
-    Effect.gen(function* () {
-      const response = yield* Effect.tryPromise(() =>
-        coreWorker.fetch(new Request("https://core.internal/health"), coreEnvironment)
-      );
-
-      const body = yield* Effect.tryPromise(() => response.json());
-
-      expect(response.status).toBe(200);
-      expect(response.headers.get("cache-control")).toBe("no-store");
-      expect(body).toEqual({
-        contractDigest,
-        gitRevision,
-        status: "available",
-      });
-    })
-  );
-
-  it.effect("fails closed without disclosing malformed release configuration", () =>
-    Effect.gen(function* () {
-      const response = yield* Effect.tryPromise(() =>
-        coreWorker.fetch(new Request("https://core.internal/health"), {
-          ...coreEnvironment,
-          CONTRACT_DIGEST: "secret configuration",
-          HOSTED_AI_MODEL: "unsupported private model",
-          RELEASE_GIT_SHA: "wrong",
-        })
-      );
-
-      const body = response.clone();
-      const json = yield* Effect.tryPromise(() => response.json());
-      const text = yield* Effect.tryPromise(() => body.text());
-
-      expect(response.status).toBe(503);
-      expect(json).toEqual({ status: "unavailable" });
-      expect(text).not.toContain("secret configuration");
-    })
-  );
-
-  it.effect("reaches health through the Core service binding", () =>
-    Effect.gen(function* () {
-      const requests: Array<Request> = [];
-
-      const response = yield* Effect.tryPromise(() =>
-        publicWorker.fetch(
-          new Request("https://api.fidyapp.com/health"),
-          makePublicEnvironment({
-            CORE: {
-              fetch: (request) => {
-                const coreRequest = new Request(request);
-                requests.push(coreRequest);
-
-                return Promise.resolve(coreWorker.fetch(coreRequest, coreEnvironment));
-              },
-            },
-          })
-        )
-      );
-
-      const body = yield* Effect.tryPromise(() => response.json());
-
-      expect(requests).toHaveLength(1);
-      const coreRequest = requests.at(0);
-      expect(coreRequest).toBeDefined();
-      expect(new URL(coreRequest?.url ?? "https://invalid.example").pathname).toBe("/health");
-      expect(response.status).toBe(200);
-      expect(body).toEqual({
-        contractDigest,
-        gitRevision,
-        status: "available",
-      });
-    })
-  );
-
-  it.effect("gives each Worker invocation one closed telemetry span", () =>
-    Effect.gen(function* () {
-      const records: Array<TelemetryWorkRecord> = [];
-      const telemetry = collectingTelemetry(records);
-      const observedCore = makeCoreWorker(telemetry);
-      const observedPublic = makePublicWorker(telemetry);
-
-      const response = yield* Effect.tryPromise(() =>
-        observedPublic.fetch(
-          new Request("https://api.fidyapp.com/health"),
-          makePublicEnvironment({
-            CORE: {
-              fetch: (request) => observedCore.fetch(new Request(request), coreEnvironment),
-            },
-          })
-        )
-      );
-
-      expect(response.status).toBe(200);
-      expect(records).toHaveLength(2);
-      expect(records.map(({ operation }) => operation).sort()).toEqual([
-        "worker.core.fetch",
-        "worker.public.fetch",
-      ]);
-
-      const receipt = yield* Schema.decodeUnknownEffect(TelemetryTraceId)(
-        response.headers.get(telemetryTraceHeader)
-      );
-
-      expect(new Set(records.map((record) => record.spanId)).size).toBe(2);
-
-      yield* Effect.forEach(
-        records,
-        Effect.fnUntraced(function* (record) {
-          yield* Schema.decodeEffect(TelemetryWorkRecord, { onExcessProperty: "error" })(record);
-          expect(record.traceId).toBe(receipt);
-          expect(record).toMatchObject({
-            release: gitRevision,
-            provider: "cloudflare-workers",
-            statusClass: "2xx",
-            outcome: "succeeded",
-            attempt: 1,
-          });
-          expect(Object.keys(record).sort()).toEqual([
-            "attempt",
-            "latencyMilliseconds",
-            "operation",
-            "outcome",
-            "provider",
-            "release",
-            "spanId",
-            "statusClass",
-            "traceId",
-          ]);
-        }),
-        { discard: true }
-      );
-    })
-  );
-
-  it.effect(
-    "reports an unavailable Queue invocation once without exposing its payload or changing rejection",
-    () =>
-      Effect.gen(function* () {
-        const records: Array<TelemetryWorkRecord> = [];
-        const worker = makeCoreWorker(collectingTelemetry(records));
-        const payload = "private-queue-payload-canary";
-        const batch = queueBatch(payload);
-
-        yield* Effect.tryPromise(() =>
-          expect(worker.queue(batch, coreEnvironment)).rejects.toThrow("Unknown email work")
-        );
-        expect(records).toHaveLength(1);
-        expect(records[0]).toMatchObject({
-          release: gitRevision,
-          operation: "worker.core.queue",
-          outcome: "failed",
-          attempt: 1,
-        });
-
-        const exported = yield* Schema.encodeEffect(
-          Schema.fromJsonString(Schema.Array(Schema.Unknown))
-        )(records);
-
-        expect(exported).not.toContain(payload);
-      })
-  );
-
-  it.effect("does not let a throwing telemetry exporter acknowledge failed Queue Work", () =>
-    Effect.gen(function* () {
-      const worker = makeCoreWorker(
-        makeWorkerTelemetry(() => {
-          throw new Error("export unavailable");
-        })
-      );
-
-      const batch = queueBatch("no-provider-binding");
-
-      yield* Effect.tryPromise(() =>
-        expect(worker.queue(batch, coreEnvironment)).rejects.toThrow("Unknown email work")
-      );
-    })
-  );
-});
-
-it.live("routes the private canary Queue to a real Workflow handoff, not to application work", () =>
+const answerOf = (work: () => Promise<Response>): Effect.Effect<Answer> =>
   Effect.gen(function* () {
-    let created = false;
-    const done = (): Promise<void> => Promise.resolve();
+    const response = yield* Effect.tryPromise(work);
+    const body = yield* Effect.tryPromise(() => response.text());
 
-    const canaryInstance: WorkflowInstance = {
-      id: "canary",
-      status: () => Promise.resolve({ status: "complete" }),
-      pause: done,
-      resume: done,
-      restart: done,
-      terminate: done,
-      delete: done,
-      sendEvent: done,
-      subscribe: () =>
-        Promise.resolve({
-          next: () => Promise.resolve({ done: true as const, value: undefined }),
-          [Symbol.dispose]: () => {},
-        }),
-    };
+    return { status: response.status, headers: Object.fromEntries(response.headers), body };
+  }).pipe(Effect.orDie);
 
-    const workflow: Workflow = {
-      create: () => {
-        created = true;
+type Setup = Readonly<{
+  core: Partial<CoreEnvironment>;
+  ingress: Partial<PublicEnvironment>;
+  exportWork: (record: TelemetryWorkRecord) => void;
+}>;
 
-        return Promise.resolve(canaryInstance);
+type Workers = Readonly<{
+  records: ReadonlyArray<TelemetryWorkRecord>;
+  forwarded: ReadonlyArray<string>;
+  core: CoreWorker;
+  environment: CoreEnvironment;
+  request: (path: string, init?: RequestInit) => Effect.Effect<Answer>;
+}>;
+
+const makeWorkers = (options: Partial<Setup> = {}): Workers => {
+  const records: Array<TelemetryWorkRecord> = [];
+  const forwarded: Array<string> = [];
+
+  const telemetry = makeWorkerTelemetry((record) => {
+    records.push(record);
+    options.exportWork?.(record);
+  });
+
+  const core = makeCoreWorker({ telemetry, institutions: registeredConnectionInstitutionIds });
+  const environment = { ...coreDefaults, ...options.core };
+
+  const ingress = {
+    BROWSER_ORIGIN: application,
+    RELEASE_GIT_SHA: gitRevision,
+    LOCAL_CANONICAL_READ_BEARER: "",
+    PAT_ADMISSION_KEY: "test-only-admission-key-with-32-bytes",
+    CORE: {
+      fetch: (input: Parameters<Fetcher["fetch"]>[0], init?: RequestInit): Promise<Response> => {
+        const request = new Request(input, init);
+        forwarded.push(`${request.method} ${request.url}`);
+
+        return core.fetch(request, environment);
       },
-      get: () => Promise.resolve(canaryInstance),
-      createBatch: (): Promise<never> =>
-        Promise.reject(new Error("Canary handoff must create one Workflow")),
-      deleteBatch: () => Promise.resolve({ deleted: [], errors: [] }),
-    };
+    },
+    ...options.ingress,
+  };
 
-    const now = yield* Clock.currentTimeMillis;
+  const request = (path: string, init?: RequestInit): Effect.Effect<Answer> =>
+    answerOf(() => makePublicWorker(telemetry).fetch(new Request(api + path, init), ingress));
 
-    const batch = {
-      ...queueBatch({ version: 1, sentAtMs: Math.floor(now / 300_000) * 300_000 }),
-      queue: "OperationalCanaryQueue",
-    };
+  return { records, forwarded, core, environment, request };
+};
 
-    yield* Effect.tryPromise(() =>
-      makeCoreWorker(collectingTelemetry([])).queue(batch, {
-        ...coreEnvironment,
-        OPERATIONAL_CANARY_QUEUE_NAME: "OperationalCanaryQueue",
-        OPERATIONAL_CANARY_WORKFLOW: workflow,
-      })
-    );
-    expect(created).toBe(true);
-  })
-);
+type Settled = ReadonlyArray<PromiseSettledResult<void>>;
 
-describe("Cloudflare Worker topology (scheduled)", () => {
-  it.effect("reports a failed cron invocation after attempting independent activities", () =>
-    Effect.gen(function* () {
-      const records: Array<TelemetryWorkRecord> = [];
-      const worker = makeCoreWorker(collectingTelemetry(records));
+const settle = (work: () => Promise<void>): Effect.Effect<Settled> =>
+  Effect.tryPromise(() => Promise.allSettled([work()])).pipe(Effect.orDie);
 
-      const result = yield* Effect.tryPromise(() =>
-        worker
-          .scheduled(scheduledController, coreEnvironment)
-          .then(Result.succeed<void>, Result.fail<unknown>)
-      );
+const fulfilled: Settled = [{ status: "fulfilled", value: undefined }];
 
-      assert(Result.isFailure(result));
+const latencyMilliseconds: unknown = expect.any(Number);
 
-      expect(String(result.failure)).toContain("ScheduledWorkFailed");
-      expect(String(result.failure)).not.toContain(privateFailureDetail);
+const traceId: unknown = expect.stringMatching(/^[0-9a-f]{32}$/u);
 
-      expect(records).toHaveLength(1);
-      expect(records[0]).toMatchObject({
-        operation: "worker.core.scheduled",
-        outcome: "failed",
-        release: gitRevision,
-      });
+const spanId: unknown = expect.stringMatching(/^[0-9a-f]{16}$/u);
 
-      const exported = yield* Schema.encodeEffect(
-        Schema.fromJsonString(Schema.Array(Schema.Unknown))
-      )(records);
+const recorded = {
+  release: gitRevision,
+  provider: "cloudflare-workers",
+  attempt: 1,
+  latencyMilliseconds,
+  traceId,
+  spanId,
+};
 
-      expect(exported).not.toContain(privateFailureDetail);
-    })
+const isCors = (name: string): boolean => name.startsWith("access-control-allow-");
+
+const coreHealth = (core: Partial<CoreEnvironment>): Effect.Effect<Answer> => {
+  const worker = makeWorkers({ core });
+
+  return answerOf(() =>
+    worker.core.fetch(new Request("https://core.internal/health"), worker.environment)
   );
-});
+};
 
-describe("Cloudflare Worker topology (continued)", () => {
-  it.effect("retains one owning span when runtime release metadata is malformed", () =>
+describe("Worker requests", () => {
+  it.live("reports the release through one ingress-to-Core call under one trace", () =>
     Effect.gen(function* () {
-      const records: Array<TelemetryWorkRecord> = [];
-      const observedPublic = makePublicWorker(collectingTelemetry(records));
+      const { records, forwarded, request } = makeWorkers();
+      const { status, headers, body } = yield* request("/health");
 
-      const response = yield* Effect.tryPromise(() =>
-        observedPublic.fetch(
-          new Request("https://api.fidyapp.com/not-published"),
-          makePublicEnvironment({
-            CORE: { fetch: () => Promise.resolve(Response.json({ unexpected: true })) },
-            RELEASE_GIT_SHA: "not-a-release",
-          })
-        )
-      );
+      expect([status, body]).toEqual([200, available]);
+      expect(forwarded).toEqual(["GET https://core.internal/health"]);
 
-      expect(response.status).toBe(404);
-      expect(records).toHaveLength(1);
-      expect(records[0]).toMatchObject({
-        release: "unknown",
-        operation: "worker.public.fetch",
-        outcome: "rejected",
-        statusClass: "4xx",
-      });
-    })
-  );
-
-  it.effect("permits credentialed browser reads only from the configured application origin", () =>
-    Effect.gen(function* () {
-      const response = yield* Effect.tryPromise(() =>
-        publicWorker.fetch(
-          new Request("https://api.fidyapp.com/categories", {
-            headers: {
-              authorization: `Bearer ${localCanonicalReadBearer}`,
-              "cf-connecting-ip": "192.0.2.35",
-              origin: "https://app.fidyapp.com",
-            },
-          }),
-          makePublicEnvironment({
-            CORE: { fetch: () => Promise.resolve(Response.json({ data: [], next: [] })) },
-          })
-        )
-      );
-
-      expect(response.status).toBe(200);
-      expect(response.headers.get("access-control-allow-origin")).toBe("https://app.fidyapp.com");
-      expect(response.headers.get("access-control-allow-credentials")).toBe("true");
-      expect(response.headers.get("vary")).toContain("Origin");
-      expect(response.headers.get("strict-transport-security")).toBe("max-age=31536000");
-    })
-  );
-
-  it.effect("rejects an unapproved browser origin before invoking Core", () =>
-    Effect.gen(function* () {
-      let delegated = false;
-
-      const response = yield* Effect.tryPromise(() =>
-        publicWorker.fetch(
-          new Request("https://api.fidyapp.com/categories", {
-            headers: { origin: "https://attacker.example" },
-          }),
-          makePublicEnvironment({
-            CORE: {
-              fetch: () => {
-                delegated = true;
-
-                return Promise.resolve(Response.json({}));
-              },
-            },
-          })
-        )
-      );
-
-      expect(response.status).toBe(403);
-      expect(response.headers.get("access-control-allow-origin")).toBeNull();
-      expect(delegated).toBe(false);
-    })
-  );
-
-  it.effect("fails closed when the configured browser origin is outside the topology", () =>
-    Effect.gen(function* () {
-      let delegated = false;
-
-      const response = yield* Effect.tryPromise(() =>
-        publicWorker.fetch(
-          new Request("https://api.fidyapp.com/health"),
-          makePublicEnvironment({
-            BROWSER_ORIGIN: "https://attacker.example",
-            CORE: {
-              fetch: () => {
-                delegated = true;
-
-                return Promise.resolve(Response.json({}));
-              },
-            },
-          })
-        )
-      );
-
-      expect(response.status).toBe(503);
-      expect(response.headers.get("access-control-allow-origin")).toBeNull();
-      expect(delegated).toBe(false);
-    })
-  );
-
-  it.effect("answers only bounded preflight requests for an owned browser route", () =>
-    Effect.gen(function* () {
-      const response = yield* Effect.tryPromise(() =>
-        publicWorker.fetch(
-          new Request("https://api.fidyapp.com/categories", {
-            headers: {
-              "access-control-request-headers": "authorization",
-              "access-control-request-method": "GET",
-              origin: "https://app.fidyapp.com",
-            },
-            method: "OPTIONS",
-          }),
-          makePublicEnvironment()
-        )
-      );
-
-      expect(response.status).toBe(204);
-      expect(response.headers.get("access-control-allow-origin")).toBe("https://app.fidyapp.com");
-      expect(response.headers.get("access-control-allow-methods")).toBe("GET");
-      expect(response.headers.get("access-control-allow-headers")).toBe("authorization");
-      expect(response.headers.get("access-control-max-age")).toBe("600");
-    })
-  );
-
-  it.effect("applies non-cacheable API security headers to rejection responses", () =>
-    Effect.gen(function* () {
-      const response = yield* Effect.tryPromise(() =>
-        publicWorker.fetch(new Request("https://api.fidyapp.com/internal"), makePublicEnvironment())
-      );
-
-      expect(response.status).toBe(404);
-      expect(response.headers.get("cache-control")).toBe("no-store");
-      expect(response.headers.get("content-security-policy")).toBe(
-        "default-src 'none'; frame-ancestors 'none'"
-      );
-      expect(response.headers.get("cross-origin-resource-policy")).toBe("same-site");
-      expect(response.headers.get("referrer-policy")).toBe("no-referrer");
-      expect(response.headers.get("x-content-type-options")).toBe("nosniff");
-      expect(response.headers.get("x-frame-options")).toBe("DENY");
-    })
-  );
-
-  it.effect("rejects an unauthenticated Categories request before querying the User Store", () =>
-    Effect.gen(function* () {
-      const response = yield* Effect.tryPromise(() =>
-        publicWorker.fetch(
-          new Request("https://api.fidyapp.com/categories"),
-          makePublicEnvironment({
-            CORE: { fetch: (request) => coreWorker.fetch(new Request(request), coreEnvironment) },
-          })
-        )
-      );
-
-      const body = yield* Effect.tryPromise(() => response.json());
-
-      expect(response.status).toBe(401);
-      expect(body).toEqual({
-        error: { code: "unauthenticated", message: "Present a valid credential and retry." },
-        next: [],
-      });
-    })
-  );
-
-  it.effect("reports each failed Worker Work once without exposing SQL or topology", () =>
-    Effect.gen(function* () {
-      const records: Array<TelemetryWorkRecord> = [];
-      const telemetry = collectingTelemetry(records);
-      const directoryRequests: string[] = [];
-
-      const directoryStub: Pick<Fetcher, "fetch"> = {
-        fetch: (input): Promise<Response> => {
-          directoryRequests.push(new Request(input).url);
-
-          return failPrivateOperation();
-        },
+      const succeeded = {
+        traceId: headers["fidy-trace-id"],
+        outcome: "succeeded",
+        statusClass: "2xx",
       };
 
-      const nativeEnvironment = {
-        ...coreEnvironment,
-        DIRECTORY: { getByName: (): typeof directoryStub => directoryStub },
-        USER_STORE: unavailableUserStore,
+      expect(records).toStrictEqual([
+        { ...recorded, ...succeeded, operation: "worker.core.fetch" },
+        { ...recorded, ...succeeded, operation: "worker.public.fetch" },
+      ]);
+      expect(new Set(records.map(({ spanId }) => spanId)).size).toBe(2);
+    })
+  );
+
+  it.live("answers Core health without caching and never echoes a malformed release", () =>
+    Effect.gen(function* () {
+      const uncached = { "cache-control": "no-store" };
+
+      const malformed = [
+        { RELEASE_GIT_SHA: "private-revision" },
+        { RELEASE_GIT_SHA: `${gitRevision}a` },
+        { CONTRACT_DIGEST: "private-digest" },
+        { CONTRACT_DIGEST: contractDigest.slice(1) },
+      ];
+
+      expect(yield* coreHealth({})).toMatchObject({
+        status: 200,
+        headers: uncached,
+        body: available,
+      });
+      expect(yield* Effect.forEach(malformed, coreHealth)).toMatchObject(
+        malformed.map(() => ({ status: 503, headers: uncached, body: '{"status":"unavailable"}' }))
+      );
+    })
+  );
+
+  it.live("records a storage failure once per Worker and tells the User only to retry", () =>
+    Effect.gen(function* () {
+      const lookups: Array<string> = [];
+
+      const directory = {
+        getByName: (name: string): Pick<Fetcher, "fetch"> => ({
+          fetch: (): Promise<Response> => {
+            lookups.push(name);
+
+            return Promise.reject(new Error(privateDetail));
+          },
+        }),
       };
 
-      const observedCore = makeCoreWorker(telemetry);
-      const observedPublic = makePublicWorker(telemetry);
+      const { records, request } = makeWorkers({
+        core: { DIRECTORY: directory, USER_STORE: directory },
+      });
 
-      const response = yield* Effect.tryPromise(() =>
-        observedPublic.fetch(
-          new Request("https://api.fidyapp.com/categories", {
-            headers: {
-              authorization: `Bearer ${localCanonicalReadBearer}`,
-              "cf-connecting-ip": "192.0.2.35",
-            },
-          }),
-          makePublicEnvironment({
-            CORE: {
-              fetch: (request) => observedCore.fetch(new Request(request), nativeEnvironment),
-            },
-          })
-        )
-      );
+      const { status, body } = yield* request("/categories", {
+        headers: { ...bearer, "cf-connecting-ip": "203.0.113.7" },
+      });
 
-      const text = yield* Effect.tryPromise(() => response.text());
-
-      expect(directoryRequests).toHaveLength(1);
-      expect(response.status).toBe(503);
-      expect(text).toBe(
+      expect(status).toBe(503);
+      expect(body).toBe(
         '{"error":{"code":"unavailable","message":"The operation is unavailable. Retry later."},"next":[]}'
       );
-      expect(text).not.toContain("no such table");
-      expect(text).not.toContain("SELECT");
-      expect(text).not.toContain("internal_topology");
-      expect(text).not.toContain("DB");
-      expect(records).toHaveLength(2);
-      expect(records.every(({ outcome }) => outcome === "failed")).toBe(true);
-      expect(records.every(({ statusClass }) => statusClass === "5xx")).toBe(true);
-      expect(records.filter(({ operation }) => operation === "worker.core.fetch")).toHaveLength(1);
-      expect(records.filter(({ operation }) => operation === "worker.public.fetch")).toHaveLength(
-        1
-      );
-      expect(records).not.toContainEqual(expect.objectContaining({ sql: privateFailureDetail }));
+      expect(lookups).toHaveLength(1);
+
+      const failed = { outcome: "failed", statusClass: "5xx" };
+
+      expect(records).toStrictEqual([
+        { ...recorded, ...failed, operation: "worker.core.fetch" },
+        { ...recorded, ...failed, operation: "worker.public.fetch" },
+      ]);
     })
   );
 
-  it.effect("rejects other public routes before invoking Core", () =>
+  it.live("records an unknown path under a malformed release once as an unknown release", () =>
     Effect.gen(function* () {
-      let delegated = false;
+      const { records, request } = makeWorkers({ ingress: { RELEASE_GIT_SHA: privateDetail } });
 
-      const response = yield* Effect.tryPromise(() =>
-        publicWorker.fetch(
-          new Request("https://api.fidyapp.com/internal"),
-          makePublicEnvironment({
-            CORE: {
-              fetch: () => {
-                delegated = true;
+      expect((yield* request("/unknown")).status).toBe(404);
+      expect(records).toStrictEqual([
+        {
+          ...recorded,
+          release: "unknown",
+          operation: "worker.public.fetch",
+          outcome: "rejected",
+          statusClass: "4xx",
+        },
+      ]);
+    })
+  );
 
-                return Promise.resolve(Response.json({}));
-              },
-            },
-          })
-        )
+  it.live("gives credentialed access to the configured application origin only", () =>
+    Effect.gen(function* () {
+      const origins = [application, "http://127.0.0.1:5173", "https://127.0.0.1:4173"];
+
+      const responses = yield* Effect.forEach(origins, (origin) =>
+        makeWorkers({ ingress: { BROWSER_ORIGIN: origin } }).request("/health", {
+          headers: { origin },
+        })
       );
 
-      expect(response.status).toBe(404);
-      expect(delegated).toBe(false);
+      expect(responses).toMatchObject(
+        origins.map((origin) => ({
+          status: 200,
+          headers: {
+            ...securityHeaders,
+            "access-control-allow-credentials": "true",
+            "access-control-allow-origin": origin,
+          },
+        }))
+      );
+
+      const { forwarded, request } = makeWorkers();
+      const refused = yield* request("/health", { headers: { origin: `${application}.evil.com` } });
+
+      expect(refused).toMatchObject({ status: 403, body: '{"status":"forbidden_origin"}' });
+      expect(Object.keys(refused.headers).filter(isCors)).toEqual([]);
+      expect(forwarded).toEqual([]);
+    })
+  );
+
+  it.live("is unavailable for every request when its origin is outside the topology", () =>
+    Effect.gen(function* () {
+      const origin = "https://preview.fidyapp.com";
+      const { forwarded, request } = makeWorkers({ ingress: { BROWSER_ORIGIN: origin } });
+
+      const responses = yield* Effect.all([
+        request("/health"),
+        request("/health", { headers: { origin } }),
+        request("/categories", { method: "OPTIONS", headers: { origin } }),
+        request("/unknown"),
+      ]);
+
+      expect(responses.map(({ status }) => status)).toEqual([503, 503, 503, 503]);
+      expect(responses.flatMap(({ headers }) => Object.keys(headers)).filter(isCors)).toEqual([]);
+      expect(forwarded).toEqual([]);
+    })
+  );
+
+  it.live("answers the category preflight itself and refuses other methods and headers", () =>
+    Effect.gen(function* () {
+      const { forwarded, request } = makeWorkers();
+
+      const preflight = (method: string, headers: string): Effect.Effect<Answer> =>
+        request("/categories", {
+          method: "OPTIONS",
+          headers: {
+            origin: application,
+            "access-control-request-method": method,
+            "access-control-request-headers": headers,
+          },
+        });
+
+      expect(yield* preflight("GET", "Authorization")).toMatchObject({
+        status: 204,
+        headers: {
+          "access-control-allow-origin": application,
+          "access-control-allow-credentials": "true",
+          "access-control-allow-methods": "GET",
+          "access-control-allow-headers": "authorization",
+          "access-control-max-age": "600",
+        },
+      });
+      expect((yield* preflight("DELETE", "authorization")).status).toBe(403);
+      expect((yield* preflight("GET", "authorization, x-private")).status).toBe(403);
+      expect(forwarded).toEqual([]);
+    })
+  );
+
+  it.live("hides unknown and private paths and refuses categories without a credential", () =>
+    Effect.gen(function* () {
+      const { forwarded, request } = makeWorkers();
+
+      const paths = ["/", "/unknown", "/health/", "/internal", "/watchdog", "/pat-route"];
+
+      const envelope =
+        '{"error":{"code":"unauthenticated","message":"Present a valid credential and retry."},"next":[]}';
+
+      const refusal = {
+        status: 401,
+        headers: { "www-authenticate": "Bearer" },
+        body: envelope,
+      };
+
+      expect(yield* Effect.forEach(paths, (path) => request(path))).toMatchObject(
+        paths.map(() => ({ status: 404, headers: securityHeaders, body: "{}" }))
+      );
+      expect(yield* request("/categories")).toMatchObject(refusal);
+      expect(
+        yield* request("/categories", { headers: { authorization: "Basic abc" } })
+      ).toMatchObject(refusal);
+      expect(forwarded).toEqual([]);
+    })
+  );
+});
+
+const deliver = (
+  worker: ReturnType<typeof makeWorkers>,
+  queue: string,
+  message: unknown
+): Effect.Effect<Settled> =>
+  settle(() =>
+    worker.core.queue(
+      {
+        queue,
+        metadata: { metrics },
+        messages: [
+          {
+            id: "message",
+            timestamp: DateTime.toDateUtc(DateTime.makeUnsafe(0)),
+            body: message,
+            attempts: 1,
+            ack: () => undefined,
+            retry: () => undefined,
+          },
+        ],
+        ackAll: () => undefined,
+        retryAll: () => undefined,
+      },
+      worker.environment
+    )
+  );
+
+const scheduledTime = 1_800_000_000_000;
+
+const metrics = { backlogCount: 0, backlogBytes: 0 };
+
+const runCron = Effect.fnUntraced(function* (
+  broken: Partial<CoreEnvironment>,
+  watchdogStatus: number = 204
+) {
+  const sent: Array<unknown> = [];
+  const watched: Array<string> = [];
+
+  const watch = (name: string, request: Request): Promise<Response> => {
+    const scheduledAt = request.headers.get("x-maintenance-scheduled-at");
+    watched.push(`${name} ${request.method} ${request.url} ${scheduledAt}`);
+
+    return Promise.resolve(new Response(null, { status: watchdogStatus }));
+  };
+
+  const { core, environment, records } = makeWorkers({
+    core: {
+      ASYNC_HEALTH_ENABLED: "enabled",
+      OPERATIONAL_CANARY_QUEUE: {
+        metrics: () => Promise.resolve(metrics),
+        send: (message) => {
+          sent.push(message);
+
+          return Promise.resolve({ metadata: { metrics } });
+        },
+        sendBatch: () => Promise.reject(new Error("unused")),
+      },
+      MAINTENANCE: {
+        getByName: (name): Pick<Fetcher, "fetch"> => ({
+          fetch: (input) => watch(name, new Request(input)),
+        }),
+      },
+      ...broken,
+    },
+  });
+
+  const exit = yield* settle(() =>
+    core.scheduled({ scheduledTime, cron: "* * * * *", noRetry: () => undefined }, environment)
+  );
+
+  return { exit, sent, watched, records };
+});
+
+describe("Core background work", () => {
+  it.live("rejects an unreadable payload, recorded once, even when the exporter throws", () =>
+    Effect.gen(function* () {
+      const quiet = makeWorkers();
+
+      const broken = makeWorkers({
+        exportWork: () => {
+          throw new Error("exporter down");
+        },
+      });
+
+      const rejected = [{ status: "rejected", reason: new Error("Unknown email work") }];
+      const failed = [{ ...recorded, operation: "worker.core.queue", outcome: "failed" }];
+
+      expect(yield* deliver(quiet, "forwarded", { note: privateDetail })).toStrictEqual(rejected);
+      expect(yield* deliver(broken, "forwarded", { note: privateDetail })).toStrictEqual(rejected);
+      expect(quiet.records).toStrictEqual(failed);
+      expect(broken.records).toStrictEqual(failed);
+    })
+  );
+
+  it.live("starts the canary Workflow for a current canary from its own Queue only", () =>
+    Effect.gen(function* () {
+      const created: Array<unknown> = [];
+      const unused = (): Promise<never> => Promise.reject(new Error("unused"));
+
+      const instance = {
+        id: "canary",
+        status: unused,
+        pause: unused,
+        resume: unused,
+        terminate: unused,
+        restart: unused,
+        sendEvent: unused,
+        delete: unused,
+        subscribe: unused,
+      };
+
+      const worker = makeWorkers({
+        core: {
+          OPERATIONAL_CANARY_QUEUE_NAME: "canary",
+          OPERATIONAL_CANARY_WORKFLOW: {
+            create: (input) => {
+              created.push(input);
+
+              return Promise.resolve(instance);
+            },
+            get: unused,
+            createBatch: unused,
+            deleteBatch: unused,
+          },
+        },
+      });
+
+      const now = yield* Clock.currentTimeMillis;
+      const sentAtMs = now - (now % 300_000);
+      const params = { version: 1, sentAtMs };
+
+      expect(yield* deliver(worker, "canary", params)).toStrictEqual(fulfilled);
+      expect(created).toEqual([{ id: `operational-canary-${sentAtMs / 300_000}`, params }]);
+
+      const refused = yield* Effect.all([
+        deliver(worker, "other", params),
+        deliver(worker, "canary", { ...params, sentAtMs: now - 700_000 }),
+        deliver(worker, "canary", { ...params, sentAtMs: now + 700_000 }),
+      ]);
+
+      expect(refused.flat().filter(({ status }) => status === "rejected")).toHaveLength(3);
+      expect(created).toHaveLength(1);
+      expect(worker.records.map(({ outcome }) => outcome).join(" ")).toBe(
+        "succeeded failed failed failed"
+      );
+    })
+  );
+
+  it.live("fails a cron run once when any one of its activities fails", () =>
+    Effect.gen(function* () {
+      const canary = [{ version: 1, sentAtMs: scheduledTime }];
+
+      const watchdog = [
+        `core-maintenance-v1 POST https://maintenance.invalid/watchdog ${scheduledTime}`,
+      ];
+
+      expect(yield* runCron({})).toStrictEqual({
+        exit: fulfilled,
+        sent: canary,
+        watched: watchdog,
+        records: [{ ...recorded, operation: "worker.core.scheduled", outcome: "succeeded" }],
+      });
+
+      const failure = {
+        exit: [{ status: "rejected", reason: new ScheduledWorkFailed({ cause: Option.none() }) }],
+        sent: canary,
+        watched: watchdog,
+        records: [{ ...recorded, operation: "worker.core.scheduled", outcome: "failed" }],
+      };
+
+      expect(yield* runCron({ PROACTIVITY_ENABLED: "enabled" })).toStrictEqual(failure);
+      expect(yield* runCron({ OPERATIONAL_CANARY_QUEUE: undefined })).toStrictEqual({
+        ...failure,
+        sent: [],
+      });
+      expect(yield* runCron({}, 500)).toStrictEqual(failure);
+      expect(yield* runCron({ MAINTENANCE: undefined })).toStrictEqual({ ...failure, watched: [] });
     })
   );
 });

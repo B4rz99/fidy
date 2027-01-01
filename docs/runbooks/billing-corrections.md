@@ -1,7 +1,7 @@
 # Billing corrections (Sandbox)
 
-Implements the development slice of [#225](https://github.com/B4rz99/fidy-ai/issues/225)
-under ADR 0026. This is **not production refund approval**. No production correction can be
+Implements the development slice of [#225](https://github.com/B4rz99/fidy/issues/225)
+under ADR 0034. This is **not production refund approval**. No production correction can be
 accepted or executed by this implementation, even if the operator has refund permission.
 
 ## Enable protected Sandbox support
@@ -9,7 +9,7 @@ accepted or executed by this implementation, even if the operator has refund per
 - Verify the installed User schema and release identity through the [release procedure](../operations/production-releases.md).
 - Use `WOMPI_ENVIRONMENT=sandbox` and the merchant's `prv_test_…` private key.
 - Configure a **separate Cloudflare Access application** for
-  `/internal/support/billing-refunds` and its read subpaths. Its allow policy grants refund permission
+  `/internal/support/billing-refunds` and its per-attempt subpaths. Its allow policy grants refund permission
   only to authorized human support operators. Configure its audience as `BILLING_SUPPORT_AUDIENCE`.
 - The team issuer is `CLOUDFLARE_ACCESS_ISSUER`. The refund audience must differ from the existing
   `CLOUDFLARE_ACCESS_AUDIENCE` used for support recovery. Missing or shared audiences fail closed.
@@ -51,6 +51,17 @@ Read with `GET /internal/support/billing-refunds/{userId}/{refundAttemptId}` und
 Views expose Fidy identities, Money, reason, policy, lifecycle and UTC times, not provider ids,
 payment-source details, private keys, assertions or arbitrary support notes.
 
+Pending attempts include a `recovery` field based on the durable submission claim and check count.
+It describes the recovery path even if a crash left `progress` at `verifying`. It never authorizes
+a POST, proves that Wompi received the request or establishes the financial outcome.
+
+| Recovery                     | Operator action                                                                       |
+| ---------------------------- | ------------------------------------------------------------------------------------- |
+| `unclaimed`                  | Inspect dispatch and erasure status. An erasure fence can prevent initial submission. |
+| `provider-evidence-required` | Keep the reservation. No verified Refund V2 lookup is available. Do not resubmit.     |
+| `automatic-void-checks`      | Check the workflow and wait for the remaining scheduled transaction reads.            |
+| `operator-void-check`        | Follow the audited recheck procedure below. Cooldown and authorization still apply.   |
+
 ## Lifecycle and policy
 
 | Observation                                                     | Correction                | Access and renewals                                                    |
@@ -85,26 +96,48 @@ Unknown Refund V2 outcomes remain reserved and require provider investigation. D
 claim, mark an attempt failed from a timeout, infer no money returned from ERROR/PENDING, or mutate
 original collection evidence to force standing.
 
-Card voids can be verified through the documented `GET /v1/transactions/{id}`. Cron publishes bounded,
+Card voids can be verified through the documented `GET /v1/transactions/{id}`. Fidy schedules bounded,
 versioned read-only verification work, up to eight lookup attempts with a cooldown. A verification
 message requires an existing submission claim and cannot initiate a mutation. Exhausting lookups
 leaves the attempt pending; it does not establish failure. Pending corrections are included in the
 private operational billing-work observation. Inspect Workflow/platform failures as well as support
 views when a submission remains verifying.
 
-Refund V2 lookup/listing, `Idempotency-Key`, refund event signatures, lost-response reconciliation,
-merchant eligibility and method restrictions are **not established** by the contradictory support
-replies. This implementation does not rely on them, send a presumed idempotency header, or install a
-refund webhook. A known refund provider reference is retained only after correlated final evidence.
-If a response or settlement write is lost, do not fabricate that evidence from an unsigned callback
-or a screenshot. Extend the adapter with the confirmed lookup contract before resolving such refunds.
+### Recheck a sandbox card void after eight automatic attempts
 
-The verified Sandbox request/response contract is from
-[Wompi Refund V2 Sandbox](https://docs.wompi.co/docs/colombia/reembolsos-sandbox/): private-key
-`POST /v1/refunds`, exact minor-unit amount, transaction id and echoed custom reference. APPROVED,
-DECLINED and CANCELLED can settle a matching deterministic Sandbox response; ERROR cannot prove
-no funds moved. Card void and transaction lookup are documented in
-[Wompi transactions](https://docs.wompi.co/docs/colombia/transacciones/).
+With the same support permission, wait one minute after the last lookup claim.
+Send `POST /internal/support/billing-refunds/{userId}/{refundAttemptId}` with JSON
+`{"action":"verify-card-void","requestId":"<fresh UUID>"}`. Reuse the same UUID
+after a client timeout. The owner records the operator, request, attempt and
+claim time before a single read-only Wompi lookup. This works during Draining.
+It never submits another void and cannot resolve a Refund V2 request.
+
+- HTTP 204 confirms stored VOIDED evidence.
+- HTTP 202 leaves the result unresolved, including a replay while work is pending.
+  A new lookup needs a new UUID after the cooldown.
+- HTTP 403 or 404 means the operation is forbidden or ineligible. HTTP 409 means
+  another operator or attempt owns that request ID within the same User Store.
+- HTTP 429 means no lookup was claimed. Wait at least a minute before retrying.
+- HTTP 503 does not confirm settlement. Retry with the same UUID first.
+
+### Refund V2 limitations
+
+Sandbox accepts a private-key `POST /v1/refunds` with a `references` array containing
+the Fidy attempt ID. The request also carries that ID in `idempotency_key`. Sandbox
+has accepted repeated keys and over-refunds. Rely on the local claim and reserved
+balance. Never assume the provider will deduplicate or limit the amount.
+
+Require the original transaction ID, exact amount in minor units, a positive refund
+ID and exactly one matching reference on the direct response. Only APPROVED,
+DECLINED or CANCELLED can settle the attempt. A lookup by refund ID cannot recover
+an ID lost with the response. No verified event or lookup by merchant reference is
+available to this adapter. See [#2758](https://github.com/B4rz99/fidy/issues/2758).
+
+Never release a claimed reservation from a dashboard observation, a timeout or a
+missing entry. A delayed approval could then exceed the original charge.
+Keep HTTP errors and unverified results pending. Do not send another POST to
+discover whether the first request succeeded. Card void verification uses the
+separate [transaction lookup](https://docs.wompi.co/docs/colombia/transacciones/).
 
 ## Before production
 

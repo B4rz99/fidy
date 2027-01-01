@@ -104,7 +104,7 @@ Resource admission uses installed policy and decision time. Attempt pressure can
 despite later work refusal. The work reservation, required owner transition and explicit
 completion assertion commit atomically. Outstanding capacity releases with the matching
 completion. D1 settlement keeps ownership through interruption. Anonymous and shared scope
-usage stays subject-free. Hosted usage retains original UTC day accounting even after Turns
+usage stays subject-free. Hosted usage retains original day accounting, by the day in Bogotá, even after Turns
 expire. A malformed counter cannot become a lower observed consumption.
 
 Platform canaries require evidence from the real Queue consumer and a completed native Workflow
@@ -114,4 +114,4 @@ never become healthy zeroes.
 
 The Cloudflare adapter shard estimates seed longest-first packing from the recorded native
 Linux run at revision `3d21108`. The assignment still includes every discovered file once.
-[Seed timing run](https://github.com/B4rz99/fidy-ai/actions/runs/44432264215).
+[Seed timing run](https://github.com/B4rz99/fidy/actions/runs/44432264215).

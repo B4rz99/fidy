@@ -1,68 +1,70 @@
-import { expect, it } from "vitest";
-import { Option, Schema } from "effect";
-import { ConnectionBrowserApi, ConnectionContinuationReview } from "./declarations";
+import { expect, it } from "@effect/vitest";
+import { Option, Result, Schema } from "effect";
+import { ConnectionContinuationReview } from "./declarations";
 import { connectionBrowserTransport } from "./runtime";
 
-it("recognizes each declared browser transport with its method and cookie-only forwarding", () => {
-  for (const endpoint of Object.values(ConnectionBrowserApi.groups.connectionBrowser.endpoints)) {
-    expect(connectionBrowserTransport(endpoint.path)).toEqual(
-      Option.some({
-        operation: endpoint.identifier,
-        method: endpoint.method,
-        forwardedHeaders: ["content-type", "cookie", "origin"],
-      })
-    );
-  }
+const forwardedHeaders = ["content-type", "cookie", "origin"];
+
+it("recognizes each browser endpoint by its exact path, operation, method and headers", () => {
+  expect(Option.getOrThrow(connectionBrowserTransport("/web/connections/review"))).toStrictEqual({
+    operation: "review",
+    method: "GET",
+    forwardedHeaders,
+  });
+  expect(Option.getOrThrow(connectionBrowserTransport("/web/connections/begin"))).toStrictEqual({
+    operation: "begin",
+    method: "POST",
+    forwardedHeaders,
+  });
 });
 
-it("excludes canonical, foreign and malformed paths from browser continuation", () => {
-  for (const path of [
+it("does not treat any other path as a browser transport", () => {
+  const paths = [
     "/connections",
-    "/web/connections/other",
-    "/web/connections/begin/extra",
+    "/web/connections",
+    "/web/connections/unknown",
+    "/web/connections/review/extra",
     "/web/connections/review/",
     "/web/connections/Review",
     "/web/connections/%72eview",
-  ]) {
-    expect(connectionBrowserTransport(path)).toEqual(Option.none());
-  }
+  ];
+
+  expect(paths.filter((path) => Option.isSome(connectionBrowserTransport(path)))).toStrictEqual([]);
 });
 
-it("rejects contradictory handoff states and expiry beyond the original attempt", () => {
-  const authorization = {
-    url: "https://auth1-api-open-finance-sandbox.ambientesbc.com/auth?client_id=10000000-0000-4000-8000-000000000001&response_type=code&scope=accounts&request_uri=urn:ietf:params:oauth:request_uri:synthetic",
-    expiresAt: "2026-10-27T12:01:00.000Z",
-  };
+type Authorized = Readonly<{ authorization: Readonly<{ url: string; expiresAt: string }> }>;
 
-  const base = {
-    connection: {
-      id: "12670000-0000-4000-8000-000000000001",
-      institutionId: "bancolombia",
-      state: "Connecting",
-    },
-    institutionName: "Bancolombia",
-    expiresAt: "2026-10-27T12:10:00.000Z",
-    authorization,
-  };
+const reviewed = (phase: string, authorization: Authorized | {}): boolean =>
+  Result.isSuccess(
+    Schema.decodeResult(Schema.toCodecJson(ConnectionContinuationReview))({
+      connection: {
+        id: "10000000-0000-4000-8000-000000000001",
+        institutionId: "bancolombia",
+        state: "Connecting",
+      },
+      institutionName: "Bancolombia",
+      expiresAt: "2026-01-01T00:10:00.000Z",
+      phase,
+      ...authorization,
+    })
+  );
 
-  for (const phase of ["ready", "preparing", "failed"]) {
-    expect(
-      Option.isNone(Schema.decodeUnknownOption(ConnectionContinuationReview)({ ...base, phase }))
-    ).toBe(true);
-  }
+const authorizedUntil = (expiresAt: string): Authorized => ({
+  authorization: {
+    url: "https://auth1-api-open-finance-sandbox.ambientesbc.com/auth?response_type=code&scope=accounts&client_id=10000000-0000-4000-8000-000000000001&request_uri=urn:ietf:params:oauth:request_uri:test",
+    expiresAt,
+  },
+});
 
-  expect(
-    Option.isSome(
-      Schema.decodeUnknownOption(ConnectionContinuationReview)({ ...base, phase: "prepared" })
-    )
-  ).toBe(true);
-  expect(
-    Option.isNone(
-      Schema.decodeUnknownOption(ConnectionContinuationReview)({
-        ...base,
-        phase: "prepared",
-        authorization: { ...authorization, expiresAt: "2026-10-27T12:11:00.000Z" },
-      })
-    )
-  ).toBe(true);
+const attemptEnd = authorizedUntil("2026-01-01T00:10:00.000Z");
+
+it.each(["ready", "preparing", "failed"])("refuses a bank authorization in phase %s", (phase) => {
+  expect(reviewed(phase, {})).toBe(true);
+  expect(reviewed(phase, attemptEnd)).toBe(false);
+});
+
+it("carries a prepared bank authorization that ends no later than its ConnectionAttempt", () => {
+  expect(reviewed("prepared", {})).toBe(true);
+  expect(reviewed("prepared", attemptEnd)).toBe(true);
+  expect(reviewed("prepared", authorizedUntil("2026-01-01T00:10:00.001Z"))).toBe(false);
 });

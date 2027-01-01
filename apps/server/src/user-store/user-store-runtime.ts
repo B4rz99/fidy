@@ -2,6 +2,7 @@ import { appLoginPaths } from "~/browser-login/declarations";
 import { pairingRedemptionPaths } from "~/browser-login/browser-login-contract";
 import { betaUserUrl } from "~/beta-pro/beta-pro-contract";
 import { runBetaUserCommand } from "~/beta-pro/beta-pro";
+import { logoutEverywherePath } from "~/web-session/declarations";
 import {
   logOperationalSignal,
   observeNativePending,
@@ -43,6 +44,7 @@ import {
 import {
   localConnectionOfferUrl,
   localConnectionSetbackUrl,
+  localSignupCancelUrl,
   localSignupUrl,
 } from "~/onboarding/onboarding-contract";
 import { whatsappConnectionPaths } from "~/onboarding/declarations";
@@ -51,6 +53,7 @@ import {
   admitLocalHostedDocument,
   handleLocalHosted,
   isLocalHostedPath,
+  makeTurnSettlement,
   offerLocalHostedReply,
   recoverLocalHosted,
   repairLocalHostedAlarm,
@@ -97,7 +100,9 @@ import {
   localMediaUrl,
   localSampleReviewUrl,
 } from "~/ingestion/ingestion-contract";
+import { submittedFileId } from "~/ingestion/declarations";
 import {
+  admitAppFile,
   admitLocalDocument,
   admitLocalMedia,
   localPendingStatement,
@@ -213,9 +218,9 @@ import {
   replyDeliveryUrl,
   reserveDeliveryUrl,
   statusDeliveryUrl,
-  voiceRefusalUrl,
+  unreadableRefusalUrl,
 } from "~/whatsapp/whatsapp-contract";
-import { nativeDeliveryRequest, nativeVoiceRefusal } from "~/whatsapp/whatsapp-runtime";
+import { nativeDeliveryRequest, nativeUnreadableRefusal } from "~/whatsapp/whatsapp-runtime";
 import {
   type LocalBillingCollection,
   type LocalRefundWork,
@@ -254,7 +259,7 @@ import {
 import { browserSessionRequest } from "~/user-store/internal/browser-session";
 import { localChannelRequest, redeemLocalPairing } from "~/browser-login/browser-login";
 import { completeLocalBootstrap, proveProviderApproval } from "~/user-store/internal/bootstrap";
-import { createWhatsAppUser } from "~/user-store/internal/whatsapp-signup";
+import { cancelSignup, createWhatsAppUser } from "~/user-store/internal/whatsapp-signup";
 import {
   cancelLocalSubscription,
   isLocalSubscriptionRead,
@@ -307,6 +312,7 @@ const bootstrapUrls = [
   bootstrapCancelUrl,
   "https://user.invalid/bootstrap/status",
   localSignupUrl,
+  localSignupCancelUrl,
 ];
 
 type UserStoreEnvironment = {
@@ -340,9 +346,12 @@ type UserStoreEnvironment = {
   }>;
 
 const isSessionObservation = (command: string, request: Request): boolean =>
-  ["GET /web/session/binding", "POST /web/session/logout", "POST " + appLoginPaths.logout].includes(
-    command
-  ) ||
+  [
+    "GET /web/session/binding",
+    "POST /web/session/logout",
+    "POST " + logoutEverywherePath,
+    "POST " + appLoginPaths.logout,
+  ].includes(command) ||
   (command === "GET /user" && !request.headers.has("authorization"));
 
 const alarmObservation = {
@@ -357,6 +366,8 @@ const isResponse = Schema.is(Schema.instanceOf(Response));
 
 const StoreUser = Schema.Array(Schema.Struct({ id: UserId }));
 
+type LocalDispatch = ReturnType<typeof dispatchLocalBudget>;
+
 const unavailableOnFailure = <A, E, R>(
   work: Effect.Effect<A, E, R>
 ): Effect.Effect<A | Response, never, R> =>
@@ -368,8 +379,9 @@ const unavailableOnFailure = <A, E, R>(
 const noticeSenders = (env: UserStoreEnvironment): Layer.Layer<HostedSender | TemplateSenders> => {
   const apiKey = Redacted.make(env.KAPSO_API_KEY);
 
-  return Layer.unwrap(
-    Effect.map(Effect.service(HttpClient.HttpClient), (httpClient) =>
+  return HttpClient.HttpClient.pipe(
+    Effect.service,
+    Effect.map((httpClient) =>
       Layer.merge(
         HostedSender.layer({
           apiKey,
@@ -381,8 +393,10 @@ const noticeSenders = (env: UserStoreEnvironment): Layer.Layer<HostedSender | Te
         }),
         TemplateSenders.layer.pipe(Layer.provide(OutboundHttp.kapsoLayer(apiKey)))
       )
-    )
-  ).pipe(Layer.provide(OutboundHttpLive));
+    ),
+    Layer.unwrap,
+    Layer.provide(OutboundHttpLive)
+  );
 };
 
 const deliverThenOffer = Effect.fn(
@@ -391,13 +405,15 @@ const deliverThenOffer = Effect.fn(
     storage: DurableObjectStorage,
     owns: (id: string) => boolean
   ) {
-    const delivered = yield* Effect.scoped(
-      Effect.flatMap(Layer.build(noticeSenders(env)), (services) =>
+    const delivered = yield* noticeSenders(env).pipe(
+      Layer.build,
+      Effect.flatMap((services) =>
         deliverNotices({
           reach: whatsappNoticeReach,
           sendOnce: (input) => sendWhatsAppOnce(input, env),
         }).pipe(Effect.provideContext(services))
-      )
+      ),
+      Effect.scoped
     );
 
     const sql = yield* SqliteClient;
@@ -447,12 +463,28 @@ const deliverThenOffer = Effect.fn(
   Effect.mapError((cause) => new Cause.UnknownError(cause))
 );
 
+const answeredWithOutbound = <Failure, Requirements>(
+  work: Effect.Effect<Response, Failure, Requirements>
+): Effect.Effect<Response, never, Exclude<Requirements, HttpClient.HttpClient>> =>
+  OutboundHttpLive.pipe(
+    Layer.build,
+    Effect.flatMap((clients) =>
+      work.pipe(
+        Effect.provideService(HttpClient.HttpClient, Context.get(clients, HttpClient.HttpClient))
+      )
+    ),
+    Effect.scoped,
+    Effect.tapCause(Effect.logDebug),
+    Effect.catchCause(() => Effect.succeed(canonicalAdmissionUnavailable()))
+  );
+
 export class UserStore extends DurableObject<UserStoreEnvironment> {
   protected connectionAdapters(): ConnectionAdapters {
     return sandboxConnectionAdapters({ environment: this.env, userId: this.ctx.id.name ?? "" });
   }
   private readonly runtime;
   private readonly recovery;
+  private readonly turnSettlement = makeTurnSettlement();
   private erased = false;
   private mcp?: McpResidency;
   private protocol(request: Request, owns: (id: string) => boolean): Promise<Response> {
@@ -595,6 +627,13 @@ export class UserStore extends DurableObject<UserStoreEnvironment> {
       }),
     ] as const;
   }
+  private hostedWork(): ReturnType<typeof recoverLocalHosted> {
+    return recoverLocalHosted(this.env, {
+      storage: this.ctx.storage,
+      owns: this.owns,
+      settlement: this.turnSettlement,
+    });
+  }
   private checkWork(): Promise<void> {
     return this.runtime.runPromise(
       Effect.flatMap(Clock.currentTimeMillis, (current) => {
@@ -621,16 +660,18 @@ export class UserStore extends DurableObject<UserStoreEnvironment> {
           recoverLocalReceipts(current, this.ctx.storage),
           recoverLocalAudit(current, this.ctx.storage, this.owns),
           expireSupportCases(current, this.ctx.storage, this.owns),
-          Effect.scoped(
-            Effect.flatMap(Layer.build(OutboundHttpLive), (clients) =>
+          Layer.build(OutboundHttpLive).pipe(
+            Effect.flatMap((clients) =>
               recoverLocalIngestion(current, this.ctx.storage, this.env).pipe(
                 Effect.provideService(
                   HttpClient.HttpClient,
                   Context.get(clients, HttpClient.HttpClient)
                 )
               )
-            )
-          ).pipe(Effect.mapError((cause) => new Cause.UnknownError(cause))),
+            ),
+            Effect.scoped,
+            Effect.mapError((cause) => new Cause.UnknownError(cause))
+          ),
           ...this.connectionFamilies(current),
           recoverLocalPATExpiry(current, this.ctx.storage),
           ...this.billingOffers(current),
@@ -641,7 +682,7 @@ export class UserStore extends DurableObject<UserStoreEnvironment> {
         return recoverUserWork<Effect.Error<Work>, Effect.Services<Work>>({
           families,
           notices: deliverThenOffer(this.env, this.ctx.storage, this.owns),
-          hosted: recoverLocalHosted(this.env, this.ctx.storage, this.owns).pipe(
+          hosted: this.hostedWork().pipe(
             Effect.provideService(
               ConnectionSandboxAdmission,
               bancolombiaSandboxAdmission(this.env)
@@ -700,7 +741,7 @@ export class UserStore extends DurableObject<UserStoreEnvironment> {
     request: Request,
     owns: (user: string) => boolean,
     operation: CatalogOperation
-  ): Option.Option<ReturnType<typeof dispatchLocalBudget>> {
+  ): Option.Option<LocalDispatch> {
     const unit = { request, owns, operation, storage: this.ctx.storage };
 
     const environment = this.env,
@@ -741,11 +782,14 @@ export class UserStore extends DurableObject<UserStoreEnvironment> {
         (id: string): boolean => id === "recurring.listRecurringSeries",
         dispatchLocalRecurringSeries,
       ],
-      [isLocalForwardingOperation, () => dispatchLocalForwarding({ ...unit, directory })],
-      [isLocalSubscriptionRead, () => observeLocalSubscription(unit, environment)],
+      [
+        isLocalForwardingOperation,
+        (): LocalDispatch => dispatchLocalForwarding({ ...unit, directory }),
+      ],
+      [isLocalSubscriptionRead, (): LocalDispatch => observeLocalSubscription(unit, environment)],
       [
         isLocalReviewOperation,
-        () => dispatchLocalReview({ ...unit, bucket: this.env.EMAIL_BUCKET }),
+        (): LocalDispatch => dispatchLocalReview({ ...unit, bucket: this.env.EMAIL_BUCKET }),
       ],
       [isLocalRecurringPlan, dispatchLocalRecurringPlans],
       [isLocalDashboardOperation, dispatchLocalDashboard],
@@ -887,6 +931,10 @@ export class UserStore extends DurableObject<UserStoreEnvironment> {
   }
 
   private bootstrap(request: Request): Promise<Response> {
+    if (request.url === localSignupCancelUrl) {
+      return this.runtime.runPromise(unavailableOnFailure(cancelSignup(request, this.owns)));
+    }
+
     return this.runtime.runPromise(
       request.url === localSignupUrl
         ? unavailableOnFailure(
@@ -1023,26 +1071,16 @@ export class UserStore extends DurableObject<UserStoreEnvironment> {
     const unit = { request, env: this.env, owns, storage: this.ctx.storage };
 
     switch (request.url) {
-      case voiceRefusalUrl:
+      case unreadableRefusalUrl:
         return Option.some(
           this.runtime.runPromise(
-            Effect.scoped(
-              Effect.flatMap(Layer.build(OutboundHttpLive), (clients) =>
-                nativeVoiceRefusal({
-                  request,
-                  environment: this.env,
-                  owns,
-                  storage: this.ctx.storage,
-                }).pipe(
-                  Effect.provideService(
-                    HttpClient.HttpClient,
-                    Context.get(clients, HttpClient.HttpClient)
-                  )
-                )
-              )
-            ).pipe(
-              Effect.tapCause(Effect.logDebug),
-              Effect.catchCause(() => Effect.succeed(canonicalAdmissionUnavailable()))
+            answeredWithOutbound(
+              nativeUnreadableRefusal({
+                request,
+                environment: this.env,
+                owns,
+                storage: this.ctx.storage,
+              })
             )
           )
         );
@@ -1078,9 +1116,8 @@ export class UserStore extends DurableObject<UserStoreEnvironment> {
       case "https://coordinator.internal/statement-work":
         return Option.some(
           this.runtime.runPromise(
-            localStatementActivity(request, this.env.STATEMENT_STAGING_BUCKET, owns).pipe(
-              Effect.tapCause(Effect.logDebug),
-              Effect.catchCause(() => Effect.succeed(canonicalAdmissionUnavailable()))
+            answeredWithOutbound(
+              localStatementActivity(request, { env: this.env, storage: this.ctx.storage }, owns)
             )
           )
         );
@@ -1096,19 +1133,7 @@ export class UserStore extends DurableObject<UserStoreEnvironment> {
       case localDocumentUrl:
         return Option.some(
           this.runtime.runPromise(
-            Effect.scoped(
-              Effect.flatMap(Layer.build(OutboundHttpLive), (clients) =>
-                admitLocalDocument(unit, admitLocalHostedDocument).pipe(
-                  Effect.provideService(
-                    HttpClient.HttpClient,
-                    Context.get(clients, HttpClient.HttpClient)
-                  )
-                )
-              )
-            ).pipe(
-              Effect.tapCause(Effect.logDebug),
-              Effect.catchCause(() => Effect.succeed(canonicalAdmissionUnavailable()))
-            )
+            answeredWithOutbound(admitLocalDocument(unit, admitLocalHostedDocument))
           )
         );
       default:
@@ -1373,6 +1398,60 @@ export class UserStore extends DurableObject<UserStoreEnvironment> {
 
     return this.runtime.runPromise(decideConnection(connection));
   }
+  private fileRequest(
+    request: Request,
+    owns: (id: string) => boolean,
+    path: string
+  ): Option.Option<Promise<Response>> {
+    return Option.map(submittedFileId(path), (id) =>
+      this.runtime.runPromise(
+        admitAppFile({ id, request, env: this.env, owns, storage: this.ctx.storage }).pipe(
+          Effect.tapCause(Effect.logDebug),
+          Effect.catchCause(() => Effect.succeed(canonicalAdmissionUnavailable()))
+        )
+      )
+    );
+  }
+
+  private deliveryRequest(
+    request: Request,
+    owns: (id: string) => boolean
+  ): Option.Option<Promise<Response>> {
+    if (
+      ![claimDeliveryUrl, reserveDeliveryUrl, replyDeliveryUrl, statusDeliveryUrl].includes(
+        request.url
+      )
+    ) {
+      return Option.none();
+    }
+
+    return Option.some(
+      this.runtime.runPromise(
+        nativeDeliveryRequest(request, this.env, owns).pipe(
+          Effect.tap(() =>
+            request.url === statusDeliveryUrl
+              ? Effect.flatMap(Clock.currentTimeMillis, (now) =>
+                  repairLocalReminderAlarm(now, this.ctx.storage, {
+                    category: this.env.PROACTIVITY_ENABLED === "enabled",
+                    weekly: this.env.WEEKLY_SUMMARY_ENABLED === "enabled",
+                  })
+                )
+              : Effect.void
+          ),
+          Effect.tap(() =>
+            [statusDeliveryUrl, replyDeliveryUrl].includes(request.url)
+              ? Effect.flatMap(Clock.currentTimeMillis, (now) =>
+                  repairLocalHostedAlarm(now, this.ctx.storage)
+                )
+              : Effect.void
+          ),
+          Effect.tapCause(Effect.logDebug),
+          Effect.catchCause(() => Effect.succeed(canonicalAdmissionUnavailable()))
+        )
+      )
+    );
+  }
+
   private registeredRequest(request: Request, registered: boolean): Promise<Response> {
     const owns = (userId: string): boolean => registered && this.owns(userId);
 
@@ -1386,36 +1465,13 @@ export class UserStore extends DurableObject<UserStoreEnvironment> {
         );
       }
 
-      const ingestion = this.inboxRequest(request, owns).pipe(
+      const accepted = this.inboxRequest(request, owns).pipe(
         Option.orElse(() => this.ingestionRequest(request, owns)),
-        Option.orElse(() => this.emailCaptureRequest(request, owns))
+        Option.orElse(() => this.emailCaptureRequest(request, owns)),
+        Option.orElse(() => this.deliveryRequest(request, owns))
       );
 
-      if (Option.isSome(ingestion)) return ingestion.value;
-    }
-
-    if (
-      request.method === "POST" &&
-      [claimDeliveryUrl, reserveDeliveryUrl, replyDeliveryUrl, statusDeliveryUrl].includes(
-        request.url
-      )
-    ) {
-      return this.runtime.runPromise(
-        nativeDeliveryRequest(request, this.env, owns).pipe(
-          Effect.tap(() =>
-            request.url === statusDeliveryUrl
-              ? Effect.flatMap(Clock.currentTimeMillis, (now) =>
-                  repairLocalReminderAlarm(now, this.ctx.storage, {
-                    category: this.env.PROACTIVITY_ENABLED === "enabled",
-                    weekly: this.env.WEEKLY_SUMMARY_ENABLED === "enabled",
-                  })
-                )
-              : Effect.void
-          ),
-          Effect.tapCause(Effect.logDebug),
-          Effect.catchCause(() => Effect.succeed(canonicalAdmissionUnavailable()))
-        )
-      );
+      if (Option.isSome(accepted)) return accepted.value;
     }
 
     if (
@@ -1458,6 +1514,7 @@ export class UserStore extends DurableObject<UserStoreEnvironment> {
           handleLocalHosted(request, owns, {
             env: this.env,
             storage: this.ctx.storage,
+            settlement: this.turnSettlement,
           }),
           { signal: request.signal }
         )
@@ -1529,7 +1586,7 @@ export class UserStore extends DurableObject<UserStoreEnvironment> {
           handleNativeRefund(request, {
             owns,
             storage: this.ctx.storage,
-            environment: this.env.WOMPI_ENVIRONMENT,
+            env: this.env,
           })
         )
       );
@@ -1570,8 +1627,9 @@ export class UserStore extends DurableObject<UserStoreEnvironment> {
     const command = request.method + " " + path;
     const owns = (userId: string): boolean => registered && this.owns(userId);
 
-    const family = Option.orElse(this.agentRequest(request, owns), () =>
-      this.connectionRequest({ request, owns }, path, command)
+    const family = this.fileRequest(request, owns, path).pipe(
+      Option.orElse(() => this.agentRequest(request, owns)),
+      Option.orElse(() => this.connectionRequest({ request, owns }, path, command))
     );
 
     if (Option.isSome(family)) return family.value;

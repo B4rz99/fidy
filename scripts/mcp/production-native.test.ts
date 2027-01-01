@@ -1,7 +1,11 @@
-import { type SecureRandom } from "effect/crypto";
+import { watch } from "node:fs";
 import { BunCrypto, BunFileSystem } from "@effect/platform-bun";
-import { join } from "node:path";
+import { expect, layer } from "@effect/vitest";
 import {
+  Cause,
+  Clock,
+  Context,
+  Deferred,
   Duration,
   Effect,
   Fiber,
@@ -9,382 +13,704 @@ import {
   Layer,
   Option,
   type PlatformError,
-  Result,
-  Schedule,
+  Predicate,
+  Queue,
+  Redacted,
   Schema,
 } from "effect";
-import { assert, describe, expect, it } from "vitest";
-import { nativeLogin, nativeTools } from "./production-native";
+import { TestClock } from "effect/testing";
+import { FetchHttpClient, HttpClient, type HttpClientError, HttpClientRequest } from "effect/http";
+import { describe } from "vitest";
+import { encodeJson } from "./production-fixture";
+import {
+  type NativeDiagnostics,
+  type NativeHost,
+  type NativeMode,
+  type NativeProofError,
+  nativeLogin,
+  nativeTools,
+} from "./production-native";
 
-const processAlive = (pid: number): Effect.Effect<boolean> =>
-  Effect.try({
-    try: () => {
-      process.kill(pid, 0);
-
-      return true;
-    },
-    catch: () => false,
-  }).pipe(Effect.orElseSucceed(() => false));
-
-const readinessAttempts = 20;
-
-const readinessDelay = 100;
-
-const decodePid = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Int));
-
-const executableMode = 0o700;
-
-const fakeClient = `#!/usr/bin/env bun
-if (process.argv.includes('--version')) {console.log('2.1.289 (Claude Code)');process.exit(0);}
-const mode=await Bun.file(process.cwd()+'/mock-mode.json').json();
-process.stdin.setRawMode(true);
-if(mode==='login-tools'){
- const config=await Bun.file(process.env.CLAUDE_CONFIG_DIR+'/.claude.json').json();
- if(config.theme!=='dark'||config.hasCompletedOnboarding!==true)process.exit(1);
- if(config.mcpServers?.fidy?.oauth!==undefined)process.exit(1);
- if(process.argv.includes('login')){process.stdout.write('https://api.fidyapp.com/oauth/authorize?fixture=synthetic');await new Promise(resolve=>process.stdin.once('data',resolve));config.theme='light';config.hasCompletedOnboarding=false;config.projects={};config.fixtureOAuthPreserved=true;await Bun.write(process.env.CLAUDE_CONFIG_DIR+'/.claude.json',JSON.stringify(config));process.exit(0);}
- if(config.fixtureOAuthPreserved!==true)process.exit(1);
- process.stdout.write('Do you want to use this API key?');
- await new Promise(resolve=>process.stdin.once('data',resolve));
- process.stdout.write('Allow the fidy MCP server');
- await new Promise(resolve=>process.stdin.once('data',resolve));
+const relay = `#!/usr/bin/perl
+use strict;
+my $command = "@ARGV";
+if ($command eq "--version") { print "2.1.289 0.160.0\\n"; exit 0 }
+if ($command =~ /^app-server daemon (\\w+)/) {
+  print qq({"managedCodexPath":"$ENV{CODEX_HOME}/codex","appServerVersion":"0.160.0"}) if $1 eq "version";
+  exit 0;
 }
-if(mode==='hang'){await Bun.write(process.cwd()+'/child-pid.json',String(process.pid)); await new Promise(()=>{}); }
-const endpoint=process.env.ANTHROPIC_BASE_URL+'/v1/messages';
-const tools=['listCategories','createBudget','executeAtomicBatch','updateTransaction','listNotices','deleteBudget'].map(name=>({name:'mcp__fidy__'+name}));
-const probe=await fetch(endpoint.replace('/v1/messages','/api/hello'),{method:'POST'});
-if(probe.status!==404)process.exit(1);
-for(const method of ['HEAD','OPTIONS']){const probe=await fetch(endpoint,{method});if(probe.status!==204)process.exit(1);}
-const content=[];
-const journeyLike=mode==='journey'||mode==='journey-form';
-const count=journeyLike?5:1;
-for(let step=0;step<count;step++){
- const response=await fetch(endpoint,{method:'POST',body:JSON.stringify({model:'fixture-model',tools,messages:[{content}]})});
- if(!response.ok)process.exit(1);
- const events=await response.text();
- if(step===0){const housekeeping=await fetch(endpoint,{method:'POST',body:JSON.stringify({model:'fixture-model',tools:[],messages:[{content:[]}]})});if(!housekeeping.ok)process.exit(1);if((await housekeeping.text()).includes('"tool_use"'))process.exit(1);
- const pending=await fetch(endpoint,{method:'POST',body:JSON.stringify({model:'fixture-model',tools:mode==='missing-tool'?[{name:'unrelated'}]:tools,messages:[{content:[]}]})});if(!pending.ok)process.exit(1);if((await pending.text()).includes('"tool_use"'))process.exit(1);}
- if(mode==='incomplete')process.exit(0);
- if(mode==='cancel'||(mode==='journey-form'&&step===1)){
-  process.stdout.write('Confirmar la acción');
-  await new Promise(resolve=>process.stdin.once('data',resolve));
- }
- const stamp='2026-10-07T00:00:00.000Z';const id='30000000-0000-4000-8000-000000000001';
- const args=events.split('\\n').filter(line=>line.startsWith('data: ')).map(line=>JSON.parse(line.slice(6))).find(event=>event.delta?.partial_json)?.delta.partial_json;
- const calls=args?JSON.parse(args).payload?.calls:undefined;
- if(journeyLike&&step===3){const correction=args?JSON.parse(args):{};if(correction.params?.id!==id||correction.payload?.expectedRevision!==0)process.exit(1);}
- const transaction={id,money:{amount:'15000',currency:'COP'},direction:'outflow',categoryId:'10000000-0000-4000-8000-000000000006',occurredAt:stamp,createdAt:stamp,revision:0};
- const success=journeyLike&&step===1?{data:{id,categoryId:'10000000-0000-4000-8000-000000000007',cap:{amount:'1000',currency:'COP'},createdAt:stamp,updatedAt:stamp},next:[]}:journeyLike&&step===2?{data:{results:calls.map(call=>({callId:call.callId,operation:call.operation,output:{data:transaction,next:[]}}))},next:[]}:journeyLike&&step===3?{data:transaction,next:[]}:{data:[],next:[]};
- const result=mode==='cancel'?{isError:true,error:{code:'user_action_required',message:'Confirmation required.'},next:[]}:mode==='wrong-refusal'?{isError:true,error:{code:'unavailable',message:'Unavailable.'},next:[]}:success;
- content.push({type:'tool_result',tool_use_id:'fixture_'+step,content:mode==='malformed'?'not valid JSON':JSON.stringify(result)});
+system "stty", "raw", "-echo";
+require IO::Socket::INET;
+open my $file, "<", "port" or exit 70;
+my $link = IO::Socket::INET->new("127.0.0.1:" . <$file>) or exit 71;
+syswrite $link, "$$ " . ($ENV{ANTHROPIC_BASE_URL} || "") . "\\n";
+while (1) {
+  my $ready = "";
+  vec($ready, fileno($_), 1) = 1 for \\*STDIN, $link;
+  select $ready, undef, undef, undef;
+  if (vec $ready, fileno($link), 1) {
+    exit 72 unless sysread $link, my $output, 65536;
+    my $code = $output =~ s/([\\0\\1])\\z// ? ord $1 : -1;
+    syswrite STDOUT, $output;
+    exit $code if $code >= 0;
+  }
+  if (vec $ready, fileno(STDIN), 1) {
+    exit 73 unless sysread STDIN, my $keys, 65536;
+    syswrite $link, $keys;
+  }
 }
-await fetch(endpoint,{method:'POST',body:JSON.stringify({model:'fixture-model',tools,messages:[{content}]})});
-await Bun.sleep(1000);
 `;
 
-const fakeCodex = `#!/usr/bin/env bun
-if(process.argv.includes('--version')){console.log('codex-cli 0.160.0');process.exit(0);}
-if(process.argv.includes('login')){
- if(process.argv.includes('--scopes'))process.exit(1);
- const mode=await Bun.file(process.cwd()+'/mock-mode.json').json();
- if(mode!=='login-no-authorization')process.stdout.write('https://api.fidyapp.com/oauth/authorize?fixture=synthetic');
- await Bun.sleep(500);
- process.exit(mode==='login-failed'?1:0);
-}
-if(process.argv.includes('app-server')){if(process.argv.includes('version'))console.log(JSON.stringify({managedCodexPath:process.env.CODEX_HOME+'/owned/codex',appServerVersion:'0.160.0'}));process.exit(0);}
-const config=await Bun.file(process.env.CODEX_HOME+'/config.toml').text();
-const endpoint=config.match(/base_url="([^"]+)"/)[1]+'/responses';
-const required=config.includes('[mcp_servers.fidy]\\nrequired=true\\n');
-const tools=required?[{type:'namespace',name:'mcp__fidy',tools:[{type:'function',name:'listCategories'}]}]:[{type:'function',name:'unrelated'}];
-await Bun.sleep(1100);
-const response=await fetch(endpoint,{method:'POST',body:JSON.stringify({tools,input:[]})});
-const body=await response.text();
-if(!required||!body.includes('function_call'))process.exit(1);
-await fetch(endpoint,{method:'POST',body:JSON.stringify({tools,input:[{type:'function_call_output',call_id:'fixture_0',output:JSON.stringify({data:[],next:[]})}]})});
-await Bun.sleep(1000);
-`;
+const authorizationUrl = "https://api.fidyapp.com/oauth/authorize?client_id=fixture&state=abc";
 
-const decodeBudget = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json));
+const callbackUrl = "http://127.0.0.1:19876/callback?code=fixture&state=abc";
 
-const stringify = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+const budgetId = "10000000-0000-4000-8000-000000000301";
 
-const withClient = <A, E>(
-  mode: string,
-  use: (
-    input: Readonly<{ root: string; binary: string }>
-  ) => Effect.Effect<A, E, FileSystem.FileSystem | SecureRandom.SecureRandom>
-): Effect.Effect<
-  A,
-  PlatformError.PlatformError | E,
-  FileSystem.FileSystem | SecureRandom.SecureRandom
-> =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const root = yield* fs.makeTempDirectoryScoped({ prefix: "fidy-native-proof-" });
-      const binary = join(root, "claude");
-      yield* fs.writeFileString(binary, fakeClient, { mode: executableMode });
-      yield* fs.writeFileString(join(root, "mock-mode.json"), stringify(mode));
-      yield* fs.writeFileString(
-        join(root, "claude-budget-private.json"),
-        stringify({ id: "30000000-0000-4000-8000-000000000001" })
-      );
+const instant = "2026-01-01T00:00:00.000Z";
 
-      return yield* use({ root, binary });
-    })
-  );
+const categoryId = "10000000-0000-4000-8000-000000000007";
 
-const run = <A, E>(
-  effect: Effect.Effect<A, E, FileSystem.FileSystem | SecureRandom.SecureRandom>
-): Promise<A> =>
-  Effect.runPromise(
-    effect.pipe(
-      Effect.provide(
-        Layer.mergeAll(BunFileSystem.layer, BunCrypto.layerSecureRandom, BunCrypto.layerDigest)
-      )
-    )
-  );
+const listed = { data: [{ id: categoryId, label: "Mercado" }], next: [] };
 
-const awaitPath = (
-  fs: FileSystem.FileSystem,
-  path: string
-): Effect.Effect<boolean, PlatformError.PlatformError> =>
-  fs.exists(path).pipe(
-    Effect.repeat({
-      schedule: Schedule.spaced(Duration.millis(readinessDelay)),
-      until: (exists) => exists,
-      times: readinessAttempts - 1,
-    })
-  );
+const created = {
+  data: {
+    id: budgetId,
+    categoryId,
+    cap: { amount: "1000", currency: "COP" },
+    groupName: "Alimentación",
+    createdAt: instant,
+    updatedAt: instant,
+  },
+  next: [],
+};
 
-const callbackFixture = Effect.fn(function* (root: string) {
+const transactionId = "10000000-0000-4000-8000-000000000303";
+
+const recorded = {
+  data: {
+    results: [
+      {
+        callId: "10000000-0000-4000-8000-000000000302",
+        operation: "transactions.createTransaction",
+        output: {
+          data: {
+            id: transactionId,
+            money: { amount: "15000", currency: "COP" },
+            direction: "outflow",
+            categoryId,
+            occurredAt: instant,
+            createdAt: instant,
+            revision: 0,
+          },
+          next: [],
+        },
+      },
+    ],
+  },
+  next: [],
+};
+
+const corrected = {
+  data: { ...recorded.data.results[0]?.output.data, revision: 1 },
+  next: [],
+};
+
+const noticed = { data: [], next: [] };
+
+const refusalText = (tag: string, code: string): string =>
+  `{"_tag":"${tag}","error":{"code":"${code}","message":"Refused"},"next":[]}`;
+
+const catalog = [
+  "categories_listCategories",
+  "budgets_createBudget",
+  "operations_executeAtomicBatch",
+  "transactions_updateTransaction",
+  "notices_listNotices",
+  "budgets_deleteBudget",
+];
+
+const prefixed = catalog.map((name) => `mcp__fidy__${name}`);
+
+const Settings = Schema.fromJsonString(Schema.Record(Schema.String, Schema.Json));
+
+const CodexConfig = Schema.Struct({
+  model_providers: Schema.Struct({ fixture: Schema.Struct({ base_url: Schema.String }) }),
+  mcp_servers: Schema.Struct({ fidy: Schema.Struct({ required: Schema.Boolean }) }),
+});
+
+type Link = Readonly<{
+  root: string;
+  pid: number;
+  modelUrl: string;
+  print: (text: string) => Effect.Effect<void>;
+  keys: (expected: string) => Effect.Effect<void>;
+  polls: (count: number) => Effect.Effect<void>;
+}>;
+
+type ProgramFailure =
+  | Cause.NoSuchElementError
+  | HttpClientError.HttpClientError
+  | PlatformError.PlatformError
+  | Schema.SchemaError;
+
+type Program = (
+  link: Link
+) => Effect.Effect<number, ProgramFailure, FileSystem.FileSystem | HttpClient.HttpClient>;
+
+const pollTicks = Effect.gen(function* () {
+  const live = yield* TestClock.withLive(Clock.Clock);
+  const still = yield* TestClock.make();
+  const ticks = yield* Queue.unbounded<void>();
+
+  const clock: Clock.Clock = {
+    ...still,
+    sleep: (duration) =>
+      Duration.toMillis(duration) < 1000
+        ? Queue.offer(ticks, undefined).pipe(Effect.andThen(live.sleep(Duration.millis(1))))
+        : live.sleep(duration),
+  };
+
+  return {
+    clock,
+    polls: (count: number): Effect.Effect<void> => Queue.takeN(ticks, count).pipe(Effect.asVoid),
+  };
+});
+
+const awaitProgram = Effect.fnUntraced(function* (root: string, polls: Link["polls"]) {
   const fs = yield* FileSystem.FileSystem;
-  const authorization = join(root, "claude-authorize-url.txt");
+  const incoming = yield* Queue.unbounded<string>();
+  const connected = yield* Deferred.make<Link["print"]>();
 
-  yield* awaitPath(fs, authorization);
+  const server = yield* Effect.acquireRelease(
+    Effect.sync(() =>
+      Bun.listen({
+        hostname: "127.0.0.1",
+        port: 0,
+        socket: {
+          open: (socket): void => {
+            Deferred.doneUnsafe(
+              connected,
+              Effect.succeed((text) => Effect.sync(() => socket.write(text)).pipe(Effect.asVoid))
+            );
+          },
+          data: (_socket, bytes): void => {
+            Queue.offerUnsafe(incoming, bytes.toString());
+          },
+        },
+      })
+    ),
+    (listener) => Effect.sync(() => listener.stop(true))
+  );
 
-  expect(yield* fs.exists(authorization)).toBe(true);
-  yield* fs.writeFileString(
-    join(root, "claude-callback-url.txt"),
-    "http://localhost/fixture-callback"
+  yield* fs.writeFileString(`${root}/port`, String(server.port));
+  let received = "";
+
+  const receiveUntil = (done: () => boolean): Effect.Effect<void> =>
+    Effect.suspend(() =>
+      done()
+        ? Effect.void
+        : Queue.take(incoming).pipe(
+            Effect.flatMap((text) => {
+              received += text;
+
+              return receiveUntil(done);
+            })
+          )
+    );
+
+  const link = Effect.gen(function* () {
+    const print = yield* Deferred.await(connected);
+    yield* receiveUntil(() => received.includes("\n"));
+    const hello = received.slice(0, received.indexOf("\n"));
+    received = received.slice(hello.length + 1);
+    const [pid = "", modelUrl = ""] = hello.split(" ");
+
+    const connection: Link = {
+      root,
+      pid: Number(pid),
+      modelUrl,
+      polls,
+      print,
+      keys: (expected) =>
+        receiveUntil(() => received.length >= expected.length).pipe(
+          Effect.andThen(
+            Effect.sync(() => {
+              expect(received).toBe(expected);
+              received = "";
+            })
+          )
+        ),
+    };
+
+    return connection;
+  });
+
+  return { link };
+});
+
+const runWith = Effect.fnUntraced(function* <A, E, R>(
+  root: string,
+  program: Program,
+  native: Effect.Effect<A, E, R>
+) {
+  const { clock, polls } = yield* pollTicks;
+  const connected = yield* Effect.orDie(awaitProgram(root, polls));
+
+  const acting = Effect.gen(function* () {
+    const link = yield* connected.link;
+    const code = yield* program(link).pipe(Effect.orElseSucceed(() => 1));
+    yield* link.print(String.fromCharCode(code));
+
+    return yield* Effect.never;
+  });
+
+  return yield* Effect.raceFirst(
+    native.pipe(Effect.provideService(Clock.Clock, clock), Effect.exit),
+    acting
+  ).pipe(Effect.flatten);
+}, Effect.scoped);
+
+class FakeProgram extends Context.Service<FakeProgram, string>()(
+  "fidy/scripts/mcp/production-native.test/FakeProgram"
+) {
+  static readonly make = Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = `${yield* fs.makeTempDirectoryScoped({ prefix: "fidy-native-" })}/program`;
+    yield* fs.writeFileString(path, relay, { mode: 0o700 });
+
+    return path;
+  });
+
+  static readonly layer = Layer.effect(this, this.make);
+}
+
+const privateRoot = Effect.fnUntraced(function* (host: NativeHost) {
+  const fs = yield* FileSystem.FileSystem;
+  const root = yield* fs.makeTempDirectoryScoped({ prefix: "fidy-native-" });
+  yield* fs.makeDirectory(`${root}/${host}-profile`);
+  yield* fs.writeFileString(`${root}/${host}-budget-private.json`, encodeJson({ id: budgetId }));
+
+  return root;
+});
+
+const login = Effect.fnUntraced(function* (host: NativeHost, root: string, program: Program) {
+  const binary = yield* FakeProgram;
+
+  return yield* runWith(root, program, nativeLogin({ host, binary, root }));
+});
+
+const tools = Effect.fnUntraced(function* (
+  input: Readonly<{ host: NativeHost; mode: NativeMode; root: string }>,
+  program: Program
+) {
+  const binary = yield* FakeProgram;
+
+  return yield* runWith(
+    input.root,
+    program,
+    nativeTools({ ...input, binary, namespace: "fixture", mcpUrl: Option.none() })
   );
 });
 
-describe("isolated native MCP proof boundary", () => {
-  it("accepts native OAuth completion without requiring a manually pasted callback", () =>
-    run(
-      withClient("login-automatic", ({ root, binary }) =>
-        Effect.gen(function* () {
-          const fs = yield* FileSystem.FileSystem;
-          yield* fs.writeFileString(binary, fakeCodex, { mode: executableMode });
-          const result = yield* nativeLogin({ host: "codex", binary, root });
-          expect(result).toEqual({ host: "codex", passed: true });
-          expect(yield* fs.exists(join(root, "codex-callback-url.txt"))).toBe(false);
-        })
-      )
-    ));
-  it.each(["login-failed", "login-no-authorization"])(
-    "rejects %s without claiming native OAuth completion",
-    (mode) =>
-      run(
-        withClient(mode, ({ root, binary }) =>
-          Effect.gen(function* () {
-            const fs = yield* FileSystem.FileSystem;
-            yield* fs.writeFileString(binary, fakeCodex, { mode: executableMode });
-            const result = yield* Effect.result(nativeLogin({ host: "codex", binary, root }));
-            expect(result._tag).toBe("Failure");
-          })
-        )
-      )
+const loginCause = (failure: NativeProofError): string => {
+  const cause = failure.cause.pipe(Redacted.value, Cause.squash);
+
+  return Predicate.hasProperty(cause, "reason") ? String(cause.reason) : String(cause);
+};
+
+const openAuthorization = ({ root, print }: Link): Effect.Effect<void> =>
+  Effect.callback((resume) => {
+    const watcher = watch(root, (_event, name) => {
+      if (name === "codex-authorize-url.txt" || name === "claude-authorize-url.txt") {
+        resume(Effect.void);
+      }
+    });
+
+    Effect.runSync(print(`Open ${authorizationUrl}\r\n`));
+
+    return Effect.sync(() => watcher.close());
+  });
+
+const post = Effect.fnUntraced(function* (url: string, body: unknown) {
+  const response = yield* HttpClientRequest.post(url).pipe(
+    HttpClientRequest.bodyJsonUnsafe(body),
+    HttpClient.execute
   );
-  it("requires Fidy before the first Codex model catalog despite delayed startup", () =>
-    run(
-      withClient("codex-required", ({ root, binary }) =>
-        Effect.gen(function* () {
-          const fs = yield* FileSystem.FileSystem;
-          yield* fs.makeDirectory(join(root, "codex-profile"));
-          yield* fs.writeFileString(binary, fakeCodex, { mode: executableMode });
 
-          const result = yield* nativeTools({
-            host: "codex",
-            binary,
-            root,
-            mode: "refresh",
-            namespace: "synthetic-test",
-            mcpUrl: Option.none(),
-          });
+  const events = yield* response.text;
 
-          expect(result).toMatchObject({ passed: true, expected: 1, received: 1 });
-        })
-      )
-    ));
-  it("keeps native login onboarding complete and answers separate startup approvals", () =>
-    run(
-      withClient("login-tools", ({ root, binary }) =>
-        Effect.gen(function* () {
-          yield* Effect.all(
-            [nativeLogin({ host: "claude", binary, root }), callbackFixture(root)],
-            {
-              concurrency: 2,
-            }
-          );
+  const offered =
+    /"type":"(?:tool_use|function_call)","(?:id|call_id)":"([^"]+)","name":"([^"]+)"/u.exec(events);
 
-          const result = yield* nativeTools({
-            host: "claude",
-            binary,
-            root,
-            mode: "refresh",
-            namespace: "synthetic-test",
-            mcpUrl: Option.none(),
-          });
+  return Option.fromNullishOr(offered).pipe(Option.map(([, id = "", name = ""]) => ({ id, name })));
+});
 
-          expect(result.passed).toBe(true);
-        })
-      )
-    ));
-  it("requires all journey results and retains the private Budget identity", () =>
-    run(
-      withClient("journey", ({ root, binary }) =>
-        Effect.gen(function* () {
-          const result = yield* nativeTools({
-            host: "claude",
-            binary,
-            root,
-            mode: "journey",
-            namespace: "synthetic-test",
-            mcpUrl: Option.none(),
-          });
+const askClaude = (
+  { modelUrl }: Link,
+  names: ReadonlyArray<string> = prefixed,
+  results: ReadonlyArray<unknown> = []
+): ReturnType<typeof post> =>
+  post(`${modelUrl}/v1/messages`, {
+    model: "fixture",
+    tools: names.map((name) => ({ name })),
+    messages: [{ role: "user", content: results }],
+  });
 
-          expect(result).toMatchObject({
-            passed: true,
-            expected: 5,
-            received: 5,
-            nativeFormAnswered: false,
-          });
-          const fs = yield* FileSystem.FileSystem;
-          const budget = yield* fs.readFileString(join(root, "claude-budget-private.json"));
-          expect(decodeBudget(budget)).toEqual({ id: "30000000-0000-4000-8000-000000000001" });
-        })
-      )
-    ));
-  it("rejects a native confirmation form during the unconfirmed record and correct journey", () =>
-    run(
-      withClient("journey-form", ({ root, binary }) =>
-        Effect.gen(function* () {
-          const result = yield* Effect.result(
-            nativeTools({
-              host: "claude",
-              binary,
-              root,
-              mode: "journey",
-              namespace: "synthetic-test",
-              mcpUrl: Option.none(),
-            })
-          );
+type Reply = Readonly<{ content: string; failed: boolean; names: ReadonlyArray<string> }>;
 
-          assert(Result.isFailure(result));
-          expect(Option.getOrThrow(result.failure.diagnostics)).toMatchObject({
-            formValid: false,
-          });
-        })
-      )
-    ));
-  it("accepts cancellation only with user_action_required", () =>
-    run(
-      withClient("cancel", ({ root, binary }) =>
-        Effect.gen(function* () {
-          const result = yield* nativeTools({
-            host: "claude",
-            binary,
-            root,
-            mode: "cancel",
-            namespace: "synthetic-test",
-            mcpUrl: Option.none(),
-          });
+const success = (content: string, names = prefixed): Reply => ({ content, failed: false, names });
 
-          expect(result).toMatchObject({ passed: true, nativeFormAnswered: true, received: 1 });
-        })
-      )
-    ));
-  it.each(["incomplete", "missing-tool", "malformed"])(
-    "rejects %s instead of claiming proof",
-    (mode) =>
-      run(
-        withClient(mode, ({ root, binary }) =>
-          Effect.gen(function* () {
-            const result = yield* Effect.result(
-              nativeTools({
-                host: "claude",
-                binary,
-                root,
-                mode: "refresh",
-                namespace: "synthetic-test",
-                mcpUrl: Option.none(),
-              })
-            );
+const declined: Reply = {
+  content: refusalText("UserActionRequired", "user_action_required"),
+  failed: true,
+  names: prefixed,
+};
 
-            expect(Result.isFailure(result)).toBe(true);
-          })
-        )
-      )
+const unavailable: Reply = { ...declined, content: refusalText("Unavailable", "unavailable") };
+
+const runCalls = (
+  link: Link,
+  offered: Effect.Success<ReturnType<typeof post>>,
+  replies: ReadonlyArray<Reply>
+): Effect.Effect<ReadonlyArray<string>, HttpClientError.HttpClientError, HttpClient.HttpClient> => {
+  const [reply, ...later] = replies;
+
+  if (Option.isNone(offered) || reply === undefined) return Effect.succeed([]);
+  const { id, name } = offered.value;
+
+  const result = {
+    type: "tool_result",
+    tool_use_id: id,
+    content: reply.content,
+    is_error: reply.failed,
+  };
+
+  return askClaude(link, reply.names, [result]).pipe(
+    Effect.flatMap((next) => runCalls(link, next, later)),
+    Effect.map((names) => [name, ...names])
   );
-  it("rejects wrong-refusal instead of claiming proof", () =>
-    run(
-      withClient("wrong-refusal", ({ root, binary }) =>
-        Effect.gen(function* () {
-          const result = yield* Effect.result(
-            nativeTools({
-              host: "claude",
-              binary,
-              root,
-              mode: "headless",
-              namespace: "synthetic-test",
-              mcpUrl: Option.none(),
-            })
-          );
+};
 
-          assert(Result.isFailure(result));
-          expect(Option.getOrThrow(result.failure.diagnostics)).toMatchObject({
-            requested: 1,
-            received: 1,
-            invoked: 1,
-            resultsValid: false,
-            formValid: true,
-            failedTool: "deleteBudget",
-            nextTool: "none",
-            errorCode: "unavailable",
-          });
-        })
-      )
-    ));
-  it("stops the owned native process when verification is interrupted", () =>
-    run(
-      withClient("hang", ({ root, binary }) =>
-        Effect.scoped(
-          Effect.gen(function* () {
-            const fs = yield* FileSystem.FileSystem;
+const replying =
+  (...replies: ReadonlyArray<Reply>): Program =>
+  (link) =>
+    askClaude(link).pipe(
+      Effect.flatMap((offered) => runCalls(link, offered, replies)),
+      Effect.as(0)
+    );
 
-            const fiber = yield* Effect.forkScoped(
-              nativeTools({
-                host: "claude",
-                binary,
-                root,
-                mode: "refresh",
-                namespace: "synthetic-test",
-                mcpUrl: Option.none(),
-              })
-            );
+const confirming =
+  (reply: Reply, keys = "\x1b"): Program =>
+  (link) =>
+    askClaude(link).pipe(
+      Effect.tap(link.print("Confirmar la acción\r\n")),
+      Effect.tap(link.keys(keys)),
+      Effect.flatMap((offered) => runCalls(link, offered, [reply])),
+      Effect.as(0)
+    );
 
-            const path = join(root, "child-pid.json");
+const exiting =
+  (code: number): Program =>
+  () =>
+    Effect.succeed(code);
 
-            yield* awaitPath(fs, path);
+const listingAnotherTool: Program = (link) =>
+  askClaude(link, ["mcp__fidy__memory_recall"]).pipe(Effect.as(0));
 
-            const pid = decodePid(yield* fs.readFileString(path));
-            yield* Fiber.interrupt(fiber);
-            const alive = yield* processAlive(pid);
-            expect(alive).toBe(false);
-          })
-        )
-      )
-    ));
+const authorizing =
+  (code: number): Program =>
+  (link) =>
+    openAuthorization(link).pipe(Effect.as(code));
+
+const settingsPath = (root: string): string => `${root}/claude-profile/.claude.json`;
+
+const readSettings = Effect.fnUntraced(function* (root: string) {
+  const fs = yield* FileSystem.FileSystem;
+
+  return yield* Schema.decodeEffect(Settings)(yield* fs.readFileString(settingsPath(root)));
+});
+
+const pastingCallback: Program = Effect.fnUntraced(function* (link: Link) {
+  const fs = yield* FileSystem.FileSystem;
+  const { root } = link;
+  yield* openAuthorization(link);
+  yield* fs.writeFileString(`${root}/callback`, `${callbackUrl}\n`);
+  yield* fs.rename(`${root}/callback`, `${root}/claude-callback-url.txt`);
+  yield* link.keys(`${callbackUrl}\r`);
+
+  const changed = {
+    ...(yield* readSettings(root)),
+    hasCompletedOnboarding: false,
+    theme: "light",
+    account: "kept",
+  };
+
+  yield* fs.writeFileString(settingsPath(root), encodeJson(changed));
+
+  return 0;
+});
+
+const journeying = (called: Array<string>): Program =>
+  Effect.fnUntraced(function* (link: Link) {
+    expect(yield* readSettings(link.root)).toMatchObject({
+      hasCompletedOnboarding: true,
+      theme: "dark",
+      account: "kept",
+      mcpServers: { fidy: { type: "http", url: "https://api.fidyapp.com/mcp" } },
+    });
+    yield* link.print("Do you want to use this API key?\r\n");
+    yield* link.keys("\x1b[A\r");
+    yield* link.print("Allow the fidy MCP server\r\n");
+    yield* link.keys("\r");
+    const replies = [listed, created, recorded, corrected, noticed].map((value) =>
+      success(encodeJson(value))
+    );
+    called.push(...(yield* runCalls(link, yield* askClaude(link), replies)));
+
+    return 0;
+  });
+
+const startingSlowly: Program = Effect.fnUntraced(function* (link: Link) {
+  const fs = yield* FileSystem.FileSystem;
+  const toml = Bun.TOML.parse(yield* fs.readFileString(`${link.root}/codex-profile/config.toml`));
+  const config = yield* Schema.decodeUnknownEffect(CodexConfig)(toml);
+  const fidy = { name: "mcp__fidy", tools: catalog.map((name) => ({ name })) };
+  const shell = { name: "shell" };
+
+  const ask = (input: ReadonlyArray<unknown>): ReturnType<typeof post> =>
+    post(`${config.model_providers.fixture.base_url}/responses`, {
+      tools: config.mcp_servers.fidy.required ? [shell, fidy] : [shell],
+      input,
+    });
+
+  yield* link.polls(50);
+  const { id } = yield* Effect.fromOption(yield* ask([]));
+  yield* ask([{ type: "function_call_output", call_id: id, output: encodeJson(listed) }]);
+
+  return 0;
+});
+
+const probing = (observed: Array<unknown>): Program =>
+  Effect.fnUntraced(function* (link: Link) {
+    const url = `${link.modelUrl}/v1/messages`;
+
+    const probes = yield* Effect.forEach(
+      [
+        HttpClientRequest.head(url),
+        HttpClientRequest.options(url),
+        HttpClientRequest.post(`${link.modelUrl}/v1/other`),
+      ],
+      (request) => HttpClient.execute(request)
+    );
+
+    observed.push(...probes.map(({ status }) => status));
+    const toolless = yield* askClaude(link, []);
+    const offered = yield* askClaude(link);
+    const pending = yield* askClaude(link);
+    observed.push(...[toolless, offered, pending].map(Option.map(({ name }) => name)));
+    yield* runCalls(link, offered, [success(encodeJson(listed))]);
+
+    return 0;
+  });
+
+const losingCatalog: Program = (link) =>
+  replying(success(encodeJson(listed), prefixed.slice(0, 1)))(link).pipe(
+    Effect.andThen(Effect.never)
+  );
+
+const announcing =
+  (started: Deferred.Deferred<number>): Program =>
+  ({ pid }) =>
+    Deferred.succeed(started, pid).pipe(Effect.andThen(Effect.never));
+
+const signalling =
+  (pid: number): (() => boolean) =>
+  () =>
+    process.kill(pid, 0);
+
+type Refused = readonly [string, NativeMode, Program, Partial<NativeDiagnostics>];
+
+const refusedRuns: ReadonlyArray<Refused> = [
+  ["exits early", "refresh", exiting(0), { received: 0, invoked: 0 }],
+  [
+    "never lists the planned tool",
+    "refresh",
+    listingAnotherTool,
+    { received: 0, invoked: 0, toolNames: ["mcp__fidy__memory_recall"] },
+  ],
+  [
+    "returns a malformed result",
+    "refresh",
+    replying(success("malformed")),
+    { received: 1, resultsValid: false },
+  ],
+  [
+    "cancels without a confirmation form",
+    "cancel",
+    replying(declined),
+    { received: 1, resultsValid: true, formValid: false },
+  ],
+  [
+    "asks for a confirmation while it records and corrects",
+    "journey",
+    confirming(success(encodeJson(listed)), " \x1b[B\r"),
+    { formValid: false },
+  ],
+  [
+    "cancels with another refusal",
+    "cancel",
+    confirming(unavailable),
+    { received: 1, resultsValid: false, formValid: true },
+  ],
+  [
+    "is refused headless with another code",
+    "headless",
+    replying(unavailable),
+    {
+      requested: 1,
+      received: 1,
+      invoked: 1,
+      resultsValid: false,
+      formValid: true,
+      failedTool: "deleteBudget",
+      nextTool: "none",
+      errorCode: "unavailable",
+    },
+  ],
+];
+
+const FakePrograms = Layer.mergeAll(
+  FakeProgram.layer.pipe(Layer.provideMerge(BunFileSystem.layer)),
+  BunCrypto.layerSecureRandom,
+  FetchHttpClient.layer
+);
+
+describe.concurrent("native programs", () => {
+  layer(FakePrograms)((it) => {
+    it.effect("completes a Codex login without a pasted callback", () =>
+      Effect.gen(function* () {
+        const root = yield* privateRoot("codex");
+        const outcome = yield* login("codex", root, authorizing(0));
+        const fs = yield* FileSystem.FileSystem;
+
+        expect(outcome).toEqual({ host: "codex", passed: true });
+        expect(yield* fs.readFileString(`${root}/codex-authorize-url.txt`)).toBe(authorizationUrl);
+      })
+    );
+
+    it.effect.each<readonly [string, Program]>([
+      ["exits 1", authorizing(1)],
+      ["never opens an authorization URL", exiting(0)],
+    ])("fails a Codex login that %s", ([, program]) =>
+      Effect.gen(function* () {
+        const failure = yield* Effect.flip(login("codex", yield* privateRoot("codex"), program));
+
+        expect([failure.phase, loginCause(failure)]).toEqual(["login", "login incomplete"]);
+      })
+    );
+
+    it.effect("carries a Claude login into a journey that creates a Budget", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const root = yield* privateRoot("claude");
+        const budget = `${root}/claude-budget-private.json`;
+        yield* fs.remove(budget);
+        const outcome = yield* login("claude", root, pastingCallback);
+        expect(outcome).toEqual({ host: "claude", passed: true });
+        const called: Array<string> = [];
+
+        const summary = yield* tools({ host: "claude", mode: "journey", root }, journeying(called));
+
+        expect(summary).toEqual({
+          host: "claude",
+          mode: "journey",
+          expected: 5,
+          received: 5,
+          nativeFormAnswered: false,
+          passed: true,
+        });
+        expect(called).toEqual(prefixed.slice(0, 5));
+        expect(yield* fs.readFileString(budget)).toBe(encodeJson({ id: budgetId }));
+      })
+    );
+
+    it.effect("requires Fidy in the first catalog of a Codex that starts slowly", () =>
+      Effect.gen(function* () {
+        const root = yield* privateRoot("codex");
+        const summary = yield* tools({ host: "codex", mode: "refresh", root }, startingSlowly);
+
+        expect(summary).toMatchObject({ expected: 1, received: 1, passed: true });
+      })
+    );
+
+    it.effect("offers a tool call only for a catalog without a pending call", () =>
+      Effect.gen(function* () {
+        const observed: Array<unknown> = [];
+        const root = yield* privateRoot("claude");
+        yield* tools({ host: "claude", mode: "refresh", root }, probing(observed));
+
+        expect(observed).toEqual([
+          204,
+          204,
+          404,
+          Option.none(),
+          Option.some("mcp__fidy__categories_listCategories"),
+          Option.none(),
+        ]);
+      })
+    );
+
+    it.effect("passes a cancellation answered on the confirmation form", () =>
+      Effect.gen(function* () {
+        const root = yield* privateRoot("claude");
+
+        const summary = yield* tools(
+          { host: "claude", mode: "cancel", root },
+          confirming(declined)
+        );
+
+        expect(summary).toMatchObject({ received: 1, nativeFormAnswered: true, passed: true });
+      })
+    );
+
+    it.effect.each(refusedRuns)("fails a run that %s", ([, mode, program, diagnostics]) =>
+      Effect.gen(function* () {
+        const root = yield* privateRoot("claude");
+        const failure = yield* Effect.flip(tools({ host: "claude", mode, root }, program));
+
+        expect([failure.phase, failure.reason]).toEqual([mode, "incomplete tools"]);
+        expect(Option.getOrThrow(failure.diagnostics)).toMatchObject(diagnostics);
+      })
+    );
+
+    it.effect("fails a journey whose later catalog loses the planned tool", () =>
+      Effect.gen(function* () {
+        const root = yield* privateRoot("claude");
+
+        const failure = yield* Effect.flip(
+          tools({ host: "claude", mode: "journey", root }, losingCatalog)
+        );
+
+        expect(failure.reason).toBe("canned_response:missing tool");
+      })
+    );
+
+    it.effect("ends the native program of an interrupted run", () =>
+      Effect.gen(function* () {
+        const root = yield* privateRoot("claude");
+        const started = yield* Deferred.make<number>();
+
+        const running = yield* Effect.forkChild(
+          tools({ host: "claude", mode: "refresh", root }, announcing(started))
+        );
+
+        const signal = signalling(yield* Deferred.await(started));
+        expect(signal()).toBe(true);
+        yield* Fiber.interrupt(running);
+
+        expect(signal).toThrow("ESRCH");
+      })
+    );
+  });
 });

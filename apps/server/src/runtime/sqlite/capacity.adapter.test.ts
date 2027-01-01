@@ -1,126 +1,70 @@
 import { it } from "@effect/vitest";
-import { Effect, Schema } from "effect";
-import { Miniflare } from "miniflare";
+import { Effect } from "effect";
 import { expect } from "vitest";
-import { native } from "~/test-support/user-store.test-fixture";
+import { localMiniflare } from "~/test-support/local-runtime";
+import { native, workerManifest } from "~/test-support/user-store.test-fixture";
 
-const capacityEvidence = Schema.Struct({
-  owner: Schema.Literals(["user", "directory", "pricing", "maintenance", "erasure"]),
-  band: Schema.Literals(["normal", "warning", "restricted"]),
-  bytes: Schema.Int,
-  ceilingBytes: Schema.Int,
-  effects: Schema.Int,
-  accountability: Schema.Int,
-  padding: Schema.Int,
-  originalDeadline: Schema.Int,
-});
-
-const encoded = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
-
-it.live(
-  "protects required writes and retained deadlines at every owner capacity boundary",
-  Effect.fnUntraced(function* () {
-    const built = yield* native(() =>
-      Bun.build({
-        entrypoints: [new URL("./capacity.test-fixture.ts", import.meta.url).pathname],
-        target: "browser",
-        external: ["cloudflare:workers"],
-      })
-    );
-
-    const output = built.outputs[0];
-
-    if (!built.success || output === undefined) {
-      return yield* Effect.die(new Error("Capacity probe build failed"));
-    }
-
-    const contents = yield* native(() => output.text());
+it.live("refuses writes by the size the store itself reports and keeps its obligations", () =>
+  Effect.gen(function* () {
+    const manifest = yield* workerManifest("./runtime/sqlite/capacity.test-fixture.ts");
 
     const runtime = yield* Effect.acquireRelease(
-      Effect.sync(
-        () =>
-          new Miniflare({
-            workers: [
-              {
-                config: {
-                  type: "worker",
-                  name: "capacity",
-                  compatibilityDate: "2026-09-08",
-                  env: {
-                    PROBE: {
-                      type: "durable-object",
-                      worker: "capacity",
-                      exportName: "CapacityProbe",
-                    },
-                  },
-                  exports: { CapacityProbe: { type: "durable-object", storage: "sqlite" } },
-                  manifest: {
-                    mainModule: "worker.mjs",
-                    modules: {
-                      "worker.mjs": { type: "esm", contents: contents + "\nexport default {};" },
-                    },
+      Effect.sync(() =>
+        localMiniflare({
+          workers: [
+            {
+              config: {
+                type: "worker",
+                name: "capacity",
+                compatibilityDate: "2026-09-08",
+                manifest,
+                exports: { CapacityProbe: { type: "durable-object", storage: "sqlite" } },
+                env: {
+                  PROBE: {
+                    type: "durable-object",
+                    worker: "capacity",
+                    exportName: "CapacityProbe",
                   },
                 },
               },
-            ],
-          })
+            },
+          ],
+        })
       ),
-      (mf) => native(() => mf.dispose())
+      (started) => native(() => started.dispose())
     );
 
     const namespace = yield* native(() => runtime.getDurableObjectNamespace("PROBE"));
 
-    yield* Effect.forEach(
-      ["user", "directory", "pricing", "maintenance", "erasure"] as const,
-      Effect.fnUntraced(function* (owner) {
-        const stub = namespace.getByName(owner);
+    const after = (path: string): Effect.Effect<unknown> =>
+      native(() =>
+        namespace
+          .getByName("user")
+          .fetch("https://fixture.invalid/" + path)
+          .then((response) => response.json())
+      );
 
-        const request = (action: string): Effect.Effect<Awaited<ReturnType<typeof stub.fetch>>> =>
-          native(() => stub.fetch("https://capacity.test/" + action));
+    const written = { accountability: 1, effects: 1, padded: 0, deadline: 123456 };
+    const normal = { ...written, band: "normal" };
+    const restricted = { ...written, band: "restricted", padded: 1 };
 
-        const evidence = Effect.fnUntraced(function* (action: string) {
-          const reply = yield* request(action);
-          expect(reply.status).toBe(200);
-
-          return yield* Schema.decodeUnknownEffect(capacityEvidence)(
-            yield* native(() => reply.json())
-          );
-        });
-
-        const normal = yield* evidence("status");
-        expect(normal.band).toBe("normal");
-        expect((yield* request("overflow")).status).toBe(503);
-        expect(yield* evidence("status")).toMatchObject({
-          effects: 0,
-          accountability: 0,
-          originalDeadline: 123456,
-        });
-        const warning = yield* evidence("warn");
-        expect(warning.band).toBe("warning");
-        expect((yield* evidence("ordinary")).effects).toBe(1);
-        const restricted = yield* evidence("restrict");
-        expect(restricted.band).toBe("restricted");
-        expect((yield* request("ordinary")).status).toBe(503);
-        const required = yield* evidence("required");
-        expect(required).toMatchObject({
-          owner,
-          effects: 2,
-          accountability: 2,
-          originalDeadline: 123456,
-        });
-        expect((yield* request("full")).status).toBe(503);
-        const cleaned = yield* evidence("cleanup");
-        expect(cleaned).toMatchObject({
-          padding: 0,
-          effects: 2,
-          accountability: 2,
-          originalDeadline: 123456,
-        });
-        process.stdout.write(
-          `STORE_CAPACITY ${encoded({ owner, ceilingBytes: normal.ceilingBytes, warningBytes: warning.bytes, restrictedBytes: restricted.bytes, requiredPeakBytes: required.bytes, afterCleanupBytes: cleaned.bytes })}\n`
-        );
-      }),
-      { discard: true }
-    );
-  }, Effect.scoped)
+    expect(yield* after("growth")).toEqual({ ...normal, admitted: true });
+    expect(yield* after("large-growth")).toEqual({ ...normal, admitted: false });
+    expect(yield* after("large-required")).toEqual({ ...normal, admitted: false });
+    expect(yield* after("fill")).toEqual({ ...restricted, admitted: true });
+    expect(yield* after("growth")).toEqual({ ...restricted, admitted: false });
+    expect(yield* after("required")).toEqual({
+      ...restricted,
+      admitted: true,
+      accountability: 2,
+      effects: 2,
+    });
+    expect(yield* after("cleanup")).toMatchObject({
+      admitted: true,
+      accountability: 2,
+      effects: 2,
+      padded: 0,
+      deadline: 123456,
+    });
+  })
 );

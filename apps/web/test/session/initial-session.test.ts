@@ -1,164 +1,225 @@
-import { loadBrowserSessionEntry } from "@/transport/session-entry";
-import { beginInitialBrowserSession } from "@/transport/initial-session";
-import { afterEach, assert, expect, it, vi } from "vitest";
-import { Effect, Exit, Option } from "effect";
-import { authenticationEndedEvent } from "@/session/authentication-channel";
+import { it } from "@effect/vitest";
+import { type Cause, Effect, Exit, Option, Schema } from "effect";
+import { TestClock } from "effect/testing";
+import { afterEach, beforeEach, expect, vi } from "vitest";
+import {
+  authenticationChannelName,
+  authenticationEndedEvent,
+} from "@/session/authentication-channel";
+import { observeInitialBrowserRequest } from "@/session/initial-request";
 import {
   type InitialBrowserRequest,
-  beginInitialBrowserRequest as prepare,
+  beginInitialBrowserRequest,
 } from "@/transport/initial-request";
-import { observeInitialBrowserRequest } from "@/session/initial-request";
+import {
+  type InitialBrowserSession,
+  beginInitialBrowserSession,
+} from "@/transport/initial-session";
+import { initialRequestFetch, loadBrowserSessionEntry } from "@/transport/session-entry";
+import { nativeFetch } from "../transport/stand-in-http";
 
-const prepareObservedRequest = (origin: string, context: boolean): InitialBrowserRequest =>
-  observeInitialBrowserRequest(
-    prepare({
-      apiOrigin: origin,
-      context,
-      transactions: false,
-    })
-  );
+const apiOrigin = "https://api.test.fidyapp.com";
 
-const origin = "https://api.test.fidyapp.com";
+const bindingUrl = `${apiOrigin}/web/session/binding`;
 
-const first = "20000000-0000-4000-8000-000000000001";
+const receivedAt = 1_700_000_000_000;
 
-const second = "20000000-0000-4000-8000-000000000002";
+const session = "20000000-0000-4000-8000-000000000001";
 
-const granted = {
-  binding: first,
-  initial: {
-    status: "Granted",
-    withdrawal: null,
-    providerCredential: "established",
-    whatsapp: { status: "connected" },
-    profile: {
-      data: {
-        id: "10000000-0000-4000-8000-000000000001",
-        serviceMarket: "CO",
-        locale: "es-CO",
-        timeZone: "America/Bogota",
-        createdAt: "2026-01-01T00:00:00.000Z",
-        trialPeriod: { startedAt: "2026-01-01T00:00:00.000Z", endsAt: "2026-01-08T00:00:00.000Z" },
-      },
-      categories: [],
-      next: [],
-    },
-  },
+const otherSession = "20000000-0000-4000-8000-000000000002";
+
+const missingConsent = { status: "Missing", withdrawal: null };
+
+type Sent = Readonly<{ url: string; init: RequestInit }>;
+
+const network = {
+  respond: (_url: string, _init: RequestInit): Promise<Response> =>
+    Promise.reject(new Error("No reply was arranged")),
 };
 
-afterEach(() => vi.unstubAllGlobals());
+const standInFetch = nativeFetch((url, init) => network.respond(url, init));
 
-it("drops all prepared private context when the current cookie's binding changed before adoption", () => {
-  const network = vi
-    .fn()
-    .mockResolvedValueOnce(Response.json(granted))
-    .mockResolvedValueOnce(Response.json({ binding: second }));
+const answerWith = (...replies: ReadonlyArray<unknown>): ReadonlyArray<Sent> => {
+  const sent: Array<Sent> = [];
+  network.respond = (url, init): Promise<Response> => {
+    const reply = replies[sent.push({ url, init }) - 1];
 
-  vi.stubGlobal("fetch", network);
-  const request = prepareObservedRequest(origin, true);
-  const initial = beginInitialBrowserSession({ ...request, request });
+    return reply === undefined
+      ? Promise.withResolvers<Response>().promise
+      : Promise.resolve(Response.json(reply));
+  };
 
-  return initial.ready
-    .then(() => {
-      const result = Effect.runSync(Option.getOrThrow(initial.take({})).result);
-      expect(Exit.isSuccess(result)).toBe(true);
+  return sent;
+};
 
-      assert(Exit.isSuccess(result));
-      expect(result.value.binding).toBe(second);
-      expect(Option.isNone(result.value.initial)).toBe(true);
+const started: Array<InitialBrowserRequest> = [];
 
-      expect(network).toHaveBeenCalledTimes(2);
-    })
-    .finally(() => initial.cancel());
+const beginRequest = (
+  options: Partial<Readonly<{ context: boolean; transactions: boolean }>> = {}
+): InitialBrowserRequest => {
+  const request = observeInitialBrowserRequest(
+    beginInitialBrowserRequest({ apiOrigin, context: false, transactions: false, ...options })
+  );
+
+  started.push(request);
+
+  return request;
+};
+
+const ready = ({ ready }: InitialBrowserSession): Effect.Effect<void, Cause.UnknownError> =>
+  Effect.tryPromise(() => ready);
+
+const beginSession = (request: InitialBrowserRequest): InitialBrowserSession =>
+  beginInitialBrowserSession({ apiOrigin, context: request.context, request });
+
+beforeEach(() => {
+  vi.stubGlobal("fetch", standInFetch);
+  vi.stubGlobal("window", Object.assign(new EventTarget(), { Uint8Array }));
+  vi.spyOn(Date, "now").mockReturnValue(receivedAt);
 });
 
-it("an authentication transition before mount retires even an already-fulfilled prepared response", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      vi.stubGlobal("window", new EventTarget());
-      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json(granted)));
-      const request = prepareObservedRequest(origin, true);
-      yield* Effect.tryPromise(() => request.result);
-      window.dispatchEvent(new Event(authenticationEndedEvent));
-      const initial = beginInitialBrowserSession({ ...request, request });
+afterEach(() => {
+  for (const request of started.splice(0)) request.cancel();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
-      try {
-        yield* Effect.tryPromise(() => initial.ready);
-        expect(Option.isNone(initial.take({}))).toBe(true);
-        expect(request.signal.aborted).toBe(true);
-      } finally {
-        initial.cancel();
-      }
+it.effect("sends the initial request at once and hands its response to one fetch of its URL", () =>
+  Effect.gen(function* () {
+    const sent = answerWith({ binding: session }, "elsewhere", "posted", "reread");
+    const request = beginRequest();
+    const [initial] = sent;
+
+    expect(sent).toHaveLength(1);
+    expect(initial).toMatchObject({
+      url: bindingUrl,
+      init: { credentials: "include", cache: "no-store", redirect: "error" },
+    });
+    expect(initial?.init.signal?.aborted).toBe(false);
+
+    const fetch = initialRequestFetch(request);
+
+    const read = (
+      url: string,
+      init: RequestInit = {}
+    ): Effect.Effect<unknown, Cause.UnknownError> =>
+      Effect.tryPromise(() => fetch(url, init).then((response) => response.json()));
+
+    const elsewhere = `${bindingUrl}/other`;
+    yield* read(elsewhere);
+    yield* read(bindingUrl, { method: "POST" });
+    expect(sent.map(({ url }) => url)).toStrictEqual([bindingUrl, elsewhere, bindingUrl]);
+    expect(yield* read(bindingUrl)).toStrictEqual({ binding: session });
+    expect(sent).toHaveLength(3);
+    expect(yield* read(bindingUrl)).toBe("reread");
+    expect(sent).toHaveLength(4);
+
+    request.cancel();
+    expect(initial?.init.signal?.aborted).toBe(true);
+    expect((yield* read(bindingUrl).pipe(Effect.asVoid, Effect.flip)).cause).toMatchObject({
+      name: "AbortError",
+    });
+    expect(sent).toHaveLength(4);
+  })
+);
+
+it.effect(
+  "fails the session entry through the declared codec when the prepared binding is invalid",
+  () =>
+    Effect.gen(function* () {
+      const sent = answerWith({ binding: "not-a-session" });
+      const prepared = beginSession(beginRequest());
+      yield* ready(prepared);
+      const work = Option.getOrThrow(prepared.take({}));
+      const error = yield* work.result.pipe(Effect.flatten, Effect.flip);
+
+      expect(Schema.isSchemaError(error)).toBe(true);
+      expect(sent).toHaveLength(1);
     })
-  ));
+);
 
-it("only the same mounted observer may replay a prepared observation; another epoch cannot adopt it", () =>
-  Effect.runPromise(
+it.effect.each([
+  { prepared: true, latest: session, binding: session, retained: true },
+  { prepared: true, latest: otherSession, binding: otherSession, retained: false },
+  { prepared: false, latest: session, binding: session, retained: true },
+  { prepared: false, latest: null, binding: "none", retained: false },
+])(
+  "keeps private context only for an unchanged binding: %j",
+  ({ prepared, latest, binding, retained }) =>
     Effect.gen(function* () {
-      vi.stubGlobal(
-        "fetch",
-        vi
-          .fn()
-          .mockResolvedValueOnce(Response.json(granted))
-          .mockResolvedValueOnce(Response.json({ binding: first }))
-      );
-      const request = prepareObservedRequest(origin, true);
-      const initial = beginInitialBrowserSession({ ...request, request });
+      const sent = answerWith({ binding: session, initial: missingConsent }, { binding: latest });
 
-      try {
-        yield* Effect.tryPromise(() => initial.ready);
-        const owner = {};
-        const work = initial.take(owner);
-        expect(Option.isSome(work)).toBe(true);
-        expect(initial.take(owner)).toEqual(work);
-        expect(Option.isNone(initial.take({}))).toBe(true);
-        expect(Option.isNone(initial.take(owner))).toBe(true);
-      } finally {
-        initial.cancel();
-      }
-    })
-  ));
+      yield* TestClock.setTime(receivedAt);
 
-it("retires a completed synchronous handoff when authentication changes before adoption", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      vi.stubGlobal("window", Object.assign(new EventTarget(), { Uint8Array }));
-      vi.stubGlobal(
-        "fetch",
-        vi.fn(() => Promise.resolve(Response.json(granted)))
-      );
-      const request = prepareObservedRequest(origin, true);
-      const initial = beginInitialBrowserSession({ ...request, request });
+      const request = prepared
+        ? Option.some(beginRequest({ context: true, transactions: true }))
+        : Option.none();
 
-      try {
-        yield* Effect.tryPromise(() => initial.ready);
-        window.dispatchEvent(new Event(authenticationEndedEvent));
-        expect(Option.isNone(initial.take({}))).toBe(true);
-        expect(request.signal.aborted).toBe(true);
-      } finally {
-        initial.cancel();
-      }
-    })
-  ));
+      const entry = yield* loadBrowserSessionEntry({ apiOrigin, context: true, request });
 
-it("also rechecks the current cookie when private entry has no prepared request", () =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const network = vi
-        .fn()
-        .mockResolvedValueOnce(Response.json(granted))
-        .mockResolvedValueOnce(Response.json({ binding: second }));
-
-      vi.stubGlobal("fetch", network);
-
-      const entry = yield* loadBrowserSessionEntry({
-        apiOrigin: origin,
-        context: true,
-        request: Option.none(),
+      expect(entry).toStrictEqual({
+        binding,
+        initial: retained ? Option.some(missingConsent) : Option.none(),
+        receivedAt,
       });
-
-      expect(entry.binding).toBe(second);
-      expect(Option.isNone(entry.initial)).toBe(true);
-      expect(network).toHaveBeenCalledTimes(2);
+      expect(sent.map(({ url }) => url)).toStrictEqual([
+        `${bindingUrl}?context=${prepared ? "transactions" : "application"}`,
+        bindingUrl,
+      ]);
     })
-  ));
+);
+
+const endInThisTab = (): void => {
+  window.dispatchEvent(new Event(authenticationEndedEvent));
+};
+
+const endInAnotherTab = (): void => {
+  const channel = new BroadcastChannel(authenticationChannelName);
+  channel.postMessage("changed");
+  channel.close();
+};
+
+it.effect.each([
+  { moment: "before a response arrives", reply: undefined, end: endInThisTab },
+  { moment: "before a response arrives", reply: undefined, end: endInAnotherTab },
+  { moment: "once the entry is ready", reply: { binding: session }, end: endInThisTab },
+  { moment: "once the entry is ready", reply: { binding: session }, end: endInAnotherTab },
+])("an authentication transition $moment retires the prepared entry", ({ reply, end }) =>
+  Effect.gen(function* () {
+    const sent = answerWith(reply);
+    const request = beginRequest();
+    const prepared = beginSession(request);
+
+    if (reply !== undefined) yield* ready(prepared);
+    const aborted = Promise.withResolvers<Event>();
+    request.signal.addEventListener("abort", aborted.resolve);
+    end();
+    yield* Effect.tryPromise(() => aborted.promise);
+    yield* ready(prepared);
+
+    expect(prepared.take({})).toStrictEqual(Option.none());
+    expect(sent.map(({ init }) => init.signal?.aborted)).toStrictEqual([true]);
+  })
+);
+
+it.effect("gives the prepared entry to its first owner until another owner asks for it", () =>
+  Effect.gen(function* () {
+    answerWith({ binding: session });
+    const request = beginRequest();
+    const prepared = beginSession(request);
+    const owner = {};
+    yield* ready(prepared);
+    const work = Option.getOrThrow(prepared.take(owner));
+
+    expect(yield* work.result).toStrictEqual(
+      Exit.succeed({ binding: session, initial: Option.none(), receivedAt })
+    );
+    expect(Option.getOrThrow(prepared.take(owner))).toBe(work);
+    endInThisTab();
+    expect(request.signal.aborted).toBe(false);
+
+    expect(prepared.take({})).toStrictEqual(Option.none());
+    expect(request.signal.aborted).toBe(true);
+    expect(prepared.take(owner)).toStrictEqual(Option.none());
+  })
+);

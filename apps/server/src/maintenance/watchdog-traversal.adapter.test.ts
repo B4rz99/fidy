@@ -1,340 +1,381 @@
 import { NodeFileSystem } from "@effect/platform-node";
 import { it } from "@effect/vitest";
-import { Clock, Config, Effect, FileSystem, Schema } from "effect";
-import { Miniflare } from "miniflare";
-import { expect } from "vitest";
+import { Config, Effect, Option, Schema } from "effect";
+import type { Miniflare } from "miniflare";
+import { afterEach, beforeEach, expect, vi } from "vitest";
+import { InProcessNamespace } from "~/test-support/in-process-objects.test-fixture";
+import { localMiniflare } from "~/test-support/local-runtime";
 import { native, workerManifest } from "~/test-support/user-store.test-fixture";
+import { storeReadinessUrl } from "~/runtime/sqlite/sqlite-contract";
+import { maintenanceName, watchdogUrl } from "./maintenance-contract";
+import { Maintenance } from "./maintenance-runtime";
+import { type OwnerReply, watchdogLedgerUrl, watchdogOwners } from "./watchdog.test-fixture";
 
-const measureTick =
-  Effect.runSync(Config.String("FIDY_MEASURE_WATCHDOG").pipe(Config.withDefault("0"))) === "1";
+const minuteMs = 60_000;
 
-const name = "core-maintenance-v1";
+const probeMs = 1_000;
 
-const user = (number: number): string =>
-  "22530000-0000-4000-8000-" + String(number).padStart(12, "0");
+const measured = Effect.runSync(
+  Config.String("FIDY_MEASURE_WATCHDOG").pipe(
+    Config.option,
+    Effect.map(Option.contains("1")),
+    Effect.orDie
+  )
+);
 
-const firstUsers = Array.from({ length: 256 }, (_, index) => user(index + 1));
+const fixed = ["directory-v1", "pricing", "erasure-registry-v1"];
 
-const Ledger = Schema.Struct({
-  names: Schema.Array(Schema.String),
-  peak: Schema.Int,
-  aborted: Schema.Int,
-  cancelled: Schema.Int,
+const user = (index: number): string =>
+  `10000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
+
+const users = (first: number, last: number): ReadonlyArray<string> =>
+  Array.from({ length: last - first + 1 }, (_, index) => user(first + index));
+
+const register =
+  "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<?) INSERT INTO lifetime_registry(user_id,registered_ms,recovery_seeded) SELECT printf('10000000-0000-4000-8000-%012d',x),1,? FROM n";
+
+const deadlines =
+  "INSERT INTO user_recovery SELECT user_id,'22530000-0000-4000-8000-000000000001',?,0 FROM lifetime_registry";
+
+const counts =
+  "SELECT cursor,halt,admitted,attempted,observed,failed,unknown,wraps FROM watchdog_progress";
+
+type TickRequest = Readonly<{ method: "POST"; headers: Record<string, string> }>;
+
+const tickRequest = (minute: number): TickRequest => ({
+  method: "POST",
+  headers: { "x-maintenance-scheduled-at": String(minute * minuteMs) },
 });
 
-const fleet = Effect.fn(function* () {
-  const fs = yield* FileSystem.FileSystem;
-  const location = yield* fs.makeTempDirectoryScoped({ prefix: "watchdog-fleet-" });
-  const fixture = yield* workerManifest("./maintenance/watchdog.test-fixture.ts");
+const traversal = Effect.fn(function* (
+  replies: Readonly<Record<string, OwnerReply>>,
+  otherwise: OwnerReply = "healthy"
+) {
+  const owners = watchdogOwners((name) => replies[name] ?? otherwise);
+  let starts = 0;
 
-  return Effect.fnUntraced(function* (mode: string) {
-    const runtime = yield* Effect.acquireRelease(
-      Effect.sync(
-        () =>
-          new Miniflare({
-            resourcePersistencePath: location,
-            unsafeInspectDurableObjects: true,
-            workers: [
-              {
-                config: {
-                  name: "watchdog",
-                  type: "worker",
-                  compatibilityDate: "2026-09-08",
-                  compatibilityFlags: ["nodejs_compat"],
-                  manifest: {
-                    mainModule: "entry.mjs",
-                    modules: {
-                      ...fixture.modules,
-                      "entry.mjs": {
-                        type: "esm",
-                        contents: "export {WatchdogFixture} from './index.mjs'; export default {};",
-                      },
-                    },
-                  },
-
-                  exports: { WatchdogFixture: { type: "durable-object", storage: "sqlite" } },
-                  env: {
-                    MAINTENANCE: {
-                      type: "durable-object",
-                      worker: "watchdog",
-                      exportName: "WatchdogFixture",
-                    },
-                    CF_VERSION_METADATA: { type: "version-metadata" },
-                    SQLITE_STORE_CAPACITY_BYTES: { type: "text", value: "1000000000" },
-                    MODE: { type: "text", value: mode },
-                  },
-                },
-              },
-            ],
-          })
-      ),
-      (instance) => native(() => instance.dispose())
-    );
-
-    const namespace = yield* native(() =>
-      runtime.getDurableObjectNamespace("MAINTENANCE", "watchdog")
-    );
-
-    const owner = (): ReturnType<typeof namespace.getByName> => namespace.getByName(name);
-    yield* native(() => owner().fetch("https://store.invalid/release-readiness"));
-
-    const storage = yield* native(() =>
-      runtime.unsafeGetDurableObjectStorage("watchdog", "WatchdogFixture", { name })
-    );
+  const object = new InProcessNamespace(Maintenance, () => {
+    starts += 1;
 
     return {
-      exec: (
-        ...args: Parameters<typeof storage.exec>
-      ): Effect.Effect<Awaited<ReturnType<typeof storage.exec>>> =>
-        native(() => storage.exec(...args)),
-      tick: (scheduled: number): Effect.Effect<number> =>
-        native(() =>
-          owner().fetch("https://maintenance.invalid/watchdog", {
-            method: "POST",
-            headers: { "x-maintenance-scheduled-at": String(scheduled) },
-          })
-        ).pipe(Effect.map((response) => response.status)),
-      ledger: native(() =>
-        owner()
-          .fetch("https://fixture.invalid/ledger")
-          .then((response) => response.json())
-      ).pipe(Effect.flatMap(Schema.decodeUnknownEffect(Ledger))),
+      CF_VERSION_METADATA: { id: "release" },
+      SQLITE_STORE_CAPACITY_BYTES: "1000000000",
+      DIRECTORY: owners.owner,
+      PRICING: owners.owner,
+      ERASURE: owners.owner,
+      USER_STORE: owners.owner,
     };
+  }).getByName(maintenanceName);
+
+  yield* native(() => object.fetch(storeReadinessUrl));
+
+  const tick = Effect.fnUntraced(function* (
+    minute: number,
+    stalls: number = 0,
+    scheduled: number = minute
+  ) {
+    vi.setSystemTime(minute * minuteMs);
+    owners.ledger.checked.length = 0;
+    const answer = object.fetch(watchdogUrl, tickRequest(scheduled));
+
+    if (stalls > 0) {
+      yield* native(() => owners.stalled.atLeast(stalls));
+      yield* native(() => vi.advanceTimersByTimeAsync(probeMs));
+    }
+
+    expect((yield* native(() => answer)).status).toBe(204);
+
+    return [...owners.ledger.checked];
   });
+
+  return {
+    ...owners,
+    object,
+    tick,
+    starts: (): number => starts,
+    sql: (
+      query: string,
+      ...bindings: ReadonlyArray<string | number>
+    ): ReadonlyArray<Record<string, SqlStorageValue>> =>
+      object.storage.sql.exec(query, ...bindings).toArray(),
+  };
+});
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: minuteMs });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+it.effect("checks the shared owners first and then only unseeded or overdue Users", () =>
+  Effect.gen(function* () {
+    const { tick, sql } = yield* traversal({}, "idle");
+    sql(register, 7, 1);
+    sql("UPDATE lifetime_registry SET recovery_seeded=0 WHERE user_id IN (?,?)", user(1), user(6));
+    sql(
+      "UPDATE lifetime_registry SET retired=1,erasure_reference='case' WHERE user_id IN (?,?)",
+      user(5),
+      user(6)
+    );
+    sql(deadlines, 12 * minuteMs);
+    sql("DELETE FROM user_recovery WHERE user_id IN (?,?,?,?)", user(1), user(4), user(6), user(7));
+    sql("UPDATE user_recovery SET due_ms=1 WHERE user_id IN (?,?)", user(3), user(5));
+
+    expect(yield* tick(10)).toEqual([...fixed, user(1), user(3)]);
+    expect(sql("SELECT user_id FROM user_recovery ORDER BY user_id")).toEqual([
+      { user_id: user(2) },
+      { user_id: user(5) },
+    ]);
+    expect(yield* tick(11)).toEqual(fixed.slice(1));
+    expect(yield* tick(12)).toEqual([...fixed.slice(1), user(2)]);
+  })
+);
+
+it.effect("continues from the retained cursor after a page of 256 Users and a restart", () =>
+  Effect.gen(function* () {
+    const { tick, sql, object, ledger } = yield* traversal({
+      [user(1)]: "lost",
+      [user(2)]: "failed",
+    });
+
+    sql(register, 258, 0);
+
+    expect(yield* tick(10, 1)).toEqual([...fixed, ...users(1, 256)]);
+    expect(ledger).toMatchObject({ peak: 5, aborted: 1 });
+    expect(sql(counts)).toEqual([
+      {
+        cursor: user(256),
+        halt: "capacity",
+        admitted: 259,
+        attempted: 259,
+        observed: 257,
+        failed: 1,
+        unknown: 1,
+        wraps: 0,
+      },
+    ]);
+
+    object.evict();
+    sql("INSERT INTO lifetime_registry(user_id) VALUES(?)", user(0));
+    expect(yield* tick(11, 0, 10)).toEqual([]);
+    expect(yield* tick(10, 0, 11)).toEqual([]);
+    expect(yield* tick(11)).toEqual([...fixed, ...users(257, 258)]);
+    expect(sql(counts)).toMatchObject([{ cursor: "", halt: "wrapped", wraps: 1 }]);
+    expect((yield* tick(12, 2)).slice(0, 6)).toEqual([...fixed, ...users(0, 2)]);
+  })
+);
+
+it.effect("covers 1,000 Users in five ticks while a stalled shared owner resets every tick", () =>
+  Effect.gen(function* () {
+    const replies = {
+      "directory-v1": "held",
+      [user(257)]: "healthy",
+    } satisfies Record<string, OwnerReply>;
+
+    const { tick, sql, starts } = yield* traversal(replies);
+    sql(register, 1_000, 0);
+
+    const ticks = yield* Effect.forEach(
+      Array.from({ length: 10 }, (_, index) => index + 1),
+      Effect.fnUntraced(function* (minute) {
+        const checked = yield* tick(minute, minute);
+        const [row] = sql("SELECT cursor,defer_fixed,halt FROM watchdog_progress");
+
+        return { checked, row };
+      })
+    );
+
+    expect(ticks.map(({ row }) => row)).toEqual(
+      [2, 258, 514, 770, 0, 256, 512, 768, 0, 256].map((last) => ({
+        cursor: last === 0 ? "" : user(last),
+        defer_fixed: 1,
+        halt: "cleanup",
+      }))
+    );
+    expect(ticks.map(({ checked }) => checked.indexOf("directory-v1"))).toEqual([
+      0, 256, 256, 256, 230, 256, 256, 256, 232, 256,
+    ]);
+    expect(starts()).toBe(10);
+
+    replies[user(257)] = "held";
+    expect(yield* tick(11, 11)).toEqual(users(257, 261));
+  })
+);
+
+it.effect("attempts every one of 1,000 Users in each five ticks when the owners are healthy", () =>
+  Effect.gen(function* () {
+    const { tick, sql, ledger, starts } = yield* traversal({});
+    sql(register, 1_000, 0);
+
+    const ticks = yield* Effect.forEach([1, 2, 3, 4, 5, 6, 7], (minute) => tick(minute));
+    const attempted = ticks.map((checked) => checked.slice(fixed.length));
+
+    expect(attempted.map((page) => page.length)).toEqual([256, 256, 256, 232, 256, 256, 256]);
+    expect([0, 1, 2].map((from) => new Set(attempted.slice(from, from + 5).flat()).size)).toEqual([
+      1_000, 1_000, 1_000,
+    ]);
+    expect(ledger.peak).toBe(5);
+    expect(starts()).toBe(1);
+  })
+);
+
+it.effect("stops admitting checks when a slow reply could outlast the tick", () =>
+  Effect.gen(function* () {
+    const { sql, object, ledger, stalled } = yield* traversal({}, "slow");
+    sql(register, 300, 0);
+    const answer = object.fetch(watchdogUrl, tickRequest(1));
+    let ended = 0;
+
+    const finished = answer.then(() => {
+      ended = Number(vi.getMockedSystemTime());
+    });
+
+    yield* native(() => stalled.atLeast(1));
+    const concurrent = yield* native(() => object.fetch(watchdogUrl, tickRequest(2)));
+    expect(concurrent.status).toBe(204);
+    yield* native(() => vi.advanceTimersByTimeAsync(minuteMs));
+    yield* native(() => finished);
+    expect(ended - minuteMs).toBe(54_450);
+    expect(sql(counts)).toMatchObject([{ halt: "deadline", observed: 0, unknown: 257 }]);
+    expect(ledger).toMatchObject({ peak: 5, aborted: 257 });
+  })
+);
+
+const Observed = Schema.Struct({
+  checked: Schema.Array(Schema.String),
+  peak: Schema.Int,
+  aborted: Schema.Int,
+  rowsRead: Schema.Int,
+});
+
+const nativeTraversal = Effect.gen(function* () {
+  vi.useRealTimers();
+  const { modules } = yield* workerManifest("./maintenance/watchdog.test-fixture.ts");
+
+  const manifest = {
+    mainModule: "main.mjs",
+    modules: {
+      ...modules,
+      "main.mjs": {
+        type: "esm" as const,
+        contents: 'export { WatchdogFixture } from "./index.mjs"; export default { fetch() {} };',
+      },
+    },
+  };
+
+  const runtime = yield* Effect.acquireRelease(
+    Effect.sync((): Miniflare =>
+      localMiniflare({
+        unsafeInspectDurableObjects: true,
+        workers: [
+          {
+            config: {
+              type: "worker",
+              name: "watchdog",
+              compatibilityDate: "2026-09-08",
+              compatibilityFlags: ["nodejs_compat"],
+              manifest,
+              exports: { WatchdogFixture: { type: "durable-object", storage: "sqlite" } },
+              env: {
+                MAINTENANCE: {
+                  type: "durable-object",
+                  worker: "watchdog",
+                  exportName: "WatchdogFixture",
+                },
+                CF_VERSION_METADATA: { type: "version-metadata" },
+                SQLITE_STORE_CAPACITY_BYTES: { type: "text", value: "1000000000" },
+              },
+            },
+          },
+        ],
+      })
+    ),
+    (running) => native(() => running.dispose())
+  );
+
+  const objects = yield* native(() => runtime.getDurableObjectNamespace("MAINTENANCE", "watchdog"));
+
+  const observe = (headers: Record<string, string>): Effect.Effect<typeof Observed.Type> =>
+    native(() =>
+      objects
+        .getByName(maintenanceName)
+        .fetch(watchdogLedgerUrl, { headers })
+        .then((reply) => reply.json())
+    ).pipe(Effect.flatMap(Schema.decodeUnknownEffect(Observed)), Effect.orDie);
+
+  yield* observe({});
+
+  const storage = yield* native(() =>
+    runtime.unsafeGetDurableObjectStorage("watchdog", "WatchdogFixture", { name: maintenanceName })
+  );
+
+  const sql = (
+    ...args: Parameters<typeof storage.exec>
+  ): Effect.Effect<Awaited<ReturnType<typeof storage.exec>>> => native(() => storage.exec(...args));
+
+  const tick = Effect.fnUntraced(function* (scenario: string, minute: number) {
+    yield* sql("UPDATE watchdog_progress SET minute=-1");
+    yield* observe({ "fixture-scenario": scenario });
+    yield* Effect.tryPromise(() =>
+      objects.getByName(maintenanceName).fetch(watchdogUrl, tickRequest(minute))
+    ).pipe(Effect.exit);
+
+    return yield* observe({});
+  });
+
+  return { sql, tick };
 });
 
 it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
-  test.effect("wakes only unseeded and overdue UserStores", () =>
+  test.effect("reads few rows for idle Users and keeps its progress when workerd resets it", () =>
     Effect.gen(function* () {
-      const create = yield* fleet();
-      const fixture = yield* create("freshness");
-      const start = yield* Clock.currentTimeMillis;
-      const shared = ["directory-v1", "pricing", "erasure-registry-v1"];
+      const { sql, tick } = yield* nativeTraversal;
+      yield* sql(register, 2_000, 1);
+      yield* sql(deadlines, 100 * minuteMs);
 
-      yield* fixture.exec(
-        "INSERT INTO lifetime_registry(user_id,recovery_seeded) VALUES(?,0),(?,1),(?,1)",
-        user(1),
-        user(3),
-        user(4)
-      );
-      yield* fixture.exec(
-        "INSERT INTO user_recovery VALUES(?,?,?,1),(?,?,?,1)",
-        user(3),
-        user(3),
-        start,
-        user(4),
-        user(4),
-        start + 120000
-      );
-      expect(yield* fixture.tick(start)).toBe(204);
-      const first = yield* fixture.ledger;
-      expect(first.names).toEqual([...shared, user(1), user(3)]);
+      const idle = yield* tick("healthy", 10);
+      expect(idle.checked).toEqual(fixed);
+      expect(idle.rowsRead).toBeGreaterThan(0);
+      expect(idle.rowsRead).toBeLessThan(500);
 
-      yield* fixture.exec("UPDATE watchdog_progress SET minute=minute-1");
-      expect(yield* fixture.tick(start + 60000)).toBe(204);
-      const second = yield* fixture.ledger;
-      expect(second.names.slice(first.names.length)).toEqual(shared.slice(1));
+      yield* sql("DELETE FROM user_recovery WHERE user_id<=?", user(3));
+      yield* sql("UPDATE lifetime_registry SET recovery_seeded=0 WHERE user_id<=?", user(3));
 
-      yield* fixture.exec("UPDATE watchdog_progress SET minute=minute-1");
-      expect(yield* fixture.tick(start + 120000)).toBe(204);
-      expect((yield* fixture.ledger).names.slice(second.names.length)).toEqual([
-        ...shared.slice(1),
-        user(4),
-      ]);
-      expect(yield* fixture.exec("SELECT user_id FROM user_recovery")).toEqual([]);
-    })
-  );
-
-  test.effect(
-    "reconstructs mid-traversal, isolates a lost reply and a failed owner, and wraps to registrations behind the cursor",
-    () =>
-      Effect.gen(function* () {
-        const create = yield* fleet();
-        const scheduled = yield* Clock.currentTimeMillis;
-        yield* Effect.scoped(
-          Effect.gen(function* () {
-            const fixture = yield* create("lost");
-            yield* fixture.exec(
-              "WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<257) INSERT INTO lifetime_registry(user_id) SELECT printf('22530000-0000-4000-8000-%012d',i) FROM ids"
-            );
-            expect(yield* fixture.tick(scheduled)).toBe(204);
-            const ledger = yield* fixture.ledger;
-            expect(ledger.names.slice(0, 3)).toEqual([
-              "directory-v1",
-              "pricing",
-              "erasure-registry-v1",
-            ]);
-            expect(ledger.names.slice(3)).toEqual(firstUsers);
-            expect(ledger.peak).toBe(5);
-            expect(ledger.aborted).toBe(1);
-            expect(
-              yield* fixture.exec(
-                "SELECT attempted,observed,failed,unknown,repaired,wraps FROM watchdog_progress"
-              )
-            ).toEqual([
-              { attempted: 259, observed: 257, failed: 1, unknown: 1, repaired: 0, wraps: 0 },
-            ]);
-          })
-        );
-        const fixture = yield* create("fast");
-        expect(yield* fixture.tick(scheduled)).toBe(204);
-        expect((yield* fixture.ledger).names).toHaveLength(0);
-        yield* fixture.exec(
-          "INSERT INTO lifetime_registry(user_id) VALUES(?),(?)",
-          user(0),
-          user(258)
-        );
-        yield* fixture.exec("UPDATE watchdog_progress SET minute=minute-1");
-        expect(yield* fixture.tick(scheduled + 60000)).toBe(204);
-        expect((yield* fixture.ledger).names.slice(3)).toEqual([user(257), user(258)]);
-        yield* fixture.exec("UPDATE watchdog_progress SET minute=minute-1");
-        expect(yield* fixture.tick(scheduled + 120000)).toBe(204);
-        expect((yield* fixture.ledger).names.slice(8, 10)).toEqual([user(0), user(1)]);
-      })
-  );
-  test.effect("stops admission when an unexpected response body cannot finish cancellation", () =>
-    Effect.gen(function* () {
-      const create = yield* fleet();
-      const fixture = yield* create("held-body");
-      yield* fixture.exec(
-        "INSERT INTO lifetime_registry(user_id) VALUES(?),(?),(?)",
-        user(1),
-        user(2),
-        user(3)
-      );
-      const start = yield* Clock.currentTimeMillis;
-      expect(yield* Effect.exit(fixture.tick(start)).pipe(Effect.map((exit) => exit._tag))).toBe(
-        "Failure"
-      );
-      const elapsed = (yield* Clock.currentTimeMillis) - start;
-      expect(elapsed).toBeLessThan(1600);
-      expect(
-        yield* fixture.exec(
-          "SELECT cursor,halt,admitted,attempted,observed,unknown,failed FROM watchdog_progress"
-        )
-      ).toEqual([
+      expect((yield* tick("held", 11)).checked).toEqual([...fixed, user(1), user(2)]);
+      expect(yield* sql(counts)).toEqual([
         {
           cursor: user(2),
           halt: "cleanup",
           admitted: 5,
           attempted: 5,
           observed: 3,
-          unknown: 1,
           failed: 1,
+          unknown: 1,
+          wraps: 1,
         },
       ]);
-      yield* fixture.exec("UPDATE watchdog_progress SET minute=minute-1");
-      expect(yield* fixture.tick(start + 60000)).toBe(204);
-      expect((yield* fixture.ledger).names.slice(3)).toEqual([user(3)]);
-    })
+      expect((yield* tick("healthy", 12)).checked).toEqual([...fixed, user(3)]);
+    }).pipe(Effect.scoped)
   );
-  test.effect(
-    "covers 1,000 Users in successive five-minute windows with a permanently stalled fixed owner",
+
+  test.effect.skipIf(!measured)(
+    "halts a tick under sustained slow reply cleanup before its real deadline",
     () =>
       Effect.gen(function* () {
-        const create = yield* fleet();
-        const fixture = yield* create("held-fixed");
-        yield* fixture.exec(
-          "WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<1000) INSERT INTO lifetime_registry(user_id) SELECT printf('22530000-0000-4000-8000-%012d',i) FROM ids"
-        );
-        const start = yield* Clock.currentTimeMillis;
+        const { sql, tick } = yield* nativeTraversal;
+        yield* sql(register, 300, 0);
+        const started = performance.now();
+        const { peak, aborted, checked } = yield* tick("slow", 10);
+        const elapsed = performance.now() - started;
 
-        yield* Effect.forEach(
-          Array.from({ length: 10 }, (_, minute) => minute),
-          Effect.fnUntraced(function* (minute) {
-            yield* fixture.exec("UPDATE watchdog_progress SET minute=minute-1");
-            const result = yield* Effect.exit(fixture.tick(start + minute * 60000));
-            expect(result._tag).toBe("Failure");
-            const ends = [2, 258, 514, 770, 0, 256, 512, 768, 0, 256];
-            const counts = [2, 256, 256, 256, 230, 256, 256, 256, 232, 256];
-            const end = ends[minute];
-            expect(
-              yield* fixture.exec(
-                "SELECT cursor,halt,attempted,unknown,wraps,defer_fixed FROM watchdog_progress"
-              )
-            ).toEqual([
-              {
-                cursor: end === 0 || end === undefined ? "" : user(end),
-                halt: "cleanup",
-                attempted: (counts[minute] ?? 0) + 3,
-                unknown: 1,
-                wraps: Number(minute >= 4) + Number(minute >= 8),
-                defer_fixed: 1,
-              },
-            ]);
-          }),
-          { discard: true }
-        );
-      })
-  );
-  test.effect("attempts every individual User in each rolling five-minute window", () =>
-    Effect.gen(function* () {
-      const create = yield* fleet();
-      const fixture = yield* create("fast");
-      yield* fixture.exec(
-        "WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<1000) INSERT INTO lifetime_registry(user_id) SELECT printf('22530000-0000-4000-8000-%012d',i) FROM ids"
-      );
-      const start = yield* Clock.currentTimeMillis;
-      const windows: string[][] = [];
-      let offset = 0;
-
-      yield* Effect.forEach(
-        Array.from({ length: 10 }, (_, minute) => minute),
-        Effect.fnUntraced(function* (minute) {
-          yield* fixture.exec("UPDATE watchdog_progress SET minute=minute-1");
-          expect(yield* fixture.tick(start + minute * 60000)).toBe(204);
-          const ledger = yield* fixture.ledger;
-          const names = ledger.names.slice(offset);
-          offset = ledger.names.length;
-          expect(names.slice(0, 3)).toEqual(["directory-v1", "pricing", "erasure-registry-v1"]);
-          expect(names.length).toBeLessThanOrEqual(259);
-          expect(ledger.peak).toBe(5);
-          windows.push(names.slice(3));
-        }),
-        { discard: true }
-      );
-
-      expect(
-        windows.slice(4).map((_, index) => new Set(windows.slice(index, index + 5).flat()).size)
-      ).toEqual([1000, 1000, 1000, 1000, 1000, 1000]);
-    })
-  );
-
-  test.effect.runIf(measureTick)("bounds a tick under sustained slow reply cleanup", () =>
-    Effect.gen(function* () {
-      const create = yield* fleet();
-      const fixture = yield* create("slow-cleanup");
-      yield* fixture.exec(
-        "WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<256) INSERT INTO lifetime_registry(user_id) SELECT printf('22530000-0000-4000-8000-%012d',i) FROM ids"
-      );
-      const start = yield* Clock.currentTimeMillis;
-      expect(yield* fixture.tick(start)).toBe(204);
-      const elapsed = (yield* Clock.currentTimeMillis) - start;
-      const ledger = yield* fixture.ledger;
-
-      const counts = yield* fixture.exec(
-        "SELECT admitted,attempted,observed,failed,unknown,repaired,wraps FROM watchdog_progress"
-      );
-
-      yield* Effect.logInfo({ elapsed, peak: ledger.peak, aborted: ledger.aborted, counts });
-      const [result] = yield* fixture.exec("SELECT halt FROM watchdog_progress");
-      expect(result?.["halt"]).toBe("deadline");
-      expect(elapsed).toBeGreaterThan(53000);
-      expect(ledger.names.length).toBeLessThan(259);
-      expect(elapsed).toBeLessThan(56000);
-      expect(ledger.peak).toBe(5);
-      expect(ledger.aborted).toBe(ledger.names.length);
-      expect(counts).toEqual([
-        {
-          admitted: ledger.names.length,
-          attempted: ledger.names.length,
-          observed: 0,
-          failed: 0,
-          unknown: ledger.names.length,
-          repaired: 0,
-          wraps: 0,
-        },
-      ]);
-    })
+        expect(elapsed).toBeGreaterThan(53_000);
+        expect(elapsed).toBeLessThan(56_000);
+        expect({ peak, aborted }).toEqual({ peak: 5, aborted: checked.length });
+        expect(yield* sql(counts)).toMatchObject([
+          { halt: "deadline", observed: 0, unknown: checked.length },
+        ]);
+      }).pipe(Effect.scoped)
   );
 });

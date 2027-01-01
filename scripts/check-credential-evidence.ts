@@ -24,6 +24,12 @@ const credentialEvidence = [
     testName: "keeps configured Google credentials and protocol proofs out of exported diagnostics",
   },
   {
+    configuration: "APPLE_PRIVATE_KEY",
+    testFile: "apps/server/src/provider-authentication/apple.adapter.test.ts",
+    testName:
+      "keeps the configured Apple private key and protocol proofs out of exported diagnostics",
+  },
+  {
     configuration: "RESEND_API_KEY",
     testFile: "apps/server/src/outbound-http/operations.test.ts",
     testName: "owns the Resend delivery destination, authorization, and idempotency",
@@ -35,13 +41,13 @@ const credentialEvidence = [
   },
   {
     configuration: "WOMPI_PRIVATE_KEY",
-    testFile: "apps/server/src/subscription/internal/wompi-client.adapter.test.ts",
-    testName: "keeps provider credentials, card tokens, and response bodies out of failures",
+    testFile: "apps/server/src/subscription/internal/wompi-clients.test.ts",
+    testName: "never shows keys or provider bodies in the services and their failures",
   },
   {
     configuration: "WOMPI_INTEGRITY_SECRET",
-    testFile: "apps/server/src/subscription/internal/wompi-billing-client.adapter.test.ts",
-    testName: "keeps Wompi integrity credentials and response bodies out of failures",
+    testFile: "apps/server/src/subscription/internal/wompi-clients.test.ts",
+    testName: "never shows keys or provider bodies in the services and their failures",
   },
 ] as const satisfies ReadonlyArray<CredentialEvidence>;
 
@@ -595,23 +601,20 @@ const isNamespacedCallObject = (
 
   if (loader === undefined) return false;
 
-  return Option.match(loaderMemberCall(path, loader.call), {
-    onNone: () => false,
-    onSome: (member) => member.object === path.node,
-  });
+  return Option.exists(
+    loaderMemberCall(path, loader.call),
+    (member) => member.object === path.node
+  );
 };
 
 const isNamespacedCallProperty = (
   path: NodePath<Babel.Identifier>,
   bindings: CredentialLoaderBindings
 ): boolean =>
-  Option.match(loaderMemberCall(path, path.node.name), {
-    onNone: () => false,
-    onSome: (member) => {
-      if (!Babel.isIdentifier(member.object)) return false;
+  Option.exists(loaderMemberCall(path, path.node.name), (member) => {
+    if (!Babel.isIdentifier(member.object)) return false;
 
-      return bindings.namespaces.get(member.object.name)?.call === path.node.name;
-    },
+    return bindings.namespaces.get(member.object.name)?.call === path.node.name;
   });
 
 const isAllowedCredentialLoaderUse = (

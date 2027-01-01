@@ -1,74 +1,78 @@
-import { it } from "@effect/vitest";
-import { Deferred, Effect, Fiber, Predicate } from "effect";
-import { expect } from "vitest";
-import { runProofCommand } from "./proof-command";
+import { expect, it } from "@effect/vitest";
+import { Effect, Fiber } from "effect";
+import { TestClock } from "effect/testing";
+import { afterEach, vi } from "vitest";
+import { readProofOutput, runProofCommand, stopProofProcess } from "./proof-command";
 
-it.live("collects both proof output pipes and the actual exit", () =>
+const outputMarker = "output-marker";
+
+const terminated: unknown = expect.objectContaining({ signalCode: "SIGTERM" });
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+it.effect("returns the output of a command that exits with a failure", () =>
   Effect.gen(function* () {
-    const result = yield* runProofCommand([
-      process.execPath,
-      "-e",
-      'console.log("proof"); console.error("diagnostic"); process.exit(3)',
-    ]);
+    const script = "printf 'año'; printf 'aviso' >&2; exit 3";
 
-    expect(result).toEqual({ stdout: "proof\n", stderr: "diagnostic\n", exitCode: 3 });
+    expect(yield* runProofCommand(["sh", "-c", script])).toEqual({
+      stdout: "año",
+      stderr: "aviso",
+      exitCode: 3,
+    });
   })
 );
 
-it.live("refuses oversized proof output without retaining foreign diagnostic text", () =>
+it.effect("reads 1 MiB of output", () =>
   Effect.gen(function* () {
-    const failure = yield* runProofCommand([
-      process.execPath,
-      "-e",
-      'process.stdout.write("x".repeat(1048577)); await Bun.sleep(60000)',
-    ]).pipe(Effect.flip);
-
-    expect(Predicate.isTagged(failure, "ProofCommandFailed")).toBe(true);
-    expect(failure).toMatchObject({ reason: "output" });
-    expect(String(failure)).not.toContain("xxxxx");
+    const largest = "x".repeat(1_048_576);
+    expect(yield* readProofOutput(new Blob([largest]).stream())).toBe(largest);
   })
 );
 
-it.live("finishes interruption when the proof subprocess ignores SIGTERM", () =>
+it.effect("stops a command that writes more than 1 MiB without showing its output", () =>
   Effect.gen(function* () {
-    const directory = yield* Effect.tryPromise(() =>
-      import("node:fs/promises").then((fs) => fs.mkdtemp("/var/tmp/fidy-proof-command-"))
+    const spawn = vi.spyOn(Bun, "spawn");
+    const script = `yes ${outputMarker} | head -c 1048577; exec sleep 60`;
+    const failure = yield* Effect.flip(runProofCommand(["sh", "-c", script]));
+
+    expect(failure).toMatchObject({ name: "ProofCommandFailed", reason: "output" });
+    expect(Bun.inspect(failure, { depth: 20 })).not.toContain(outputMarker);
+    expect(spawn).toHaveReturnedWith(terminated);
+  })
+);
+
+it.effect("terminates an interrupted command before the interruption ends", () =>
+  Effect.gen(function* () {
+    const spawn = vi.spyOn(Bun, "spawn");
+
+    const running = yield* runProofCommand(["sleep", "60"]).pipe(
+      Effect.forkChild({ startImmediately: true })
     );
 
-    const marker = `${directory}/started`;
-    yield* Effect.gen(function* () {
-      const child = yield* Effect.forkScoped(
-        runProofCommand([
-          process.execPath,
-          "-e",
-          'process.on("SIGTERM", () => {}); await Bun.write(process.argv[1], "ready"); await Bun.sleep(60000)',
-          marker,
-        ])
-      );
+    yield* Fiber.interrupt(running);
 
-      while (!(yield* Effect.tryPromise(() => Bun.file(marker).exists()))) {
-        yield* Effect.sleep("10 millis");
-      }
+    expect(spawn).toHaveReturnedWith(terminated);
+  })
+);
 
-      const interrupted = yield* Deferred.make<void>();
-
-      const interruption = yield* Effect.forkScoped(
-        Fiber.interrupt(child).pipe(Effect.andThen(Deferred.succeed(interrupted, undefined)))
-      );
-
-      yield* Effect.sleep("30 millis");
-      expect(yield* Deferred.isDone(interrupted)).toBe(false);
-      yield* Fiber.join(interruption);
-      expect(yield* Deferred.isDone(interrupted)).toBe(true);
-    }).pipe(
-      Effect.scoped,
-      Effect.ensuring(
-        Effect.tryPromise(() =>
-          import("node:fs/promises").then((fs) =>
-            fs.rm(directory, { recursive: true, force: true })
-          )
-        ).pipe(Effect.orDie)
-      )
+it.effect("kills a process that ignores SIGTERM after 2 seconds", () =>
+  Effect.gen(function* () {
+    const child = yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        Bun.spawn(["sh", "-c", "trap '' TERM; echo ready; exec sleep 60"], { stdout: "pipe" })
+      ),
+      (spawned) => Effect.sync(() => spawned.kill("SIGKILL"))
     );
-  }).pipe(Effect.timeout("10 seconds"))
+
+    yield* Effect.tryPromise(() => child.stdout.getReader().read());
+    const stopping = yield* Effect.forkChild(stopProofProcess(child));
+    yield* TestClock.adjust("1999 millis");
+    expect([child.signalCode, stopping.pollUnsafe()]).toEqual([null, undefined]);
+    yield* TestClock.adjust("1 millis");
+    yield* Fiber.join(stopping);
+
+    expect(child.signalCode).toBe("SIGKILL");
+  })
 );

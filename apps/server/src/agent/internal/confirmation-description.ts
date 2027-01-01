@@ -1,12 +1,9 @@
 import type { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
 import { UpdateTransactionsInput } from "~/transactions/declarations";
-import { RecurringSeriesPage } from "~/recurring/model.pure";
-import { ApproveBrowserLoginPairingPayload } from "~/browser-login/declarations";
+
 import { collectLayoutWidgets } from "~/dashboard/decisions.pure";
 import { UserPreferences } from "~/identity/model.pure";
 import { DashboardDocument, DashboardEdit, type Widget } from "~/dashboard/model.pure";
-import { RecurringCommand, type RecurringPlanInput } from "~/recurring-plans/model.pure";
-import { RecurringWorkspace } from "~/recurring-plans/declarations";
 import { ReminderScheduleEdit } from "~/insights/model.pure";
 import {
   NeedsReviewItem,
@@ -17,10 +14,15 @@ import {
 } from "~/ingestion/model.pure";
 import { ResolveNeedsReviewItemInput } from "~/ingestion/declarations";
 import { CanonicalToolEvidence } from "~/agent/model.pure";
-import { type Data, DateTime, Effect, Option, Predicate, Schema } from "effect";
+import { Array as Arr, type Data, Effect, Option, Predicate, Schema } from "effect";
 import { CanonicalOperationId } from "~/canonical-operations/model.pure";
-import { Budget, CreateBudgetInput, UpdateBudgetInput } from "~/budgets/model.pure";
-import { CreateKeywordRuleInput, KeywordRule } from "~/categories/model.pure";
+import {
+  Budget,
+  type BudgetGroupChange,
+  CreateBudgetInput,
+  UpdateBudgetInput,
+} from "~/budgets/model.pure";
+import { CreateKeywordRuleInput } from "~/categories/model.pure";
 import { Memory, RememberInput, ReviseInput } from "~/memory/model.pure";
 import {
   CreateTransactionInput,
@@ -34,6 +36,10 @@ import {
   formatWhatsAppDate as dateText,
   formatWhatsAppLocalDate as localDateText,
   formatWhatsAppMoney as moneyText,
+  formatWhatsAppMonth as monthText,
+  quoteWhatsAppText as quote,
+  quoteUntrustedWhatsAppText as quoteUntrusted,
+  formatWhatsAppTimeZone as timeZoneName,
 } from "~/whatsapp/operations";
 import type { StoreAlarm } from "~/runtime/sqlite/sqlite-contract";
 
@@ -42,7 +48,7 @@ export type ConfirmationRead = (
   input: Schema.Json
 ) => Effect.Effect<Option.Option<Schema.Json>, never, SqliteClient | StoreAlarm>;
 
-type Context = Readonly<{ read: ConfirmationRead; timeZone: string }>;
+export type Context = Readonly<{ read: ConfirmationRead; timeZone: string }>;
 
 const allPresent = <Item, Value>(
   items: Iterable<Item>,
@@ -58,14 +64,12 @@ const allPresent = <Item, Value>(
       })
   );
 
-const addressed = Schema.Struct({ params: Schema.Struct({ id: Schema.String }) });
-
-const quote = (text: string): string => `«${text}»`;
+export const addressed = Schema.Struct({ params: Schema.Struct({ id: Schema.String }) });
 
 const decode = <A>(schema: Schema.Decoder<A>, input: unknown): Option.Option<A> =>
   Schema.decodeUnknownOption(schema)(input);
 
-const load =
+export const load =
   (context: Context) =>
   <A>(
     operation: string,
@@ -79,28 +83,64 @@ const load =
 const budgetName = (budget: Budget): Option.Option<string> =>
   Option.map(
     categoryText(budget.categoryId),
-    (name) =>
-      `${name}, de ${moneyText(budget.cap)}${budget.groupName === undefined ? "" : `, grupo ${quote(budget.groupName)}`}`
+    (name) => `${name}, de ${moneyText(budget.cap)}, grupo ${quote(budget.groupName)}`
   );
 
-const budgetChange = (budget: CreateBudgetInput | UpdateBudgetInput): Option.Option<string> =>
-  Option.gen(function* () {
-    const name = yield* categoryText(budget.categoryId);
+const newBudget = ({
+  categoryId,
+  cap,
+  month,
+  groupName,
+}: CreateBudgetInput): Option.Option<string> =>
+  Option.map(
+    categoryText(categoryId),
+    (name) =>
+      `${name}: ${moneyText(cap)} para ${monthText(month)}${groupName === undefined ? "" : `, grupo ${quote(groupName)}`}`
+  );
 
-    const groups =
-      "groupCategoryIds" in budget && budget.groupCategoryIds !== undefined
-        ? yield* Option.all(budget.groupCategoryIds.map(categoryText))
-        : [];
+const budgetChange = (
+  current: Budget,
+  { categoryId = current.categoryId, cap, month, groupName }: UpdateBudgetInput
+): Option.Option<string> =>
+  Option.map(
+    categoryText(categoryId),
+    (name) =>
+      `${name}${cap === undefined ? "" : `: ${moneyText(cap)}`} para ${monthText(month)}${groupName === undefined ? "" : `, grupo ${quote(groupName)}`}`
+  );
 
-    return `${name}: ${moneyText(budget.cap)}${budget.month === undefined ? "" : ` para ${dateText(`${budget.month}-01`).replace(/^1 de /u, "")}`}${budget.groupName === undefined ? "" : `, grupo ${quote(budget.groupName)}`}${groups.length === 0 ? "" : `. El grupo incluye ${groups.join(", ")}`}${"groupCurrency" in budget && budget.groupCurrency !== undefined ? `. La moneda del grupo será ${budget.groupCurrency}; se conservan los importes sin conversión` : ""}`;
+const groupChange = Effect.fn(function* (
+  context: Context,
+  current: Budget,
+  { month, group }: Readonly<{ month: string; group: BudgetGroupChange }>
+) {
+  const listed = yield* load(context)(
+    "budgets.listBudgets",
+    {},
+    Schema.Struct({ data: Budget.pipe(Schema.Array, Schema.toCodecJson) })
+  );
+
+  return Option.gen(function* () {
+    const { data } = yield* listed;
+    const name = yield* categoryText(current.categoryId);
+
+    const members = yield* Option.all(
+      Arr.dedupe(
+        data.flatMap(({ categoryId, groupName }) =>
+          groupName === current.groupName ? [categoryId] : []
+        )
+      ).map(categoryText)
+    );
+
+    return `${name} para ${monthText(month)}, grupo ${quote(group.name)}. El grupo incluye ${members.join(", ")}${group.currency === undefined ? "" : `. La moneda del grupo será ${group.currency}; se conservan los importes sin conversión`}`;
   });
+});
 
 const transactionName = (transaction: Transaction, timeZone: string): Option.Option<string> =>
   Option.gen(function* () {
     const date = yield* localDateText({ date: transaction.occurredAt, timeZone });
     const category = yield* categoryText(transaction.categoryId);
 
-    return `${transaction.direction === "inflow" ? "ingreso" : "gasto"} de ${moneyText(transaction.money)} en ${category}, del ${date}${Option.isSome(transaction.counterparty) ? `, con ${quote(transaction.counterparty.value)}` : ""}${Option.isSome(transaction.notes) ? `, nota ${quote(transaction.notes.value)}` : ""}`;
+    return `${transaction.direction === "inflow" ? "ingreso" : "gasto"} de ${moneyText(transaction.money)} en ${category}, del ${date}${Option.isSome(transaction.counterparty) ? `, con ${quoteUntrusted(transaction.counterparty.value)}` : ""}${Option.isSome(transaction.notes) ? `, nota ${quote(transaction.notes.value)}` : ""}`;
   });
 
 const describeBudgetCreation = (
@@ -111,8 +151,7 @@ const describeBudgetCreation = (
   Effect.sync(() =>
     Option.flatMap(
       decode(Schema.Struct({ payload: Schema.toCodecJson(CreateBudgetInput) }), input),
-      ({ payload }) =>
-        Option.map(budgetChange(payload), (text) => `Crear el presupuesto de ${text}.`)
+      ({ payload }) => Option.map(newBudget(payload), (text) => `Crear el presupuesto de ${text}.`)
     )
   );
 
@@ -145,11 +184,18 @@ const describeBudgetChange = (
 
     const change = decode(Schema.Struct({ payload: Schema.toCodecJson(UpdateBudgetInput) }), input);
 
-    return Option.flatMap(change, ({ payload }) =>
-      Option.map(
-        budgetChange(payload),
-        (text) => `Cambiar el presupuesto de ${current.value}. Nuevo presupuesto: ${text}.`
-      )
+    if (Option.isNone(change)) return Option.none();
+    const { payload } = change.value;
+    const { month, group } = payload;
+
+    const text =
+      group === undefined
+        ? budgetChange(found.value.data, payload)
+        : yield* groupChange(context, found.value.data, { month, group });
+
+    return Option.map(
+      text,
+      (text) => `Cambiar el presupuesto de ${current.value}. Quedará en ${text}.`
     );
   });
 
@@ -178,7 +224,7 @@ const describeMemoryChange = (
     const found = yield* load(context)(
       "memory.recall",
       {},
-      Schema.Struct({ data: Schema.Array(Schema.toCodecJson(Memory)) })
+      Schema.Struct({ data: Memory.pipe(Schema.toCodecJson, Schema.Array) })
     );
 
     const memory = Option.flatMap(found, ({ data }) =>
@@ -199,53 +245,22 @@ const describeMemoryChange = (
     );
   });
 
-const describeKeywordChange = (
+const describeKeywordCreation = (
   context: Context,
   operation: string,
   input: unknown
 ): Effect.Effect<Option.Option<string>, never, SqliteClient | StoreAlarm> =>
-  Effect.gen(function* () {
-    let previous = Option.none<KeywordRule>();
-
-    if (operation !== "categories.createKeywordRule") {
-      const target = decode(addressed, input);
-
-      if (Option.isNone(target)) return Option.none();
-
-      const found = yield* load(context)(
-        "categories.listKeywordRules",
-        {},
-        Schema.Struct({ data: Schema.Array(Schema.toCodecJson(KeywordRule)) })
-      );
-
-      previous = Option.flatMap(found, ({ data }) =>
-        Option.fromUndefinedOr(data.find(({ id }) => id === target.value.params.id))
-      );
-
-      if (Option.isNone(previous)) return Option.none();
-    }
-
-    if (operation === "categories.deleteKeywordRule") {
-      return Option.map(
-        previous,
-        (rule) =>
-          `Eliminar la regla de clasificación para ${quote(rule.keyword)}. Los gastos ya guardados se conservan.`
-      );
-    }
-
-    const change = decode(
-      Schema.Struct({ payload: Schema.toCodecJson(CreateKeywordRuleInput) }),
-      input
-    );
-
-    return Option.flatMap(change, ({ payload }) =>
-      Option.map(
-        categoryText(payload.categoryId),
-        (category) =>
-          `${Option.isSome(previous) ? `Cambiar la regla de ${quote(previous.value.keyword)}` : "Crear una regla"}: clasificar los próximos registros que incluyan ${quote(payload.keyword)} como ${category}. Los gastos ya guardados se conservan.`
-      )
-    );
-  });
+  Effect.sync(() =>
+    Option.flatMap(
+      decode(Schema.Struct({ payload: Schema.toCodecJson(CreateKeywordRuleInput) }), input),
+      ({ payload }) =>
+        Option.map(
+          categoryText(payload.categoryId),
+          (category) =>
+            `Crear una regla: clasificar los próximos registros que incluyan ${quote(payload.keyword)} como ${category}. Los gastos ya guardados se conservan.`
+        )
+    )
+  );
 
 const describeTransactionCreation = (
   context: Context,
@@ -277,12 +292,12 @@ const transactionTextChanges = (changes: UpdateTransactionInput["changes"]): Arr
     fields.push(
       changes.counterparty === null
         ? "quitar la persona o negocio"
-        : "persona o negocio: " + quote(changes.counterparty)
+        : "persona o negocio " + quote(changes.counterparty)
     );
   }
 
   if (changes.notes !== undefined) {
-    fields.push(changes.notes === null ? "quitar la nota" : "nota: " + quote(changes.notes));
+    fields.push(changes.notes === null ? "quitar la nota" : "nota " + quote(changes.notes));
   }
 
   return fields;
@@ -297,10 +312,10 @@ const transactionChanges = ({
   Option.gen(function* () {
     const fields: Array<string> = [];
 
-    if (changes.money !== undefined) fields.push(`importe: ${moneyText(changes.money)}`);
+    if (changes.money !== undefined) fields.push(`importe ${moneyText(changes.money)}`);
 
     if (changes.categoryId !== undefined) {
-      fields.push(`categoría: ${yield* categoryText(changes.categoryId)}`);
+      fields.push(`categoría ${yield* categoryText(changes.categoryId)}`);
     }
 
     if (changes.direction !== undefined) {
@@ -308,38 +323,13 @@ const transactionChanges = ({
     }
 
     if (changes.occurredAt !== undefined) {
-      fields.push(`fecha: ${yield* localDateText({ date: changes.occurredAt, timeZone })}`);
+      fields.push(`fecha ${yield* localDateText({ date: changes.occurredAt, timeZone })}`);
     }
 
     fields.push(...transactionTextChanges(changes));
 
     return fields;
   });
-
-const describeGroupCorrection = (
-  context: Context,
-  operation: string,
-  input: unknown
-): Effect.Effect<Option.Option<string>, never, SqliteClient | StoreAlarm> =>
-  Effect.sync(() =>
-    Option.gen(function* () {
-      const { payload } = yield* decode(
-        Schema.Struct({ payload: Schema.toCodecJson(UpdateTransactionsInput) }),
-        input
-      );
-
-      const fields = yield* transactionChanges({
-        changes: payload.changes,
-        timeZone: context.timeZone,
-      });
-
-      const targets = payload.transactions
-        .map((record) => `${record.id} (revisión ${record.expectedRevision})`)
-        .join("; ");
-
-      return `Corregir juntas ${payload.transactions.length} transacciones. Selección exacta: ${targets}. Cambios: ${fields.join("; ")}. Se guardan todas o ninguna.`;
-    })
-  );
 
 const describeTransactionChange = (
   context: Context,
@@ -399,12 +389,9 @@ const recordDescriptions = new Map<string, RecordDescription>(
     "memory.remember": describeRemember,
     "memory.forget": describeMemoryChange,
     "memory.revise": describeMemoryChange,
-    "categories.createKeywordRule": describeKeywordChange,
-    "categories.updateKeywordRule": describeKeywordChange,
-    "categories.deleteKeywordRule": describeKeywordChange,
+    "categories.createKeywordRule": describeKeywordCreation,
     "transactions.createTransaction": describeTransactionCreation,
     "transactions.updateTransaction": describeTransactionChange,
-    "transactions.updateTransactions": describeGroupCorrection,
     "transactions.deleteTransaction": describeTransactionChange,
   })
 );
@@ -454,22 +441,16 @@ const widgetText = (widget: Widget): Option.Option<string> =>
     }
   });
 
-const planText = (plan: RecurringPlanInput): Option.Option<string> =>
-  plan.accountId !== undefined
-    ? Option.none()
-    : Option.gen(function* () {
-        const frequency = {
-          weekly: "cada semana",
-          fortnightly: "cada dos semanas",
-          "twice-monthly": "dos veces al mes",
-          monthly: "cada mes",
-          quarterly: "cada tres meses",
-          "half-yearly": "cada seis meses",
-          yearly: "cada año",
-        };
+const ratioText = {
+  "one-quarter": "un cuarto",
+  "one-third": "un tercio",
+  "one-half": "la mitad",
+  "two-thirds": "dos tercios",
+  "three-quarters": "tres cuartos",
+};
 
-        return `${quote(plan.name)}: ${{ income: "ingreso", expense: "gasto", transfer: "transferencia" }[plan.kind]}, ${plan.money === undefined ? `importe por definir en ${plan.currency}` : `${plan.amountMode === "estimated" ? "aproximadamente " : ""}${moneyText(plan.money)}`}, ${frequency[plan.frequency]}, hora de ${timeZoneName(plan.timeZone)}, desde el ${dateText(plan.firstDate)}${plan.endDate === undefined ? "" : ` hasta el ${dateText(plan.endDate)}`}${plan.monthDays === undefined ? "" : `, los días ${plan.monthDays.map((day) => (day === "last" ? "último" : day)).join(" y ")}`}${plan.categoryId === undefined ? "" : `, en ${yield* categoryText(plan.categoryId)}`}${plan.counterparty === undefined ? "" : `, con ${quote(plan.counterparty)}`}${plan.cardPayment === true ? ", pago de tarjeta" : ""}`;
-      });
+const sizeText = (size: Extract<DashboardEdit, { op: "resize-region" }>["size"]): string =>
+  size.kind === "weight" ? `${size.weight} partes del espacio` : ratioText[size.ratio];
 
 const describeDashboardChange = (
   context: Context,
@@ -482,23 +463,20 @@ const describeDashboardChange = (
     if (Option.isNone(decoded)) return Option.none();
     const edit = decoded.value.payload;
 
-    if (edit.op === "set-title") {
-      return Option.some(`Cambiar el nombre de tu tablero a ${quote(edit.title)}.`);
-    }
-
     const observed = yield* load(context)(
       "dashboard.getDashboard",
       {},
       Schema.Struct({ data: Schema.toCodecJson(DashboardDocument) })
     );
 
-    if (Option.isNone(observed)) return Option.none();
+    const widgets = Option.match(observed, {
+      onNone: () => [],
+      onSome: ({ data }) => collectLayoutWidgets(data.layout),
+    });
 
     const name = (id: string): Option.Option<string> =>
       Option.flatMap(
-        Option.fromUndefinedOr(
-          collectLayoutWidgets(observed.value.data.layout).find((widget) => widget.id === id)
-        ),
+        Option.fromUndefinedOr(widgets.find((widget) => widget.id === id)),
         widgetText
       );
 
@@ -513,8 +491,10 @@ const describeDashboardChange = (
               `${at.side === "before" ? "antes" : "después"} de ${target}, ${at.axis === "row" ? "en la misma fila" : "en la misma columna"}`
           );
 
-    return Option.gen(function* () {
+    const text = Option.gen(function* () {
       switch (edit.op) {
+        case "set-title":
+          return `Cambiar el nombre de tu tablero a ${quote(edit.title)}.`;
         case "add-widget":
           return `Añadir ${yield* widgetText(edit.widget)} ${yield* placement(edit.at)}.`;
         case "update-widget":
@@ -526,157 +506,13 @@ const describeDashboardChange = (
         case "swap-widgets":
           return `Intercambiar la posición de ${yield* name(edit.widgetId)} y ${yield* name(edit.withWidgetId)}.`;
         case "resize-region":
-          return `Cambiar el tamaño de ${(yield* Option.all(edit.widgetIds.map(name))).join(" y ")} a ${edit.size.kind === "weight" ? `${edit.size.weight} partes del espacio` : { "one-quarter": "un cuarto", "one-third": "un tercio", "one-half": "la mitad", "two-thirds": "dos tercios", "three-quarters": "tres cuartos" }[edit.size.ratio]}.`;
+          return `Cambiar el tamaño de ${(yield* Option.all(edit.widgetIds.map(name))).join(" y ")} a ${sizeText(edit.size)}.`;
       }
     });
-  });
 
-const skipAction = (skipped: boolean): string => (skipped ? "Omitir" : "Restablecer");
-
-const fulfillmentState = (settled: boolean): string =>
-  settled ? ", como completado" : ", como parcial";
-
-const recurringEditText = ({
-  edit,
-  document,
-  month,
-  suggestionName,
-}: Readonly<{
-  edit: Exclude<RecurringCommand["edit"], { kind: "create" | "lifecycle" }>;
-  document: (typeof RecurringWorkspace.Type)["document"];
-  month: string;
-  suggestionName: Option.Option<string>;
-}>): Option.Option<string> => {
-  const name = (id: string, date: string): Option.Option<string> =>
-    Option.flatMap(Option.fromUndefinedOr(document.plans.find((plan) => plan.id === id)), (plan) =>
-      Option.map(
-        Option.fromUndefinedOr(plan.revisions.filter((revision) => revision.from <= date).at(-1)),
-        (revision) => quote(revision.plan.name)
-      )
-    );
-
-  return Option.gen(function* () {
-    switch (edit.kind) {
-      case "edit":
-        return `Cambiar ${yield* name(edit.planId, edit.date)} ${edit.scope === "once" ? "solo para" : "a partir de"} el ${dateText(edit.date)}. Nuevos datos: ${yield* planText(edit.plan)}.`;
-      case "skip":
-        return `${skipAction(edit.skipped)} ${yield* name(edit.planId, edit.date)} para el ${dateText(edit.date)}.`;
-      case "fulfill":
-        return `Marcar ${yield* name(edit.fulfillment.planId, edit.fulfillment.date)} del ${dateText(edit.fulfillment.date)} con ${moneyText(edit.fulfillment.money)}, realizado el ${dateText(edit.fulfillment.actualDate)}${fulfillmentState(edit.fulfillment.settled)}. No hace un pago ni crea otro gasto.`;
-      case "reverse": {
-        const fulfillment = yield* Option.fromUndefinedOr(
-          document.fulfillments.find((value) => value.id === edit.fulfillmentId)
-        );
-
-        return `Quitar el seguimiento de ${moneyText(fulfillment.money)} en ${yield* name(fulfillment.planId, fulfillment.date)}, del ${dateText(fulfillment.date)}. Los gastos guardados se conservan.`;
-      }
-
-      case "suggestion":
-        return `${{ dismiss: "Ocultar", restore: "Restablecer", link: "Vincular" }[edit.action]} la sugerencia de ${yield* suggestionName}${edit.planId === undefined ? "" : ` con ${yield* name(edit.planId, `${month}-01`)}`}. No cancela servicios ni hace pagos.`;
-    }
-  });
-};
-
-const recurringSeriesName = (
-  context: Context,
-  id: string
-): Effect.Effect<Option.Option<string>, never, SqliteClient | StoreAlarm> =>
-  Effect.gen(function* () {
-    const observed = yield* load(context)(
-      "recurring.listRecurringSeries",
-      { query: {} },
-      Schema.Struct({ data: Schema.toCodecJson(RecurringSeriesPage) })
-    );
-
-    if (Option.isNone(observed)) return Option.none();
-    const found = observed.value.data.series.find((series) => series.id === id);
-
-    if (found === undefined) return Option.none();
-
-    return Option.map(
-      localDateText({ date: found.lastOccurredAt, timeZone: context.timeZone }),
-      (date) =>
-        `${quote(found.counterparty)}, por ${moneyText(found.money)} al mes, observado hasta el ${date}`
-    );
-  });
-
-const describeRecurringCreation = (
-  context: Context,
-  edit: Extract<RecurringCommand["edit"], { kind: "create" }>
-): Effect.Effect<Option.Option<string>, never, SqliteClient | StoreAlarm> =>
-  Effect.gen(function* () {
-    const plan = planText(edit.plan);
-
-    if (Option.isNone(plan)) return Option.none();
-
-    if (edit.seriesId === undefined) {
-      return Option.some(`Crear el compromiso recurrente ${plan.value}. No hará pagos por ti.`);
-    }
-
-    const series = yield* recurringSeriesName(context, edit.seriesId);
-
-    return Option.map(
-      series,
-      (name) =>
-        `Crear el compromiso recurrente ${plan.value}, a partir de la sugerencia de ${name}. No hará pagos por ti.`
-    );
-  });
-
-const recurringSuggestionName = (
-  context: Context,
-  edit: RecurringCommand["edit"]
-): Effect.Effect<Option.Option<string>, never, SqliteClient | StoreAlarm> =>
-  edit.kind === "suggestion" ? recurringSeriesName(context, edit.seriesId) : Effect.succeedNone;
-
-const describeRecurringChange = (
-  context: Context,
-  operation: string,
-  input: unknown
-): Effect.Effect<Option.Option<string>, never, SqliteClient | StoreAlarm> =>
-  Effect.gen(function* () {
-    const decoded = decode(Schema.Struct({ payload: Schema.toCodecJson(RecurringCommand) }), input);
-
-    if (Option.isNone(decoded)) return Option.none();
-    const command = decoded.value.payload;
-    const edit = command.edit;
-
-    if (edit.kind === "create") {
-      return yield* describeRecurringCreation(context, edit);
-    }
-
-    if (edit.kind === "lifecycle") {
-      return Option.none();
-    }
-
-    const today = yield* DateTime.now;
-    let date = DateTime.formatIsoDate(DateTime.setZoneNamedUnsafe(today, context.timeZone));
-
-    if ("date" in edit) date = edit.date;
-
-    if ("fulfillment" in edit) date = edit.fulfillment.date;
-    const month = date.slice(0, "YYYY-MM".length);
-
-    const observed = yield* load(context)(
-      "recurringPlans.getRecurringWorkspace",
-      { query: { month } },
-      Schema.Struct({ data: Schema.toCodecJson(RecurringWorkspace) })
-    );
-
-    if (
-      Option.isNone(observed) ||
-      observed.value.data.document.revision !== command.expectedRevision
-    ) {
-      return Option.none();
-    }
-
-    const suggestionName = yield* recurringSuggestionName(context, edit);
-
-    return recurringEditText({
-      edit,
-      document: observed.value.data.document,
-      month,
-      suggestionName,
-    });
+    return Option.isSome(observed)
+      ? text
+      : Option.map(text, (described) => `Preparar tu tablero inicial. ${described}`);
   });
 
 const reminderCadence = (cadence: ReminderScheduleEdit["cadence"]): string => {
@@ -691,8 +527,6 @@ const reminderCadence = (cadence: ReminderScheduleEdit["cadence"]): string => {
       return "cada día";
   }
 };
-
-const timeZoneName = (zone: string): string => zone.split("/").at(-1)?.replaceAll("_", " ") ?? zone;
 
 const describeInsightChange = (operation: string, input: unknown): Option.Option<string> =>
   operation === "insights.updateReminderSchedule"
@@ -720,7 +554,7 @@ const previewText = (preview: ReviewDetail["item"]["preview"]): string =>
   Option.match(preview, {
     onNone: () => "",
     onSome: (value) =>
-      `, con importe ${quote(value.amount)}${Option.isSome(value.currency) ? ` ${value.currency.value}` : ""}${value.counterparty === "" ? "" : `, de ${quote(value.counterparty)}`}`,
+      `, con importe ${quoteUntrusted(value.amount)}${Option.isSome(value.currency) ? ` ${value.currency.value}` : ""}${value.counterparty === "" ? "" : `, de ${quoteUntrusted(value.counterparty)}`}`,
   });
 
 const reviewName = (
@@ -747,7 +581,7 @@ const reviewName = (
     const rows = yield* load(context)(
       "ingestion.listNeedsReviewItems",
       { query: { status: "pending", limit: 100 } },
-      Schema.Struct({ data: Schema.Array(Schema.toCodecJson(NeedsReviewItem)) })
+      Schema.Struct({ data: NeedsReviewItem.pipe(Schema.toCodecJson, Schema.Array) })
     );
 
     if (Option.isNone(rows)) return Option.none();
@@ -791,12 +625,12 @@ const describeReviewEdit = (
       return Option.map(
         localDateText({ date: edit.extraction.occurredAt, timeZone: context.timeZone }),
         (date) =>
-          `Guardar el ${name.value} como ${edit.extraction.direction === "inflow" ? "ingreso" : "gasto"} de ${moneyText(edit.extraction.money)}, del ${date}${Option.isSome(edit.extraction.counterparty) ? `, con ${quote(edit.extraction.counterparty.value)}` : ""}${Option.isSome(edit.categoryId) ? `, en ${Option.getOrElse(categoryText(edit.categoryId.value), () => "la categoría elegida")}` : ""}.`
+          `Guardar el ${name.value} como ${edit.extraction.direction === "inflow" ? "ingreso" : "gasto"} de ${moneyText(edit.extraction.money)}, del ${date}${Option.match(edit.extraction.counterparty, { onNone: () => "", onSome: (name) => `, con ${quoteUntrusted(name)}` })}${Option.isSome(edit.categoryId) ? `, en ${Option.getOrElse(categoryText(edit.categoryId.value), () => "la categoría elegida")}` : ""}.`
       );
     }
 
     return Option.some(
-      `Guardar un borrador para el ${name.value}: importe ${quote(edit.draft.amount)}, moneda ${Option.getOrElse(edit.draft.currency, () => "por definir")}, ${Option.match(edit.draft.direction, { onNone: () => "tipo por definir", onSome: (direction) => (direction === "inflow" ? "ingreso" : "gasto") })}, persona o negocio ${quote(edit.draft.counterparty)}, fecha ${quote(edit.draft.occurredAt)}${Option.isSome(edit.draft.categoryId) ? `, categoría ${Option.getOrElse(categoryText(edit.draft.categoryId.value), () => "por definir")}` : ""}. Todavía no se registra como gasto o ingreso.`
+      `Guardar un borrador para el ${name.value}: importe ${quoteUntrusted(edit.draft.amount)}, moneda ${Option.getOrElse(edit.draft.currency, () => "por definir")}, ${Option.match(edit.draft.direction, { onNone: () => "tipo por definir", onSome: (direction) => (direction === "inflow" ? "ingreso" : "gasto") })}, persona o negocio ${quoteUntrusted(edit.draft.counterparty)}, fecha ${quoteUntrusted(edit.draft.occurredAt)}${Option.isSome(edit.draft.categoryId) ? `, categoría ${Option.getOrElse(categoryText(edit.draft.categoryId.value), () => "por definir")}` : ""}. Todavía no se registra como gasto o ingreso.`
     );
   });
 
@@ -824,7 +658,7 @@ const describeReviewChange = (
       return Option.map(
         found,
         ({ data }) =>
-          `Dejar de procesar el extracto recibido el ${Option.getOrElse(localDateText({ date: data.submittedAt, timeZone: context.timeZone }), () => "día indicado")}. Los gastos e ingresos ya registrados se conservan.`
+          `Dejar de procesar el extracto recibido el ${Option.getOrElse(localDateText({ date: data.submittedAt, timeZone: context.timeZone }), () => "día indicado")}. Se borrarán las filas pendientes; los gastos e ingresos ya registrados se conservan.`
       );
     }
 
@@ -866,10 +700,6 @@ const describeFeature = (
       return yield* describeDashboardChange(context, operation, input);
     }
 
-    if (operation === "recurringPlans.applyRecurringEdit") {
-      return yield* describeRecurringChange(context, operation, input);
-    }
-
     if (operation.startsWith("insights.")) {
       return describeInsightChange(operation, input);
     }
@@ -890,6 +720,27 @@ const transactionNameFor = Effect.fnUntraced(function* (context: Context, id: st
 
   return Option.flatMap(found, ({ data }) => transactionName(data, context.timeZone));
 });
+
+const describeGroupCorrection = (
+  context: Context,
+  input: unknown
+): Effect.Effect<Option.Option<string>, never, SqliteClient | StoreAlarm> =>
+  Effect.gen(function* () {
+    const decoded = decode(
+      Schema.Struct({ payload: Schema.toCodecJson(UpdateTransactionsInput) }),
+      input
+    );
+
+    if (Option.isNone(decoded)) return Option.none();
+    const { changes, transactions } = decoded.value.payload;
+    const names = yield* allPresent(transactions, ({ id }) => transactionNameFor(context, id));
+
+    return Option.map(
+      Option.all([names, transactionChanges({ changes, timeZone: context.timeZone })]),
+      ([listed, fields]) =>
+        `Corregir juntos ${transactions.length} registros. Cambios: ${fields.join("; ")}. Se guardan todos o ninguno:\n${listed.map((name) => `- ${name}`).join("\n")}`
+    );
+  });
 
 const describeTransactionPair = (
   context: Context,
@@ -922,12 +773,6 @@ const describeAdditionalChange = (operation: string, input: unknown): Option.Opt
     );
   }
 
-  if (operation === "subscription.cancelSubscription") {
-    return Option.some(
-      "Cancelar los próximos cobros de tu suscripción de Fidy. Esto no incluye un reembolso."
-    );
-  }
-
   if (operation === "ingestion.submitForExtraction") {
     return Option.map(
       decode(Schema.Struct({ payload: SubmitForExtractionInput }), input),
@@ -945,14 +790,6 @@ const describeOtherChange = (
   input: unknown
 ): Effect.Effect<Option.Option<string>, never, SqliteClient | StoreAlarm> =>
   Effect.gen(function* () {
-    if (operation === "browserLogin.approvePairing") {
-      return Option.map(
-        decode(Schema.Struct({ payload: ApproveBrowserLoginPairingPayload }), input),
-        ({ payload }) =>
-          `Permitir el acceso a tu cuenta de Fidy en el navegador que muestra el código ${quote(payload.publicCode)}. Confirma solo si es tu navegador.`
-      );
-    }
-
     if (operation === "dashboard.initializeDashboard") {
       return Option.some("Preparar tu tablero inicial. Si ya tienes uno, conservará tus cambios.");
     }
@@ -969,6 +806,10 @@ const describeOtherChange = (
       return Option.some(
         "Activar tu dirección de reenvío para recibir los comprobantes que reenvíes."
       );
+    }
+
+    if (operation === "transactions.updateTransactions") {
+      return yield* describeGroupCorrection(context, input);
     }
 
     if (

@@ -1,80 +1,107 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
-import { test } from "node:test";
+import { readFileSync, readdirSync } from "node:fs";
+import { relative, resolve } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
 
-await test("serves a Spanish task-first documentation home as static HTML", async () => {
-  const html = await readFile(new URL("../dist/index.html", import.meta.url), "utf8");
-  assert.match(html, /lang="es"/u);
-  assert.match(html, /Conectar mi agente/u);
-  assert.match(html, /Registrar y corregir/u);
-  assert.match(html, /Consultar mis finanzas/u);
-  assert.match(html, /https:\/\/docs\.fidyapp\.com\//u);
+const distribution = fileURLToPath(new URL("../dist/", import.meta.url));
+
+const read = (path = "") => readFileSync(resolve(distribution, path), "utf8");
+
+const files = new Set(
+  readdirSync(distribution, { recursive: true, withFileTypes: true }).flatMap((entry) =>
+    entry.isFile() ? [relative(distribution, resolve(entry.parentPath, entry.name))] : []
+  )
+);
+
+const pages = [...files].flatMap((path) =>
+  path.endsWith(".html") ? [{ path, html: read(path) }] : []
+);
+
+const textOf = (html = "") => html.replace(/<[^>]+>/gu, "");
+
+const captures = (text = "", pattern = /()/gu) =>
+  Array.from(text.matchAll(pattern), ([, capture]) => capture);
+
+await test("opens in Spanish on the three customer journeys and offers the same guide as Markdown", () => {
+  const home = read("index.html");
+  const markdown = read("index.md");
+  const journeys = ["Conectar mi agente", "Registrar y corregir", "Consultar mis finanzas"];
+  const main = home.slice(home.indexOf("<main"), home.indexOf("</main>"));
+  const headings = captures(main, /<h2\b[^>]*>(.*?)<\/h2>/gsu).map(textOf);
+
+  assert.match(home, /^<!DOCTYPE html><html lang="es"/u);
+  assert.match(home, /href="https:\/\/docs\.fidyapp\.com\/?"/u);
+  assert.deepEqual(
+    journeys.filter((journey) => !headings.includes(journey)),
+    []
+  );
+  assert.match(markdown, /^# Guía de Fidy\n/u);
+  assert.deepEqual(captures(markdown, /^## (.+)$/gmu), headings);
+  assert.ok(read("llms.txt").includes("(https://docs.fidyapp.com/index.md)"));
 });
 
-await test("readers can return through the Fidy brand and reach agent documentation without product navigation", async () => {
-  const html = await readFile(new URL("../dist/conectar/mcp/index.html", import.meta.url), "utf8");
-  assert.match(html, /<a[^>]+href="\/"[^>]*>[\s\S]*?<img[^>]+alt="Fidy · Inicio"/u);
-  assert.match(html, /href="\/llms\.txt"/u);
-  assert.match(html, /href="\/reference"/u);
-  assert.doesNotMatch(html, /href="\/(?:dashboard|transactions|budgets)"/u);
-});
+await test("links every page to home, llms.txt and the reference, and never into the product", () => {
+  const links = pages.map(({ path, html }) => ({
+    path,
+    home: /<a href="\/"><img src="\/fidy-logo\.png" alt="Fidy · Inicio"/u.test(html),
+    agentIndex: /<a\b[^>]* href="\/llms\.txt"/u.test(html),
+    reference: /<a\b[^>]* href="\/reference"/u.test(html),
+    product:
+      /href="(?:https:\/\/app\.fidyapp\.com)?\/(?:dashboard|transactions|budgets)[/?#"]/u.test(
+        html
+      ),
+  }));
 
-await test("offers the same guide to readers and agents through Markdown and llms.txt", async () => {
-  const markdown = await readFile(new URL("../dist/index.md", import.meta.url), "utf8");
-  assert.match(markdown, /# Guía de Fidy/u);
-  assert.match(markdown, /Conectar mi agente/u);
-  const index = await readFile(new URL("../dist/llms.txt", import.meta.url), "utf8");
-  assert.match(index, /https:\/\/docs\.fidyapp\.com\/index\.md/u);
-  assert.match(index, /Conectar mi agente/u);
-});
-
-await test("all generated documentation and reference links resolve inside the public artifact", async () => {
-  const { readdir, access } = await import("node:fs/promises");
-  const { resolve, dirname } = await import("node:path");
-  const root = new URL("../dist/", import.meta.url).pathname;
-  const files = await readdir(root, { recursive: true });
-  const htmlFiles = files.filter((file) => file.endsWith(".html"));
-  await Promise.all(
-    htmlFiles.map(async (file) => {
-      const html = await readFile(resolve(root, file), "utf8");
-      const paths = Array.from(html.matchAll(/href="(\/[^"#?]*)/gu), (match) => match[1]);
-      await Promise.all(
-        paths.map(async (path) => {
-          assert.ok(path);
-          const target = resolve(root, `.${path}`);
-          const candidates = [target, resolve(target, "index.html")];
-
-          const outcomes = await Promise.allSettled(
-            candidates.map((candidate) => access(candidate))
-          );
-
-          assert.ok(
-            outcomes.some((outcome) => outcome.status === "fulfilled"),
-            `Broken link ${path} in ${dirname(file)}`
-          );
-        })
-      );
-    })
+  assert.ok(pages.length > 0);
+  assert.deepEqual(
+    links,
+    pages.map(({ path }) => ({
+      path,
+      home: true,
+      agentIndex: true,
+      reference: true,
+      product: false,
+    }))
   );
 });
 
-await test("missing pages contain one recovery heading instead of the default 404 hero", async () => {
-  const html = await readFile(new URL("../dist/404.html", import.meta.url), "utf8");
-  assert.equal(Array.from(html.matchAll(/<h1\b/gu)).length, 1);
-  assert.match(html, /Esta página no está aquí\./u);
+await test("resolves every local link to a published file or directory index", () => {
+  const links = pages.flatMap(({ path, html }) =>
+    captures(html, /\s(?:href|src)="(\/(?!\/)[^"]*)"/gu).map((target) => ({ path, target }))
+  );
+
+  const isPublished = (target = "") => {
+    const path = decodeURIComponent(target.replace(/[?#].*$/u, "")).replace(/^\/|\/$/gu, "");
+
+    return files.has(path) || files.has(path === "" ? "index.html" : `${path}/index.html`);
+  };
+
+  assert.ok(links.length > pages.length);
+  assert.deepEqual(
+    links.filter(({ target }) => !isPublished(target)),
+    []
+  );
 });
 
-await test("publishes the Gmail guide with a ready-to-copy supported-sender filter", async () => {
-  const html = await readFile(new URL("../dist/correo/gmail/index.html", import.meta.url), "utf8");
-  const markdown = await readFile(new URL("../dist/correo/gmail.md", import.meta.url), "utf8");
+await test("answers an unknown address with one Spanish heading", () => {
+  assert.deepEqual(captures(read("404.html"), /<h1\b[^>]*>(.*?)<\/h1>/gsu).map(textOf), [
+    "Esta página no está aquí.",
+  ]);
+});
 
-  for (const content of [html, markdown]) {
-    assert.match(
-      content,
-      /from:\(BBVA@bbvanet\.com\.co OR DAVIbankInforma@davibank\.com OR noreply@rappicard\.co\)/u
+await test("publishes the complete Gmail forwarding filter as HTML and Markdown", () => {
+  const guide = [
+    "from:(BBVA@bbvanet.com.co OR DAVIbankInforma@davibank.com OR noreply@rappicard.co)",
+    "Reenviarlo a",
+    "Gmail en un computador",
+    "WhatsApp",
+  ];
+
+  for (const text of [textOf(read("correo/gmail/index.html")), read("correo/gmail.md")]) {
+    assert.deepEqual(
+      guide.filter((phrase) => !text.includes(phrase)),
+      []
     );
-    assert.match(content, /Reenviarlo a/u);
-    assert.match(content, /Gmail en un computador/u);
-    assert.match(content, /WhatsApp/u);
   }
 });

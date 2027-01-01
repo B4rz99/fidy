@@ -27,9 +27,10 @@ const selected = Effect.fn(function* (user: UserId, id: string) {
 
   const [row] =
     yield* sql`SELECT r.evidence_expires_at_ms AS expires,coalesce(r.workspace_revision,0) AS revision,
-    CASE WHEN r.source_kind='statement' THEN r.original_evidence WHEN r.source_kind='media' THEN m.caption END AS text,
+    r.original_evidence AS evidence,s.headers_json AS headers,m.caption AS caption,
     CASE WHEN e.state='queued' AND substr(e.object_key,1,length(${userPrivateObjectPrefix(user) + "email/"}))=${userPrivateObjectPrefix(user) + "email/"} THEN e.object_key END AS object_key FROM ingestion_review_items r
     LEFT JOIN forwarded_email_receipts e ON e.user_id=r.user_id AND e.id=r.email_receipt_id
+    LEFT JOIN statement_submissions s ON s.user_id=r.user_id AND s.id=r.statement_submission_id
     LEFT JOIN media_submissions m ON m.user_id=r.user_id AND m.id=r.media_submission_id
     WHERE r.user_id=${user} AND r.id=${id}`;
 

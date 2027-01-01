@@ -1,5 +1,5 @@
 {
-  "name": "fidy-ai-mcp-inspector-tools",
+  "name": "fidy-mcp-inspector-tools",
   "version": "0.0.0",
   "private": true,
   "description": "Isolated Inspector transport diagnostics; never installed in Fidy production bundles.",
@@ -10,14 +10,16 @@
     "check": "tsc --project tsconfig.json"
   },
   "devDependencies": {
-    "@modelcontextprotocol/client": "2.4.0",
-    "@modelcontextprotocol/inspector": "2.18.0",
+    "@modelcontextprotocol/client": "2.6.0",
+    "@modelcontextprotocol/inspector": "2.20.0",
     "undici": "8.14.1"
   },
   "overrides": {
     "@hono/node-server": "2.1.9",
     "cross-spawn": "7.1.1",
-    "hono": "4.13.19",
+    "es-toolkit": "1.54.0",
+    "hono": "4.13.27",
+    "vite": "8.3.8",
     "ws": "8.23.1"
   }
 }

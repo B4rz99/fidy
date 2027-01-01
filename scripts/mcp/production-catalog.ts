@@ -68,7 +68,6 @@ const expectedReadWriteTools = [
 const excludedOperations = [
   "dashboard.initializeDashboard",
   "dashboard.applyDashboardEdit",
-  "browserLogin.approvePairing",
   "emailAuthentication.completeEmailReplacement",
   "emailAuthentication.requestEmailReplacement",
   "pats.approvePATPairing",
@@ -84,14 +83,10 @@ const NamedTool = Schema.Struct({
   name: Schema.String,
   input_schema: Schema.optionalKey(Schema.Unknown),
   parameters: Schema.optionalKey(Schema.Unknown),
-  tools: Schema.optionalKey(
-    Schema.Array(
-      Schema.Struct({
-        name: Schema.String,
-        parameters: Schema.optionalKey(Schema.Unknown),
-      })
-    )
-  ),
+  tools: Schema.Struct({
+    name: Schema.String,
+    parameters: Schema.optionalKey(Schema.Unknown),
+  }).pipe(Schema.Array, Schema.optionalKey),
 });
 
 const CodexCatalog = Schema.Array(

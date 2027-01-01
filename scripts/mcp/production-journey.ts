@@ -136,7 +136,7 @@ const runHost = Effect.fn(function* (args: Arguments, host: NativeHost) {
     Effect.mapError(
       (cause) =>
         new NativeProofError({
-          cause: Redacted.make(Cause.fail(cause)),
+          cause: cause.pipe(Cause.fail, Redacted.make),
           reason: "catalog_failure",
           host,
           phase: "journey",

@@ -158,7 +158,7 @@ Windows local-machine persistence verified against the pinned runtime; file/envi
 URLs, browser state, arguments and diagnostics are not bearer-storage channels. Local logout removes
 saved access without asserting server revocation.
 
-Google and Microsoft signup on the web requires a ProviderCredential keyed by the validated canonical issuer
+Google, Microsoft and Apple signup on the web, and in the app, requires a ProviderCredential keyed by the validated canonical issuer
 and subject. WhatsApp signup creates a User with only a WhatsAppIdentity, after current versioned Consent from that authenticated caller
 ([ADR 0064](docs/adr/0064-whatsapp-first-onboarding-and-email-capture.md)). Contact email never establishes identity, merges Users, creates a VerifiedEmailCredential,
 or substitutes mailbox ownership proof. Missing/changed email claims preserve the same User.
@@ -174,6 +174,17 @@ the candidate before atomically removing the old credential. Email authenticatio
 recovery never create a User, mint a parallel session, substitute a newly supplied credential, or
 change WhatsAppIdentity. The pairing's browser-private verifier remains independently required.
 
+A WhatsApp message carrying a pairing's public code never approves it. It records a request bound to
+the caller, the endpoint and the pairing, and Fidy answers with three numbers. Only the starting
+browser or app learns which one matches; WhatsApp shows the three without marking it, in an order
+drawn at random for each request, so nobody can learn it from another request. Only the matching
+button, tapped by the same caller at the same endpoint before the pairing expires, approves; another
+number ends the pairing. Requests are bounded per User and by the global WhatsApp send window. Past
+the User's bound Fidy only answers to wait, and that answer counts toward a second bound after which
+it stays silent. It answers no new request while the global window is full. A redelivered message never gets a second set of numbers or a second
+result. Requests are erased with the User. ADR 0015 records the remaining risk: a guess succeeds one
+time in three, and whoever started the pairing can tell the User which number to tap.
+
 Provider OIDC requires signature, issuer, nonempty subject, intended audience, expiry, issued-at,
 state, nonce, and S256 PKCE validation within the same bounded browser-bound attempt. The provider
 PKCE verifier is confined to an API HttpOnly/Secure/SameSite=Lax cookie and token exchange; only
@@ -183,8 +194,11 @@ uncertain code exchange. Provider tokens are used transiently and never persiste
 Request only `openid email`. Provider verification approves the initiating pairing; only Browser
 Login mints a session. Signup commits all owner records and proof consumption together; concurrent
 or stale consumption rejects. Returning authentication does not reinstate withdrawn Consent.
-Authorization codes cross only their exact `/providers/google/callback` or `/providers/microsoft/callback`; the callback immediately returns a
-no-store/no-referrer 303 to a parameter-free first-party page. Automatic Worker invocation logs are
+Authorization codes cross only their exact `/providers/google/callback`, `/providers/microsoft/callback` or `/providers/apple/callback`; the callback immediately returns a
+no-store/no-referrer 303 to a parameter-free first-party page. Apple posts its callback cross-site;
+that POST only returns a no-store/no-referrer 303 to its own GET with `state`, `code` and `error`.
+Fidy neither reads nor exchanges the authorization code the native Apple sheet also returns, so PKCE
+does not apply there; the one-use nonce and the app's private pairing verifier bind it. Automatic Worker invocation logs are
 disabled; application/provider telemetry must exclude URLs, bodies, tokens and claims. Edge log
 products and tail consumers must also exclude callback query strings before real provider use.
 Lost recovery responses cannot be redisclosed or recreated through completion replay. A fresh provider
@@ -432,6 +446,10 @@ extension, MIME type, dimensions, row/page count, and embedded content do not es
 Active content, formulas, macros, external references, archive expansion, user-controlled storage
 paths, and parser output cannot become executable authority.
 
+A receipt photo reaches hosted inference unmasked. It is admitted only under current Consent, sent with
+no tools and no response storage, and never sent once erasure starts. Fidy keeps its facts instead of
+the image; a photo from the app stays in private storage until it is read, at most twenty-four hours. Its bytes establish its format and dimensions before egress.
+
 Original material is never served back as active content. Passwords and temporary plaintext have a
 bounded in-memory lifetime.
 
@@ -583,7 +601,7 @@ requires its negative evidence. They do not import every upstream recommendation
 | [Agentic Applications Top 10](https://genai.owasp.org/resource/owasp-top-10-for-agentic-applications-for-2026/) | 2026                            | Agent execution and authority risks; applicability compared on 2026-10-12.                                                            |
 | [MCP Top 10](https://owasp.org/projects/mcp-top-10?tab=top10)                                                   | 2025 beta, consulted 2026-10-13 | MCP transport, tool and context risks. The upstream roadmap still labels this list beta; same-year revisions also require comparison. |
 
-The [2026-10-13 reference reconciliation](https://github.com/B4rz99/fidy-ai/blob/8ddab8fedb4f8e62837017f99f0484ca065bd80a/docs/research/owasp-reference-verification-2026-10-13.md)
+The [2026-10-13 reference reconciliation](https://github.com/B4rz99/fidy/blob/8ddab8fedb4f8e62837017f99f0484ca065bd80a/docs/research/owasp-reference-verification-2026-10-13.md)
 records the LLM 2025 → 2026 crosswalk and changed mitigation scope. The linked official 2026
 artifact retains publication-date placeholders and the general landing page still says 2025;
 this policy pins the linked artifact, not an inferred final publication status. LLM identifiers below

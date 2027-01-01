@@ -1,3 +1,4 @@
+import { handleLocalRefund } from "~/subscription/internal/native-refund";
 import {
   offerRefunds,
   refundWake,
@@ -102,7 +103,12 @@ export {
   isBillingCollectionWork,
 } from "~/subscription/internal/billing-workflow";
 
-export { handleLocalRefund as handleNativeRefund } from "~/subscription/internal/native-refund";
+export const handleNativeRefund = Effect.fnUntraced(function* (
+  request: Request,
+  context: Omit<Parameters<typeof runOwnerRefund>[1], "transport">
+) {
+  return yield* handleLocalRefund(request, { ...context, transport: wompiOutboundHttp });
+});
 
 const boundaryRuntime = ManagedRuntime.make(Layer.empty);
 

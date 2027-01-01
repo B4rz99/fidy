@@ -3,6 +3,18 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "sideEffects": [
+    "./scripts/**",
+    "./tools/**",
+    "./src/test-support/**",
+    "./src/api.ts",
+    "./src/client.ts",
+    "./src/categories/decisions.pure.ts",
+    "./src/hosted-inference/internal/openai.ts",
+    "./src/ingestion/internal/email-interpretation/interpret.ts",
+    "./src/public-http/declarations.ts",
+    "./src/tokens/internal/pat-routes.ts"
+  ],
   "exports": {
     "./ingestion-decisions": {
       "types": "./src/ingestion/decisions.pure.ts",
@@ -95,6 +107,7 @@
     "contracts:generate": "bun tools/contracts/generate.ts",
     "telemetry:generate": "bun tools/telemetry/generate.ts",
     "hosted-tools:generate": "bun tools/hosted-inference/generate.ts",
+    "user-store:generate": "bun --bun vitest run --config tools/cloudflare/vitest.config.ts src/runtime/sqlite/migrations.adapter.test.ts --testNamePattern 'keeps the generated User store baseline' --update",
     "email-formats:generate": "bun tools/email-formats/generate-runtime.ts",
     "email-formats:check": "bun tools/email-formats/generate-runtime.ts --check",
     "contracts:digest": "bun tools/contracts/digest-artifacts.ts contracts/openapi.json contracts/operation-policy.json",
@@ -107,33 +120,34 @@
     "test:cloudflare:watchdog-measure": "FIDY_MEASURE_WATCHDOG=1 bun --bun vitest run --config tools/cloudflare/vitest.config.ts --testTimeout=65000 --coverage.enabled=false src/maintenance/watchdog-traversal.adapter.test.ts",
     "test:mutation": "node ../../tools/mutation/run.mjs",
     "check:browser-client": "bun scripts/check-browser-client.ts",
-    "lint:deps": "bun scripts/check-module-layout.ts && bun ../../tools/depcruise/run.mjs . src scripts tools",
+    "lint:deps": "bun scripts/check-module-layout.ts && node ../../tools/depcruise/run.mjs . src scripts tools",
     "check:lint-guards": "bun scripts/check-lint-guards.ts"
   },
   "dependencies": {
-    "@effect/sql-sqlite-do": "4.2.1",
+    "@effect/sql-sqlite-do": "4.2.2",
     "csv-parse": "7.0.3",
-    "effect": "4.2.1",
+    "effect": "4.2.2",
     "fflate": "0.8.4",
-    "jose": "6.3.0",
+    "jose": "6.3.1",
     "mupdf": "1.28.6",
     "parse5": "8.1.1",
-    "postal-mime": "4.2.1",
+    "postal-mime": "4.3.0",
     "saxes": "6.0.0",
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "5.20261207.1",
-    "@effect/platform-bun": "4.2.1",
-    "@effect/platform-node": "4.2.1",
-    "@effect/vitest": "4.2.1",
+    "@cloudflare/workers-types": "5.20261223.1",
+    "@effect/platform-bun": "4.2.2",
+    "@effect/platform-node": "4.2.2",
+    "@effect/vitest": "4.2.2",
     "@vitest/coverage-istanbul": "5.1.2",
-    "bun-types": "1.4.5",
+    "bun-types": "1.5.0",
     "esbuild": "0.28.2",
+    "fast-check": "5.0.1",
     "miniflare": "5.20260911.1-alpha",
-    "rolldown": "1.4.0",
-    "typescript": "7.0.2",
+    "rolldown": "1.6.0",
+    "typescript": "7.1.2",
     "vitest": "5.1.2",
-    "wrangler": "4.171.1"
+    "wrangler": "4.177.0"
   }
 }

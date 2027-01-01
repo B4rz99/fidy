@@ -32,7 +32,7 @@ import {
   WhatsAppBusinessPortfolioId,
   type WhatsAppBusinessScopedUserId,
 } from "~/identity/model.pure";
-import { type TranscriptText } from "~/agent/model.pure";
+import { TranscriptText } from "~/agent/model.pure";
 import {
   RawKapsoEnvelope,
   RawMetaEnvelope,
@@ -43,7 +43,10 @@ import {
   projectHostedStatus,
   projectIdentityChange,
 } from "~/whatsapp/internal/kapso-webhook";
-import { makeWhatsAppDelivery } from "~/whatsapp/internal/kapso-client";
+import {
+  makeWhatsAppDelivery,
+  maximumReplyButtonBodyLength,
+} from "~/whatsapp/internal/kapso-client";
 import { buildInsightTemplateSender } from "~/whatsapp/internal/insight-template";
 import { buildNoticeTemplateSender } from "~/whatsapp/internal/notice-template";
 import { buildProactivityTemplateSender } from "~/whatsapp/internal/proactivity-template";
@@ -145,12 +148,14 @@ export const authenticateIdentityChange = Effect.fn(function* (input: {
   return changes;
 });
 
-export const formatWhatsAppMoney = (money: ReadonlyMoney): string => {
-  const [whole = "", fraction] = encodeMoneyAmount(money.amount).split(".");
-  const amount = `${whole.replace(/\B(?=(\d{3})+(?!\d))/gu, ".")}${fraction === undefined ? "" : `,${fraction}`}`;
+export const formatWhatsAppAmount = ({ amount }: ReadonlyMoney): string => {
+  const [whole = "", fraction] = encodeMoneyAmount(amount).split(".");
 
-  return `${amount} ${money.currency === "COP" ? "pesos" : money.currency}`;
+  return `${whole.replace(/\B(?=(\d{3})+(?!\d))/gu, ".")}${fraction === undefined ? "" : `,${fraction}`}`;
 };
+
+export const formatWhatsAppMoney = (money: ReadonlyMoney): string =>
+  `${formatWhatsAppAmount(money)} ${money.currency === "COP" ? "pesos" : money.currency}`;
 
 const months = [
   "enero",
@@ -167,36 +172,59 @@ const months = [
   "diciembre",
 ];
 
+export const formatWhatsAppMonth = (yearAndMonth: string): string => {
+  const [year, month] = yearAndMonth.split("-");
+
+  return `${months[Number(month) - 1]} de ${year}`;
+};
+
 export const formatWhatsAppDate = (date: string): string => {
   const [year, month, day] = date.split("-");
 
-  return `${Number(day)} de ${months[Number(month) - 1]} de ${year}`;
+  return `${Number(day)} de ${formatWhatsAppMonth(`${year}-${month}`)}`;
 };
 
 export const formatWhatsAppLocalDate = ({
   date,
   timeZone,
 }: Readonly<{ date: DateTime.Utc; timeZone: string }>): Option.Option<string> =>
-  Option.map(DateTime.setZoneNamed(date, timeZone), (local) =>
-    formatWhatsAppDate(DateTime.formatIsoDate(local))
+  date.pipe(
+    DateTime.setZoneNamed(timeZone),
+    Option.map((local) => local.pipe(DateTime.formatIsoDate, formatWhatsAppDate))
   );
 
-const echoedCounterpartyLength = 40;
+export const formatWhatsAppTimeZone = (zone: string): string =>
+  zone === "America/Bogota" ? "Bogotá" : (zone.split("/").at(-1)?.replaceAll("_", " ") ?? zone);
+
+const echoedTextLength = 40;
 
 const linkLike = /:\/\/|^www\.|@|[\p{L}\p{N}-]\.\p{L}{2,}/iu;
 
-export const formatWhatsAppCounterparty = (name: string): Option.Option<string> => {
-  const words = name
+export const formatWhatsAppWords = (text: string): string =>
+  text
     .split(/\s+/u)
     .filter((word) => !linkLike.test(word))
     .join(" ")
-    .replaceAll(/[*_~`\p{Cc}]/gu, " ")
+    .replaceAll(/[*_~`\p{Cc}\p{Cf}]/gu, " ")
     .replaceAll(/\s+/gu, " ")
     .trim();
 
-  const echoed = words.slice(0, echoedCounterpartyLength).trim();
+const echoedText = (text: string): string =>
+  Array.from(formatWhatsAppWords(text)).slice(0, echoedTextLength).join("").trim();
+
+export const formatWhatsAppCounterparty = (name: string): Option.Option<string> => {
+  const echoed = echoedText(name);
 
   return /[\p{L}\p{N}]/u.test(echoed) ? Option.some(echoed) : Option.none();
+};
+
+export const quoteWhatsAppText = (text: string): string =>
+  `«${text.replaceAll(/[«»\p{Cc}\p{Cf}]/gu, " ")}»`;
+
+export const quoteUntrustedWhatsAppText = (text: string): string => {
+  const shown = echoedText(text.replaceAll(/[«»\p{Cf}]/gu, " "));
+
+  return quoteWhatsAppText(shown === text.trim() ? shown : `${shown}…`);
 };
 
 export const formatWhatsAppCategory = (id: string): Option.Option<string> =>
@@ -204,6 +232,24 @@ export const formatWhatsAppCategory = (id: string): Option.Option<string> =>
     Option.fromUndefinedOr(listLaunchCategories().find((category) => category.id === id)),
     ({ label }) => label
   );
+
+const maximumTextLength = 4096;
+
+const longText = /\S[^]{2047,4095}(?=\n|$)|\S[^]{0,4095}(?=\s|$)|\S[^]{0,4094}[^\uD800-\uDBFF]/g;
+
+const excerpt = /^[^]{1,200}/u;
+
+const longReviewPrompt = (review: TranscriptText): TranscriptText =>
+  TranscriptText.make(
+    `Revisa arriba el detalle completo. ¿Confirmas estos cambios?\n\n${review.match(excerpt)?.[0].trimEnd() ?? ""}…`
+  );
+
+const messageParts = (text: TranscriptText, hasButton: boolean): ReadonlyArray<string> => {
+  if (text.length <= (hasButton ? maximumReplyButtonBodyLength : maximumTextLength)) return [text];
+  const parts = text.match(longText) ?? [];
+
+  return hasButton ? [...parts, longReviewPrompt(text)] : parts;
+};
 
 export const makeHostedSender = ({
   apiKey,
@@ -235,12 +281,28 @@ export const makeHostedSender = ({
     confirmation: Parameters<WhatsAppDelivery["sendText"]>[0]["confirmation"];
     correlationToken: HostedDeliveryCorrelationToken;
   }>): ReturnType<WhatsAppDelivery["sendText"]> =>
-    client.sendText({
-      businessPhoneNumberId,
-      destination: { recipient, sandboxPhone },
-      text,
-      opaqueCallbackData: Option.some(correlationToken),
-      confirmation,
+    Effect.gen(function* () {
+      const contact = { businessPhoneNumberId, destination: { recipient, sandboxPhone } };
+      const parts = messageParts(text, Option.isSome(confirmation));
+
+      yield* Effect.forEach(
+        parts.slice(0, -1),
+        (part) =>
+          client.sendText({
+            ...contact,
+            text: TranscriptText.make(part),
+            opaqueCallbackData: Option.none(),
+            confirmation: Option.none(),
+          }),
+        { discard: true }
+      );
+
+      return yield* client.sendText({
+        ...contact,
+        text: TranscriptText.make(parts.at(-1) ?? text),
+        opaqueCallbackData: Option.some(correlationToken),
+        confirmation,
+      });
     });
 };
 
@@ -268,19 +330,20 @@ type TemplateSendersService = Readonly<{
 export class TemplateSenders extends Context.Service<TemplateSenders, TemplateSendersService>()(
   "@fidy/server/whatsapp/operations/TemplateSenders"
 ) {
-  static readonly make: Effect.Effect<TemplateSendersService, never, OutboundHttp> = Effect.map(
-    Effect.service(OutboundHttp),
-    (outboundHttp) => ({
-      insight: (configuration: unknown) =>
-        buildInsightTemplateSender({ configuration, outboundHttp }),
-      proactivity: (configuration: unknown) =>
-        buildProactivityTemplateSender({ configuration, outboundHttp }),
-      weeklyQuestion: (configuration: unknown) =>
-        buildWeeklyQuestionSender({ configuration, outboundHttp }),
-      notice: (configuration: NoticeTemplateConfiguration) =>
-        buildNoticeTemplateSender({ configuration, outboundHttp }),
-    })
-  );
+  static readonly make: Effect.Effect<TemplateSendersService, never, OutboundHttp> =
+    OutboundHttp.pipe(
+      Effect.service,
+      Effect.map((outboundHttp) => ({
+        insight: (configuration: unknown) =>
+          buildInsightTemplateSender({ configuration, outboundHttp }),
+        proactivity: (configuration: unknown) =>
+          buildProactivityTemplateSender({ configuration, outboundHttp }),
+        weeklyQuestion: (configuration: unknown) =>
+          buildWeeklyQuestionSender({ configuration, outboundHttp }),
+        notice: (configuration: NoticeTemplateConfiguration) =>
+          buildNoticeTemplateSender({ configuration, outboundHttp }),
+      }))
+    );
 
   static readonly layer: Layer.Layer<TemplateSenders, never, OutboundHttp> = Layer.effect(
     this,

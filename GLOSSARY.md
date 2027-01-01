@@ -42,10 +42,17 @@ _Avoid_: Complete financial record, authoritative ledger, source of truth.
 
 **Transaction**:
 One completed movement of Money, with a direction, optional Counterparty, and Category. Provisional,
-rejected, and cancelled institution movements are neither shown nor made Transactions. It contains
+rejected, and cancelled institution movements are neither shown nor made Transactions. That exclusion
+covers a Connection only: a receipt photo is one movement, whatever payment status it shows. It contains
 normalized financial facts; where those facts came from and the context used to interpret them belong
 to its SourceAttestations.
 _Avoid_: Expense, payment, purchase, movimiento.
+
+**Transaction history cursor**:
+The position after the last Effective Transaction returned for a User, together with the revision
+of that User’s history. If the revision changes between pages, Fidy returns the first page for
+the requested filters and tells the reader to replace all previously loaded rows. Changing page
+size alone keeps the cursor valid.
 
 **Counterparty**:
 The person or organization on the other side of a Transaction, when the captured material identifies
@@ -55,7 +62,7 @@ _Avoid_: Merchant, comercio, vendor, inferred business name, "Sin especificar".
 
 **SourceAttestation**:
 An append-only record of where a Transaction was learned from — a notification email, statement line,
-manual entry, or Connection movement — together with the captured ServiceMarket, locale, IANA time
+receipt photo, manual entry, or Connection movement — together with the captured ServiceMarket, locale, IANA time
 zone, source channel or institution, and interpretation revision needed to explain it later. While
 retained, its historical contents are not rewritten; personal evidence remains only for its documented
 purpose and period and may be suppressed, irreversibly anonymized where appropriate, or deleted when
@@ -85,6 +92,7 @@ group selected from the member the Transaction-owned policy chooses and recomput
 and the addressed member's revision so a correction compare-and-swaps what the read returned.
 History, search, and Dashboard projections consume the same effective facts; the linked originals
 stay retained.
+A Correction changes authority only for the fields it explicitly edits. Amount and Currency travel together, as do Category and its taxonomy revision. Unlinking exposes both originals with their own Corrections.
 _Avoid_: Merged Transaction, canonical Transaction, deduplicated Transaction.
 
 **Category**:
@@ -102,16 +110,17 @@ an explicit Transaction correction.
 _Avoid_: Tag, label, bucket.
 
 **Budget**:
-A positive Money cap on one Category, inheriting its Budget Group Currency and planned separately
-for each calendar month;
+A positive Money cap on one Category, planned separately for each calendar month in the Currency
+that the Budget records for it;
 new monthly plans start with the previous planned amounts without carrying unspent Money forward.
 Only matching outflows contribute, and alerts latch once each at 80% and 100% per month.
 _Avoid_: Limit, goal, target.
 
 **Budget Group**:
 A User-named collection organizing Categories in the budget view. Each Category retains its own
-Budget amount; the group owns one Currency, versioned from an explicitly selected month. Earlier
-months retain their recorded Currency. Changing Currency preserves nominal amounts without conversion.
+Budget amount and Currency. Changing the group's Currency changes it in every member from an explicitly
+selected month until its next Currency change, preserving nominal amounts without conversion. Earlier months retain their recorded
+Currency, and a Budget can join the group only in the Currency its members use in that month.
 _Avoid_: Account, shared cap, envelope.
 
 **RecurringPlan**:
@@ -140,6 +149,15 @@ freezes one complete closed ConfirmationDay and preserves its historical facts.
 _Avoid_: rolling day, active-subscription day.
 
 ### Ingestion
+
+**Shared capacity slot**:
+One place in the fleet-wide pool for a retained email or media item. A full pool can temporarily
+prevent admission even when the User has monthly allowance remaining.
+
+**Capacity reservation**:
+A claim on one shared capacity slot for a particular receipt and expiry. An offer alone reserves
+nothing. The generation distinguishes successive uses of a slot so that a delayed release cannot
+free another receipt's place.
 
 **Ingestion**:
 Turning something the user forwards, uploads, or says into a Transaction. Email, statement,
@@ -207,9 +225,19 @@ then refreshing as frequently as its institution contract and rate budget safely
 events may wake it early but are never financial evidence; polling remains the correctness fallback.
 Coverage and last successful refresh are tracked per Account and summarized for the Connection; an
 Account becomes stale after two expected successful refreshes are missed. Completed Transactions become
-visible as each page commits, concurrent requests share one pending refresh, and only minimal institution
+visible as each Synchronization page commits, concurrent requests share one pending refresh, and only minimal institution
 evidence for hidden provisional movements is retained.
 _Avoid_: Ingestion, real-time feed, import, sync.
+
+**Synchronization page**:
+One batch of movements returned by a SupportedInstitution for one Account. A page may be empty.
+Fidy saves the page’s results and the Account’s Synchronization cursor together. If the commit
+fails, the previous cursor remains in place.
+
+**Synchronization cursor**:
+The position supplied by the institution from which Fidy requests movements for an Account.
+A continuation cursor leads to the next page of the current refresh. When there are no more pages,
+the institution may supply a checkpoint for the next refresh.
 
 **NeedsReviewItem**:
 Something ingestion could not confidently turn into a Transaction, held in a visible queue with
@@ -303,7 +331,8 @@ _Avoid_: Device login, magic-link delivery, WhatsApp approval, token exchange.
 A short-lived authentication bootstrap in which the browser or Fidy app retains a private verifier while an
 established ProviderCredential, WhatsAppIdentity, VerifiedEmailCredential, or SupportRecoveryCase
 approves the pairing for the same stable User. Public references cannot establish a session, and one approved pairing can
-bootstrap one stable-User WebSession.
+bootstrap one stable-User WebSession. A WhatsAppIdentity approves by tapping in WhatsApp the pairing's
+confirmation number, one of the three it offers, which only the starting screen identifies.
 _Avoid_: Magic-link login, device login, WhatsApp login link, recovery session.
 
 **WebSession**:
@@ -321,17 +350,21 @@ truth.
 _Avoid_: Memory, preference, context window, CompactedConversation.
 
 **Hosted Agent Session**:
-A Fidy-owned sequence of hosted Turns for one User separated from the next Hosted Agent Session by
+A Fidy-owned sequence of hosted Turns for one User on either WhatsApp or the User's own Fidy app and
+web, never both. In the app the User starts, reopens and deletes each one by name, and reads it as a
+conversation. A Turn that names none joins the latest one of its channel, unless that one has gone
 at least 15 minutes without activity: its opening, its latest Turn becoming terminal, or a Pending
 Turn starting. A Pending Turn counts as activity from when it started rather than exempting the
 Hosted Agent Session indefinitely, because admission evaluates the boundary while holding the Turn
 lock, so every Pending Turn it can observe was abandoned. It retains the onboarding Consent basis
 accepted when it begins and may continue indefinitely while active.
 Policy or terms updates take effect when the next Hosted Agent Session begins; explicit revocation
-prevents admission of another Turn but does not interrupt a Turn already in progress. User-owned
+prevents admission of another Turn but does not interrupt a Turn already in progress, and a Hosted
+Agent Session begun before a withdrawal is never continued. Its content is forgotten 30 days after
+its last activity, or when the User deletes it; Transactions recorded in it stay. User-owned
 agents do not receive or manage Hosted Agent Sessions.
-_Avoid_: Conversation (the retained conversation crosses Hosted Agent Sessions), WhatsApp service
-window, PAT session, external-agent session.
+_Avoid_: WhatsApp service window, PAT session, external-agent session. What the User reads, and the
+interface behind it, calls it a conversation.
 
 **Queued processing work**:
 One exact same-User durable item admitted under active Processing Consent, with its original expiry,
@@ -344,12 +377,14 @@ _Avoid_: Queue message as permission, grandfathered schedule, perpetual processi
 **Turn**:
 One admitted User request and its serialized hosted attempt within one Hosted Agent Session. It is Pending
 after complete hosted preflight succeeds and the exact User entry is retained; it becomes Completed
-after a visible assistant reply is delivered, Failed after a handled model or delivery failure, or
+after the browser shows the assistant reply or the app receives it, Failed after a handled model or delivery failure, or
 Interrupted when abandoned work is recovered. Completed, Failed, and Interrupted are terminal. A
 terminal Turn may participate in a contiguous Compaction prefix; a Failed or Interrupted Turn
 contributes its exact User entry and a fixed metadata-only terminal marker. Turn identity remains
 unique across Hosted Agent Sessions, and retained Transcript entries carry one sequence that is
-authoritative across Turns rather than restarting per Hosted Agent Session.
+authoritative across Turns rather than restarting per Hosted Agent Session. WhatsApp text that
+arrives while a Turn is Pending waits up to one day and joins the next Turn's single request. A
+confirmation command or a statement always gets its own Turn, and withdrawal discards what still waits.
 _Avoid_: Message, model round, tool call, request.
 
 **Memory**:
@@ -421,8 +456,16 @@ _Avoid_: Support override, recovery answer, identity document, financial proof.
 
 **SupportRecoveryCase**:
 A tracked support decision that uses a User's pre-issued BackupRecoveryCode to approve an existing
-BrowserLoginPairing. Its evidence is closed, metadata-only, and never redefines User ownership.
+BrowserLoginPairing. Successful redemption revokes all prior WebSessions of the recovered User
+when the new session is created. Approval alone leaves existing sessions unchanged.
+Its evidence is closed, metadata-only, and never redefines User ownership.
 _Avoid_: Manual account transfer, support note, identity review, WhatsApp reassociation.
+
+**Initial signup refusal**:
+A person's decision to decline the disclosure before a User exists. It closes the pending signup
+and removes its temporary delivery records. It produces no ConsentRecord and leaves the person
+free to start again with a new offer.
+_Avoid_: Withdrawal, revocation, account deletion.
 
 **ConsentRecord**:
 An append-only entry recording that a stable User agreed to a specific disclosure at a specific UTC
@@ -554,9 +597,15 @@ provider references, and UTC instants. A Wompi attempt groups every Wompi transa
 checkout reference; a store attempt is one server-verified store purchase or renewal, and a store-reported
 refund or revocation ends the paid access it granted. Starting one yields `pending`; any verified approval advances it to
 `succeeded`, and verified provider negatives advance it to `failed` only after Wompi's retry
-opportunity elapses. A bounded renewal retry is a distinct BillingAttempt with the original renewal
+opportunity elapses. A creation that Wompi refuses for a reason proving that no transaction exists
+advances it to `failed` at once. A bounded renewal retry is a distinct BillingAttempt with the original renewal
 Money, Price and calendar; success never regresses.
 _Avoid_: Charge (alone), synchronous payment, settlement promise.
+
+**Monthly allowance**:
+The number of accepted uses of a particular capability included in Free for one Bogotá calendar
+month. Each capability has its own balance. Pro usage does not debit it. Returning to Free in the
+same month preserves earlier Free consumption.
 
 **Paywall**:
 The boundary between permanent Free access and genuine Pro-only capabilities. Transaction browsing

@@ -1,6 +1,7 @@
 import { SubscriptionIntroduction } from "@/ui/components/subscription-introduction";
 import { useAtomSet } from "@effect/atom-react";
-import { InformationCircleIcon, SquareLock02Icon } from "@hugeicons/core-free-icons";
+import InformationCircleIcon from "@hugeicons/core-free-icons/InformationCircleIcon";
+import SquareLock02Icon from "@hugeicons/core-free-icons/SquareLock02Icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Redacted } from "effect";
 import { type FormEvent, type JSX, type RefCallback, useState } from "react";
@@ -91,10 +92,7 @@ const OtpForm = ({
   resend: () => void;
 }>): JSX.Element => (
   <>
-    <div>
-      <h3 className="subscription-form-heading">Verificar código</h3>
-      <p className="subscription-form-description">Ingresa el código para continuar.</p>
-    </div>
+    <h3 className="subscription-form-heading">Verificar código</h3>
     <label className="subscription-field" htmlFor="daviplata-otp">
       Código de verificación
       <span className="subscription-otp">
@@ -141,7 +139,6 @@ const OutcomeMessage = ({
     {stage === "uncertain" || stage === "submission-retry" ? (
       <PaymentFeedback tone="uncertain" title="Resultado sin confirmar">
         <p role="alert">No pudimos confirmar el resultado. No vuelvas a iniciar la autorización.</p>
-        <p>No se presenta como pago fallido.</p>
       </PaymentFeedback>
     ) : null}
     {stage === "submission-retry" ? (
@@ -225,7 +222,7 @@ const useMountedDaviplata = (props: FormProps): Draft & Commands => {
     ...draft,
     stage,
     lifetimeRef,
-    submit: (event) => {
+    submit: (event): void => {
       event.preventDefault();
 
       if (stage === "fields") {
@@ -246,12 +243,12 @@ const useMountedDaviplata = (props: FormProps): Draft & Commands => {
         task.confirm(otp);
       }
     },
-    resend: () => {
+    resend: (): void => {
       draft.setOtp("");
       task.resend();
     },
     retry: task.retry,
-    cancel: () => {
+    cancel: (): void => {
       task.cancel();
     },
   };
@@ -274,22 +271,16 @@ const AuthorizationProgress = ({ stage }: Readonly<{ stage: Stage }>): JSX.Eleme
   </>
 );
 
-const AuthorizationNotes = (): JSX.Element => (
+const AuthorizationNote = (): JSX.Element => (
   <div className="subscription-authorization-notes">
     <p className="subscription-authorization-note">
       <span className="subscription-note-icon" aria-hidden="true">
         <HugeiconsIcon icon={InformationCircleIcon} size={26} strokeWidth={1.5} />
       </span>
       <span>
-        <strong>No cierres ni recargues esta página:</strong> el código y la autorización no pueden
-        recuperarse al volver.
+        No cierres ni recargues esta página: la autorización no puede recuperarse. Fidy nunca
+        conserva tu documento, número de DaviPlata ni código.
       </span>
-    </p>
-    <p className="subscription-authorization-note">
-      <span className="subscription-note-icon" aria-hidden="true">
-        <HugeiconsIcon icon={SquareLock02Icon} size={26} strokeWidth={1.5} />
-      </span>
-      <span>Fidy nunca conserva tu documento, número de DaviPlata ni código.</span>
     </p>
   </div>
 );
@@ -350,7 +341,7 @@ export const DaviplataEnrollmentForm = (props: FormProps): JSX.Element => {
         </Button>
       ) : null}
       <OutcomeMessage stage={stage} retry={interaction.retry} />
-      <AuthorizationNotes />
+      <AuthorizationNote />
     </form>
   );
 };

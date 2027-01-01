@@ -9,6 +9,8 @@ export type Palette = Readonly<{
   primaryBorder: string;
   primaryPressedBorder: string;
   secondaryPressed: string;
+  selected: string;
+  bubble: string;
   canvas: string;
   surface: string;
   raised: string;
@@ -20,8 +22,17 @@ export type Palette = Readonly<{
   success: string;
   warning: string;
   error: string;
+  successForeground: string;
+  successSubtle: string;
   errorForeground: string;
   errorSubtle: string;
+  warningForeground: string;
+  warningSubtle: string;
+  informationForeground: string;
+  informationSubtle: string;
+  disabledFill: string;
+  disabledForeground: string;
+  disabledBorder: string;
   information: string;
   pending: string;
   onPastel: string;
@@ -56,6 +67,8 @@ export const palettes: Readonly<Record<ColorScheme, Palette>> = {
     primaryBorder: "#141414",
     primaryPressedBorder: "#141414",
     secondaryPressed: "#E8DED5",
+    selected: "#FAE3D9",
+    bubble: "#CDEB9C",
     canvas: "#FFFAF6",
     surface: "#FFFFFF",
     raised: "#FFFFFF",
@@ -65,8 +78,17 @@ export const palettes: Readonly<Record<ColorScheme, Palette>> = {
     borderControl: "#76716B",
     focus: "#141414",
     ...pastels,
+    successForeground: "#36531D",
+    successSubtle: "#EDF6E1",
     errorForeground: "#9F2723",
     errorSubtle: "#FDEAE7",
+    warningForeground: "#6B4200",
+    warningSubtle: "#FFF0D1",
+    informationForeground: "#245B84",
+    informationSubtle: "#E6F1FA",
+    disabledFill: "#E7E2DD",
+    disabledForeground: "#514D48",
+    disabledBorder: "#76716B",
     chart,
   },
   dark: {
@@ -76,6 +98,8 @@ export const palettes: Readonly<Record<ColorScheme, Palette>> = {
     primaryBorder: brandGreen,
     primaryPressedBorder: "#6BA414",
     secondaryPressed: "#383838",
+    selected: "#403029",
+    bubble: brandGreen,
     canvas: "#141414",
     surface: "#202020",
     raised: "#2E2E2E",
@@ -85,8 +109,17 @@ export const palettes: Readonly<Record<ColorScheme, Palette>> = {
     borderControl: "#858585",
     focus: "#FFF6EF",
     ...pastels,
+    successForeground: "#B8E384",
+    successSubtle: "#213119",
     errorForeground: "#FFB0A8",
     errorSubtle: "#3B2323",
+    warningForeground: "#F5CF80",
+    warningSubtle: "#352A17",
+    informationForeground: "#A8D5F5",
+    informationSubtle: "#1B2E3D",
+    disabledFill: "#363636",
+    disabledForeground: "#A2A2A2",
+    disabledBorder: "#858585",
     chart,
   },
 };
@@ -125,3 +158,5 @@ export const spacing = { xs: 4, sm: 8, md: 16, lg: 24, xl: 32 } as const;
 export const rounded = { label: 8, control: 12, card: 20, full: 9999 } as const;
 
 export const control = { minimumHeight: 44, recordRowHeight: 56 } as const;
+
+export const focusRing = 2;

@@ -1,74 +1,74 @@
 import { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
 import { Effect, Option, Schema } from "effect";
 import {
-  CategoryId,
   CategoryKeyword,
-  CategoryLabel,
+  type CategoryLabel,
+  CategoryReference,
   KeywordRuleId,
   maximumKeywordRulesPerUser,
 } from "~/categories/model.pure";
-import type { KeywordRuleOutcome } from "~/categories/categories-contract";
+import { CategoriesUnavailable, type KeywordRuleOutcome } from "~/categories/categories-contract";
+import { currentCategoryRelease, interpretCategory } from "~/categories/decisions.pure";
 
-const RuleSnapshot = Schema.Struct({
-  id: KeywordRuleId,
-  keyword: CategoryKeyword,
-  category_id: CategoryId,
-  created_at_ms: Schema.Int,
-  updated_at_ms: Schema.Int,
-});
-
-const CategorySnapshot = Schema.Struct({
-  id: CategoryId,
-  label: CategoryLabel,
-  display_order: Schema.Int,
-});
-
-const Snapshot = Schema.Struct({
-  rules: Schema.Array(RuleSnapshot),
-  categories: Schema.Array(CategorySnapshot),
-});
-
-type Snapshot = typeof Snapshot.Type;
+const Snapshot = Schema.Array(
+  Schema.Struct({
+    id: KeywordRuleId,
+    keyword: CategoryKeyword,
+    category_id: CategoryReference.fields.categoryId,
+    category_revision: CategoryReference.fields.revision,
+    created_at_ms: Schema.Int,
+    updated_at_ms: Schema.Int,
+  })
+);
 
 const quoted = Schema.encodeSync(Schema.fromJsonString(Schema.String));
 
-const exactEffect = (outcome: KeywordRuleOutcome, snapshot: Snapshot): string => {
-  const previous = Option.fromUndefinedOr(
-    snapshot.rules.find((rule) => rule.id === outcome.ruleId)
+const futureOnly = "Solo afecta los próximos registros; los ya guardados no cambian.";
+
+const labelOf = (
+  reference: CategoryReference
+): Effect.Effect<CategoryLabel, CategoriesUnavailable> =>
+  Effect.fromOption(
+    Option.map(
+      interpretCategory({ release: currentCategoryRelease, reference }),
+      ({ label }) => label
+    ),
+    () => new CategoriesUnavailable()
   );
 
-  const before = Option.match(previous, {
-    onNone: () => "ausente",
-    onSome: (rule) => `${quoted(rule.keyword)}, categoría ${rule.category_id}`,
+const exactEffect = Effect.fn(function* (
+  outcome: KeywordRuleOutcome,
+  snapshot: typeof Snapshot.Type
+) {
+  const previous = snapshot.find((rule) => rule.id === outcome.ruleId);
+
+  if (previous === undefined) return yield* new CategoriesUnavailable();
+
+  const before = yield* labelOf({
+    revision: previous.category_revision,
+    categoryId: previous.category_id,
   });
 
   if (outcome.operation === "categories.deleteKeywordRule") {
-    return `Eliminar la regla ${outcome.ruleId}: ${before}. Solo afecta capturas futuras; no cambia Transacciones existentes.`;
+    return `Eliminar la regla de ${quoted(previous.keyword)}, que clasifica en ${before}. ${futureOnly}`;
   }
 
-  const target = Option.fromUndefinedOr(
-    snapshot.categories.find((category) => category.id === outcome.categoryId)
-  );
+  const after = yield* labelOf(outcome.category);
+  const keyword = outcome.keyword === previous.keyword ? "" : ` por ${quoted(outcome.keyword)}`;
+  const category = after === before ? `sigue en ${after}` : `pasa de ${before} a ${after}`;
 
-  const category = Option.match(target, {
-    onNone: () => "ausente",
-    onSome: (value) => `${quoted(value.label)} (${value.id})`,
-  });
-
-  return `Reemplazar la regla ${outcome.ruleId}: ${before} por la palabra clave ${quoted(outcome.keyword)} y la categoría ${category}. Solo afecta capturas futuras; no cambia Transacciones existentes.`;
-};
+  return `Cambiar la regla de ${quoted(previous.keyword)}${keyword}: ${category}. ${futureOnly}`;
+});
 
 export const localRuleReview = Effect.fn(function* (user: string, outcome: KeywordRuleOutcome) {
   const sql = yield* SqliteClient;
 
-  const snapshot = yield* Schema.decodeUnknownEffect(Snapshot)({
-    rules:
-      yield* sql`SELECT id,keyword,category_id,created_at_ms,updated_at_ms FROM keyword_rules WHERE user_id=${user} ORDER BY id LIMIT ${maximumKeywordRulesPerUser + 1}`,
-    categories: yield* sql`SELECT id,label,display_order FROM categories ORDER BY id LIMIT 101`,
-  });
+  const snapshot = yield* Schema.decodeUnknownEffect(Snapshot)(
+    yield* sql`SELECT id,keyword,category_id,category_revision,created_at_ms,updated_at_ms FROM keyword_rules WHERE user_id=${user} ORDER BY id LIMIT ${maximumKeywordRulesPerUser + 1}`
+  );
 
   return {
     revision: yield* Schema.encodeEffect(Schema.fromJsonString(Snapshot))(snapshot),
-    effect: exactEffect(outcome, snapshot),
+    effect: yield* exactEffect(outcome, snapshot),
   };
 });

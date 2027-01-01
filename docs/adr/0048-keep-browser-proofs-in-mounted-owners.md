@@ -1,9 +1,12 @@
 # Keep browser proofs and one-time disclosures in mounted owners
 
 Browser Login and provider authentication retain secrets in private mounted command owners.
-Handoffs carry only public references, and the clean return page leaves authenticated polling to
-the original opener. Restart and navigation retire provider attempts. Provider popups are isolated
-and require their own close or a User action. Preserve the rate cadence across phases and retries.
+Handoffs carry only public references. The clean return page announces itself with one fixed,
+data-free message on a same-origin BroadcastChannel and closes; the original opener owns the
+authenticated status reads. That message only wakes the opener: it grants nothing, the server's
+status answer stays the sole authority, and a slower backup read covers a missing or lost message.
+Restart and navigation retire provider attempts. Provider popups are isolated and require their own
+close or a User action. Preserve the minimum rate cadence across phases, wake-ups and retries.
 
 OAuth and PAT review links select records without approving them or conferring ordinary product
 access. The reviewed action binds the retained grant. Pairing approval keeps the bearer in the
@@ -27,8 +30,8 @@ submission with an uncertain outcome may use the same request identity inside it
 authorization lifetime without requesting another OTP. A Nequi bearer is borrowed only within its
 consumer and cleared on every exit. Authority to use a source cannot establish payment settlement.
 
-The hosted conversation is mounted across independently authorized product routes. A visibility
-receipt follows commit of the precise reply text in an active, visible document. Unresolved work
+The browser's hosted conversation is mounted across independently authorized product routes. Its
+visibility receipt follows commit of the precise reply text in an active, visible document. Unresolved work
 blocks new submissions. Acceptance clears the disabled draft without claiming visible delivery.
 
 The DaviPlata recurring adapter fixes the document kind to `CC`, the only kind evidenced for the

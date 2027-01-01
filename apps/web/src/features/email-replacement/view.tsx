@@ -1,5 +1,3 @@
-import { Mail01Icon } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
 import { type FormEvent, type JSX, type RefCallback, useState } from "react";
 import { Alert, AlertDescription, AlertTitle } from "@/ui/components/alert";
 import { Button } from "@/ui/components/button";
@@ -223,16 +221,8 @@ export const EmailReplacementView = ({
   ...props
 }: EmailReplacementViewProps): JSX.Element => (
   <section aria-label="Correo de acceso" className="settings-section" ref={lifecycleRef}>
-    <div className="settings-section-icon" aria-hidden="true">
-      <HugeiconsIcon icon={Mail01Icon} size={30} strokeWidth={1.5} />
-    </div>
     <div className="settings-section-body">
       <h2 className="settings-section-title">Correo verificado</h2>
-      <p className="settings-section-description">
-        Si ya tienes un correo verificado, seguirá activo hasta verificar el nuevo.
-        <br />
-        Iniciar sesión con Google o Microsoft no establece este correo.
-      </p>
       <div className="settings-section-actions">{replacementContent(props)}</div>
     </div>
   </section>

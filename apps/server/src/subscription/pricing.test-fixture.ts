@@ -1,99 +1,34 @@
-import type { StoreReleaseEnvironment } from "~/runtime/sqlite/sqlite-contract";
-import { Pricing } from "./subscription-runtime";
+import { DurableObject } from "cloudflare:workers";
+import { Option } from "effect";
+import { settledRowsOf } from "~/test-support/settled-rows.test-fixture";
+import { Pricing as ProductionPricing } from "./subscription-runtime";
 
-const restrictAt = 0.8;
+type PricingEnvironment = ConstructorParameters<typeof ProductionPricing>[1];
 
-const unavailable = 503;
+export class Pricing extends DurableObject<PricingEnvironment> {
+  private readonly settledRows = settledRowsOf(this.ctx.storage);
+  private readonly production = new ProductionPricing(this.ctx, this.env);
 
-const unexpected = 500;
-
-export class PricingFixture extends Pricing {
-  private readonly storage: DurableObjectStorage;
-  private readonly ceilingBytes: number;
-  constructor(state: DurableObjectState, env: StoreReleaseEnvironment) {
-    super(state, env);
-    this.storage = state.storage;
-    this.ceilingBytes = Number(env.SQLITE_STORE_CAPACITY_BYTES);
-  }
-  private inspectRecovery(): Promise<Response> {
-    const rows = this.storage.sql
-      .exec(
-        "SELECT request,price_id,outcome,next_check_ms FROM price_registrations ORDER BY operation_id"
-      )
-      .toArray();
-
-    return this.storage.getAlarm().then((alarm) => Response.json({ alarm, rows }));
-  }
-  private recoveryFixture(request: Request): Promise<Response> {
-    switch (new URL(request.url).pathname) {
-      case "/fixture/forget-registration-wake":
-        this.storage.sql.exec("UPDATE price_registrations SET next_check_ms=NULL");
-
-        return this.storage.deleteAlarm().then(() => new Response(null, { status: 204 }));
-      case "/fixture/drop-alarm":
-        return this.storage.deleteAlarm().then(() => new Response(null, { status: 204 }));
-      case "/fixture/inspect-recovery":
-        return this.inspectRecovery();
-      case "/billing/registration-outcome":
-        return request
-          .text()
-          .then((body) =>
-            this.storage
-              .put("last-probe", body)
-              .then(() => new Response(null, { status: unavailable }))
-          );
-      case "/fixture/last-probe":
-        return this.storage.get<string>("last-probe").then((body) => new Response(body ?? "null"));
-
-      default:
-        return super.fetch(request);
-    }
-  }
   override fetch(request: Request): Promise<Response> {
-    switch (new URL(request.url).pathname) {
-      case "/fixture/restrict-growth": {
-        return request.arrayBuffer().then(() => {
-          const sql = this.storage.sql;
-          const healthyBytes = sql.databaseSize;
-          let index = 0;
+    return Option.getOrElse(this.settledRows.answer(request), () => this.production.fetch(request));
+  }
 
-          while (sql.databaseSize < this.ceilingBytes * restrictAt) {
-            const id =
-              "98000000-0000-4000-8000-" + String(++index).padStart("000000000000".length, "0");
+  override alarm(): Promise<void> {
+    return this.production.alarm();
+  }
+}
 
-            sql.exec(
-              "INSERT INTO prices(id,terms) SELECT ?,json_set(terms,'$.id',?) FROM prices WHERE id='22700000-0000-4000-8000-000000000001'",
-              id,
-              id
-            );
-          }
+export class UserStore extends DurableObject {
+  override fetch(request: Request): Promise<Response> {
+    const { sql } = this.ctx.storage;
 
-          return Response.json({
-            healthyBytes,
-            pressureBytes: sql.databaseSize,
-            ceilingBytes: this.ceilingBytes,
-          });
-        });
-      }
+    return request.text().then((body) => {
+      sql.exec("CREATE TABLE IF NOT EXISTS asked(url TEXT,body TEXT)");
+      sql.exec("INSERT INTO asked VALUES(?,?)", request.url, body);
 
-      case "/fixture/fail-before-receipt":
-        this.storage.sql.exec(
-          "CREATE TRIGGER fixture_abort BEFORE INSERT ON price_publications BEGIN SELECT RAISE(ABORT, 'fixture'); END"
-        );
-
-        return super.fetch(new Request("https://pricing.internal/publish", request)).finally(() => {
-          this.storage.sql.exec("DROP TRIGGER fixture_abort");
-        });
-      case "/fixture/lose-response": {
-        return super
-          .fetch(new Request("https://pricing.internal/publish", request))
-          .then(
-            (response) => new Response(null, { status: response.ok ? unavailable : unexpected })
-          );
-      }
-
-      default:
-        return this.recoveryFixture(request);
-    }
+      return new Response(`{"request":${body},"outcome":"committed"}`, {
+        headers: { "content-type": "application/json" },
+      });
+    });
   }
 }

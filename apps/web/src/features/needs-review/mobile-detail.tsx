@@ -1,4 +1,4 @@
-import { ArrowLeft01Icon } from "@hugeicons/core-free-icons";
+import ArrowLeft01Icon from "@hugeicons/core-free-icons/ArrowLeft01Icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Option } from "effect";
 import type { JSX, ReactNode } from "react";
@@ -42,7 +42,10 @@ export const MobileReviewDetail = ({
         </SheetClose>
       </div>
       <div
-        key={Option.getOrUndefined(Option.map(item, (selected) => selected.id))}
+        key={item.pipe(
+          Option.map((selected) => selected.id),
+          Option.getOrUndefined
+        )}
         className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
       >
         {children}

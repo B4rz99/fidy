@@ -8,9 +8,12 @@ import {
 import { cliDistributionResponse } from "~/cli-distribution/cli-distribution-runtime";
 import { appLoginPaths, browserLoginPaths, loginPairingPaths } from "~/browser-login/declarations";
 import {
-  microsoftProviderPaths,
+  appProviderPaths,
+  appleAppProviderPaths,
+  appleProviderPaths,
   providerLinkPaths,
   providerPaths,
+  webProviderPaths,
 } from "~/provider-authentication/declarations";
 import { oauthPaths } from "~/oauth-agents/declarations";
 import { whatsappConnectionPaths } from "~/onboarding/declarations";
@@ -25,7 +28,7 @@ import { deriveAnonymousSource } from "~/anonymous-admission/anonymous-admission
 import { keywordRulePath, listCategoriesPath } from "~/categories/declarations";
 import { atomicBatchOperation } from "~/operations/declarations";
 import { emailReplacementOperations } from "~/email-authentication/operations";
-import { statementStagingPath } from "~/ingestion/declarations";
+import { statementStagingPath, submittedFileId } from "~/ingestion/declarations";
 import { paymentEnrollmentTransport } from "~/subscription/runtime";
 import { transactionMethods, ownsTransactionPath as transactionPath } from "~/transactions/runtime";
 import { ownsMemoryPath as memoryPath } from "~/memory/runtime";
@@ -45,6 +48,7 @@ import { hasBrowserCarrier } from "~/web-session/web-session";
 import { canonicalMethods, canonicalOperation, canonicalRoute } from "~/routing/routing";
 import { bancolombiaSandboxResponse } from "~/bancolombia-sandbox/bancolombia-sandbox";
 import { connectionCallbackPath } from "~/connections/connections-contract";
+import { logoutEverywherePath } from "~/web-session/declarations";
 
 type PublicEnvironment = WorkerTelemetryEnvironment & {
   readonly BROWSER_ORIGIN: string;
@@ -125,6 +129,14 @@ const unauthenticated = (): Response =>
     }
   );
 
+const appleFormPostOrigin = "https://appleid.apple.com";
+
+const acceptedOrigin = (request: Request, origin: string, browserOrigin: string): boolean =>
+  origin === browserOrigin ||
+  (origin === appleFormPostOrigin &&
+    request.method === "POST" &&
+    new URL(request.url).pathname === appleProviderPaths.callback);
+
 const forbiddenOrigin = (): Response =>
   Response.json({ status: "forbidden_origin" }, { status: 403 });
 
@@ -202,6 +214,19 @@ const categoryAuthorizationFailure = (
   return Option.some(unauthenticated());
 };
 
+const appProviderPosts: ReadonlyArray<string> = [
+  ...Object.values(appProviderPaths).flatMap(({ start, status, complete }) => [
+    start,
+    status,
+    complete,
+  ]),
+  ...Object.values(appleAppProviderPaths),
+];
+
+const appProviderAuthorizations: ReadonlyArray<string> = Object.values(appProviderPaths).map(
+  ({ authorize }) => authorize
+);
+
 const callbackPath = "/providers/kapso/callback";
 
 const wompiBillingEventPath = "/providers/wompi/billing-events";
@@ -210,6 +235,7 @@ const pairingPaths = [
   browserLoginPaths.start,
   browserLoginPaths.redeem,
   "/web/session/logout",
+  logoutEverywherePath,
 ] as const;
 
 const userPath = "/user";
@@ -218,6 +244,9 @@ const hostedBrowserPaths = new Set<string>([
   "/web/hosted-turns",
   "/web/hosted-turns/delivery",
   "/web/hosted-turns/progress",
+  "/web/hosted-turns/conversations",
+  "/web/hosted-turns/conversation",
+  "/web/hosted-turns/conversation/forget",
 ]);
 
 const enrollmentPath = (path: string): boolean => Option.isSome(paymentEnrollmentTransport(path));
@@ -236,7 +265,7 @@ const erasureSupportPath = "/internal/titular-erasure";
 const supportRecoveryPath = "/internal/support-recovery";
 
 const refundMethods = (path: string): ReadonlyArray<string> =>
-  path === refundSupportBasePath ? ["POST"] : ["GET"];
+  path === refundSupportBasePath ? ["POST"] : ["GET", "POST"];
 
 const refundSupportPath = (path: string): boolean =>
   path === refundSupportBasePath || refundSupportReadPath.test(path);
@@ -245,6 +274,16 @@ const emailAuthenticationPaths = [
   "/web/email/authentication/start",
   "/web/email/authentication/complete",
 ] as const;
+
+const webProviderPosts = Object.values(webProviderPaths).flatMap(({ start, status, complete }) => [
+  start,
+  status,
+  complete,
+]);
+
+const webProviderCallbacks: ReadonlyArray<string> = Object.values(webProviderPaths).map(
+  ({ callback }) => callback
+);
 
 const postPaths = new Set<string>([
   callbackPath,
@@ -259,15 +298,11 @@ const postPaths = new Set<string>([
   betaProPath,
   pricePublicationPath,
   "/web/privacy/erasure",
-  microsoftProviderPaths.start,
-  microsoftProviderPaths.status,
-  microsoftProviderPaths.complete,
-  providerPaths.start,
-  providerPaths.status,
-  providerPaths.complete,
+  ...webProviderPosts,
   ...emailAuthenticationPaths,
   ...pairingPaths,
   ...Object.values(appLoginPaths),
+  ...appProviderPosts,
   statementStagingPath,
   ...hostedBrowserPaths,
 ]);
@@ -277,12 +312,7 @@ const browserMutationPaths = new Set<string>([
   ...Object.values(providerLinkPaths),
   ...Object.values(whatsappConnectionPaths),
   ...replacementPaths,
-  microsoftProviderPaths.start,
-  microsoftProviderPaths.status,
-  microsoftProviderPaths.complete,
-  providerPaths.start,
-  providerPaths.status,
-  providerPaths.complete,
+  ...webProviderPosts,
   ...emailAuthenticationPaths,
   ...pairingPaths,
   statementStagingPath,
@@ -307,11 +337,11 @@ const ownedPaths = new Set<string>([
   connectionCallbackPath,
   browserSessionBindingPath,
   providerPaths.disclosure,
-  microsoftProviderPaths.callback,
-  providerPaths.callback,
+  ...webProviderCallbacks,
   "/health",
   listCategoriesPath,
   userPath,
+  ...appProviderAuthorizations,
   ...postPaths,
 ]);
 
@@ -322,13 +352,17 @@ const dedicatedBrowserPath = (path: string): boolean =>
   Option.isSome(connectionBrowserTransport(path)) ||
   Option.isSome(processingConsentTransport(path));
 
+const filePath = (path: string): boolean => Option.isSome(submittedFileId(path));
+
+const directPath = (path: string): boolean => filePath(path) || transactionPath(path);
+
 const ownedPath = (path: string): boolean =>
   dedicatedBrowserPath(path) ||
   oauthPath(path) ||
   ownedPaths.has(path) ||
   refundSupportPath(path) ||
   enrollmentPath(path) ||
-  transactionPath(path) ||
+  directPath(path) ||
   patRoute(path) ||
   canonicalRoute(path);
 
@@ -354,7 +388,11 @@ const specialMethods = (path: string): Option.Option<ReadonlyArray<string>> => {
 
   if (Option.isSome(browserTransport)) return Option.some([browserTransport.value.method]);
 
+  if (filePath(path)) return Option.some(["PUT"]);
+
   if (oauthPath(path)) return Option.some(oauthMethods(path));
+
+  if (path === appleProviderPaths.callback) return Option.some(["GET", "POST"]);
 
   if (refundSupportPath(path)) return Option.some(refundMethods(path));
 
@@ -396,6 +434,7 @@ const providerHeaders = (request: Request, path: string): Headers =>
 
 const cookieForwardPaths = new Set<string>([
   "/web/session/logout",
+  logoutEverywherePath,
   rotateRecoveryPath,
   ...Object.values(providerLinkPaths),
   ...Object.values(whatsappConnectionPaths),
@@ -432,7 +471,12 @@ const forwardsSession = (request: Request, path: string): boolean =>
   (path === listCategoriesPath && request.headers.has("cookie"));
 
 const credentialPath = (path: string): boolean =>
-  path === userPath || path === appLoginPaths.logout || transactionPath(path) || memoryPath(path);
+  path === userPath ||
+  hostedBrowserPaths.has(path) ||
+  path === appLoginPaths.logout ||
+  filePath(path) ||
+  transactionPath(path) ||
+  memoryPath(path);
 
 const browserHeldSessionBearer = (request: Request): boolean =>
   request.headers.has("origin") &&
@@ -477,6 +521,14 @@ const directHeaders = (request: Request, path: string): Option.Option<Headers> =
   return Option.none();
 };
 
+const copyHeaders = (request: Request, headers: Headers, names: ReadonlyArray<string>): void => {
+  for (const name of names) {
+    const value = request.headers.get(name);
+
+    if (value !== null) headers.set(name, value);
+  }
+};
+
 const fallbackHeaders = (request: Request, path: string): Headers => {
   if (forwardsSession(request, path)) {
     const headers = new Headers({
@@ -494,7 +546,10 @@ const fallbackHeaders = (request: Request, path: string): Headers => {
     return headers;
   }
 
-  return new Headers(request.headers);
+  const headers = new Headers();
+  copyHeaders(request, headers, ["authorization", "content-type", "cookie", "origin"]);
+
+  return headers;
 };
 
 const oauthHeaders = (request: Request, path: string): Headers => {
@@ -506,7 +561,7 @@ const oauthHeaders = (request: Request, path: string): Headers => {
   }
 
   if (path === oauthPaths.mcp) {
-    for (const name of [
+    copyHeaders(request, headers, [
       "authorization",
       "accept",
       "origin",
@@ -514,11 +569,7 @@ const oauthHeaders = (request: Request, path: string): Headers => {
       "mcp-session-id",
       "mcp-method",
       "mcp-name",
-    ]) {
-      const value = request.headers.get(name);
-
-      if (value !== null) headers.set(name, value);
-    }
+    ]);
   }
 
   return headers;
@@ -604,8 +655,8 @@ const preservesCoreQuery = (path: string): boolean =>
   transactionPath(path) ||
   canonicalRoute(path) ||
   dedicatedBrowserPath(path) ||
-  path === providerPaths.callback ||
-  path === microsoftProviderPaths.callback;
+  webProviderCallbacks.includes(path) ||
+  appProviderAuthorizations.includes(path);
 
 const patSourcePath = (path: string): boolean =>
   path === "/pat-pairings" || path === "/pat-pairings/claim";
@@ -618,8 +669,9 @@ const anonymousSourceHeader = (path: string): string =>
 const needsProviderSource = (path: string): boolean =>
   [
     ...loginPairingPaths,
-    ...Object.values(providerPaths),
-    ...Object.values(microsoftProviderPaths),
+    ...Object.values(webProviderPaths).flatMap((paths) => Object.values(paths)),
+    ...appProviderPosts,
+    ...appProviderAuthorizations,
   ].some((owned) => owned === path);
 
 const coreRequest = (
@@ -728,13 +780,15 @@ const oauthBrowserPath = (path: string): boolean =>
     oauthPaths.revokeAll,
   ].some((owned) => owned === path);
 
-const bearerUserRead = (request: Request, path: string): boolean =>
-  path === userPath && request.headers.has("authorization") && !request.headers.has("cookie");
+const appBearerRequest = (request: Request, path: string): boolean =>
+  (path === userPath || hostedBrowserPaths.has(path)) &&
+  request.headers.has("authorization") &&
+  !request.headers.has("cookie");
 
 const requiresBrowserOrigin = (request: Request, path: string): boolean =>
   dedicatedBrowserPath(path) ||
   oauthBrowserPath(path) ||
-  (sessionPaths.has(path) && !bearerUserRead(request, path)) ||
+  (sessionPaths.has(path) && !appBearerRequest(request, path)) ||
   enrollmentPath(path) ||
   (cookieAdmittedPath(path) && request.headers.has("cookie")) ||
   patBrowserRoute(path);
@@ -745,7 +799,9 @@ const mixedConsentCredentials = (request: Request, path: string): boolean =>
   request.headers.has("cookie");
 
 const appPath = (path: string): boolean =>
-  Object.values(appLoginPaths).some((owned) => owned === path);
+  filePath(path) ||
+  Object.values(appLoginPaths).some((owned) => owned === path) ||
+  appProviderPosts.includes(path);
 
 const browserCarrierOnAppPath = (request: Request, path: string): boolean =>
   appPath(path) && hasBrowserCarrier(request);
@@ -919,7 +975,7 @@ const fetchEffect = (
 
     const origin = Option.fromNullishOr(request.headers.get("origin"));
 
-    if (Option.exists(origin, (value) => value !== browserOrigin.value)) {
+    if (Option.exists(origin, (value) => !acceptedOrigin(request, value, browserOrigin.value))) {
       return applyApiPolicy(forbiddenOrigin(), browserOrigin.value, origin);
     }
 

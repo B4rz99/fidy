@@ -1,10 +1,9 @@
+import { matchesCardVoid } from "~/subscription/decisions.pure";
 import { Effect, Option, Schema } from "effect";
 import { OutboundHttpRequest } from "~/outbound-http/declarations";
 import { type OutboundHttpService } from "~/outbound-http/operations";
 import { type RefundAttemptId } from "~/subscription/model.pure";
 import { WompiTransactionId } from "./wompi-model";
-
-const maximumReferenceLength = 128;
 
 const successMinimum = 200;
 
@@ -13,9 +12,12 @@ const successMaximumExclusive = 300;
 const RefundBody = Schema.fromJsonString(
   Schema.Struct({
     transaction_id: WompiTransactionId,
+    region: Schema.Literal("CO"),
+    currency: Schema.Literal("COP"),
     amount_in_cents: Schema.Int,
-    reference: Schema.String,
-    reason: Schema.String,
+    total_freeze_amount: Schema.Int,
+    idempotency_key: Schema.String,
+    references: Schema.Array(Schema.String),
   })
 );
 
@@ -23,15 +25,10 @@ const RefundResponse = Schema.fromJsonString(
   Schema.Struct({
     data: Schema.Struct({
       id: Schema.Int.check(Schema.isGreaterThan(0)),
-      v2_refund_id: Schema.optionalKey(
-        Schema.NullOr(
-          Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(maximumReferenceLength))
-        )
-      ),
       status: Schema.Literals(["APPROVED", "DECLINED", "CANCELLED", "ERROR", "PENDING"]),
       transaction_id: WompiTransactionId,
       amount_in_cents: Schema.Int,
-      reference: Schema.String,
+      references: Schema.Array(Schema.String),
     }),
   })
 );
@@ -57,15 +54,12 @@ export type RefundSubmission = Readonly<{
   originalCents: number;
   originalReference: string;
   sourceId: number;
-  reason: string;
 }>;
 
 export type RefundEvidence = Readonly<{
   providerId: string;
   status: "APPROVED" | "DECLINED" | "CANCELLED" | "VOIDED";
 }>;
-
-const refundReference = (id: RefundAttemptId): string => `fidy-refund-${id}`;
 
 const parseRefund = (
   body: Uint8Array,
@@ -76,14 +70,15 @@ const parseRefund = (
       if (
         data.transaction_id !== input.transactionId ||
         data.amount_in_cents !== input.amountInCents ||
-        data.reference !== refundReference(input.id)
+        data.references.length !== 1 ||
+        data.references[0] !== input.id
       ) {
         return Option.none();
       }
 
       if (data.status === "ERROR" || data.status === "PENDING") return Option.none();
 
-      return Option.some({ providerId: data.v2_refund_id ?? String(data.id), status: data.status });
+      return Option.some({ providerId: String(data.id), status: data.status });
     }),
     Effect.tapError(Effect.logDebug),
     Effect.orElseSucceed(Option.none)
@@ -95,12 +90,7 @@ const parseVoid = (
 ): Effect.Effect<Option.Option<RefundEvidence>> =>
   Schema.decodeEffect(VoidResponse)(new TextDecoder().decode(body)).pipe(
     Effect.map(({ data }) =>
-      data.id === input.transactionId &&
-      data.status === "VOIDED" &&
-      data.amount_in_cents === input.originalCents &&
-      data.reference === input.originalReference &&
-      data.currency === "COP" &&
-      data.payment_source_id === input.sourceId
+      matchesCardVoid({ input, data })
         ? Option.some({ providerId: data.id, status: "VOIDED" as const })
         : Option.none()
     ),
@@ -117,9 +107,12 @@ export const submitCorrection = ({
   Effect.gen(function* () {
     const body = yield* Schema.encodeEffect(RefundBody)({
       transaction_id: input.transactionId,
+      region: "CO",
+      currency: "COP",
       amount_in_cents: input.amountInCents,
-      reference: refundReference(input.id),
-      reason: input.reason,
+      total_freeze_amount: input.amountInCents,
+      idempotency_key: input.id,
+      references: [input.id],
     });
 
     const response = yield* http.execute(

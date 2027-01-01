@@ -1,16 +1,8 @@
-import { CategoryId, DashboardPeriod } from "@fidy/server/client";
-import { Match, Option, Schema } from "effect";
+import { Option, Schema } from "effect";
 
 export const Inicio = Schema.TaggedStruct("inicio", {});
 
-const movimientosFilter = {
-  category: Schema.optionalKey(CategoryId),
-  period: Schema.optionalKey(DashboardPeriod),
-};
-
-export const Movimientos = Schema.TaggedStruct("movimientos", movimientosFilter);
-
-export const MovimientosFilter = Schema.Struct(movimientosFilter);
+export const Movimientos = Schema.TaggedStruct("movimientos", {});
 
 export const Registrar = Schema.TaggedStruct("registrar", {});
 
@@ -18,12 +10,36 @@ export const Presupuestos = Schema.TaggedStruct("presupuestos", {});
 
 export const Asistente = Schema.TaggedStruct("asistente", {});
 
-export const AppRoute = Schema.Union([Inicio, Movimientos, Registrar, Presupuestos, Asistente]);
+export const Ajustes = Schema.TaggedStruct("ajustes", {});
+
+export const Correccion = Schema.TaggedStruct("correccion", {});
+
+export const PorRevisar = Schema.TaggedStruct("por-revisar", {});
+
+export const Presupuesto = Schema.TaggedStruct("presupuesto", {});
+
+export const Recurrentes = Schema.TaggedStruct("recurrentes", {});
+
+export const Recurrente = Schema.TaggedStruct("recurrente", {});
+
+const TabRoute = Schema.Union([Inicio, Movimientos, Registrar, Presupuestos, Asistente]);
+
+type TabRoute = typeof TabRoute.Type;
+
+export const AppRoute = Schema.Union([
+  ...TabRoute.members,
+  Ajustes,
+  Correccion,
+  PorRevisar,
+  Presupuesto,
+  Recurrentes,
+  Recurrente,
+]);
 
 export type AppRoute = typeof AppRoute.Type;
 
 type TabEntry = Readonly<{
-  name: AppRoute["_tag"];
+  name: TabRoute["_tag"];
   pathname: `/${string}`;
   label: string;
   hiddenLabel: boolean;
@@ -76,28 +92,25 @@ export const tabs = [
 
 export type Tab = (typeof tabs)[number];
 
-export const TabName = Schema.Literals(tabs.map((tab) => tab.name));
+const TabName = Schema.Literals(tabs.map((tab) => tab.name));
 
-export type TabName = typeof TabName.Type;
+type TabName = typeof TabName.Type;
 
 const tabOf = (name: TabName): Tab => tabs.find((tab) => tab.name === name) ?? tabs[0];
 
-export const routeHref = (route: AppRoute): string =>
-  Match.value(route).pipe(
-    Match.tag("movimientos", ({ _tag, ...filter }) => {
-      const query = new URLSearchParams(filter).toString();
+export const isAboveTabs = Schema.is(
+  Schema.Union([Ajustes, Correccion, PorRevisar, Presupuesto, Recurrente])
+);
 
-      return query === "" ? tabOf(_tag).pathname : `${tabOf(_tag).pathname}?${query}`;
-    }),
-    Match.orElse(({ _tag }) => tabOf(_tag).pathname)
-  );
+const isRecurrentes = Schema.is(Recurrentes);
 
-const decodeFilter = Schema.decodeUnknownOption(MovimientosFilter);
+export const routeHref = (route: AppRoute): string => {
+  if (isRecurrentes(route)) return "/presupuestos/recurrentes";
 
-export const movimientosFilterAt = (params: unknown): typeof MovimientosFilter.Type =>
-  Option.getOrElse(decodeFilter(params), () => ({}));
+  return isAboveTabs(route) ? `/${route._tag}` : tabOf(route._tag).pathname;
+};
 
-const tabRoutes: Readonly<Record<TabName, AppRoute>> = {
+const tabRoutes: Readonly<Record<TabName, TabRoute>> = {
   inicio: Inicio.make({}),
   movimientos: Movimientos.make({}),
   registrar: Registrar.make({}),
@@ -105,15 +118,23 @@ const tabRoutes: Readonly<Record<TabName, AppRoute>> = {
   asistente: Asistente.make({}),
 };
 
-export const tabRoute = (tab: TabName): AppRoute => tabRoutes[tab];
+export const RouteName = Schema.Literals([
+  ...TabName.literals,
+  "ajustes",
+  "por-revisar",
+  "recurrentes",
+]);
 
-export const routeAt = (
-  location: Readonly<{ pathname: string; params: unknown }>
-): Option.Option<AppRoute> =>
+export const routeNamed = (name: typeof RouteName.Type): AppRoute => {
+  if (name === "ajustes") return Ajustes.make({});
+
+  if (name === "recurrentes") return Recurrentes.make({});
+
+  return name === "por-revisar" ? PorRevisar.make({}) : tabRoutes[name];
+};
+
+export const routeAt = (pathname: string): Option.Option<AppRoute> =>
   Option.map(
-    Option.fromUndefinedOr(tabs.find((tab) => tab.pathname === location.pathname)),
-    (tab): AppRoute =>
-      tab.name === "movimientos"
-        ? Movimientos.make(movimientosFilterAt(location.params))
-        : tabRoutes[tab.name]
+    Option.fromUndefinedOr(tabs.find((tab) => tab.pathname === pathname)),
+    (tab) => tabRoutes[tab.name]
   );

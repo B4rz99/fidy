@@ -1,15 +1,23 @@
+import { noticeTemplatesJson } from "./notice-templates.test-fixture";
 import {
+  Cache,
   type Cause,
   Clock,
+  Config,
   DateTime,
   Effect,
-  FileSystem,
+  Option,
   Predicate,
   Schema,
   type Scope,
 } from "effect";
-import { Miniflare, type MiniflareWorkerConfig } from "miniflare";
+import { exportJWK, exportPKCS8, generateKeyPair } from "jose";
+import type { Miniflare, MiniflareWorkerConfig } from "miniflare";
+import { appleSigningIdentity } from "~/directory/oidc-issuers.test-fixture";
 import { browserOrigins } from "~/runtime/runtime-contract";
+import { localMiniflare } from "./local-runtime";
+import { type LogSink, type RuntimeLaunch, leaseRuntime, resetWorker } from "./runtime-pool";
+import { SettledRowsQuery, settledRowsUrl } from "./settled-rows.test-fixture";
 
 const resetLocalProxy = (error: Cause.UnknownError): boolean =>
   Predicate.isError(error.cause) &&
@@ -19,16 +27,192 @@ const resetLocalProxy = (error: Cause.UnknownError): boolean =>
 export const native = <Value>(run: () => Promise<Value>): Effect.Effect<Value> =>
   Effect.tryPromise(run).pipe(Effect.retry({ while: resetLocalProxy, times: 2 }), Effect.orDie);
 
+export const userStoreImageVariable = "FIDY_USER_STORE_IMAGE";
+
+const userStoreImage = Effect.runSync(
+  Config.String(userStoreImageVariable).pipe(
+    Config.option,
+    Effect.flatMap(
+      Option.match({
+        onNone: () => Effect.succeed<Readonly<Record<string, string>>>({}),
+        onSome: (path) =>
+          native(() => Bun.file(path).text()).pipe(
+            Effect.map((image) => ({ FIXTURE_USER_STORE_IMAGE: image }))
+          ),
+      })
+    ),
+    Effect.orDie,
+    Effect.cached
+  )
+);
+
+const workerBuildCapacity = 64;
+
+const workerBuilds = Effect.runSync(
+  Cache.make({
+    capacity: workerBuildCapacity,
+    lookup: (entrypoint: string) =>
+      native(() =>
+        Bun.build({
+          entrypoints: [entrypoint],
+          target: "browser",
+          external: ["cloudflare:workers", "node:*"],
+        })
+      ),
+  })
+);
+
+export type SettledOwner = Readonly<{
+  fetch: (
+    input: string,
+    init: { method: "POST"; body: string }
+  ) => Promise<{ status: number; text: () => Promise<string> }>;
+}>;
+
+const SettledRowsReply = Schema.Record(
+  Schema.String,
+  Schema.Union([Schema.String, Schema.Finite, Schema.Null])
+).pipe(Schema.Array, Schema.fromJsonString);
+
+type SettledParameter = string | number;
+
+export const settledRows = (
+  owner: SettledOwner,
+  sql: string,
+  ...params: ReadonlyArray<SettledParameter>
+): Effect.Effect<typeof SettledRowsReply.Type> =>
+  Schema.encodeEffect(Schema.fromJsonString(SettledRowsQuery))({ sql, params }).pipe(
+    Effect.flatMap((body) =>
+      native(() =>
+        owner.fetch(settledRowsUrl, { method: "POST", body }).then((reply) => reply.text())
+      )
+    ),
+    Effect.flatMap(Schema.decodeUnknownEffect(SettledRowsReply)),
+    Effect.orDie
+  );
+
+export const settledCount =
+  (count: number) =>
+  (
+    owner: SettledOwner,
+    sql: string,
+    ...params: ReadonlyArray<SettledParameter>
+  ): Effect.Effect<typeof SettledRowsReply.Type> =>
+    count === 0
+      ? settledRows(owner, `SELECT 1 WHERE NOT EXISTS(${sql})`, ...params).pipe(Effect.as([]))
+      : settledRows(
+          owner,
+          `SELECT * FROM (${sql}) WHERE (SELECT count(*) FROM (${sql}))=${count}`,
+          ...params,
+          ...params
+        );
+
+export const virtualTimersDeployment = { FIXTURE_VIRTUAL_TIMERS: "1" } as const;
+
+export const scheduledTimers =
+  (owner: SettledOwner) =>
+  (range: Readonly<{ count: number; minDelay: number; maxDelay: number }>): Effect.Effect<void> =>
+    native(() =>
+      owner.fetch(
+        "https://fixture.invalid/virtual-timers?" +
+          new URLSearchParams({
+            scheduled: String(range.count),
+            minDelay: String(range.minDelay),
+            maxDelay: String(range.maxDelay),
+          }).toString(),
+        { method: "POST", body: "" }
+      )
+    ).pipe(Effect.asVoid);
+
+export const advanceTimers =
+  (owner: SettledOwner) =>
+  (milliseconds: number): Effect.Effect<void> =>
+    native(() =>
+      owner.fetch("https://fixture.invalid/virtual-timers?advance=" + String(milliseconds), {
+        method: "POST",
+        body: "",
+      })
+    ).pipe(Effect.asVoid);
+
+type NativeStub = ReturnType<
+  Awaited<ReturnType<Miniflare["getDurableObjectNamespace"]>>["getByName"]
+>;
+
+export const durableObjectOf =
+  (runtime: Miniflare) =>
+  ({
+    binding,
+    worker,
+    name,
+  }: Readonly<{ binding: string; worker: string; name: string }>): Effect.Effect<NativeStub> =>
+    native(() => runtime.getDurableObjectNamespace(binding, worker)).pipe(
+      Effect.map((namespace) => namespace.getByName(name))
+    );
+
+export const userStoreOf =
+  (runtime: Miniflare) =>
+  (user: string): Effect.Effect<NativeStub> =>
+    durableObjectOf(runtime)({ binding: "USER_STORE", worker: "core", name: user });
+
+export const directoryOf = (runtime: Miniflare): Effect.Effect<NativeStub> =>
+  durableObjectOf(runtime)({ binding: "DIRECTORY", worker: "core", name: "directory-v1" });
+
+export const erasureRegistryOf = (runtime: Miniflare): Effect.Effect<NativeStub> =>
+  durableObjectOf(runtime)({ binding: "ERASURE", worker: "core", name: "erasure-registry-v1" });
+
+export const maintenanceOf =
+  (runtime: Miniflare) =>
+  (name: string): Effect.Effect<NativeStub> =>
+    durableObjectOf(runtime)({ binding: "MAINTENANCE", worker: "core", name });
+
+type WorkflowIntrospection = Readonly<{
+  unsafeWaitForStatus: (id: string, status: InstanceStatus["status"]) => Promise<void>;
+}>;
+
+export const workflowReaches =
+  (runtime: Miniflare) =>
+  ({
+    binding,
+    id,
+    status,
+  }: Readonly<{
+    binding: string;
+    id: string;
+    status: InstanceStatus["status"];
+  }>): Effect.Effect<void> =>
+    native(() => runtime.getBindings<Record<string, WorkflowIntrospection>>("core")).pipe(
+      Effect.flatMap((bindings) => {
+        const workflow = bindings[binding];
+
+        return workflow === undefined
+          ? Effect.die("Missing Workflow binding " + binding)
+          : native(() => workflow.unsafeWaitForStatus(id, status));
+      })
+    );
+
+export const providerStateOf = (runtime: Miniflare): Effect.Effect<NativeStub> =>
+  durableObjectOf(runtime)({
+    binding: "PROVIDER_STATE",
+    worker: "wompi-fixture",
+    name: "provider",
+  });
+
+export const releaseProvider =
+  (runtime: Miniflare) =>
+  (table: "charge_control" | "held_source" | "held_refund"): Effect.Effect<void> =>
+    providerStateOf(runtime).pipe(
+      Effect.flatMap((provider) =>
+        native(() =>
+          provider.fetch("https://fixture.invalid/release", { method: "POST", body: table })
+        )
+      ),
+      Effect.flatMap((reply) => (reply.ok ? Effect.void : Effect.die("Provider release refused")))
+    );
+
 export const workerManifest = Effect.fn(function* (module: string) {
   const manifestRoot = new URL("../", import.meta.url);
 
-  const result = yield* native(() =>
-    Bun.build({
-      entrypoints: [new URL(module, manifestRoot).pathname],
-      target: "browser",
-      external: ["cloudflare:workers", "node:*"],
-    })
-  );
+  const result = yield* Cache.get(workerBuilds, new URL(module, manifestRoot).pathname);
 
   const output = result.outputs[0];
 
@@ -109,41 +293,7 @@ const billingTrigger = {
   ],
 };
 
-const noticeTemplates = {
-  type: "text" as const,
-  value: JSON.stringify({
-    ProviderLinkReminder: {
-      name: "fidy_provider_link_reminder",
-      language: "es",
-      approval: "approved",
-      body: "Tu periodo de prueba de Fidy está por terminar. Entra a app.fidyapp.com y vincula Google o Microsoft para recuperar tu cuenta de Fidy si cambias o pierdes tu WhatsApp.",
-    },
-    GmailForwardingVerified: {
-      name: "fidy_gmail_forwarding_verified",
-      language: "es",
-      approval: "approved",
-      body: "Confirmé la verificación de Gmail. Ahora crea el filtro de tus bancos con el paso 2 de la guía: https://docs.fidyapp.com/correo/gmail",
-    },
-    OAuthConnectionExpiring: {
-      name: "fidy_oauth_connection_expiring",
-      language: "es",
-      approval: "approved",
-      body: "La conexión de tu agente con Fidy está por vencer. Para reconectarlo, inicia una nueva conexión desde tu agente con https://api.fidyapp.com/mcp.",
-    },
-    TrialPeriodEnding: {
-      name: "fidy_trial_period_ending",
-      language: "es",
-      approval: "approved",
-      body: "Tu periodo de prueba de Fidy termina mañana. Para conservar Pro, suscríbete en https://app.fidyapp.com/upgrade.",
-    },
-    CaptureNeedsReview: {
-      name: "fidy_capture_needs_review",
-      language: "es",
-      approval: "approved",
-      body: "Recibí un correo de tu banco por reenvío automático, pero no pude registrarlo con certeza, así que lo dejé en Por revisar. Escríbeme «¿Qué tengo por revisar?» y lo completamos aquí.",
-    },
-  }),
-};
+const noticeTemplates = { type: "text" as const, value: noticeTemplatesJson };
 
 const billingBindings = {
   NOTICE_TEMPLATES_JSON: noticeTemplates,
@@ -204,6 +354,20 @@ const loginEmailTrigger = {
   ],
 };
 
+const uploadTrigger = {
+  triggers: [
+    ...loginEmailTrigger.triggers,
+    {
+      type: "queue" as const,
+      name: billingBindings.STATEMENT_EXTRACTION_QUEUE.name,
+      maxBatchSize: 10,
+      maxBatchTimeout: 0,
+      maxRetries: 3,
+      retryDelay: 0,
+    },
+  ],
+};
+
 const browserBindings = {
   BROWSER_PAIRING_EMAIL_QUEUE: { type: "queue", name: "login-email" },
   BROWSER_PAIRING_EMAIL_WORKFLOW: {
@@ -245,6 +409,13 @@ const browserBindings = {
     type: "text",
     value: "https://api.fidyapp.com/providers/microsoft/callback",
   },
+  APPLE_SERVICES_ID: { type: "text", value: "test-browser-client" },
+  APPLE_TEAM_ID: { type: "text", value: appleSigningIdentity.teamId },
+  APPLE_KEY_ID: { type: "text", value: appleSigningIdentity.keyId },
+  APPLE_REDIRECT_URI: {
+    type: "text",
+    value: "https://api.fidyapp.com/providers/apple/callback",
+  },
 } as const;
 
 export const nativeOwnerBindings = {
@@ -263,6 +434,22 @@ export const nativeOwners = {
   Directory: { type: "durable-object", storage: "sqlite" },
 } as const;
 
+const appleSigningKey = Effect.runSync(
+  native(() => generateKeyPair("ES256", { extractable: true })).pipe(
+    Effect.flatMap(({ privateKey, publicKey }) =>
+      Effect.all({
+        privateKey: native(() => exportPKCS8(privateKey)),
+        publicKey: native(() => exportJWK(publicKey)),
+      })
+    ),
+    Effect.cached
+  )
+);
+
+const appleKeyBinding = Effect.fnUntraced(function* (enabled: boolean) {
+  return textBindings(enabled ? { APPLE_PRIVATE_KEY: (yield* appleSigningKey).privateKey } : {});
+});
+
 const oidcWorkers = Effect.fnUntraced(function* (enabled: boolean) {
   return enabled
     ? [
@@ -271,7 +458,21 @@ const oidcWorkers = Effect.fnUntraced(function* (enabled: boolean) {
             type: "worker" as const,
             name: "browser-oidc-fixture",
             compatibilityDate: "2026-09-08",
-            exports: { BrowserOidcFixture: { type: "worker" as const } },
+            exports: {
+              BrowserOidcFixture: { type: "worker" as const },
+              FixtureLedger: { type: "durable-object" as const, storage: "sqlite" as const },
+            },
+            env: {
+              LEDGER: {
+                type: "durable-object" as const,
+                worker: "browser-oidc-fixture",
+                exportName: "FixtureLedger",
+              },
+              APPLE_PUBLIC_KEY: {
+                type: "json" as const,
+                value: (yield* appleSigningKey).publicKey,
+              },
+            },
             manifest: yield* workerManifest("./directory/oidc.test-fixture.ts"),
           },
         },
@@ -316,17 +517,14 @@ const manifests = Effect.fnUntraced(function* (module: string) {
 });
 
 type NativeFixture =
-  | "lost-read"
-  | "clock"
   | "addressed-read"
-  | "custody"
   | "erasure"
   | "capacity"
   | "connection"
   | "health"
   | "fleet"
   | "hosted"
-  | "browser-alarm"
+  | "app"
   | "user"
   | "billing"
   | "browser"
@@ -346,7 +544,7 @@ type ConnectionProfile = {
 
 const empty: ConnectionProfile = { bindings: {}, owners: {}, configuration: {} };
 
-export const nativeConnectionProfile = Effect.gen(function* () {
+const freshConnectionProfile = Effect.gen(function* () {
   const now = yield* Clock.currentTimeMillis;
 
   return yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Json))({
@@ -365,6 +563,10 @@ export const nativeConnectionProfile = Effect.gen(function* () {
     },
   }).pipe(Effect.orDie);
 });
+
+export const nativeConnectionProfile = Effect.runSync(
+  freshConnectionProfile.pipe(Effect.cachedWithTTL("5 minutes"))
+);
 
 const connectionPlatformOptions = Effect.fnUntraced(function* (enabled: boolean) {
   if (!enabled) return empty;
@@ -414,16 +616,13 @@ const connectionPlatformOptions = Effect.fnUntraced(function* (enabled: boolean)
 });
 
 const fixtureModules: Partial<Record<NativeFixture, string>> = {
-  "lost-read": "./core-http/lost-read.test-fixture.ts",
   hosted: "./agent/hosted-alarm.test-fixture.ts",
-  "browser-alarm": "./agent/hosted-alarm.test-fixture.ts",
   health: "./maintenance/native-monitor.test-fixture.ts",
   fleet: "./maintenance/native-fleet.test-fixture.ts",
   "addressed-read": "./transactions/addressed-read.test-fixture.ts",
-  clock: "./test-support/user-clock.test-fixture.ts",
   capacity: "./test-support/capacity-worker.test-fixture.ts",
+  billing: "./erasure-store/case-alarm.test-fixture.ts",
   erasure: "./test-support/erasure-worker.test-fixture.ts",
-  custody: "./test-support/erasure-worker.test-fixture.ts",
   login: "./test-support/login-email-worker.test-fixture.ts",
   connection: "./test-support/connection-worker.test-fixture.ts",
   "oauth-email": "./agent/hosted-alarm.test-fixture.ts",
@@ -441,11 +640,24 @@ const oidcFeature = {
   bindings: browserBindings,
 };
 
+const uploadFeature = {
+  ...oidcFeature,
+  trigger: uploadTrigger,
+  bindings: {
+    ...browserBindings,
+    STATEMENT_STAGING_BUCKET: billingBindings.STATEMENT_STAGING_BUCKET,
+    STATEMENT_EXTRACTION_QUEUE: billingBindings.STATEMENT_EXTRACTION_QUEUE,
+    STATEMENT_EXTRACTION_WORKFLOW: billingBindings.STATEMENT_EXTRACTION_WORKFLOW,
+    OPENAI_API_KEY: { type: "text" as const, value: "fixture-openai" },
+    HOSTED_AI_MODEL: { type: "text" as const, value: "gpt-6-luna" },
+  },
+};
+
 const disabledFeature = { outbound: {}, trigger: {}, bindings: {} };
 
 type FixtureWorkers = Readonly<{
   billing: typeof billingFeature | typeof disabledFeature;
-  oidc: typeof oidcFeature | typeof disabledFeature;
+  oidc: typeof oidcFeature | typeof uploadFeature | typeof disabledFeature;
   withBilling: boolean;
   withOidc: boolean;
   coreModule: string;
@@ -453,15 +665,16 @@ type FixtureWorkers = Readonly<{
 }>;
 
 const fixtureWorkers = (mode: NativeFixture): FixtureWorkers => {
-  const withBilling = ["billing", "erasure", "custody", "oauth-email"].includes(mode);
-  const withOidc = ["browser", "browser-alarm", "login", "custody"].includes(mode);
+  const withBilling = ["billing", "erasure", "oauth-email"].includes(mode);
+  const withOidc = ["app", "browser", "login"].includes(mode);
+  const enabledOidc = mode === "app" ? uploadFeature : oidcFeature;
 
   return {
     withBilling,
     withOidc,
     billing: withBilling ? billingFeature : disabledFeature,
-    oidc: withOidc ? oidcFeature : disabledFeature,
-    coreModule: fixtureModules[mode] ?? "./workers/core-worker.ts",
+    oidc: withOidc ? enabledOidc : disabledFeature,
+    coreModule: fixtureModules[mode] ?? "./test-support/settled-worker.test-fixture.ts",
     ingressOptions: ["oauth", "connection", "hosted", "oauth-email"].includes(mode)
       ? { upstream: "https://api.fidyapp.com" }
       : {},
@@ -587,11 +800,11 @@ const textBindings = (
 
 type LogCapture = { handleStructuredLogs: (log: { message: string }) => void };
 
-const captureLogs = (enabled: boolean, logs: Array<string>): Partial<LogCapture> =>
+const captureLogs = (enabled: boolean, logs: LogSink): Partial<LogCapture> =>
   enabled ? capturedLogs(logs) : {};
 
-const capturedLogs = (logs: Array<string>): LogCapture => ({
-  handleStructuredLogs: (log) => {
+const capturedLogs = (logs: LogSink): LogCapture => ({
+  handleStructuredLogs: (log): void => {
     logs.push(log.message);
   },
 });
@@ -603,11 +816,19 @@ const privateEmailWorker = Effect.fnUntraced(function* (withBilling: boolean) {
           config: {
             type: "worker" as const,
             name: "private-email-fixture",
-            exports: { PrivateEmailFixture: { type: "worker" as const } },
+            exports: {
+              PrivateEmailFixture: { type: "worker" as const },
+              FixtureLedger: { type: "durable-object" as const, storage: "sqlite" as const },
+            },
             compatibilityDate: "2026-09-08",
             compatibilityFlags: ["nodejs_compat"],
             env: {
               ...nativeOwnerBindings,
+              LEDGER: {
+                type: "durable-object" as const,
+                worker: "private-email-fixture",
+                exportName: "FixtureLedger",
+              },
               QUEUE_DIAGNOSTICS: { type: "r2" as const, name: "ingestion-dead-letters" },
             },
             triggers: [
@@ -644,23 +865,19 @@ const fixtureFeatures = Effect.fnUntraced(function* (mode: NativeFixture) {
     ],
     hostedPlatform: hostedOptions(mode),
     connection: yield* connectionPlatformOptions(mode === "connection"),
+    appleKey: yield* appleKeyBinding(fixtureWorkers(mode).withOidc),
   };
 });
 
 const createUserPlatform = Effect.fnUntraced(function* (mode: NativeFixture) {
   const { billing, oidc, coreModule, ingressOptions } = fixtureWorkers(mode);
-  const fs = yield* FileSystem.FileSystem;
-  const directory = yield* fs.makeTempDirectoryScoped({ prefix: "fidy-user-store-" });
   const [ingress, core] = yield* manifests(coreModule);
 
-  const { providers, hostedPlatform, connection, capture } = yield* fixtureFeatures(mode);
+  const { providers, hostedPlatform, connection, capture, appleKey } = yield* fixtureFeatures(mode);
+  const image = yield* userStoreImage;
 
-  const create = (
-    ceiling: string,
-    logs: Array<string>,
-    deployment: Readonly<Record<string, string>>
-  ): Miniflare =>
-    new Miniflare({
+  const create = ({ directory, ceiling, logs, deployment }: RuntimeLaunch): Miniflare =>
+    localMiniflare({
       ...ingressOptions,
       ...captureLogs(capture, logs),
       unsafeInspectDurableObjects: true,
@@ -687,30 +904,29 @@ const createUserPlatform = Effect.fnUntraced(function* (mode: NativeFixture) {
               BROWSER_ORIGIN: origin,
               ...connection.bindings,
               ...oidc.bindings,
+              ...appleKey,
               CF_VERSION_METADATA: { type: "version-metadata" },
               SQLITE_STORE_CAPACITY_BYTES: { type: "text", value: ceiling },
               ...billing.bindings,
+              ...textBindings(image),
               ...textBindings(deployment),
               ...nativeOwnerBindings,
             },
           },
         },
         ...providers,
+        resetWorker,
       ],
     });
 
+  const lease = yield* leaseRuntime({ mode, create });
+
   return (
     ceiling = "1000000000",
-    logs: Array<string> = [],
+    logs: LogSink = [],
     deployment: Readonly<Record<string, string>> = {}
-  ): Effect.Effect<Miniflare, never, Scope.Scope> =>
-    Effect.acquireRelease(
-      Effect.sync(() => create(ceiling, logs, deployment)),
-      (runtime) => native(() => runtime.dispose())
-    );
+  ): Effect.Effect<Miniflare, never, Scope.Scope> => lease({ ceiling, logs, deployment });
 });
-
-export const nativeCustodyPlatform = createUserPlatform("custody");
 
 export const nativePurgePlatform = createUserPlatform("erasure");
 
@@ -718,17 +934,13 @@ export const nativeLoginPlatform = createUserPlatform("login");
 
 export const nativeBrowserPlatform = createUserPlatform("browser");
 
-export const nativeBrowserAlarmPlatform = createUserPlatform("browser-alarm");
+export const nativeAppPlatform = createUserPlatform("app");
 
 export const nativeConnectionPlatform = createUserPlatform("connection");
 
 export const nativeCapacityPlatform = createUserPlatform("capacity");
 
-export const nativeLostReadPlatform = createUserPlatform("lost-read");
-
 export const nativeTransactionReadPlatform = createUserPlatform("addressed-read");
-
-export const nativeClockPlatform = createUserPlatform("clock");
 
 export const nativeUserPlatform = createUserPlatform("user");
 

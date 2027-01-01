@@ -1,9 +1,8 @@
 import type { HtmlTagDescriptor, Plugin } from "vite";
 
-const entryModules = [
+export const entryModules = [
   "/src/app/render.tsx",
   "/src/app/bound-application.tsx",
-  "/src/app/application-frame.tsx",
   "/src/transport/initial-session.ts",
 ];
 
@@ -12,7 +11,7 @@ export const entryPreload = (): Plugin => ({
   apply: "build",
   transformIndexHtml: {
     order: "post",
-    handler(html, { bundle }) {
+    handler(html, { bundle }): HtmlTagDescriptor[] {
       if (bundle === undefined) return [];
       const files = new Set<string>();
 

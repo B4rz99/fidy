@@ -1,7 +1,11 @@
-import type { PATGrantSelection, PairingGrantSelection } from "~/tokens/declarations";
+import type {
+  PATGrantSelection,
+  PATRevocationAuthority,
+  PairingGrantSelection,
+} from "~/tokens/declarations";
 import type { PATRevocationDisclosure } from "~/consent/model.pure";
 import type { FreshSessionSubject } from "~/web-session/declarations";
-import { freshSessionExists, freshSessionParams } from "~/web-session/operations";
+import { revocationDecision } from "./protected-actions";
 import type { OwnedStatement } from "~/owner-write/declarations";
 
 const randomConsentId = `lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4'
@@ -13,81 +17,81 @@ type RevokeOneInput = Readonly<{ id: string; shortId: string; current: number }>
 export const revokeOnePATConsentStatement = ({
   disclosure,
   candidates,
-  session,
+  authority,
   input,
 }: Readonly<{
   candidates: PATGrantSelection;
   disclosure: PATRevocationDisclosure<"user-revoke-one">;
-  session: FreshSessionSubject;
+  authority: PATRevocationAuthority;
   input: RevokeOneInput;
 }>): OwnedStatement => ({
-  sql: `INSERT INTO consent_history (record_type,id,grant_consent_id,user_id,pat_id,session_id,disclosure_json,occurred_at_ms) SELECT 'pat_revocation',?,g.id,p.user_id,p.id,?,json_object('revision',?,'text',?),?
+  sql: `INSERT INTO consent_history (record_type,id,grant_consent_id,user_id,pat_id,${revocationDecision(authority).column},disclosure_json,occurred_at_ms) SELECT 'pat_revocation',?,g.id,p.user_id,p.id,?,json_object('revision',?,'text',?),?
     FROM (${candidates.statement.sql}) p JOIN (SELECT * FROM consent_history WHERE record_type='pat_grant') g ON g.user_id = p.user_id
       AND (g.request_id = p.request_id OR g.pairing_id = p.pairing_id)
-    WHERE p.user_id = ? AND ${freshSessionExists}
+    WHERE p.user_id = ? AND ${authority.live.sql}
       AND NOT EXISTS (SELECT 1 FROM (SELECT * FROM consent_history WHERE record_type='pat_revocation') r WHERE r.grant_consent_id = g.id)`,
   params: [
     input.id,
-    session.id,
+    revocationDecision(authority).value,
     disclosure.revision,
     disclosure.text,
     input.current,
     ...candidates.statement.params,
-    session.user_id,
-    ...freshSessionParams({ session, time: input.current }),
+    authority.userId,
+    ...authority.live.params,
   ],
 });
 
 export const revokeAllPATConsentsStatement = ({
   disclosure,
   candidates,
-  session,
+  authority,
   current,
 }: Readonly<{
   candidates: PATGrantSelection;
   disclosure: PATRevocationDisclosure<"user-revoke-all">;
-  session: FreshSessionSubject;
+  authority: PATRevocationAuthority;
   current: number;
 }>): OwnedStatement => ({
-  sql: `INSERT INTO consent_history (record_type,id,grant_consent_id,user_id,pat_id,session_id,disclosure_json,occurred_at_ms) SELECT 'pat_revocation',${randomConsentId},g.id,p.user_id,p.id,?,json_object('revision',?,'text',?),?
+  sql: `INSERT INTO consent_history (record_type,id,grant_consent_id,user_id,pat_id,${revocationDecision(authority).column},disclosure_json,occurred_at_ms) SELECT 'pat_revocation',${randomConsentId},g.id,p.user_id,p.id,?,json_object('revision',?,'text',?),?
     FROM (${candidates.statement.sql}) p JOIN (SELECT * FROM consent_history WHERE record_type='pat_grant') g ON g.user_id = p.user_id
       AND (g.request_id = p.request_id OR g.pairing_id = p.pairing_id)
-    WHERE p.user_id = ? AND ${freshSessionExists}
+    WHERE p.user_id = ? AND ${authority.live.sql}
       AND NOT EXISTS (SELECT 1 FROM (SELECT * FROM consent_history WHERE record_type='pat_revocation') r WHERE r.grant_consent_id = g.id)`,
   params: [
-    session.id,
+    revocationDecision(authority).value,
     disclosure.revision,
     disclosure.text,
     current,
     ...candidates.statement.params,
-    session.user_id,
-    ...freshSessionParams({ session, time: current }),
+    authority.userId,
+    ...authority.live.params,
   ],
 });
 
 export const revokeAllPairingConsentsStatement = ({
   disclosure,
   candidates,
-  session,
+  authority,
   current,
 }: Readonly<{
   candidates: PairingGrantSelection;
   disclosure: PATRevocationDisclosure<"user-revoke-unclaimed">;
-  session: FreshSessionSubject;
+  authority: PATRevocationAuthority;
   current: number;
 }>): OwnedStatement => ({
-  sql: `INSERT INTO consent_history (record_type,id,grant_consent_id,user_id,pairing_id,session_id,disclosure_json,occurred_at_ms) SELECT 'pat_revocation',${randomConsentId},g.id,q.user_id,q.id,?,json_object('revision',?,'text',?),?
+  sql: `INSERT INTO consent_history (record_type,id,grant_consent_id,user_id,pairing_id,${revocationDecision(authority).column},disclosure_json,occurred_at_ms) SELECT 'pat_revocation',${randomConsentId},g.id,q.user_id,q.id,?,json_object('revision',?,'text',?),?
     FROM (${candidates.statement.sql}) q JOIN (SELECT * FROM consent_history WHERE record_type='pat_grant') g ON g.pairing_id = q.id AND g.user_id = q.user_id
-    WHERE q.user_id = ? AND ${freshSessionExists}
+    WHERE q.user_id = ? AND ${authority.live.sql}
       AND NOT EXISTS (SELECT 1 FROM (SELECT * FROM consent_history WHERE record_type='pat_revocation') r WHERE r.grant_consent_id = g.id)`,
   params: [
-    session.id,
+    revocationDecision(authority).value,
     disclosure.revision,
     disclosure.text,
     current,
     ...candidates.statement.params,
-    session.user_id,
-    ...freshSessionParams({ session, time: current }),
+    authority.userId,
+    ...authority.live.params,
   ],
 });
 

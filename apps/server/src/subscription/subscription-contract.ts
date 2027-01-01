@@ -8,6 +8,7 @@ import {
   Price,
   PriceId,
   RefundAttemptId,
+  RefundRequestId,
   StartRefundInput,
 } from "./model.pure";
 import { Data, type Option, Schema } from "effect";
@@ -38,6 +39,18 @@ export const RefundRead = Schema.TaggedStruct("ReadBillingRefund", {
   authority: RefundSupportAdmission.fields.authority,
   userId: UserId,
   refundAttemptId: RefundAttemptId,
+});
+
+export const VoidRecheckInput = Schema.Struct({
+  action: Schema.Literal("verify-card-void"),
+  requestId: RefundRequestId,
+});
+
+export const VoidRecheck = Schema.TaggedStruct("RecheckCardVoid", {
+  authority: RefundSupportAdmission.fields.authority,
+  userId: UserId,
+  refundAttemptId: RefundAttemptId,
+  requestId: RefundRequestId,
 });
 
 export const LocalRefundWork = Schema.TaggedStruct("RunUserRefund", {

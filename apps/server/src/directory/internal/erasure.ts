@@ -11,20 +11,20 @@ import { Clock, Effect, Option, Schema } from "effect";
 import { cancelProviderHandoff } from "./reservations";
 import { forgetCallers } from "~/onboarding/onboarding";
 import { UserId } from "~/identity/model.pure";
-import { withStoreCapacity } from "~/runtime/sqlite/sqlite";
+import { withObjectCallLimit, withStoreCapacity } from "~/runtime/sqlite/sqlite";
 
 const pageSize = 8;
 
 const retryMs = 60_000;
 
-export const reconcileErasedHandoffs = Effect.fn(function* (
+export const reconcileUnsettledHandoffs = Effect.fn(function* (
   users: Pick<DurableObjectNamespace, "getByName">
 ) {
   const sql = yield* SqliteClient;
   const now = yield* Clock.currentTimeMillis;
 
   const due = yield* withStoreCapacity("required")(
-    sql`UPDATE provider_attempts SET erasure_check_ms=${now + retryMs} WHERE id IN (SELECT id FROM fenced_provider_handoffs WHERE erasure_check_ms<=${now} ORDER BY erasure_check_ms,id LIMIT ${pageSize}) RETURNING id`
+    sql`UPDATE provider_attempts SET erasure_check_ms=${now + retryMs} WHERE id IN (SELECT id FROM unsettled_provider_handoffs WHERE due_ms<=${now} ORDER BY due_ms,id LIMIT ${pageSize}) RETURNING id`
   );
 
   yield* Effect.forEach(
@@ -32,7 +32,7 @@ export const reconcileErasedHandoffs = Effect.fn(function* (
     (row) =>
       Schema.decodeUnknownEffect(Schema.String)(row.id).pipe(
         Effect.flatMap((id) => cancelProviderHandoff(id, users)),
-        Effect.timeout("5 seconds"),
+        withObjectCallLimit,
         Effect.result
       ),
     { concurrency: 4, discard: true }
@@ -92,7 +92,8 @@ export const cleanDirectoryCase = Effect.fn(function* (
   const admissions =
     yield* sql`DELETE FROM bootstrap_admissions WHERE id IN(SELECT id FROM bootstrap_admissions WHERE scope IN(
     SELECT 'wa:'||length(portfolio)||':'||portfolio||bsuid FROM whatsapp_routes WHERE user_id=${user} UNION ALL
-    SELECT 'poll:'||verifier_digest FROM browser_pairings WHERE user_id=${user}) LIMIT 32) RETURNING 1`;
+    SELECT 'poll:'||verifier_digest FROM browser_pairings WHERE user_id=${user} UNION ALL
+    SELECT 'login:'||${user}) LIMIT 32) RETURNING 1`;
 
   if (admissions.length === deletionPage) return false;
 
@@ -107,6 +108,7 @@ export const cleanDirectoryCase = Effect.fn(function* (
       "pat_bootstrap",
       "recovery_rotations",
       "identity_replacements",
+      "channel_confirmations",
       "channel_approvals",
       "support_handoffs",
       "browser_pairings",
@@ -144,7 +146,7 @@ export const inspectDirectoryScope = Effect.fn(function* (
     registry
       .getByName(erasureRegistryName)
       .fetch("https://erasure.invalid/case/confirm-scope", { method: "POST", body, signal })
-  ).pipe(Effect.timeout("5 seconds"));
+  ).pipe(withObjectCallLimit);
 
   if (permission.status !== acknowledged || admission.custodian === "Resend") {
     return new Response(null, { status: 409 });

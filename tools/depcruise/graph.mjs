@@ -61,7 +61,7 @@ const graphSources = (packageRoot, roots) => {
 const assertCruisedSomething = (report) => {
   if (report.summary.totalCruised === 0) {
     throw new Error(
-      "dependency-cruiser cruised 0 modules; install tools/depcruise with its classic TypeScript compiler API"
+      "dependency-cruiser cruised 0 modules; install tools/depcruise with its TypeScript compiler API"
     );
   }
 };
@@ -116,7 +116,20 @@ export const loadGraph = async (directory, roots, validate = true) => {
   process.chdir(packageRoot);
 
   try {
-    const { output } = await cruise(sourceRoots, { ruleSet, validate }, undefined, { tsConfig });
+    const applicationsRoot = resolve(packageRoot, "..");
+
+    const references = readdirSync(applicationsRoot, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => resolve(applicationsRoot, entry.name))
+      .filter((path) => path !== packageRoot && existsSync(resolve(path, "tsconfig.json")));
+
+    const resolveOptions = {
+      tsconfig: { configFile: resolve(packageRoot, fileName), references },
+    };
+
+    const { output } = await cruise(sourceRoots, { ruleSet, validate }, resolveOptions, {
+      tsConfig,
+    });
 
     if (Predicate.isString(output)) throw new Error("Expected a dependency-cruiser graph object");
     assertCruisedSomething(output);

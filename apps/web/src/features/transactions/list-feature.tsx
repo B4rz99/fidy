@@ -133,15 +133,7 @@ const FailedTransactionList = ({
   state: Data.TaggedEnum.Value<TransactionPageState, "CanonicalError" | "BoundaryError">;
 }>): JSX.Element => (
   <main className="mx-auto flex w-full max-w-6xl flex-col gap-6 px-4 py-8 sm:px-6 lg:px-8">
-    <header className="flex flex-col gap-2">
-      <h1 className="font-heading text-3xl font-semibold tracking-tight">Transacciones</h1>
-      <p className="text-muted-foreground">
-        {Option.match(state.period, {
-          onNone: () => "Consulta tus movimientos.",
-          onSome: ({ label }) => `Movimientos de ${label}.`,
-        })}
-      </p>
-    </header>
+    <h1 className="font-heading text-3xl font-semibold tracking-tight">Transacciones</h1>
     {Option.match(state.period, {
       onNone: () => null,
       onSome: (period) => (
@@ -245,9 +237,9 @@ const notifySavedCorrection = (
 
   const search = Schema.decodeUnknownOption(TransactionSearch)(router.latestLocation.search);
 
-  const date = Option.getOrElse(
-    Option.map(search, (value) => value.date ?? ""),
-    () => ""
+  const date = search.pipe(
+    Option.map((value) => value.date ?? ""),
+    Option.getOrElse(() => "")
   );
 
   const excluded = transactions.filter(
@@ -342,7 +334,7 @@ const useTransactionQueries = (
     history,
     corrections,
     mount: () => mountTransactionView({ router, scope, corrections, restore: dispatch }),
-    onMore: () => {
+    onMore: (): void => {
       if (history.continuation !== "available") return;
 
       if (
@@ -354,13 +346,13 @@ const useTransactionQueries = (
       rememberTransactionPages({ router, scope, pages: history.loadedPages + 1 });
       dispatch(history.more);
     },
-    onRefresh: () => {
+    onRefresh: (): void => {
       if (corrections.locked) return corrections.recover();
       corrections.resetWorkspace();
       dispatch("refresh");
       router.options.context.registry.refresh(categories);
     },
-    onRetryMore: () => {
+    onRetryMore: (): void => {
       if (
         router.options.context.registry.get(historyResource.state).retry.retry !==
         history.retry.retry
@@ -638,7 +630,7 @@ const TransactionPeriod = (
     children: ReactNode;
   }>
 ): JSX.Element => {
-  const search = useSearch({ from: "/independent-application/app/transactions" });
+  const search = useSearch({ from: "/application/independent-application/app/transactions" });
   const [now] = useState(() => DateTime.nowUnsafe());
 
   const month = transactionMonth(

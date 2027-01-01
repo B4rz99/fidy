@@ -7,10 +7,14 @@ import {
 } from "~/insights/insights";
 import { prepareLocalMemory } from "~/memory/memory";
 import { prepareLocalConnection } from "~/connections/connections";
-import { userOwnedAgentCapability } from "~/canonical-policy/declarations";
+import { OperationAccessCaller, userOwnedAgentCapability } from "~/canonical-policy/declarations";
 import { getBoundOperationCatalog } from "~/canonical-catalog/declarations";
 import type { OAuthCanonicalAdmission } from "~/mcp/declarations";
+import { findWhatsAppDecision } from "~/agent/whatsapp-decision";
+import { PATRevocationAuthority } from "~/tokens/declarations";
 import {
+  prepareLocalPATRevocation,
+  prepareLocalRevocationOfAllPATs,
   readLocalPATActivity,
   readLocalPATMetadata,
   repairLocalPATExpiry,
@@ -29,8 +33,14 @@ import {
   prepareLocalDeletion,
   prepareLocalPair,
   readLocalTransactionTotals,
+  readTransactionSources,
 } from "~/transactions/transactions";
-import { prepareLocalBudget, prepareLocalBudgetDeletion, readLocalBudget } from "~/budgets/budgets";
+import {
+  prepareBudgetChange,
+  prepareBudgetCreation,
+  prepareLocalBudgetDeletion,
+  readLocalBudget,
+} from "~/budgets/budgets";
 import {
   prepareLocalRecurringEdit,
   readLocalRecurringWorkspace,
@@ -60,6 +70,7 @@ import {
   type CanonicalAdmissionFailure,
   CanonicalAdmissionUnavailable,
   type CanonicalRejection,
+  CurrentCaller,
   type LocalMutationPlan,
   type LocalMutationResult,
   isCanonicalRejection,
@@ -75,6 +86,7 @@ import { readLocalOnboarding } from "~/onboarding/onboarding";
 
 type Context = { user: UserId; current: number; storage: DurableObjectStorage } & Partial<{
   hostedTurn: string;
+  earlierOperations: ReadonlyArray<string>;
   accountability: { turnId: string; sessionId: string };
   commercial: { origin: string; offers: Option.Option<Schema.Json> };
 }>;
@@ -92,7 +104,7 @@ const owner = <Id extends OperationId, E>(
   ) => Effect.Effect<LocalMutationPlan, E, SqliteClient | StoreAlarm>
 ): readonly [string, Prepare] => [
   id,
-  (input, context) =>
+  (input, context): ReturnType<Prepare> =>
     Schema.decodeUnknownEffect(getCanonicalOperationInput(id), { onExcessProperty: "error" })(
       input
     ).pipe(
@@ -112,7 +124,7 @@ const groupReview = Effect.fn(function* (plans: ReadonlyArray<LocalMutationPlan>
 
   return {
     effect: facts.map((fact) => fact.effect).join("\n"),
-    revision: yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)))(
+    revision: yield* Schema.encodeEffect(Schema.String.pipe(Schema.Array, Schema.fromJsonString))(
       facts.map((fact) => fact.revision)
     ),
   };
@@ -174,8 +186,49 @@ const credentialMetadata = Effect.fnUntraced(function* ({
   };
 });
 
+const revocationAuthority = Effect.fnUntraced(function* ({
+  user,
+  current,
+  accountability,
+}: Context) {
+  const decision =
+    accountability === undefined
+      ? Option.none()
+      : yield* findWhatsAppDecision({ ...accountability, user, current });
+
+  if (accountability === undefined || Option.isNone(decision)) {
+    return yield* new CanonicalAdmissionUnavailable({ cause: "missing WhatsApp authority" });
+  }
+
+  return {
+    current,
+    authority: PATRevocationAuthority.HostedTurn({
+      userId: user,
+      turnId: accountability.turnId,
+      decisionMessageId: decision.value.messageId,
+      live: decision.value.live,
+    }),
+  };
+});
+
+const hostedRevocations = [
+  owner("pats.revokePAT", ({ params }, context) =>
+    revocationAuthority(context).pipe(
+      Effect.flatMap((proof) => prepareLocalPATRevocation(proof, params.shortId)),
+      Effect.map(prepareLocalWrite)
+    )
+  ),
+  owner("pats.revokeAllPATs", (_, context) =>
+    revocationAuthority(context).pipe(
+      Effect.flatMap(prepareLocalRevocationOfAllPATs),
+      Effect.map(prepareLocalWrite)
+    )
+  ),
+] as const;
+
 export const hostedOwners = new Map<string, Prepare>([
   readOwner("notices.listNotices", (_, { user }) => readLocalNotices(user)),
+  ...hostedRevocations,
   readOwner("ingestion.submitForExtraction", ({ payload }, { user, current, hostedTurn }) =>
     readLocalDocumentPublication(payload, {
       user,
@@ -253,6 +306,9 @@ export const hostedOwners = new Map<string, Prepare>([
       "dashboard.listDashboardCatalog",
     ] as const
   ).map((id) => readOwner(id, (_, { user, current }) => readLocalDashboard(id, user, current))),
+  readOwner("transactions.listSourceAttestations", ({ params }, { user }) =>
+    readTransactionSources(params.id, user)
+  ),
   readOwner("transactions.summarizeTransactions", ({ query }, { user }) =>
     readLocalTransactionTotals(query, user)
   ),
@@ -357,7 +413,13 @@ export const localBatchOwners = new Map<string, Prepare>([
     })
   ),
   owner("ingestion.applyReviewEdit", ({ payload }, context) =>
-    prepareLocalReviewEdit(payload, context.user, context.current).pipe(
+    CurrentCaller.pipe(
+      Effect.flatMap(({ accessCaller }) =>
+        prepareLocalReviewEdit(payload, {
+          ...context,
+          isWebSession: OperationAccessCaller.$is("WebSession")(accessCaller),
+        })
+      ),
       Effect.map((plan) =>
         Predicate.isTagged(payload, "Create") ? wakeAfterCapture(plan, context) : plan
       )
@@ -402,13 +464,13 @@ export const localBatchOwners = new Map<string, Prepare>([
     })
   ),
   owner("budgets.createBudget", ({ payload }, { user, current }) =>
-    prepareLocalBudget({ input: payload, id: Option.none() }, user, current)
+    prepareBudgetCreation(payload, user, current)
   ),
   owner("budgets.updateBudget", ({ params, payload }, { user, current }) =>
-    prepareLocalBudget({ input: payload, id: Option.some(params.id) }, user, current)
+    prepareBudgetChange({ id: params.id, input: payload }, user, current)
   ),
-  owner("budgets.deleteBudget", ({ params }, { user }) =>
-    prepareLocalBudgetDeletion(params.id, user)
+  owner("budgets.deleteBudget", ({ params }, { user, current }) =>
+    prepareLocalBudgetDeletion(params.id, user, current)
   ),
   owner("recurringPlans.applyRecurringEdit", ({ payload }, { user, current }) =>
     prepareLocalRecurringEdit(payload, user, current)
@@ -419,25 +481,22 @@ export const localBatchOwners = new Map<string, Prepare>([
   owner("dashboard.applyDashboardEdit", ({ payload }, { user }) =>
     prepareLocalDashboard(user, Option.some(payload))
   ),
-  owner("categories.createKeywordRule", ({ payload }, { user, current }) =>
+  owner("categories.createKeywordRule", ({ payload }, context) =>
     prepareLocalKeywordRule(
       { operation: "categories.createKeywordRule", ruleId: newKeywordRuleId(), payload },
-      user,
-      current
+      context
     )
   ),
-  owner("categories.updateKeywordRule", ({ params, payload }, { user, current }) =>
+  owner("categories.updateKeywordRule", ({ params, payload }, context) =>
     prepareLocalKeywordRule(
       { operation: "categories.updateKeywordRule", ruleId: params.id, payload },
-      user,
-      current
+      context
     )
   ),
-  owner("categories.deleteKeywordRule", ({ params }, { user, current }) =>
+  owner("categories.deleteKeywordRule", ({ params }, context) =>
     prepareLocalKeywordRule(
       { operation: "categories.deleteKeywordRule", ruleId: params.id },
-      user,
-      current
+      context
     )
   ),
   owner("subscription.cancelSubscription", (_input, { user, current, storage }) =>

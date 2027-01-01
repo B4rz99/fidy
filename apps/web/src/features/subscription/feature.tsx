@@ -2,7 +2,7 @@ import { PendingRead } from "@/ui/components/pending-read";
 import { SubscriptionCancellationManagement } from "./cancellation";
 import { cancellationManagementAtom, subscriptionStatusQuery } from "./cancellation-command";
 import { Button } from "@/ui/components/button";
-import { Alert, AlertDescription, AlertTitle } from "@/ui/components/alert";
+import { Alert, AlertActions, AlertTitle } from "@/ui/components/alert";
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { lazyRouteComponent, useRouter } from "@tanstack/react-router";
 import { Data, Array as EffectArray, Match, Option, Predicate } from "effect";
@@ -11,6 +11,7 @@ import { type EnrollmentInteraction, createEnrollmentInteraction } from "./inter
 import { SubscriptionConsentBoundary } from "./consent-boundary";
 import { DaviplataAuthorizationLock } from "./daviplata-activity";
 import { type JSX, type RefCallback, Suspense, useContext, useState } from "react";
+import { flushSync } from "react-dom";
 import { useSession } from "@/session/session-context";
 import { useSubscriptionEnrollmentClient } from "@/session/subscription-enrollment-context";
 import { presentCanonicalQuery } from "@/transport/canonical-query";
@@ -24,7 +25,7 @@ import {
 } from "./presentation";
 import { type EnrollmentGateway, createEnrollmentGateway } from "./enrollment-gateway";
 import { OffersPreviewContext } from "./fixture-context";
-import { ArrowLeft01Icon } from "@hugeicons/core-free-icons";
+import ArrowLeft01Icon from "@hugeicons/core-free-icons/ArrowLeft01Icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   OfferSelection,
@@ -100,12 +101,13 @@ const useSubscriptionSelection = ({ offers, gateway }: ReadyOffersProps): Subscr
   const interaction = useAtomValue(atom);
   const presented = offers.map(presentSubscriptionOffer);
 
-  const selectedOffer = Option.orElse(
-    Option.map(interaction.checkoutPrice, presentSubscriptionOffer),
-    () =>
+  const selectedOffer = interaction.checkoutPrice.pipe(
+    Option.map(presentSubscriptionOffer),
+    Option.orElse(() =>
       Option.flatMap(interaction.selectedId, (id) =>
         EffectArray.findFirst(presented, (offer) => offer.id === id)
       )
+    )
   );
 
   const currentSelection = offers.some((offer) =>
@@ -129,12 +131,10 @@ const useSubscriptionSelection = ({ offers, gateway }: ReadyOffersProps): Subscr
     prepare: (replacing) => act(() => interaction.prepare(replacing)),
     presented,
     selectedOffer,
-    changeSelection: () => {
-      const changed = interaction.changeSelection();
+    changeSelection: (): boolean => {
+      const changed = flushSync(interaction.changeSelection);
 
-      if (changed) {
-        requestAnimationFrame(() => document.getElementById("subscription-period-title")?.focus());
-      }
+      if (changed) document.getElementById("subscription-period-title")?.focus();
 
       return changed;
     },
@@ -307,12 +307,11 @@ const ReadyOffers = ({ offers, gateway, standing }: ReadyOffersProps): JSX.Eleme
 const AuthenticationRequired = (): JSX.Element => (
   <Alert>
     <AlertTitle>Inicia sesión para activar Pro</AlertTitle>
-    <AlertDescription className="flex flex-col items-start gap-3">
-      <p>Vincula este navegador con tu cuenta de Fidy para continuar.</p>
+    <AlertActions>
       <Button render={<a aria-label="Iniciar sesión" href="/login" />} size="sm">
         Iniciar sesión
       </Button>
-    </AlertDescription>
+    </AlertActions>
   </Alert>
 );
 

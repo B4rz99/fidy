@@ -16,7 +16,7 @@ import type {
   ResourceAdmissionUnavailable,
 } from "~/resource-admission/resource-admission-contract";
 import { defaultOAuthConnectionLifetimeDays } from "~/oauth-agents/model.pure";
-import { webSignupDisclosure } from "~/consent/operations";
+import { webSignupDisclosure, webSignupOffer } from "~/consent/operations";
 
 type ReviewFailure =
   | BootstrapInvalid
@@ -79,7 +79,7 @@ export const projectReview = (
       reviewedAt: DateTime.formatIso(DateTime.makeUnsafe(input.current)),
       connectAvailable: true,
       visitor: input.visitor,
-      consentRevision: webSignupDisclosure().revision,
+      consentRevision: webSignupOffer(),
       consentText: webSignupDisclosure().text,
       consentPolicyUrl: webSignupDisclosure().policy.publicUrl,
       defaultLifetimeDays: defaultOAuthConnectionLifetimeDays,

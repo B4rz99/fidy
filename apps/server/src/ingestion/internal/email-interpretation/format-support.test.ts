@@ -1,10 +1,9 @@
-import { expect, it } from "@effect/vitest";
-import { Option, Schema } from "effect";
+import { DateTime, Option, Schema } from "effect";
+import { expect, it } from "vitest";
 import { CapturedInterpretationContext } from "~/interpretation-evidence/model.pure";
-import { Currency } from "~/kernel/money.pure";
-import { AccountHints } from "~/transactions/model.pure";
-import { type EmailDocument, type EmailRow, type EmailText, parseEmailDocument } from "./document";
+import { type EmailDocument, parseEmailDocument } from "./document";
 import {
+  type AmountStyle,
   decodeAccountHints,
   findCounterparty,
   findField,
@@ -12,9 +11,72 @@ import {
   parseAmount,
   resolveCurrency,
 } from "./format-support";
-import { format as bbvaPse } from "~/ingestion/internal/email-interpretation/formats/bbva-pse/format";
-import { format as davibankCard } from "~/ingestion/internal/email-interpretation/formats/davibank-card/format";
-import { format as rappicardPurchase } from "~/ingestion/internal/email-interpretation/formats/rappicard-purchase/format";
+
+const tableOf = (rows: string): EmailDocument =>
+  Option.getOrThrow(parseEmailDocument(`<table>${rows}</table>`));
+
+const currencyDefault = { currency: "COP", basis: "format-cop-default-v1" } as const;
+
+it.each([
+  { rows: "<tr><td>Comercio</td><td> Café  Ñandú </td></tr>", counterparty: "Café Ñandú" },
+  { rows: "<tr><td>Comercio:</td><td>Café</td></tr>", counterparty: "none" },
+  { rows: "<tr><td>Comercio</td><td></td></tr>", counterparty: "none" },
+  { rows: "<tr><td>Comercio</td><td>&nbsp; </td></tr>", counterparty: "none" },
+  { rows: "<tr><td>Comercio</td><td>Café</td></tr>".repeat(2), counterparty: "none" },
+])("finds the Counterparty $counterparty in $rows", ({ rows, counterparty }) => {
+  const document = tableOf(rows);
+
+  expect(Option.getOrElse(findCounterparty(document, ["comercio"]), () => "none")).toBe(
+    counterparty
+  );
+  expect(Option.getOrElse(findField(document, ["comercio"]), () => "none")).toBe(
+    counterparty.toLowerCase()
+  );
+});
+
+it.each<readonly [AmountStyle, string, string]>([
+  ["comma-grouped", "1,234", "1234"],
+  ["comma-grouped", "1,234,567", "1234567"],
+  ["comma-grouped", "1234", "1234"],
+  ["comma-grouped", "0", "0"],
+  ["comma-grouped", "1,234.50", "none"],
+  ["comma-grouped", "1.234", "none"],
+  ["comma-grouped", "12,34", "none"],
+  ["comma-grouped", "01", "none"],
+  ["comma-grouped-decimal", "1,234.50", "1234.50"],
+  ["comma-grouped-decimal", "1234.5", "1234.5"],
+  ["comma-grouped-decimal", "1.234", "none"],
+  ["comma-grouped-decimal", "01", "none"],
+  ["dot-grouped", "1.234", "1234"],
+  ["dot-grouped", "1.234.567", "1234567"],
+  ["dot-grouped", "1,234", "none"],
+  ["dot-grouped", "1.23", "none"],
+  ["dot-grouped", "01", "none"],
+])("reads the %s amount %s as %s", (style, value, amount) => {
+  expect(Option.getOrElse(parseAmount(value, style), () => "none")).toBe(amount);
+});
+
+const currencyRow = (value: string): string => `<tr><td>Moneda:</td><td>${value}</td></tr>`;
+
+const explicitDollars = { currency: "USD", basis: "explicit", numericText: "1" };
+
+it.each([
+  { amountText: "$1", rows: "", evidence: { ...currencyDefault, numericText: "1" } },
+  { amountText: "usd $1", rows: "", evidence: explicitDollars },
+  { amountText: "USD 1", rows: currencyRow("usd"), evidence: explicitDollars },
+  { amountText: "ABC 1", rows: "", evidence: null },
+  { amountText: "USD COP 1", rows: "", evidence: null },
+  { amountText: "USD 1", rows: currencyRow("COP"), evidence: null },
+  { amountText: "€1", rows: "", evidence: null },
+  { amountText: "$1", rows: currencyRow(""), evidence: null },
+  { amountText: "$1", rows: currencyRow("US$"), evidence: null },
+])("resolves the Currency of $amountText beside '$rows'", ({ amountText, rows, evidence }) => {
+  expect(
+    Option.getOrNull(
+      resolveCurrency({ document: tableOf(rows), amountText, defaultRule: currencyDefault })
+    )
+  ).toStrictEqual(evidence);
+});
 
 const context = Schema.decodeSync(CapturedInterpretationContext)({
   serviceMarket: "CO",
@@ -22,206 +84,62 @@ const context = Schema.decodeSync(CapturedInterpretationContext)({
   timeZone: "America/Bogota",
 });
 
-const hints = Schema.decodeSync(AccountHints)({});
-
-const defaultRule = {
-  currency: Currency.make("COP"),
-  basis: "format-cop-default-v1",
-} as const;
-
-const emailText = (value: string): EmailText => ({ normalized: value, readable: value });
-
-const fixtureRow = (cells: ReadonlyArray<string>): EmailRow => {
-  const [label, value] = cells;
-
-  if (label === undefined || value === undefined) throw new Error("Fixture rows have two cells");
-
-  return { label: emailText(label), value: emailText(value) };
-};
-
-const document = (rows: ReadonlyArray<ReadonlyArray<string>>, text = ""): EmailDocument => ({
-  rows: rows.map(fixtureRow),
-  text: emailText(text),
-});
-
-it("exercises strict shared field, Currency, amount, date, and privacy rejection seams", () => {
-  expect(findField(document([]), ["monto"])).toEqual(Option.none());
-  expect(
-    findCounterparty(
-      {
-        ...document([]),
-        rows: [
-          {
-            label: { normalized: "comercio", readable: "Comercio" },
-            value: { normalized: "tienda ficticia", readable: "Tienda Ficticia" },
-          },
-        ],
-      },
-      ["comercio"]
-    )
-  ).toEqual(Option.some("Tienda Ficticia"));
-  expect(findCounterparty(document([["comercio", " "]]), ["comercio"])).toEqual(Option.none());
-  expect(findField(document([["monto", ""]]), ["monto"])).toEqual(Option.none());
-  expect(
-    findField(
-      document([
-        ["monto", "1"],
-        ["monto", "2"],
-      ]),
-      ["monto"]
-    )
-  ).toEqual(Option.none());
-  expect(findField(document([["monto", "1"]]), ["monto"])).toEqual(Option.some("1"));
-
-  expect(
-    resolveCurrency({
-      document: document([
-        ["currency", "USD"],
-        ["moneda", "USD"],
-      ]),
-      amountText: "1",
-      defaultRule,
-    })
-  ).toEqual(Option.none());
-  expect(
-    resolveCurrency({ document: document([["currency", "US$"]]), amountText: "1", defaultRule })
-  ).toEqual(Option.none());
-  expect(resolveCurrency({ document: document([]), amountText: "ABC 1", defaultRule })).toEqual(
-    Option.none()
-  );
-  expect(resolveCurrency({ document: document([]), amountText: "COP USD 1", defaultRule })).toEqual(
-    Option.none()
-  );
-  expect(resolveCurrency({ document: document([]), amountText: "€1", defaultRule })).toEqual(
-    Option.none()
-  );
-  expect(
-    resolveCurrency({ document: document([["currency", ""]]), amountText: "1", defaultRule })
-  ).toEqual(Option.none());
-  expect(resolveCurrency({ document: document([]), amountText: "$1", defaultRule })).toMatchObject({
-    value: { currency: "COP", numericText: "1" },
-  });
-
-  expect(parseAmount("1,234", "comma-grouped")).toEqual(Option.some("1234"));
-  expect(parseAmount("1,234.50", "comma-grouped-decimal")).toEqual(Option.some("1234.50"));
-  expect(parseAmount("1.234", "dot-grouped")).toEqual(Option.some("1234"));
-  expect(parseAmount("01", "comma-grouped")).toEqual(Option.none());
-
-  const valid = makeInterpretation({
-    document: document([]),
-    amountText: "1",
+it.each([
+  ["2026/01/15", "10:15", "2026-01-15T15:15:00.000Z"],
+  ["2026/01/15", "23:59:58", "2026-01-16T04:59:58.000Z"],
+  ["hoy", "10:15", "none"],
+  ["2026/01/15", "tarde", "none"],
+  ["2026-01-15", "10:15", "none"],
+  ["2026/02/29", "10:15", "none"],
+  ["2026/13/01", "10:15", "none"],
+  ["2026/01/15", "24:00", "none"],
+  ["2026/01/15", "10:60", "none"],
+])("reads the local date %s with the time %s as %s", (dateText, timeText, instant) => {
+  const interpretation = makeInterpretation({
+    document: tableOf(""),
+    amountText: "$1",
     amountStyle: "comma-grouped",
-    dateText: "2026/01/15",
-    timeText: "10:15",
+    dateText,
+    timeText,
     dateStyle: "slash",
     context,
-    accountHints: hints,
+    accountHints: Option.getOrThrow(decodeAccountHints({})),
     counterparty: Option.none(),
-    currencyDefault: defaultRule,
+    currencyDefault,
   });
 
-  expect(Option.isSome(valid)).toBe(true);
   expect(
-    makeInterpretation({
-      document: document([]),
-      amountText: "1",
-      amountStyle: "comma-grouped",
-      dateText: "not-a-date",
-      timeText: "10:15",
-      dateStyle: "dash",
-      context,
-      accountHints: hints,
-      counterparty: Option.none(),
-      currencyDefault: defaultRule,
+    Option.match(interpretation, {
+      onNone: () => "none",
+      onSome: ({ occurredAt }) => DateTime.formatIso(occurredAt),
     })
-  ).toEqual(Option.none());
-  expect(
-    makeInterpretation({
-      document: document([]),
-      amountText: "1",
-      amountStyle: "comma-grouped",
-      dateText: "2026-02-30",
-      timeText: "10:15:30",
-      dateStyle: "dash",
-      context,
-      accountHints: hints,
-      counterparty: Option.none(),
-      currencyDefault: defaultRule,
-    })
-  ).toEqual(Option.none());
-  expect(decodeAccountHints({ cardLastFour: "123" })).toEqual(Option.none());
+  ).toBe(instant);
 });
 
-it("projects only visible direct table cells across inert HTML node shapes", () => {
-  expect(Option.isSome(parseEmailDocument("<table><tr><th>A</th><td>B</td></tr></table>"))).toBe(
-    true
+it("takes exactly four digits as a card hint", () => {
+  const accepted = ["0056", "056", "00056", "005x"].map((cardLastFour) =>
+    Option.isSome(decodeAccountHints({ cardLastFour }))
   );
-  expect(
-    Option.isSome(
-      parseEmailDocument(
-        "<table><tr><td>A<!-- comment --><script>x</script></td><td>B</td></tr></table>"
-      )
-    )
-  ).toBe(true);
-  expect(Option.isSome(parseEmailDocument("<table><tr><div>x</div></tr></table>"))).toBe(true);
-  expect(
-    Option.map(
-      parseEmailDocument(
-        '<head><title>T</title><style>p{color:red}</style></head><link rel="stylesheet"><p>visible</p>'
-      ),
-      (document) => document.text.normalized
-    )
-  ).toEqual(Option.some("visible"));
-  expect(
-    Option.map(
-      parseEmailDocument(
-        '<table><tr><td><span hidden>x</span>A<i style="display:none">y</i></td><td>B</td></tr></table>'
-      ),
-      (document) => document.rows.map(({ label, value }) => [label.normalized, value.normalized])
-    )
-  ).toEqual(Option.some([["a", "b"]]));
+
+  expect(accepted).toStrictEqual([true, false, false, false]);
 });
 
-it("reads a format's own email as malformed when a required field is missing and leaves other email unclaimed", () => {
-  const rappiRows = [
-    ["método de pago", "*0034"],
-    ["monto", "$42.500"],
-    ["fecha de la transacción", "2026-01-15 10:15:30"],
-    ["no. de autorización", "654321"],
-    ["comercio", "tienda ficticia"],
-  ];
-
-  const rappi = (rows: ReadonlyArray<ReadonlyArray<string>>): string =>
-    rappicardPurchase.read(document(rows, "realizaste una compra con tu rappicard"), context)._tag;
-
-  expect(rappicardPurchase.read(document(rappiRows, "other"), context)._tag).toBe("NotMine");
+it.each([
+  { markup: "<tr><th>Valor</th><td>1</td></tr>", fields: [["Valor", "1"]] },
+  { markup: "<tr><td>Valor</td></tr>", fields: [] },
+  { markup: "<tr><td>Valor</td><td>1</td><td>2</td></tr>", fields: [] },
+  { markup: "<tr hidden><td>Valor</td><td>1</td></tr>", fields: [] },
+  {
+    markup: "<tr><td>A<table><tr><td>B</td><td>1</td></tr></table></td></tr>",
+    fields: [["B", "1"]],
+  },
+  {
+    markup:
+      "<tr><td>Valor<!-- x --><script>x</script><style>x</style></td><td>1<title>x</title><link title='x'><i hidden>2</i><b style='visibility:hidden'>3</b></td></tr>",
+    fields: [["Valor", "1"]],
+  },
+])("makes fields of the visible direct cells of $markup", ({ markup, fields }) => {
   expect(
-    [
-      rappiRows.filter(([label]) => label !== "método de pago"),
-      rappiRows.map((row) => (row[0] === "método de pago" ? [row[0], "0034"] : row)),
-      rappiRows.filter(([label]) => label !== "fecha de la transacción"),
-      rappiRows.map((row) => (row[0] === "fecha de la transacción" ? [row[0], "yesterday"] : row)),
-    ].map(rappi)
-  ).toEqual(["Malformed", "Malformed", "Malformed", "Malformed"]);
-
-  const bbvaRows = [
-    ["tipo de transacción", "pago pse"],
-    ["cuenta terminada en", "*0012"],
-    ["valor", "$125,000.00"],
-    ["fecha de la operación", "2026-01-15"],
-    ["hora", "10:15"],
-    ["establecimiento", "comercio"],
-  ];
-
-  const bbva = (rows: ReadonlyArray<ReadonlyArray<string>>): string =>
-    bbvaPse.read(document(rows, "pago pse"), context)._tag;
-
-  expect(
-    [
-      [],
-      bbvaRows.filter(([label]) => label !== "cuenta terminada en"),
-      bbvaRows.map((row) => (row[0] === "cuenta terminada en" ? [row[0], "0012"] : row)),
-    ].map(bbva)
-  ).toEqual(["NotMine", "Malformed", "Malformed"]);
-  expect(davibankCard.read(document([], "davibank"), context)._tag).toBe("NotMine");
+    tableOf(markup).rows.map(({ label, value }) => [label.readable, value.readable])
+  ).toStrictEqual(fields);
 });

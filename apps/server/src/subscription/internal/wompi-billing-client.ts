@@ -32,7 +32,7 @@ const TransactionResponse = Schema.Struct({
     status: WompiBillingStatus,
     amount_in_cents: Schema.Int,
     currency: Schema.String,
-    payment_source_id: Schema.optionalKey(Schema.NullOr(WompiSourceId)),
+    payment_source_id: WompiSourceId.pipe(Schema.NullOr, Schema.optionalKey),
     finalized_at: Schema.OptionFromNullOr(Schema.DateTimeUtcFromString),
   }),
 });
@@ -41,20 +41,29 @@ const decodeJson = Schema.decodeUnknownResult(UnknownJsonString);
 
 const decodeTransaction = Schema.decodeUnknownResult(TransactionResponse);
 
-const badRequestStatus = 400;
+const refusesOtherFields = (messages: Readonly<Record<string, ReadonlyArray<string>>>): boolean => {
+  const fields = Object.keys(messages);
 
-const unauthorizedStatus = 401;
+  return fields.length > 0 && !fields.some((field) => field.includes("reference"));
+};
 
-const forbiddenStatus = 403;
+const NoChargeCreated = Schema.Struct({
+  error: Schema.Union([
+    Schema.Struct({ type: Schema.Literal("INVALID_ACCESS_TOKEN") }),
+    Schema.Struct({
+      type: Schema.Literal("INPUT_VALIDATION_ERROR"),
+      messages: Schema.Record(Schema.String, Schema.Array(Schema.String)).check(
+        Schema.makeFilter(refusesOtherFields)
+      ),
+    }),
+  ]),
+});
 
-const unprocessableEntityStatus = 422;
-
-const definitiveRefusalStatuses: ReadonlySet<number> = new Set([
-  badRequestStatus,
-  unauthorizedStatus,
-  forbiddenStatus,
-  unprocessableEntityStatus,
-]);
+const provesNoCharge = (body: Uint8Array): boolean =>
+  decodeJson(new TextDecoder().decode(body)).pipe(
+    Result.flatMap(Schema.decodeUnknownResult(NoChargeCreated)),
+    Result.isSuccess
+  );
 
 export type WompiTransaction = Readonly<{
   transactionId: WompiTransactionId;
@@ -134,9 +143,7 @@ const makeCreateTransaction = (
         response.status >= successfulStatusMaximumExclusive
       ) {
         return yield* Effect.fail(
-          definitiveRefusalStatuses.has(response.status)
-            ? ("rejected" as const)
-            : ("ambiguous" as const)
+          provesNoCharge(response.body) ? ("rejected" as const) : ("ambiguous" as const)
         );
       }
 

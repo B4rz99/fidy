@@ -9,6 +9,7 @@ import {
   HostedInferenceError,
   HostedInferenceFailureReason,
   type HostedInferenceService,
+  type HostedStatementLayoutContext,
   type HostedStructuredContext,
   type HostedStructuredInput,
   type HostedStructuredPurpose,
@@ -40,12 +41,14 @@ import { maximumActiveRequestTokens, maximumHostedProviderAttempts } from "./lim
 import {
   projectHostedEmailCategorizationInternal,
   projectHostedEmailExtractionInternal,
+  projectHostedReceiptReadingInternal,
+  projectHostedStatementLayoutInternal,
   projectHostedStructuredContextInternal,
   projectHostedTextContextInternal,
 } from "./prompt";
 
 const copyInstant = (value: DateTime.Utc): DateTime.Utc =>
-  DateTime.makeUnsafe(DateTime.toEpochMillis(value));
+  value.pipe(DateTime.toEpochMillis, DateTime.makeUnsafe);
 
 const copyTimestampedEntry = <A extends Readonly<{ occurredAt: DateTime.Utc }>>(entry: A): A => ({
   ...structuredClone(entry),
@@ -98,10 +101,18 @@ const isolateEmailCategorizationContext = (
     categories: [...context.categories],
   });
 
+const isolateStatementLayoutContext = (
+  context: HostedStatementLayoutContext
+): HostedStatementLayoutContext => freezeDeep({ rows: context.rows.map((row) => [...row]) });
+
 const structuredMessages = (input: HostedStructuredInput): ReadonlyArray<Prompt.MessageEncoded> => {
   switch (input.purpose) {
     case "conversation-compaction":
       return projectHostedStructuredContextInternal(isolateStructuredContext(input.context));
+    case "receipt-reading":
+      return projectHostedReceiptReadingInternal(input.context);
+    case "statement-layout":
+      return projectHostedStatementLayoutInternal(isolateStatementLayoutContext(input.context));
     case "notification-email-extraction":
       return projectHostedEmailExtractionInternal(isolateEmailExtractionContext(input.context));
     case "notification-email-categorization":
@@ -497,6 +508,8 @@ export const hostedStructuredCompactionObjectName = "compacted_conversation";
 
 const hostedStructuredObjectNames: Readonly<Record<HostedStructuredPurpose, string>> = {
   "conversation-compaction": hostedStructuredCompactionObjectName,
+  "receipt-reading": "receipt_reading",
+  "statement-layout": "statement_layout",
   "notification-email-extraction": "notification_email_extraction",
   "notification-email-categorization": "notification_email_categorization",
 };
@@ -506,7 +519,7 @@ const makeHostedStructuredRuntime = <Requirements>(
 ): HostedStructuredRuntime<Requirements> => ({
   prepareStructured: <Output, Encoded extends Readonly<Record<string, unknown>>>(
     request: HostedStructuredRequest<Output, Encoded>
-  ) => {
+  ): Effect.Effect<PreparedHostedStructured<Output, Requirements>, HostedInferenceError> => {
     const outputSchema = request.outputSchema;
 
     return adapter
@@ -523,7 +536,7 @@ export const hostedInferenceInternal = <Request, Continuation, Requirements>(
   adapter: HostedInferenceAdapter<Request, Continuation, Requirements>
 ): HostedInferenceService<Requirements> => {
   const textRuntime = makeTextRuntime(adapter);
-  const structuredRuntime = makeHostedStructuredRuntime(adapter.structured);
+  const structuredRuntime = makeHostedStructuredRuntime<Requirements>(adapter.structured);
 
   return {
     countText: adapter.countText,

@@ -1,431 +1,250 @@
-import { deepStrictEqual } from "node:assert";
 import { it } from "@effect/vitest";
-import { Cause, Effect, Exit, Fiber, Option, Schema } from "effect";
+import { Cause, Deferred, Effect, Exit, Fiber, Option, Schema } from "effect";
 import { TestClock } from "effect/testing";
-import { assert, expect } from "vitest";
-import {
-  RequestBodyCapacityExceeded,
-  RequestBodyDeadlineExceeded,
-  RequestBodyPolicy,
-} from "./http-contract";
+import { expect, vi } from "vitest";
 import {
   awaitRequestAbort,
   boundedJsonBody,
   collectBoundedRequestBody,
   readBoundedRequestBody,
 } from "./http";
+import {
+  BoundedBodyReadFailed,
+  RequestBodyCapacityExceeded,
+  RequestBodyDeadlineExceeded,
+  RequestBodyPolicy,
+} from "./http-contract";
 
-const requestWithBody = (body: ReadableStream<Uint8Array>): Request =>
-  new Request("https://api.fidyapp.com/canonical", { body, method: "POST" });
+const deadline = 50;
 
-it.each(["held", "throws", "rejects"])(
-  "initiates held body cleanup (%s) on native Request cancellation without returning partial bytes",
-  (cleanup) => {
-    const requestAbort = new AbortController();
-    const ownerAbort = new AbortController();
-    const ready = Promise.withResolvers<void>();
-    const released = Promise.withResolvers<void>();
-    const cancelled = Promise.withResolvers<void>();
-    const cancelSettled = Promise.withResolvers<void>();
-    let cancelStarted = false;
+const policyFor = (maximumBytes: number): RequestBodyPolicy =>
+  Schema.decodeSync(RequestBodyPolicy)({ maximumBytes, deadlineMilliseconds: deadline });
 
-    const stream = new ReadableStream<Uint8Array>(
-      {
-        pull(controller): Promise<void> {
-          ready.resolve();
+const never = (): Promise<void> => Promise.withResolvers<void>().promise;
 
-          return released.promise.then(() => {
-            if (!cancelStarted) controller.close();
-          });
-        },
-        cancel(): Promise<void> {
-          cancelStarted = true;
-          cancelled.resolve();
+type Incoming = Readonly<{
+  chunks: ReadonlyArray<ReadonlyArray<number>>;
+  ends: boolean;
+  type: string;
+}>;
 
-          if (cleanup === "throws") throw new Error("private cleanup detail");
+const makeAbortController = (): AbortController => new AbortController();
 
-          if (cleanup === "rejects") return Promise.reject(new Error("private cleanup detail"));
+const incoming = Effect.fn(function* ({
+  chunks,
+  ends = false,
+  type = "",
+}: Pick<Incoming, "chunks"> & Partial<Incoming>) {
+  const controller = makeAbortController();
+  const stalled = yield* Deferred.make<void>();
+  const cancelled = vi.fn(never);
+  const seen = { pulls: 0 };
 
-          return cancelSettled.promise;
-        },
-      },
-      { highWaterMark: 0 }
-    );
+  const body = new ReadableStream<Uint8Array>(
+    {
+      pull: (stream): Promise<void> => {
+        const chunk = chunks[seen.pulls];
+        seen.pulls += 1;
 
-    const request = new Request("https://api.fidyapp.com/canonical", {
-      method: "POST",
-      body: stream,
-      signal: requestAbort.signal,
-    });
+        if (chunk !== undefined) {
+          stream.enqueue(Uint8Array.from(chunk));
 
-    return Effect.runPromise(
-      Effect.gen(function* () {
-        const run = Effect.runPromiseExitWith(yield* Effect.context<never>());
-        let decision = false;
-
-        const pending = run(
-          readBoundedRequestBody(request, requestBodyPolicy).pipe(
-            Effect.tap(() =>
-              Effect.sync(() => {
-                decision = true;
-              })
-            )
-          ),
-          { signal: ownerAbort.signal }
-        );
-
-        yield* Effect.tryPromise(() => ready.promise);
-        requestAbort.abort();
-        yield* Effect.tryPromise(() => cancelled.promise).pipe(Effect.timeout("250 millis"));
-        const exit = yield* Effect.tryPromise(() => pending);
-        expect(Exit.isFailure(exit)).toBe(true);
-
-        if (Exit.isFailure(exit)) {
-          deepStrictEqual(
-            exit,
-            Exit.failCause(Cause.annotate(Cause.interrupt(), Cause.annotations(exit.cause)))
-          );
+          return Promise.resolve();
         }
 
-        expect(request.body?.locked).toBe(false);
-        expect(decision).toBe(false);
-      }).pipe(
-        Effect.ensuring(
-          Effect.sync(() => {
-            ownerAbort.abort();
-            released.resolve();
-            cancelSettled.resolve();
-          })
-        )
-      )
-    );
-  }
-);
+        if (!ends) {
+          Deferred.doneUnsafe(stalled, Effect.void);
 
-it.effect(
-  "keeps JSON body deadlines on the inherited Clock and starts held cleanup before deciding",
-  () => {
-    const ready = Promise.withResolvers<void>();
-    const released = Promise.withResolvers<void>();
-    const cancelSettled = Promise.withResolvers<void>();
-    let cancelled = false;
+          return never();
+        }
 
-    const request = new Request("https://api.fidyapp.com/canonical", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: new ReadableStream<Uint8Array>(
-        {
-          pull(controller): Promise<void> {
-            ready.resolve();
+        stream.close();
 
-            return released.promise.then(() => {
-              if (!cancelled) {
-                controller.enqueue(new Uint8Array([49]));
-                controller.close();
-              }
-            });
-          },
-          cancel(): Promise<void> {
-            cancelled = true;
+        return Promise.resolve();
+      },
+      cancel: cancelled,
+    },
+    { highWaterMark: 0 }
+  );
 
-            return cancelSettled.promise;
-          },
-        },
-        { highWaterMark: 0 }
-      ),
-    });
-
-    return Effect.gen(function* () {
-      const fiber = yield* boundedJsonBody({
-        request,
-        policy: requestBodyPolicy,
-        schema: Schema.Finite,
-      }).pipe(Effect.exit, Effect.forkScoped);
-
-      yield* Effect.tryPromise(() => ready.promise);
-      yield* TestClock.adjust("1 second");
-      deepStrictEqual(yield* Fiber.join(fiber), Exit.succeed(Option.none()));
-      expect(cancelled).toBe(true);
-      expect(request.body?.locked).toBe(false);
-    }).pipe(
-      Effect.scoped,
-      Effect.ensuring(
-        Effect.sync(() => {
-          released.resolve();
-          cancelSettled.resolve();
-        })
-      )
-    );
-  }
-);
-
-it.effect.each([
-  { name: "valid", bytes: [49], expected: Option.some(1) },
-  { name: "invalid UTF-8", bytes: [255], expected: Option.none() },
-  { name: "invalid JSON", bytes: [123], expected: Option.none() },
-  { name: "invalid schema", bytes: [116, 114, 117, 101], expected: Option.none() },
-  { name: "overflow", bytes: [49, 50, 51, 52, 53], expected: Option.none() },
-])("preserves private JSON refusal for $name", ({ bytes, expected }) =>
-  Effect.gen(function* () {
-    const request = new Request("https://api.fidyapp.com/canonical", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: new Uint8Array(bytes),
-    });
-
-    const exit = yield* boundedJsonBody({
-      request,
-      policy: requestBodyPolicy,
-      schema: Schema.Finite,
-    }).pipe(Effect.exit);
-
-    deepStrictEqual(exit, Exit.succeed(expected));
-    expect(request.body?.locked).toBe(false);
-  })
-);
-
-it.effect.each([
-  { contentType: "Application/JSON \t; charset=utf-8", accepted: true },
-  { contentType: "text/plain", accepted: false },
-  { contentType: "application/json-invalid", accepted: false },
-  { contentType: "application/problem+json", accepted: false },
-  { contentType: undefined, accepted: false },
-])(
-  "recognizes only the JSON media type regardless of casing ($contentType)",
-  ({ contentType, accepted }) =>
-    Effect.gen(function* () {
-      let pulls = 0;
-
-      const request = new Request("https://api.fidyapp.com/canonical", {
-        method: "POST",
-        headers: contentType === undefined ? {} : { "content-type": contentType },
-        body: new ReadableStream<Uint8Array>(
-          {
-            pull(controller): void {
-              pulls += 1;
-              controller.enqueue(new Uint8Array([49]));
-              controller.close();
-            },
-          },
-          { highWaterMark: 0 }
-        ),
-      });
-
-      const result = yield* boundedJsonBody({
-        request,
-        policy: requestBodyPolicy,
-        schema: Schema.Finite,
-      });
-
-      deepStrictEqual(result, accepted ? Option.some(1) : Option.none());
-      expect(pulls).toBe(accepted ? 1 : 0);
-      expect(request.body?.locked).toBe(false);
-    })
-);
-
-const neverSettlingCancellation = Effect.runPromise(Effect.never);
-
-const decodeRequestBodyPolicy = Schema.decodeSync(RequestBodyPolicy);
-
-const requestBodyPolicy = decodeRequestBodyPolicy({
-  deadlineMilliseconds: 1_000,
-  maximumBytes: 4,
-});
-
-it.effect("observes a request aborted before cancellation-listener registration", () => {
-  const controller = new AbortController();
-
-  return Effect.gen(function* () {
-    const request = new Request("https://documents.internal/extract", {
-      signal: controller.signal,
-    });
-
-    controller.abort();
-    const failure = yield* awaitRequestAbort(request).pipe(Effect.flip);
-    expect(failure.reason).toBe("cancelled");
+  const request = new Request("https://api.fidyapp.com/body", {
+    method: "POST",
+    body,
+    signal: controller.signal,
+    headers: type === "" ? {} : { "content-type": type },
   });
+
+  return {
+    request,
+    body,
+    seen,
+    cancelled,
+    abort: (): void => controller.abort(),
+    stalled: Deferred.await(stalled),
+  };
 });
 
-it.effect("bounds document collection without awaiting untrusted cancellation on overflow", () =>
+const Named = Schema.Struct({ name: Schema.String });
+
+const named = [...new TextEncoder().encode('{"name":"a"}')];
+
+const readName = (request: Request): Effect.Effect<Option.Option<typeof Named.Type>> =>
+  boundedJsonBody({ request, policy: policyFor(named.length), schema: Named });
+
+it.effect.each([
+  { cancellation: "never settles", cancel: never },
+  { cancellation: "rejects", cancel: (): Promise<void> => Promise.reject(new Error("refused")) },
+  {
+    cancellation: "throws",
+    cancel: (): Promise<void> => {
+      throw new Error("refused");
+    },
+  },
+])("ends an aborted read in an interruption when the cancel $cancellation", ({ cancel }) =>
   Effect.gen(function* () {
-    let cancelled = false;
+    const cancelReader = vi
+      .spyOn(ReadableStreamDefaultReader.prototype, "cancel")
+      .mockImplementation(cancel);
 
-    const request = requestWithBody(
-      new ReadableStream({
-        start(controller): void {
-          controller.enqueue(new Uint8Array([1, 2, 3, 4, 5]));
-        },
-        cancel(): Promise<void> {
-          cancelled = true;
-
-          return neverSettlingCancellation;
-        },
-      })
-    );
-
-    const failure = yield* collectBoundedRequestBody(request, 4).pipe(Effect.flip);
-    expect(failure.reason).toBe("resource-limit");
-    expect(cancelled).toBe(true);
-    expect(request.body?.locked).toBe(false);
+    const { request, body, abort, stalled } = yield* incoming({ chunks: [[1]] });
+    const fiber = yield* Effect.forkScoped(readBoundedRequestBody(request, policyFor(4)));
+    yield* stalled;
+    abort();
+    const exit = yield* Fiber.await(fiber);
+    expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
+    expect(cancelReader).toHaveBeenCalledOnce();
+    expect(body.locked).toBe(false);
   })
 );
 
-it.effect("cancels document collection and unlocks its reader when a request aborts", () => {
-  const controller = new AbortController();
-
-  return Effect.gen(function* () {
-    let cancelled = false;
-
-    const request = new Request("https://documents.internal/extract", {
-      method: "POST",
-      signal: controller.signal,
-      body: new ReadableStream({
-        cancel(): Promise<void> {
-          cancelled = true;
-
-          return neverSettlingCancellation;
-        },
-      }),
+it.effect("gives no JSON value at the deadline of the Effect Clock", () =>
+  Effect.gen(function* () {
+    const { request, body, cancelled, stalled } = yield* incoming({
+      chunks: [named],
+      type: "application/json",
     });
 
-    const fiber = yield* collectBoundedRequestBody(request, 4).pipe(Effect.flip, Effect.forkScoped);
-    yield* Effect.yieldNow;
-    controller.abort();
-    const failure = yield* Fiber.join(fiber);
-    expect(failure.reason).toBe("cancelled");
-    expect(cancelled).toBe(true);
-    expect(request.body?.locked).toBe(false);
-  }).pipe(Effect.scoped);
+    const fiber = yield* Effect.forkScoped(readName(request));
+    yield* stalled;
+    yield* TestClock.adjust(deadline - 1);
+    expect(cancelled).not.toHaveBeenCalled();
+    yield* TestClock.adjust(1);
+    expect(Option.isNone(yield* Fiber.join(fiber))).toBe(true);
+    expect(cancelled).toHaveBeenCalledOnce();
+    expect(body.locked).toBe(false);
+  })
+);
+
+it.effect.each([
+  { content: "a value of exactly the byte limit", bytes: named, value: { name: "a" } },
+  { content: "invalid UTF-8", bytes: named.with(9, 0xff) },
+  { content: "invalid JSON", bytes: named.slice(0, -1) },
+  { content: "a refused value", bytes: [...new TextEncoder().encode('{"name":1}')] },
+  { content: "a body over the byte limit", bytes: [...named, 0x20] },
+])("reads JSON from $content and unlocks the body", ({ bytes, value }) =>
+  Effect.gen(function* () {
+    const { request, body } = yield* incoming({
+      chunks: [bytes],
+      ends: true,
+      type: "application/json",
+    });
+
+    expect(Option.getOrUndefined(yield* readName(request))).toEqual(value);
+    expect(body.locked).toBe(false);
+  })
+);
+
+it.effect.each([
+  { type: "Application/JSON", value: { name: "a" }, pulls: 2 },
+  { type: "application/json; charset=utf-8", value: { name: "a" }, pulls: 2 },
+  ...["text/plain", "application/json-invalid", "application/problem+json", ""].map((type) => ({
+    type,
+    value: undefined,
+    pulls: 0,
+  })),
+])("pulls a '$type' body $pulls times to read JSON", ({ type, value, pulls }) =>
+  Effect.gen(function* () {
+    const { request, seen } = yield* incoming({ chunks: [named], ends: true, type });
+    expect(Option.getOrUndefined(yield* readName(request))).toEqual(value);
+    expect(seen.pulls).toBe(pulls);
+  })
+);
+
+it.effect("reports a request aborted before anyone listened", () =>
+  Effect.gen(function* () {
+    const exit = yield* Effect.exit(awaitRequestAbort({ signal: AbortSignal.abort() }));
+    expect(exit).toStrictEqual(Exit.fail(new BoundedBodyReadFailed({ reason: "cancelled" })));
+  })
+);
+
+it.effect.each([
+  { reason: "resource-limit", chunks: [[1, 2, 3]], aborts: false },
+  { reason: "cancelled", chunks: [[1]], aborts: true },
+] as const)("releases a document body refused as $reason", ({ reason, chunks, aborts }) =>
+  Effect.gen(function* () {
+    const { request, body, cancelled, abort, stalled } = yield* incoming({ chunks });
+    const fiber = yield* Effect.forkScoped(collectBoundedRequestBody(request, 2));
+
+    if (aborts) {
+      yield* stalled;
+      abort();
+    }
+
+    expect(yield* fiber.pipe(Fiber.join, Effect.flip)).toStrictEqual(
+      new BoundedBodyReadFailed({ reason })
+    );
+    expect(cancelled).toHaveBeenCalledOnce();
+    expect(body.locked).toBe(false);
+  })
+);
+
+it("rejects a body policy without a positive deadline or a finite limit", () => {
+  const accepts = (policy: typeof RequestBodyPolicy.Encoded): boolean =>
+    Option.isSome(Schema.decodeOption(RequestBodyPolicy)(policy));
+
+  expect(accepts({ maximumBytes: 1, deadlineMilliseconds: 1 })).toBe(true);
+  expect(accepts({ maximumBytes: 1, deadlineMilliseconds: 0 })).toBe(false);
+  expect(accepts({ maximumBytes: Number.POSITIVE_INFINITY, deadlineMilliseconds: 1 })).toBe(false);
+  expect(accepts({ maximumBytes: Number.NaN, deadlineMilliseconds: 1 })).toBe(false);
 });
 
-it("rejects request-body policies without positive finite limits", () => {
-  expect(() =>
-    decodeRequestBodyPolicy({ deadlineMilliseconds: 0, maximumBytes: Number.POSITIVE_INFINITY })
-  ).toThrow();
-});
-
-it.effect("accepts a request body exactly at its byte limit", () =>
+it.effect("returns a body of exactly the limit and stops at the first chunk over it", () =>
   Effect.gen(function* () {
-    const request = requestWithBody(
-      new ReadableStream({
-        start(controller): void {
-          controller.enqueue(new Uint8Array([1, 2]));
-          controller.enqueue(new Uint8Array([3, 4]));
-          controller.close();
-        },
-      })
+    const exact = yield* incoming({
+      chunks: [
+        [1, 2],
+        [3, 4, 5],
+      ],
+      ends: true,
+    });
+
+    expect([...(yield* readBoundedRequestBody(exact.request, policyFor(5)))]).toEqual([
+      1, 2, 3, 4, 5,
+    ]);
+
+    const over = yield* incoming({ chunks: [[1, 2], [3, 4, 5, 6], [7]] });
+    expect(yield* Effect.flip(readBoundedRequestBody(over.request, policyFor(5)))).toStrictEqual(
+      new RequestBodyCapacityExceeded()
     );
-
-    const bytes = yield* readBoundedRequestBody(request, requestBodyPolicy);
-
-    expect(bytes).toEqual(new Uint8Array([1, 2, 3, 4]));
-    expect(request.body?.locked).toBe(false);
+    expect(over.cancelled).toHaveBeenCalledOnce();
+    expect(over.seen.pulls).toBe(2);
   })
 );
 
-it.effect("cancels request-body consumption at the first overflowing chunk", () =>
-  Effect.gen(function* () {
-    let cancelled = false;
-    let pulls = 0;
-    const chunks = [new Uint8Array([1, 2]), new Uint8Array([3, 4, 5]), new Uint8Array([6])];
-
-    const request = requestWithBody(
-      new ReadableStream({
-        cancel(): void {
-          cancelled = true;
-        },
-        pull(controller): void {
-          const chunk = chunks.at(pulls);
-          pulls += 1;
-
-          if (chunk === undefined) controller.close();
-          else controller.enqueue(chunk);
-        },
-      })
-    );
-
-    const failure = yield* readBoundedRequestBody(request, requestBodyPolicy).pipe(Effect.flip);
-
-    expect(failure).toBeInstanceOf(RequestBodyCapacityExceeded);
-    expect(cancelled).toBe(true);
-    expect(pulls).toBe(2);
-    expect(request.body?.locked).toBe(false);
-  })
-);
-
-it.effect("deadlines and cancels a request body that never yields a chunk", () =>
-  Effect.gen(function* () {
-    let cancelled = false;
-
-    const request = requestWithBody(
-      new ReadableStream({
-        cancel(): Promise<void> {
-          cancelled = true;
-
-          return neverSettlingCancellation;
-        },
-      })
-    );
-
-    let businessEffectRan = false;
-
-    const fiber = yield* readBoundedRequestBody(request, requestBodyPolicy).pipe(
-      Effect.tap(() => Effect.sync(() => (businessEffectRan = true))),
-      Effect.exit,
-      Effect.forkChild({ startImmediately: true })
-    );
-
-    yield* Effect.yieldNow;
-
-    yield* TestClock.adjust("1 second");
-    const exit = yield* Fiber.join(fiber);
-
-    expect(Exit.isFailure(exit)).toBe(true);
-
-    assert(Exit.isFailure(exit));
-    expect(Option.getOrThrow(Cause.findErrorOption(exit.cause))).toBeInstanceOf(
-      RequestBodyDeadlineExceeded
-    );
-
-    expect(cancelled).toBe(true);
-    expect(request.body?.locked).toBe(false);
-    expect(businessEffectRan).toBe(false);
-  })
-);
-
-it.effect("deadlines and cancels a request body that stalls between chunks", () =>
-  Effect.gen(function* () {
-    let cancelled = false;
-
-    const request = requestWithBody(
-      new ReadableStream({
-        cancel(): void {
-          cancelled = true;
-        },
-        start(controller): void {
-          controller.enqueue(new Uint8Array([1, 2]));
-        },
-      })
-    );
-
-    const fiber = yield* readBoundedRequestBody(request, requestBodyPolicy).pipe(
-      Effect.exit,
-      Effect.forkChild({ startImmediately: true })
-    );
-
-    yield* Effect.yieldNow;
-
-    yield* TestClock.adjust("1 second");
-    const exit = yield* Fiber.join(fiber);
-
-    expect(Exit.isFailure(exit)).toBe(true);
-
-    assert(Exit.isFailure(exit));
-    expect(Option.getOrThrow(Cause.findErrorOption(exit.cause))).toBeInstanceOf(
-      RequestBodyDeadlineExceeded
-    );
-
-    expect(cancelled).toBe(true);
-    expect(request.body?.locked).toBe(false);
-  })
+it.effect.each([{ chunks: [] }, { chunks: [[1]] }])(
+  "fails a body that stalls after $chunks.length chunks at the deadline",
+  ({ chunks }) =>
+    Effect.gen(function* () {
+      const { request, body, cancelled, stalled } = yield* incoming({ chunks });
+      const fiber = yield* Effect.forkScoped(readBoundedRequestBody(request, policyFor(4)));
+      yield* stalled;
+      yield* TestClock.adjust(deadline - 1);
+      expect(cancelled).not.toHaveBeenCalled();
+      yield* TestClock.adjust(1);
+      expect(yield* fiber.pipe(Fiber.join, Effect.flip)).toStrictEqual(
+        new RequestBodyDeadlineExceeded()
+      );
+      expect(cancelled).toHaveBeenCalledOnce();
+      expect(body.locked).toBe(false);
+    })
 );

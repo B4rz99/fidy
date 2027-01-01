@@ -1,9 +1,13 @@
 import { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
-import { Clock, Effect, Schema } from "effect";
+import { type Cause, Clock, Data, Effect, Schema } from "effect";
 import { ErasureCustodian } from "~/erasure/model.pure";
 import { directoryName } from "~/directory/directory-contract";
 import { pricingName } from "~/subscription/subscription-contract";
-import { withStoreCapacity } from "~/runtime/sqlite/sqlite";
+import {
+  withObjectCallLimit,
+  withRelayedCallLimit,
+  withStoreCapacity,
+} from "~/runtime/sqlite/sqlite";
 import {
   ErasureHandoff,
   LocalCustody,
@@ -26,17 +30,16 @@ type Target = Pick<DurableObjectNamespace, "getByName">;
 
 type Scope = typeof ErasureHandoff.Type;
 
-const acknowledgedBy = Effect.fn(function* (
+const post = (
   target: Pick<Fetcher, "fetch">,
   url: string,
   body: string
-) {
-  const result = yield* Effect.tryPromise((signal) =>
-    target.fetch(url, { method: "POST", body, signal })
-  ).pipe(Effect.timeout("5 seconds"));
+): Effect.Effect<Response, Cause.UnknownError> =>
+  Effect.tryPromise((signal) => target.fetch(url, { method: "POST", body, signal }));
 
-  return result.status === acknowledged;
-});
+const isAcknowledged = (response: Response): boolean => response.status === acknowledged;
+
+class IncompleteCustodySeal extends Data.TaggedError("IncompleteCustodySeal")<{}> {}
 
 const sealDrain = Effect.fn(function* (record: Scope, drained: Response) {
   const sql = yield* SqliteClient;
@@ -62,15 +65,18 @@ const sealDrain = Effect.fn(function* (record: Scope, drained: Response) {
 
       if (sealed.length === 0) return;
 
-      yield* Effect.forEach(
+      const inserted = yield* Effect.forEach(
         ErasureCustodian.literals,
         (custodian) =>
-          sql`INSERT INTO erasure_case_custodians(reference,custodian,observed_use,status) VALUES(${record.reference},${custodian},${observed[custodian]},'Pending')`,
-        { discard: true }
+          sql`INSERT INTO erasure_case_custodians(reference,custodian,observed_use,status) VALUES(${record.reference},${custodian},${observed[custodian]},'Pending') RETURNING custodian`
       );
+
+      if (inserted.some((rows) => rows.length !== 1)) return yield* new IncompleteCustodySeal();
     })
   );
 });
+
+class IncompleteMailHandoff extends Data.TaggedError("IncompleteMailHandoff")<{}> {}
 
 const receiveDrain = Effect.fn(function* (record: Scope, drained: Response) {
   const sql = yield* SqliteClient;
@@ -82,10 +88,17 @@ const receiveDrain = Effect.fn(function* (record: Scope, drained: Response) {
     })(yield* Effect.tryPromise(() => drained.json()));
 
     const encoded = yield* Schema.encodeEffect(Schema.fromJsonString(ResendScopePage))(page);
-    yield* withStoreCapacity(
-      "required"
-    )(sql`INSERT INTO erasure_resend_scope(reference,work_id,requested_at_ms)
-        SELECT reference,json_extract(value,'$.work_id'),json_extract(value,'$.requested_at_ms') FROM erasure_cases,json_each(${encoded}) WHERE ${exact} AND state='Draining' AND shared_drained=1 ON CONFLICT(reference,work_id) DO NOTHING`);
+    yield* withStoreCapacity("required")(
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO erasure_resend_scope(reference,work_id,requested_at_ms)
+        SELECT reference,json_extract(value,'$.work_id'),json_extract(value,'$.requested_at_ms') FROM erasure_cases,json_each(${encoded}) WHERE ${exact} AND state='Draining' AND shared_drained=1 ON CONFLICT(reference,work_id) DO NOTHING`;
+
+        const missing = yield* sql`SELECT 1 FROM json_each(${encoded}) AS item WHERE NOT EXISTS(
+        SELECT 1 FROM erasure_resend_scope WHERE reference=${record.reference} AND work_id=json_extract(item.value,'$.work_id') AND requested_at_ms=json_extract(item.value,'$.requested_at_ms')) LIMIT 1`;
+
+        if (missing.length !== 0) return yield* new IncompleteMailHandoff();
+      })
+    );
 
     return;
   }
@@ -111,8 +124,14 @@ export const advanceLocalPurge = Effect.fn(function* (
   if (record.state === "Draining") {
     const shared = yield* Effect.all(
       [
-        acknowledgedBy(env.DIRECTORY.getByName(directoryName), participantDrainedUrl, body),
-        acknowledgedBy(env.PRICING.getByName(pricingName), participantDrainedUrl, body),
+        post(env.DIRECTORY.getByName(directoryName), participantDrainedUrl, body).pipe(
+          withObjectCallLimit,
+          Effect.map(isAcknowledged)
+        ),
+        post(env.PRICING.getByName(pricingName), participantDrainedUrl, body).pipe(
+          withObjectCallLimit,
+          Effect.map(isAcknowledged)
+        ),
       ],
       { concurrency: 2 }
     );
@@ -122,13 +141,17 @@ export const advanceLocalPurge = Effect.fn(function* (
 
     const drained = yield* Effect.tryPromise((signal) =>
       env.USER_STORE.getByName(record.userId).fetch(localDrainUrl, { method: "POST", body, signal })
-    ).pipe(Effect.timeout("5 seconds"));
+    ).pipe(withRelayedCallLimit);
 
     yield* receiveDrain(record, drained);
   } else if (record.state === "Sealing") {
     yield* sql`UPDATE erasure_cases SET state='Erasing' WHERE ${exact} AND state='Sealing' AND drained_at_ms IS NOT NULL AND (SELECT count(*) FROM erasure_case_custodians WHERE reference=${record.reference})=${ErasureCustodian.literals.length}`;
   } else if (record.state === "Erasing") {
-    if (!(yield* acknowledgedBy(env.USER_STORE.getByName(record.userId), localPurgeUrl, body))) {
+    const purged = yield* post(env.USER_STORE.getByName(record.userId), localPurgeUrl, body).pipe(
+      withRelayedCallLimit
+    );
+
+    if (!isAcknowledged(purged)) {
       return;
     }
 

@@ -1,5 +1,10 @@
 import { type HostedTurnConfirmation } from "~/agent/declarations";
 import {
+  LoginConfirmationId,
+  LoginConfirmationNumber,
+  LoginConfirmationNumbers,
+} from "~/browser-login/model.pure";
+import {
   Data,
   type DateTime,
   type Effect,
@@ -277,7 +282,9 @@ export const WhatsAppVoiceTranscript = Schema.TaggedStruct("VoiceTranscript", {
   mediaId: WhatsAppMediaId,
 });
 
-export const WhatsAppUnusableVoiceTranscript = Schema.TaggedStruct("UnusableVoiceTranscript", {});
+export const UnreadableKind = Schema.Literals(["voice", "edit", "other"]);
+
+export const WhatsAppUnreadable = Schema.TaggedStruct("Unreadable", { kind: UnreadableKind });
 
 export const WhatsAppImage = Schema.TaggedStruct("Image", {
   mediaId: WhatsAppMediaId,
@@ -292,15 +299,26 @@ export const WhatsAppConsentChoice = Schema.TaggedStruct("ConsentChoice", {
 
 export const WhatsAppConsentAcceptance = Schema.TaggedStruct("ConsentAcceptance", {});
 
+export const WhatsAppConfirmationNumberTap = Schema.TaggedStruct("ConfirmationNumberTap", {
+  confirmation: LoginConfirmationId,
+  number: LoginConfirmationNumber,
+});
+
+export const WhatsAppLoginConfirmationPrompt = Schema.TaggedStruct("LoginConfirmationPrompt", {
+  confirmation: LoginConfirmationId,
+  numbers: LoginConfirmationNumbers,
+});
+
 export const WhatsAppOther = Schema.TaggedStruct("Other", {});
 
 export type WhatsAppInboundContent =
   | WhatsAppDocument
   | typeof WhatsAppText.Type
   | typeof WhatsAppVoiceTranscript.Type
-  | typeof WhatsAppUnusableVoiceTranscript.Type
+  | typeof WhatsAppUnreadable.Type
   | typeof WhatsAppImage.Type
   | typeof WhatsAppConsentChoice.Type
+  | typeof WhatsAppConfirmationNumberTap.Type
   | typeof WhatsAppOther.Type;
 
 export const HostedDeliveryCorrelationToken = Schema.String.check(Schema.isUUID()).pipe(
@@ -370,7 +388,9 @@ export type WhatsAppDirectContact = Readonly<{
 export type WhatsAppDirectMessage = Readonly<{
   contact: WhatsAppDirectContact;
   text: TranscriptText;
-  confirmation: Option.Option<typeof WhatsAppConsentAcceptance.Type>;
+  confirmation: Option.Option<
+    typeof WhatsAppConsentAcceptance.Type | typeof WhatsAppLoginConfirmationPrompt.Type
+  >;
 }>;
 
 export type WhatsAppDirectSender = (
@@ -383,7 +403,9 @@ export type WhatsAppDelivery = {
     readonly destination: WhatsAppDestination;
     readonly text: TranscriptText;
     readonly confirmation: Option.Option<
-      typeof HostedTurnConfirmation.Type | typeof WhatsAppConsentAcceptance.Type
+      | typeof HostedTurnConfirmation.Type
+      | typeof WhatsAppConsentAcceptance.Type
+      | typeof WhatsAppLoginConfirmationPrompt.Type
     >;
     readonly opaqueCallbackData: Option.Option<
       DisclosureDeliveryCorrelationToken | HostedDeliveryCorrelationToken

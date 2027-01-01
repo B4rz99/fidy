@@ -22,7 +22,7 @@ unless a concrete design constraint warrants changing them.
 
 ## User storage and execution
 
-The [User storage and atomic execution decision](https://github.com/B4rz99/fidy-ai/issues/2200)
+The [User storage and atomic execution decision](https://github.com/B4rz99/fidy/issues/2200)
 places all User-scoped domain records, projections, credentials and grants, Consent, billing and
 accounting, Audit, mutation receipts, outbox intent and hosted execution state in the User object.
 Domain owners retain their module boundaries. R2 retains file bytes. Canonical queries and
@@ -51,7 +51,7 @@ not the commercial charging policy or the meaning of an admitted refusal.
 
 ## One shared lookup object
 
-The [global identity lookup and User routing decision](https://github.com/B4rz99/fidy-ai/issues/2201)
+The [global identity lookup and User routing decision](https://github.com/B4rz99/fidy/issues/2201)
 selects one shared SQLite Durable Object for identity and credential lookup, uniqueness
 reservations, pre-User bootstrap attempts and external-event routing. Existing opaque credentials
 remain unchanged. There are no hash shards, per-identity objects, embedded User locators or routing
@@ -75,7 +75,9 @@ commit together locally. No directory RPC joins that transaction.
 Before a User is known, the shared object owns the bounded login or pairing attempt. Handoff
 freezes its exact evidence, permanently binds it to one User and transfers completion to that
 User object. The User consumes the imported proof with its owner effects. Repeated handoff cannot
-approve another User, create another session or restart expiry. Directory-assigned creation order
+approve another User, create another session or restart expiry. When its pairing expires without a
+recorded outcome, the Directory alarm asks that User object to settle it: a committed handoff keeps
+its route, and any other is cancelled and its identity evidence deleted. Directory-assigned creation order
 preserves existing same-User ready-pairing supersession; import order cannot replace it. Browser
 Login remains the sole session issuer. This replaces the shared-D1 bootstrap mechanics of
 [ADR 0009](0009-atomic-consent-bootstrap-across-owner-seams.md),
@@ -115,13 +117,13 @@ background-discovery decision, never an in-memory promise or blind provider retr
 
 ## Shared facts and ordering
 
-The [shared catalog and admission decision](https://github.com/B4rz99/fidy-ai/issues/2207) keeps
+The [shared catalog and admission decision](https://github.com/B4rz99/fidy/issues/2207) keeps
 logical domain ownership distinct from physical partitioning. Subscription owns shared Price facts
 in one pricing object, separate from the directory/login object. The directory hosts the app-wide
 login-email attempt limiter alongside pre-User authentication, with those owners retaining their
 own policies. Neither object becomes an executor or authority for User data.
 
-The [background discovery decision](https://github.com/B4rz99/fidy-ai/issues/2202#issuecomment-6895944711)
+The [background discovery decision](https://github.com/B4rz99/fidy/issues/2202#issuecomment-6895944711)
 supersedes the earlier publication barrier. Publication atomically changes the current Price selection
 and records its idempotent result without contacting or waiting for User objects. Every new exact
 registration after publication receives the new Price. An earlier registration may still commit its
@@ -184,7 +186,7 @@ accepted migration boundary and must be replaced during implementation.
 
 ## Background discovery and recovery
 
-The [background discovery decision](https://github.com/B4rz99/fidy-ai/issues/2202#issuecomment-6895944711)
+The [background discovery decision](https://github.com/B4rz99/fidy/issues/2202#issuecomment-6895944711)
 keeps scheduling with each object that owns durable state. Each User and shared owner retains its
 own due records and one alarm for its earliest required wake. The transaction changing intent also
 preserves the required alarm; the selected Effect SQL/native integration must prove atomic commit
@@ -233,15 +235,15 @@ An empty User database alone never permits retirement.
 Reuse metadata-only owner, Queue, Workflow and retention monitoring. Add watchdog traversal age,
 coverage, overdue checks and scoped uncertainty. Unknown/unavailable is not healthy zero; complete
 coverage is not successful execution. Keep User content and identifiers out of logs/alert dimensions.
-The [operations resolution](https://github.com/B4rz99/fidy-ai/issues/2204#issuecomment-6951201160)
+The [operations resolution](https://github.com/B4rz99/fidy/issues/2204#issuecomment-6951201160)
 sets initial page, concurrency and call budgets; five-minute traversal, fault isolation and aggregate
 load still require acceptance evidence.
 
 ## Account erasure and recovery scope
 
-The [account erasure decision](https://github.com/B4rz99/fidy-ai/issues/2203) preserves the existing
+The [account erasure decision](https://github.com/B4rz99/fidy/issues/2203) preserves the existing
 ErasureRequest lifecycle and ordinary failure handling. The
-[scope decision](https://github.com/B4rz99/fidy-ai/issues/2203#issuecomment-6939307992) excludes live
+[scope decision](https://github.com/B4rz99/fidy/issues/2203#issuecomment-6939307992) excludes live
 backup restoration, including individual and coordinated object restores, restricted-manual
 restore procedures and selective historical extraction/import. Native PITR availability is not
 a supported Fidy recovery procedure. Severe accidental data loss may have no supported recovery
@@ -263,7 +265,11 @@ fence and owner drain facts until purging. These are not two independent complet
 
 1. A freshly authorized ErasureRequest commits the User-local admission fence and durable handoff
    intent together. New User work, credential activation and bootstrap completion refuse under
-   that fence; already-issued external work follows existing settlement rules. Register the exact
+   that fence; already-issued external work follows existing settlement rules. A Wompi
+   payment-source request holds the drain only while it can still be running: until it ends, or
+   until one minute after its enrollment deadline when an interruption lost its end. Nothing local
+   can change after that; the Wompi custodian stays pending until the source is resolved.
+   Register the exact
    UserId and ErasureReference with the independent owner before local data can be purged. A lost
    acknowledgement repeats that same handoff; failure leaves the User fenced and discoverable.
 2. Directory/bootstrap, pricing and maintenance owners fence the old User and their bound
@@ -307,13 +313,21 @@ lookup miss nor expired deletion metadata permits reusing an old UserId.
 
 ## Schema evolution and operations
 
-The [schema and operations decision](https://github.com/B4rz99/fidy-ai/issues/2204#issuecomment-6951201160)
+The [schema and operations decision](https://github.com/B4rz99/fidy/issues/2204#issuecomment-6951201160)
 uses short, automatic SQL migrations on object activation before domain work. User, directory,
 pricing, maintenance and independent erasure stores have separate ordered migration histories.
 Keep the upgrade path from every schema still reachable in retained stores, including objects that
 skipped deployments. Each step's SQL and version marker commit in one native transaction; a failed
 step rolls back without undoing previously committed steps. Initialization ordering alone is not a
 transaction. Schema initialization never creates User domain state or supplies authority.
+
+A User store with no applied step starts from a generated baseline: the schema and rows its history
+leaves, with the marker each covered step would have recorded. The whole baseline commits in one native
+transaction under the first step's attempt budget, and only when its checksums match the history and
+it produces the recorded layout. Steps the baseline does not cover then run as usual, and a baseline
+that does not match the history is not used. A store with any applied step always runs its missing
+steps. Run `bun run user-store:generate` after changing the User history; a test compares the
+baseline with the replayed steps.
 
 All schema-dependent request, RPC, alarm and background paths pass the readiness gate. Unknown
 newer schemas, mismatched migration history and deterministic failures refuse domain work without
@@ -385,7 +399,7 @@ release. Verify recovery through the original owner and subsequent watchdog obse
 
 ## Adoption evidence
 
-The [acceptance and cutover decision](https://github.com/B4rz99/fidy-ai/issues/2205#issuecomment-6953536107)
+The [acceptance and cutover decision](https://github.com/B4rz99/fidy/issues/2205#issuecomment-6953536107)
 requires approximately 2× lower p95 latency, with 1.8× as the minimum for every comparable acceptance
 case: `D1 p95 / DO p95 >= 1.8`. Apply the gate separately to operations, supported query shapes,
 fixture sizes, isolated/loaded work, warm/cold cohorts, network profiles and timing boundaries.
@@ -406,7 +420,7 @@ Compare both deployed variants on Cloudflare with the small fixture containing e
 Transactions and one Reconciliation link. Run the 100,000-Transaction fixture on both variants
 in workerd, including its 100 RecurringPlans with 100 revisions each and 5,000 NeedsReviewItems.
 Report each environment separately. Prioritize the browser journeys that missed 1.8× and time
-each through its complete fresh usable view. [Fixture decision](https://github.com/B4rz99/fidy-ai/issues/2226)
+each through its complete fresh usable view. [Fixture decision](https://github.com/B4rz99/fidy/issues/2226)
 
 Keep network and provider delays inside the timing boundary that includes them. A case that cannot
 reach 1.8× has not passed; subtracting those delays or substituting server-only gains would change
@@ -420,7 +434,7 @@ benchmark preserves attempted-check coverage versus completed recovery. Existing
 performance targets remain follow-on objectives; reaching 150 ms is not a prerequisite for this
 migration, nor is its backend target a browser-latency claim.
 
-The [infrastructure prototype evidence](https://github.com/B4rz99/fidy-ai/issues/1887) established
+The [infrastructure prototype evidence](https://github.com/B4rz99/fidy/issues/1887) established
 roughly 2–2.6× complete-HTTP p95 improvement on small hosted fixtures, alongside local full-lifetime
 and query-shape evidence. Reuse that architectural justification and its valid fixtures/harnesses;
 it does not establish finished-implementation acceptance, browser or verified cold-start performance,
@@ -464,12 +478,12 @@ resource/namespace identities and account for actual Worker/object version overl
 
 ## Design boundary
 
-The [migration map](https://github.com/B4rz99/fidy-ai/issues/2198) is a completed design handoff.
+The [migration map](https://github.com/B4rz99/fidy/issues/2198) is a completed design handoff.
 The resolved User storage/execution, identity routing, shared catalog, background discovery,
 account erasure, schema/operations and acceptance/cutover tickets own their detailed decision records.
 The acceptance resolution assigns the owner/adaptor workstreams, implementation order, repeatable
 operational procedures and required evidence. The
-[platform constraints research](https://github.com/B4rz99/fidy-ai/issues/2199#issuecomment-6839405060)
+[platform constraints research](https://github.com/B4rz99/fidy/issues/2199#issuecomment-6839405060)
 records source-backed findings and outstanding evidence. Dated research and decision-ticket detail
 remain on the tracker.
 
@@ -486,9 +500,7 @@ acknowledgment is lost, reconcile only the exact server-owned receipt or lease a
 owner work on that evidence.
 
 Browser admission uses the same User pressure envelope across credentials and AccessTier.
-Unmetered browser work may share one committed authorized snapshot, or acquire a lease for a
-phased read with dependent work. In the phased case the final snapshot rechecks live authority,
-commits the owner's Audit and releases the exact lease. Request timing exposes bounded elapsed
+Unmetered browser work shares one committed authorized snapshot. Request timing exposes bounded elapsed
 phases and no User or queried facts. Failed phases do not become zero-valued successful samples.
 
 Only Memory capacity work requires the explicitly constructed counting service. Missing inference
