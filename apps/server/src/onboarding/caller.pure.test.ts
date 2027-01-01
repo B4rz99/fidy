@@ -180,6 +180,16 @@ it.each<Case>([
     facts(CallerState.Reserved({ user: webUser, purpose: connection }), says(text)),
     CallerStep.Resume({ user: webUser, purpose: connection }),
   ],
+  [
+    "cancels an unfinished signup on a refusal",
+    facts(CallerState.Reserved({ user, purpose: signup }), says(decline)),
+    CallerStep.Cancel({ user }),
+  ],
+  [
+    "resumes an unfinished connection even on a refusal",
+    facts(CallerState.Reserved({ user: webUser, purpose: connection }), says(decline)),
+    CallerStep.Resume({ user: webUser, purpose: connection }),
+  ],
 ])("for a caller with a route, %s", (...row) => {
   decides(row);
 });

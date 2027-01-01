@@ -382,6 +382,7 @@ it("takes the sign of an unread or split movement from its amount alone", () => 
     afterNumber: [besideSplit("CRA 7, 45,-9000"), [unclear, malformed]],
     afterLetters: [besideSplit("CRA 7,45B,-9000"), [unclear, malformed]],
     withCode: [besideSplit("CRA 7, Bogota,COP -9000"), [unclear, malformed]],
+    range: [signed("oi", "-9 | 100-200"), ["outflow", missing]],
     beforeNote: [besideSplit("Cafe,- 9000,x,y", "oo", "Valor,Nota"), [unclear, malformed]],
     spacedFile: [besideSplit("Cafe, -9000, x, y", "oo", " Valor, Nota"), [unclear, malformed]],
   });
@@ -451,6 +452,7 @@ it("trusts separate columns only as far as the labels agree with them", () => {
     outvoted: [separate("ioooooo", "9; | ".repeat(7)), [unclear, ...times(6, "outflow")]],
     unreadAgainst: [separate("oii", "9; | COP 9; | ;9"), [unclear, missing, "inflow"]],
     unreadCredit: [separate("ooi", "9; | 0,00;COP 7 | ;9"), ["outflow", missing, unclear]],
+    splitCredit: [separate("ooi", "9; | ;9;;x | ;9"), ["outflow", malformed, unclear]],
     bothFilled: [separate("oii", "9; | 9;7 | ;9"), ["outflow", missing, "inflow"]],
     unreadAgrees: [
       separate("o".repeat(19), `${"COP 9; | ".repeat(19)};9`).slice(sampledRows),
@@ -472,6 +474,7 @@ it("reviews a balance or a total although its sign was learned", () => {
   const purchases = list(`
     Cafe | Pago saldo tarjeta | Disponible Cafe | Total Fitness | Gran total de cosas | Balance bikes
     Tienda Disponible | Gimnasio Closing Balance | Cupon Exito | Pago cupo rotativo | Cupo Brilla
+    Recarga cupo
   `);
 
   expectOutcomes(
@@ -576,7 +579,7 @@ it("reviews movements above the header and gives no row for anything else there"
     01/12/2026;Cafe;-9.000 = ${malformed} | 20261214 10:15;Taxi;-9.000 = ${malformed}
     01/12/2026;CORTE DE CABELLO;-45.000 = ${malformed} | 01/12/2026;Cafe;9.000 DB = ${missing}
     2026-12-01T03:15:00Z;Cafe;-9.000 = ${missing} | 14/12/19;Taxi;-9.000 = ${missing}
-    Corteza;30/11/2026;-9.000 = ${missing}
+    Corteza;30/11/2026;-9.000 = ${missing} | 01/12/2026;Cafe;9000.50 = ${missing}
   `);
 
   const repeated = [purchase, "Fecha;Detalle;Valor", purchase];
@@ -585,7 +588,7 @@ it("reviews movements above the header and gives no row for anything else there"
   const others = list(`
     Banco;; | Desde 01/12/2026 | 30/11/2026;Corte;
     Fecha de corte;30/11/2026;Cupo;5.000.000 | Vencimiento;30/11/2026;5.000.000
-    ; ; Pago mínimo;30/11/2026;5.000.000
+    ; ; Pago mínimo;30/11/2026;5.000.000 | 1 dic-31/12
   `);
 
   expectEach({
@@ -600,6 +603,7 @@ it("reviews movements above the header and gives no row for anything else there"
       [`PAGO TOTAL TARJETA;14/12/2026;-45.000,00 = ${malformed}`],
     ],
     repeatedHeader: [summaries({ body: repeated }), [recorded, recorded]],
+    emptyTable: [summaries({ titles: ["01/12/2026;Cafe;-9000"], body: [] }), [unclear]],
   });
 });
 
@@ -633,7 +637,7 @@ it("leaves out a summary sheet beside a mapped statement except its possible mov
     14/12/2026;Nomina;20500000 | 14/12/2026 Nomina 45.000;; | Nomina; 14/12/2026;45.000
     14/12;Nomina;45.000 | 14/12 Nomina 45.000 | dic 14;Nomina;45.000 | diciembre 14;Nomina;45.000
     14/12/2026;Nomina;45.000 10:30 | 14/dic/2026;Taxi;9.000 | 14-dic-2026 Taxi 9.000
-    14-dic-45.000 | 14 dic-45 Taxi
+    14-dic-45.000 | 14 dic-45 Taxi | 14/12/2026;Cuota;1:6
   `);
 
   const others = list(`
@@ -681,6 +685,13 @@ it("lets the dates of the file settle their order", () => {
     fromLayout: [days("month-first", "04/12/2026"), ["2026-04-12"]],
     unsettled: [days(null, "04/12/2026"), [missing]],
     proven: [days(null, "14/12/2026 | 04/12/2026"), ["2026-12-14", "2026-12-04"]],
+    misaligned: [
+      only("day", {
+        body: ["04/12/2026;Cafe;-9.000", "14/12/2026;Cafe;-9.000;x"],
+        dateOrder: null,
+      }),
+      [missing, malformed],
+    ],
   });
 });
 
@@ -726,6 +737,7 @@ it("reviews a date that is impossible, implausible or written in another way", (
     04/12/026 | 31/02/2026 | x14 sep 2026 | 14 sep 20261 | x14/09/2026 | 120260914
     202609145 | sep 14, 20261 | 2 sep 14, 2026 | 14/09/1999 | 31/04/2026 | 14/009/2026
     014/09/2026 | 26-12-01 | 26-11-15 | 012/05/2026 | 01/12/2026 10:15 x
+    14 sep 10:15 2026
   `);
 
   expectOutcomes({ [missing]: examples }, inOwnFile("day", dated));
@@ -841,6 +853,7 @@ it("says whether the Currency was named or assumed", () => {
     blankColumn: [basis({ ...withCell("Moneda", ""), currency: 3 }), ["COP default"]],
     otherHeading: [basis(withCell("Saldo en pesos", "100")), ["COP explicit"]],
     title: [basis({ titles: ["Cuenta en pesos"] }), ["COP explicit"]],
+    titleInOneWord: [basis({ titles: ["Peso"] }), ["COP explicit"]],
     label: [basis({ titles: ["Moneda: Legal"] }), ["COP explicit"]],
     section: [basis({ body: [purchase, "MOVIMIENTOS EN PESOS;;"] }), ["COP explicit", missing]],
     layoutSaysDollars: [basis({ currencyCode: "USD" }), ["USD explicit"]],
@@ -854,7 +867,15 @@ it("uses the Currency of the layout for a blank column, checked against titles a
     blankColumn: [inCurrency({ ...blank, currencyCode: "USD" }), "USD"],
     unknownCode: [inCurrency({ ...blank, currencyCode: "pesos" }), noCurrency],
     againstCell: [inCurrency({ ...withCell("Nota", "USD 20"), currencyCode: "COP" }), noCurrency],
+    besideSplitRow: [
+      inCurrency({ ...blank, body: [`${purchase};`, `${purchase};;x`] }),
+      `COP, ${malformed}`,
+    ],
     dollarsWithTitle: [inCurrency({ titles: ["Cuenta en dólares"], currencyCode: "USD" }), "USD"],
+    dollarsWithUnclearLabel: [
+      inCurrency({ titles: ["Moneda;Dollar account"], currencyCode: "USD" }),
+      noCurrency,
+    ],
   });
 });
 
@@ -864,13 +885,13 @@ it("reads the heading of the amount for its Currency", () => {
     U$S | U$ | DLLS | en Dlrs | (U.S.$) | $US | RON | US $ | en dólares
     en pesos dominicanos | (Bs) | (S/.) | libras | bolivianos | en pesos (Chile)
     en moneda extranjera | extranjero | M.E. | moneda | divisa | en bitcoin | UVR | CLPS
-    total de las compras del mes R$
+    total de las compras del mes R$ | en subcuenta | en cajas
   `).map((name) => `Valor ${name}`);
 
   const home = list(`
     Valor | Monto | Vlr. movto. | Vlr Tot | Valor M.N. | Valor COL$ | Valor contable | Plata
     Valor compra(s) | Valor en línea | Valor orden servicio | Valor interés mora | Valor mto
-    Valor mvt
+    Valor mvt | Valor divisado | Valor minimoneda
   `);
 
   expectOutcomes({ [noCurrency]: foreign, COP: home }, inOwnFile("currency", underHeading));
@@ -901,12 +922,13 @@ it("reads the titles above a table for a Currency other than pesos", () => {
     Divisa: 840 | Divisa RON | Cuenta RON | Ahorro BOB | Tarjeta BOB | Cuenta en rubles
     Movimientos dólares | Euro | Dollar | Bolívares | Moneda: Internacional
     Moneda: Nacional, extranjera | Moneda; 840;Ana | Moneda; ;840 | Tipo de moneda cuenta: 840
-    Codigo de la moneda;840
+    Codigo de la moneda;840 | Cuenta en shekels | Moneda: 1170 | Moneda: 1701
   `);
 
   const home = [
     ...innocent,
     ...list("Moneda;Ahorros | Moneda;84012 | Moneda;Pesos corrientes | CASA DE MONEDA BOGOTA;123"),
+    ...list("Moneda;Petrodolares | Moneda;Europa | Limon: 840"),
   ];
 
   expectOutcomes({ [noCurrency]: foreign, COP: home }, inOwnFile("currency", underTitle));
@@ -937,6 +959,11 @@ it("reads the other headings and cells of a row for a Currency other than pesos"
 it("reads a Currency column cell by cell", () => {
   const column = { heading: "Fecha;Detalle;Valor;Moneda", currency: 3 };
 
+  const unnamed = list(`
+    Pesosmex | Megapesos | Petrodolares | Dolarusa | Pesos nacionales | Pesos digitales | S
+  `);
+
+  expect(inCurrency({ ...withCell("", "USD"), currency: 3 })).toBe("USD");
   expectOutcomes(
     {
       USD: [
@@ -954,7 +981,7 @@ it("reads a Currency column cell by cell", () => {
       CAD: ["Dólar canadiense"],
       CVE: ["Escudo de Cabo Verde"],
       COP: ["Pesos colombianos"],
-      [noCurrency]: ["Bs", "840", "ME", "$", "", "COP/USD", "COP/BTC"],
+      [noCurrency]: ["Bs", "840", "ME", "$", "", "COP/USD", "COP/BTC", ...unnamed],
     },
     inOneFile("currency", column, (name) => `${purchase};${name}`)
   );
@@ -1056,7 +1083,15 @@ it("believes a foreign Currency column only when no other amount may own it", ()
       currency: 4,
       body: [`${purchase};1;USD`],
     }),
-  ]).toStrictEqual(["USD", "USD"]);
+    inCurrency({
+      heading: "Fecha;Detalle;Debito original;Credito;Valor original;Moneda",
+      amount: null,
+      debit: 2,
+      credit: 3,
+      currency: 5,
+      body: ["01/12/2026;Cafe;9.000;;;USD"],
+    }),
+  ]).toStrictEqual(["USD", "USD", "USD"]);
 });
 
 it("tells by its heading whether a number beside a Currency column is another amount", () => {
@@ -1068,6 +1103,7 @@ it("tells by its heading whether a number beside a Currency column is another am
   const others = list(`
     Fecha | Cuota | Tarjeta | Producto | Referencia | Documento | Factura | Cheque | Numero | Codigo
     Oficina | Sucursal | Cajero | Detalle | Concepto | Nota | Observacion | Comprador documento
+    Cuota plusvalor | Fecha de valoracion | Descargo documento
   `);
 
   expectOutcomes({ [noCurrency]: amounts, USD: others }, (examples) =>
@@ -1080,6 +1116,16 @@ it("does not assume pesos when another amount may be the one in pesos", () => {
 
   expectEach({
     headedInPesos: [inCurrency(withCell("Valor en pesos", "100")), noCurrency],
+    debitsInPesos: [
+      inCurrency({
+        heading: "Fecha;Detalle;Debito en pesos;Credito;Total en pesos",
+        amount: null,
+        debit: 2,
+        credit: 3,
+        body: ["01/12/2026;Cafe;9.000;;100"],
+      }),
+      "COP",
+    ],
     emptyColumn: [besideColumn("Cargo;Compra;Moneda = 120; = ;"), `${noCurrency}, COP`],
     besideLabel: [inCurrency({ ...balance, titles: ["Moneda"] }), "COP"],
     besidePesos: [inCurrency({ ...balance, titles: ["Moneda;Pesos"] }), "COP"],
@@ -1166,7 +1212,7 @@ it("keeps what a row in review says and every fact that could be read", () => {
 
   const [, first, ...others] = read({
     heading: "Fecha;Detalle;Valor;Nota",
-    body: [purchase, line, "01/12/2026;Taxi;s/n;", ";;-1.250,50;"],
+    body: [purchase, line, "01/12/2026;Taxi;s/n;", ";;-1.250,50;", "01/12/2026;Taxi;-9.000;;x"],
   });
 
   const place = { recordNumber: 3, startLine: 3, endLine: 3 };
@@ -1196,6 +1242,7 @@ it("keeps what a row in review says and every fact that could be read", () => {
   ).toStrictEqual([
     { ...draft, ...inPesos, amount: "", direction: Option.none(), counterparty: "Taxi" },
     { ...draft, ...inPesos, amount: "1250.5", counterparty: "", occurredAt: "" },
+    { ...draft, amount: "", direction: Option.none(), counterparty: "", occurredAt: "" },
   ]);
 });
 
