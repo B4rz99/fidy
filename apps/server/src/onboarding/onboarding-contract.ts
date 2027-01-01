@@ -143,6 +143,7 @@ export const ConsentEvidence = Schema.Struct({
 export const SignupReservation = Schema.Struct({
   user: UserId,
   caller: WhatsAppAddress,
+  phoneNumber: Schema.OptionFromNullOr(E164PhoneNumber),
   consent: ConsentEvidence,
 });
 
@@ -155,6 +156,7 @@ export const WhatsAppConnectionOffer = Schema.Struct({
   user: UserId,
   code: Sha256Digest,
   caller: WhatsAppAddress,
+  phoneNumber: Schema.OptionFromNullOr(E164PhoneNumber),
   phoneSuffix: PhoneSuffix,
   consent: ConsentEvidence,
 });

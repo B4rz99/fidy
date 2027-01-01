@@ -12,8 +12,9 @@ const receiptRead = (condition: OwnedStatement): OwnedStatement => ({
       ELSE 'Missing' END AS status,
     (SELECT id FROM consent_history d WHERE d.user_id=w.user_id
       AND d.record_type IN ('processing_grant','processing_renewal') ORDER BY d.rowid DESC LIMIT 1) AS decisionReference,
-    r.id AS reference, r.occurred_at_ms AS occurredAtMs
-    FROM web_sessions w LEFT JOIN (SELECT w.id,w.user_id,w.grant_record_id,w.session_id,w.occurred_at_ms FROM consent_history w WHERE w.record_type='processing_withdrawal' AND NOT EXISTS(SELECT 1 FROM consent_history n WHERE n.record_type='processing_renewal' AND n.withdrawal_id=w.id AND n.user_id=w.user_id)) r ON r.user_id = w.user_id
+    r.id AS reference, r.occurred_at_ms AS occurredAtMs,
+    COALESCE(r.erasure_from_ms,r.occurred_at_ms) AS countsFromMs
+    FROM web_sessions w LEFT JOIN (SELECT w.id,w.user_id,w.grant_record_id,w.session_id,w.occurred_at_ms,w.erasure_from_ms FROM consent_history w WHERE w.record_type='processing_withdrawal' AND NOT EXISTS(SELECT 1 FROM consent_history n WHERE n.record_type='processing_renewal' AND n.withdrawal_id=w.id AND n.user_id=w.user_id)) r ON r.user_id = w.user_id
     WHERE ${condition.sql}`,
   params: condition.params,
 });
@@ -35,6 +36,7 @@ const ReceiptRow = Schema.Struct({
   decisionReference: Schema.NullOr(Schema.String),
   reference: Schema.NullOr(Schema.String),
   occurredAtMs: Schema.NullOr(Schema.Int),
+  countsFromMs: Schema.NullOr(Schema.Int),
 });
 
 export const decodeProcessingConsentStatusRead = (
@@ -48,12 +50,12 @@ export const decodeProcessingConsentStatusRead = (
       status: row.status,
       decisionReference: row.decisionReference,
       withdrawal:
-        row.reference === null || row.occurredAtMs === null
+        row.reference === null || row.countsFromMs === null
           ? null
           : {
               reference: row.reference,
               occurredAtMs: row.occurredAtMs,
-              erasesAtMs: withdrawalErasesAtMs(row.occurredAtMs),
+              erasesAtMs: withdrawalErasesAtMs(row.countsFromMs),
             },
     });
 

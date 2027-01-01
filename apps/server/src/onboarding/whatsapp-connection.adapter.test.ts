@@ -124,7 +124,7 @@ it.live("connects the WhatsApp that sent the code once its User confirms it on t
     expect(yield* routes).toEqual([{ user: web.user, caller, established: 1 }]);
     expect(
       web.store.rows(
-        "SELECT trial_started_at_ms,trial_ends_at_ms,whatsapp_portfolio_id,whatsapp_endpoint,whatsapp_verified_at_ms FROM users"
+        "SELECT trial_started_at_ms,trial_ends_at_ms,whatsapp_portfolio_id,whatsapp_endpoint,whatsapp_phone,whatsapp_verified_at_ms FROM users"
       )
     ).toEqual([
       {
@@ -132,6 +132,7 @@ it.live("connects the WhatsApp that sent the code once its User confirms it on t
         trial_ends_at_ms: signedUpAt + trialMs,
         whatsapp_portfolio_id: "123456789012345",
         whatsapp_endpoint: "123456789012345",
+        whatsapp_phone: "+573001234567",
         whatsapp_verified_at_ms: acceptedAt,
       },
     ]);

@@ -53,7 +53,7 @@ const createUser = Effect.fn(function* (
   storage: DurableObjectStorage
 ) {
   const sql = yield* SqliteClient;
-  const { user, caller, consent } = reservation;
+  const { user, caller, phoneNumber, consent } = reservation;
 
   if (yield* isSignupRecorded(reservation)) return "created" as const;
 
@@ -66,7 +66,7 @@ const createUser = Effect.fn(function* (
   const registered = yield* registerUser({
     user,
     now,
-    whatsapp: Option.some({ ...caller, verifiedAt: consent.receivedAt }),
+    whatsapp: Option.some({ ...caller, phone: phoneNumber, verifiedAt: consent.receivedAt }),
   });
 
   if (Option.isNone(registered)) return yield* new RegistrationRefused();

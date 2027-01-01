@@ -26,7 +26,8 @@ erases nothing at once.
 
 By product owner decision in #2568, a User who has not authorized again exactly 30 × 24 hours after
 the withdrawal instant is erased through the ordinary whole-User erasure. This applies to withdrawals
-from the web, the app and WhatsApp, including those recorded before this rule existed. Renewal before
+from the web, the app and WhatsApp. A withdrawal recorded before this rule existed counts from the
+instant its UserStore was migrated to the rule, never from the earlier withdrawal. Renewal before
 erasure starts cancels it, and a later withdrawal starts a new 30 days. `GET /web/consent` returns the
 instant as `withdrawal.erasesAtMs`. The resulting `erasure_requests` row has no `session_id`; a row
 with one was requested by the User.

@@ -48,11 +48,11 @@ const refusalReply = {
   buttons: [],
 };
 
-const withdrawalReply = {
-  recipient: "CO.Alice",
-  text: "Retiraste tu autorización. No trataré datos nuevos ni responderé por este chat. Tu cuenta y tus datos siguen guardados. Para autorizarme de nuevo o eliminar tu cuenta, entra a https://app.fidyapp.com/settings/privacy",
-  buttons: [],
-};
+const withdrawalText: unknown = expect.stringMatching(
+  /^Retiraste tu autorización\. .* antes del \d{1,2} de [a-z]+, eliminamos tu cuenta\. /u
+);
+
+const withdrawalReply = { recipient: "CO.Alice", text: withdrawalText, buttons: [] };
 
 const lifetime = maintenanceFault("INSERT ON lifetime_registry");
 
@@ -285,7 +285,7 @@ it.live(
       expect(routesOf(signup)).toEqual([established(user)]);
       expect(
         store.rows(
-          "SELECT id,whatsapp_portfolio_id AS portfolio,whatsapp_bsuid AS caller,whatsapp_endpoint AS endpoint,trial_ends_at_ms-trial_started_at_ms AS trial,trial_started_at_ms AS started FROM users"
+          "SELECT id,whatsapp_portfolio_id AS portfolio,whatsapp_bsuid AS caller,whatsapp_endpoint AS endpoint,whatsapp_phone AS phone,trial_ends_at_ms-trial_started_at_ms AS trial,trial_started_at_ms AS started FROM users"
         )
       ).toEqual([
         {
@@ -293,6 +293,7 @@ it.live(
           portfolio: "123456789012345",
           caller: "CO.Alice",
           endpoint: "123456789012345",
+          phone: "+573001234567",
           trial: 168 * hourMs,
           started: yield* Clock.currentTimeMillis,
         },
@@ -519,7 +520,7 @@ it.live("creates no User for a caller who refuses after a failed «Acepto», not
     const { user } = yield* failedCommit(signup);
 
     const [reserved] = signup.directory.rows(
-      "SELECT json_object('user',user_id,'caller',json_object('portfolio',portfolio,'bsuid',bsuid,'endpoint',endpoint),'consent',json_object('exchange',id,'disclosure',disclosure_json,'disclosureMessage',disclosure_message,'decisionMessage',decision_message,'decidedAt',decided_at_ms,'receivedAt',decision_received_at_ms)) AS body FROM whatsapp_consent_exchanges"
+      "SELECT json_object('user',user_id,'caller',json_object('portfolio',portfolio,'bsuid',bsuid,'endpoint',endpoint),'phoneNumber',NULL,'consent',json_object('exchange',id,'disclosure',disclosure_json,'disclosureMessage',disclosure_message,'decisionMessage',decision_message,'decidedAt',decided_at_ms,'receivedAt',decision_received_at_ms)) AS body FROM whatsapp_consent_exchanges"
     );
 
     const body = yield* Schema.decodeUnknownEffect(Schema.String)(reserved?.["body"]);

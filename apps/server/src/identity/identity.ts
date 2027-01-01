@@ -62,6 +62,7 @@ type WhatsAppRegistration = Readonly<{
   portfolio: WhatsAppBusinessPortfolioId;
   bsuid: WhatsAppBusinessScopedUserId;
   endpoint: WhatsAppBusinessPhoneNumberId;
+  phone: Option.Option<E164PhoneNumber>;
   verifiedAt: number;
 }>;
 
@@ -80,11 +81,12 @@ export const registerUser = Effect.fn(function* (
     portfolio: null,
     bsuid: null,
     endpoint: null,
+    phone: Option.none<E164PhoneNumber>(),
     verifiedAt: null,
   }));
 
   const created =
-    yield* sql`INSERT INTO users(id,service_market,locale,time_zone,created_at_ms,trial_started_at_ms,trial_ends_at_ms,whatsapp_portfolio_id,whatsapp_bsuid,whatsapp_endpoint,whatsapp_verified_at_ms,lifetime_registered) VALUES(${user},'CO','es-CO','America/Bogota',${now},${DateTime.toEpochMillis(trial.startedAt)},${DateTime.toEpochMillis(trial.endsAt)},${whatsapp.portfolio},${whatsapp.bsuid},${whatsapp.endpoint},${whatsapp.verifiedAt},1) ON CONFLICT DO NOTHING RETURNING 1`;
+    yield* sql`INSERT INTO users(id,service_market,locale,time_zone,created_at_ms,trial_started_at_ms,trial_ends_at_ms,whatsapp_portfolio_id,whatsapp_bsuid,whatsapp_endpoint,whatsapp_phone,whatsapp_verified_at_ms,lifetime_registered) VALUES(${user},'CO','es-CO','America/Bogota',${now},${DateTime.toEpochMillis(trial.startedAt)},${DateTime.toEpochMillis(trial.endsAt)},${whatsapp.portfolio},${whatsapp.bsuid},${whatsapp.endpoint},${Option.getOrNull(whatsapp.phone)},${whatsapp.verifiedAt},1) ON CONFLICT DO NOTHING RETURNING 1`;
 
   return created.length === 1 ? Option.some(trial) : Option.none();
 });
@@ -96,7 +98,7 @@ export const attachWhatsAppIdentity = Effect.fn(function* (
   const sql = yield* SqliteClient;
 
   const attached =
-    yield* sql`UPDATE users SET whatsapp_portfolio_id=${identity.portfolio},whatsapp_bsuid=${identity.bsuid},whatsapp_endpoint=${identity.endpoint},whatsapp_verified_at_ms=${identity.verifiedAt} WHERE id=${user} AND whatsapp_bsuid IS NULL AND NOT EXISTS(SELECT 1 FROM erasure_requests) RETURNING 1`;
+    yield* sql`UPDATE users SET whatsapp_portfolio_id=${identity.portfolio},whatsapp_bsuid=${identity.bsuid},whatsapp_endpoint=${identity.endpoint},whatsapp_phone=${Option.getOrNull(identity.phone)},whatsapp_verified_at_ms=${identity.verifiedAt} WHERE id=${user} AND whatsapp_bsuid IS NULL AND NOT EXISTS(SELECT 1 FROM erasure_requests) RETURNING 1`;
 
   return attached.length === 1;
 });

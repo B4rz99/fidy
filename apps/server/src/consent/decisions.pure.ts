@@ -70,8 +70,8 @@ const withdrawalErasureDays = 30;
 
 const withdrawalErasureDelayMs = Duration.toMillis(Duration.days(withdrawalErasureDays));
 
-export const withdrawalErasesAtMs = (withdrawnAtMs: number): number =>
-  withdrawnAtMs + withdrawalErasureDelayMs;
+export const withdrawalErasesAtMs = (countsFromMs: number): number =>
+  countsFromMs + withdrawalErasureDelayMs;
 
 type DecisionPoint = Readonly<{ endpoint: WhatsAppBusinessPhoneNumberId; at: number }>;
 

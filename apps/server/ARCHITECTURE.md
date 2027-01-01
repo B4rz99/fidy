@@ -313,8 +313,8 @@ independent of this privacy right. A retry from the same still-fresh session rec
 receipt. A lost handoff leaves the User fenced.
 
 A User who withdrew Processing Consent and did not renew it is erased 30 days after the withdrawal
-instant. Consent derives the deadline from the open withdrawal record, every withdrawal arms the
-store alarm for it, and the owner inspection rearms a lost one. When the alarm runs, one transaction
+instant, or after the migration that introduced the rule when the withdrawal is older. Consent derives
+the deadline from the open withdrawal record, every withdrawal arms the store alarm for it, and the owner inspection rearms a lost one. When the alarm runs, one transaction
 rechecks the open withdrawal and the absence of an ErasureRequest, then admits the same request with
 no session. A renewal and the alarm serialize in the store: whichever commits first decides.
 

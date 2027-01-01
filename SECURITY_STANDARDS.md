@@ -318,7 +318,8 @@ context needed to remain interpretable.
 Explicit Consent revocation does not block authentication needed to reach Fidy-owned
 re-consent and data-rights surfaces. It continues to block ordinary canonical work. A User who has
 not authorized again 30 days (30 × 24 hours) after the withdrawal instant is erased whole by their own
-UserStore alarm. The deadline is derived from the withdrawal evidence, and the transaction that
+UserStore alarm. A withdrawal older than this rule counts from the migration that introduced it. The
+deadline is derived from the withdrawal evidence, and the transaction that
 admits the erasure rechecks that the withdrawal is still open and that no ErasureRequest exists. That
 request records no WebSession, so it is never attributed to the User. Personal and
 financial data is collected, retained, loaded into model context, and sent to a provider only for an

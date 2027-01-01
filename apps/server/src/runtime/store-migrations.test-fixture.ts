@@ -18,18 +18,22 @@ const kept = {
 
 const added = { version: 2, id: "added", statements: ["CREATE TABLE added(id INTEGER) STRICT"] };
 
+const stepsBefore = (step: string): typeof steps =>
+  steps.slice(
+    0,
+    steps.findIndex(({ id }) => id === step)
+  );
+
 const activations = {
   replayed: { history: { owner, steps }, release: "release-1" },
   current: { history: userStoreHistory, release: "release-1" },
   oldest: { history: { owner, steps: steps.slice(0, 1) }, release: "release-0" },
   unplanned: {
-    history: {
-      owner,
-      steps: steps.slice(
-        0,
-        steps.findIndex(({ id }) => id === "budget-currency-by-month")
-      ),
-    },
+    history: { owner, steps: stepsBefore("budget-currency-by-month") },
+    release: "release-0",
+  },
+  unaccounted: {
+    history: { owner, steps: stepsBefore("account-privacy") },
     release: "release-0",
   },
   broken: {
@@ -60,6 +64,7 @@ const Activation = Schema.Literals([
   "current",
   "oldest",
   "unplanned",
+  "unaccounted",
   "broken",
   "corrected",
 ]);
@@ -155,6 +160,16 @@ const seedBudgets = (sql: SqlStorage): void => {
   );
 };
 
+const seedConsent = (sql: SqlStorage): void => {
+  sql.exec(
+    `INSERT INTO users(id,service_market,locale,time_zone,created_at_ms) VALUES('10000000-0000-4000-8000-000000000081','CO','es-CO','America/Bogota',1000);
+     INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms) VALUES('grant','10000000-0000-4000-8000-000000000081','processing_grant',1000),('withdrawal','10000000-0000-4000-8000-000000000081','processing_withdrawal',2000);`
+  );
+};
+
+const erasureStarts = (sql: SqlStorage): ReadonlyArray<Record<string, SqlStorageValue>> =>
+  sql.exec("SELECT id,occurred_at_ms,erasure_from_ms FROM consent_history ORDER BY id").toArray();
+
 export class MigrationProbe extends DurableObject<unknown> {
   private readonly peakBytes: () => number;
   constructor(state: DurableObjectState, env: unknown) {
@@ -193,6 +208,12 @@ export class MigrationProbe extends DurableObject<unknown> {
     if (pathname === "/seed") seedTransactions(this.ctx.storage.sql);
 
     if (pathname === "/seed-budgets") seedBudgets(this.ctx.storage.sql);
+
+    if (pathname === "/seed-consent") seedConsent(this.ctx.storage.sql);
+
+    if (pathname === "/erasure-starts") {
+      return Promise.resolve(Response.json(erasureStarts(this.ctx.storage.sql)));
+    }
 
     return Promise.resolve(
       Response.json(

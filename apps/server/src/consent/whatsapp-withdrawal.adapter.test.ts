@@ -33,7 +33,7 @@ const withdrawals = (user: InProcessUser): ReadonlyArray<unknown> =>
 const turns = (user: InProcessUser): number => user.sql("SELECT 1 FROM hosted_turns").length;
 
 const confirmation =
-  "Retiraste tu autorización. No trataré datos nuevos ni responderé por este chat. Tu cuenta y tus datos siguen guardados. Para autorizarme de nuevo o eliminar tu cuenta, entra a https://app.fidyapp.com/settings/privacy";
+  "Retiraste tu autorización. No trataré datos nuevos ni responderé por este chat. Si no vuelves a autorizar antes del 13 de noviembre, eliminamos tu cuenta. Para autorizarme de nuevo o eliminarla ya, entra a app.fidyapp.com/settings/privacy";
 
 it.live.each(["No acepto", " no  ACEPTO. ", "No autorizo"])(
   "withdraws Consent once when an existing User writes %j",
@@ -149,6 +149,10 @@ const lastMoment = "2026-11-13T15:04:59.999Z";
 
 const deadline = "2026-11-13T15:05:00.000Z";
 
+const ruleReachedAt = "2026-11-02T10:00:00.000Z";
+
+const ruleDeadline = "2026-12-02T10:00:00.000Z";
+
 const renewedAt = "2026-11-10T15:00:00.000Z";
 
 const withdrawnAgainAt = "2026-11-12T15:00:00.000Z";
@@ -243,6 +247,31 @@ it.live.each([
     expect((yield* user.call("GET", "/web/consent")).status).toBe(401);
     expect(erasures(other)).toEqual([]);
     expect((yield* standingOf(other)).status).toBe("Granted");
+  })
+);
+
+it.live("erases a withdrawal from before the rule 30 days after the rule reached its store", () =>
+  Effect.gen(function* () {
+    const { user } = yield* openPair;
+    yield* withdrawOnWeb(user);
+    user.sql("DROP TRIGGER credential_consent_immutable");
+    user.sql(
+      "UPDATE consent_history SET erasure_from_ms=? WHERE record_type='processing_withdrawal'",
+      Date.parse(ruleReachedAt)
+    );
+
+    expect((yield* standingOf(user)).withdrawal).toMatchObject({
+      occurredAtMs: Date.parse(withdrawnAt),
+      erasesAtMs: Date.parse(ruleDeadline),
+    });
+
+    yield* at(deadline);
+    yield* user.work;
+    expect(erasures(user)).toEqual([]);
+
+    yield* at(ruleDeadline);
+    yield* user.work;
+    expect(erasures(user)).toEqual([{ at: Date.parse(ruleDeadline), session: null }]);
   })
 );
 
