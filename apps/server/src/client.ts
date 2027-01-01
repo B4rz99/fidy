@@ -281,6 +281,10 @@ export {
 
 export { HostedCard, ReviewOutcome } from "~/agent/cards.pure";
 
+export { ListedNotice } from "~/notices/declarations";
+
+export { ManualForwardResult, NoticeId, ReadableNotice } from "~/notices/model.pure";
+
 export { Budget, BudgetStatusReport, defaultBudgetGroup } from "~/budgets/model.pure";
 
 export type {

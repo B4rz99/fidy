@@ -1,7 +1,9 @@
 import { Config, Data, Deferred, Effect, Predicate, Schema } from "effect";
 import { vi } from "vitest";
 import { DisclosureSnapshot } from "~/consent/declarations";
+import { Sha256Digest } from "~/consent/model.pure";
 import { whatsappSignupDisclosure } from "~/consent/operations";
+import { Notice } from "~/notices/model.pure";
 import { browserOrigins, productionTopology } from "~/runtime/runtime-contract";
 import { newId } from "~/secret-material/secret-material";
 import { alice, bob } from "~/test-support/financial-user-store.test-fixture";
@@ -20,6 +22,7 @@ import { native, userStoreImageVariable } from "~/test-support/user-store.test-f
 import { WhatsAppTurnAdmission } from "~/whatsapp/whatsapp-contract";
 import publicWorker from "~/workers/public-worker";
 import { HostedTurnProcessing, HostedTurnProposal } from "./declarations";
+import { TranscriptText } from "./model.pure";
 import { HostedProviderControl } from "./provider.test-fixture";
 
 export { alice, bob };
@@ -523,4 +526,35 @@ export const hostedTurns = Effect.fn(function* ({
     advance: (milliseconds: number): Effect.Effect<void> =>
       native(() => vi.advanceTimersByTimeAsync(milliseconds)).pipe(Effect.asVoid),
   };
+});
+
+const noticeRetentionMs = 604_800_000;
+
+const sha256HexLength = 64;
+
+export const unseenNotice = "20000000-0000-4000-8000-000000000001";
+
+export const markSeen: FixtureCall = {
+  name: "notices__markNoticesSeen",
+  arguments: { payload: { ids: [unseenNotice] } },
+};
+
+export const keepUnseenNotice = Effect.fn(function* ({ exec }: Readonly<{ exec: Exec }>) {
+  const notice = yield* Schema.encodeEffect(Schema.fromJsonString(Notice))(
+    Notice.cases.UnsupportedSender.make({
+      digest: Sha256Digest.make("a".repeat(sha256HexLength)),
+      text: TranscriptText.make("No reconozco ese remitente."),
+    })
+  );
+
+  exec(
+    "INSERT INTO whatsapp_notices(id,user_id,kind,natural_key,notice_json,correlation,staged_ms,not_before_ms,expires_ms,retain_until_ms,outcome) VALUES(?,?,'UnsupportedSender','sender',?,'sender',?,?,?,?,'unreachable')",
+    unseenNotice,
+    alice.user,
+    notice,
+    turnInstant,
+    turnInstant,
+    turnInstant,
+    turnInstant + noticeRetentionMs
+  );
 });

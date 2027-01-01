@@ -21,6 +21,7 @@ import { BudgetsModel } from "@/features/budgets/model";
 import type { DashboardState } from "@/features/dashboard/contract";
 import { DashboardModel, dashboardAtom, feedAtom } from "@/features/dashboard/model";
 import { NeedsReviewModel } from "@/features/needs-review/model";
+import { NoticesModel } from "@/features/notices/model";
 import { QuickRecordModel } from "@/features/quick-record/model";
 import { RecurringModel } from "@/features/recurring/model";
 import { CorrectionModel } from "@/features/transactions/model";
@@ -149,6 +150,7 @@ type Deps = Readonly<{
   budgets: BudgetsModel["Service"];
   recurring: RecurringModel["Service"];
   reviews: NeedsReviewModel["Service"];
+  notices: NoticesModel["Service"];
   uploads: UploadModel["Service"];
   navigator: Navigator["Service"];
   prompt: FiberHandle.FiberHandle<void, Unconfirmed>;
@@ -303,6 +305,8 @@ const passWith = (deps: Deps, registry: Registry): Effect.Effect<boolean> =>
 
     if (!hasSession) yield* deps.owner.endIfCurrent(registry);
 
+    yield* deps.notices.returnToApp;
+
     return hasSession;
   }).pipe(Effect.catch(() => Effect.as(publishTo(deps, registry, notConfirmed), false)));
 
@@ -373,7 +377,7 @@ const logoutWith = (deps: Deps): Effect.Effect<SessionState, SessionFailure> =>
 
     return yield* deps.owner.logout.pipe(
       Effect.tapError(() => publishTo(deps, registry, { notice: Option.some("LogoutFailed") })),
-      Effect.tap(refreshWith(deps))
+      Effect.tap(Effect.andThen(refreshWith(deps), deps.notices.returnToApp))
     );
   }).pipe(Effect.withSpan("AppLockModel.logout"));
 
@@ -402,6 +406,7 @@ const comeBackWith = (deps: Deps): Effect.Effect<void> =>
     }
 
     yield* deps.reviews.reread;
+    yield* deps.notices.returnToApp;
     yield* deps.budgets.followMonth;
     yield* deps.recurring.followMonth;
   });
@@ -425,6 +430,7 @@ const leaveWith = (deps: Deps): Effect.Effect<void> =>
     }
 
     yield* deps.custody.leave;
+    yield* deps.notices.leaveApp;
     yield* publish(deps, { sheet: behindPrompt ? "Prompt" : behindSheet });
   });
 
@@ -472,6 +478,7 @@ export class AppLockModel extends Context.Service<
       budgets: yield* BudgetsModel,
       recurring: yield* RecurringModel,
       reviews: yield* NeedsReviewModel,
+      notices: yield* NoticesModel,
       uploads: yield* UploadModel,
       navigator: yield* Navigator,
       prompt: yield* FiberHandle.make<void, Unconfirmed>(),

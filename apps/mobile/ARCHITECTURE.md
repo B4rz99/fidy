@@ -91,6 +91,7 @@ bun run fidy-app search-currency "sol peruano"
 bun run fidy-app confirm
 bun run fidy-app skip
 bun run fidy-app undo-skip
+bun run fidy-app leave-reviews
 bun run fidy-app retry-review
 bun run fidy-app hide-review-failure <NeedsReviewItemId>
 bun run fidy-app upload-window sources
@@ -160,6 +161,10 @@ bun run fidy-app retry-forget-conversation
 bun run fidy-app hide-forget-failure
 bun run fidy-app follow-link <link>
 bun run fidy-app hide-copy-failure
+bun run fidy-app seed --as alice --notices full
+bun run fidy-app notices open
+bun run fidy-app follow-notice Review
+bun run fidy-app notices close
 bun run fidy-app logout
 bun run fidy-app recover
 bun run fidy-app intent signup
@@ -181,7 +186,8 @@ script. The same seam seeds a fixture User's ledger for screens that need data:
 `bun run fidy-app seed --as alice --ledger full` (`full`, `worst-case` or `history`, once per
 server run; `history` has more transactions than one page). `--reviews` seeds the movements waiting
 for review instead (`full`, `worst-case` or `many`, which has more than one page). `--recurring` seeds recurring
-payments and detected series (`full` or `worst-case`). `--receipt` sets how
+payments and detected series (`full` or `worst-case`), and `--notices` what "Avisos" lists (`full` or
+`worst-case`). `--receipt` sets how
 the local server's fixture model reads the receipts sent from then on (`read`, `incomplete`, `several` or
 `unreadable`). `upload --file` plays the phone's picker or camera with that file, or with `cancel` or `deny`;
 see the [upload](src/features/upload/FEATURE.md).

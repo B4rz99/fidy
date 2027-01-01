@@ -175,7 +175,8 @@ decorative dividers.
 Normal text needs at least 4.5:1 contrast and large text at least 3:1. Check each
 actual foreground/background pair in both themes. Pastel indicators use dark
 text; alerts and status badges use their paired semantic foreground and subtle
-background. Pair state colors with labels or meaningful icons.
+background. Pair state colors with labels or meaningful icons. iPhone tab badges
+always draw white digits, so they use the dark green `#36531D` in both themes.
 
 | Role        | Treatment               | Meaning                      |
 | ----------- | ----------------------- | ---------------------------- |
@@ -267,7 +268,7 @@ avoid rounded perimeter cards or shadows around every section.
 Dashboard widgets and public pricing retain their card treatments. Mobile Inicio
 uses borderless rounded surfaces: one summary card per Currency and one card per
 transaction under its day heading. Asistente uses the same surfaces for its
-suggestions, its answers and the changes it asks to confirm. These are specific composition families, not
+suggestions, its answers, its Notices and the changes it asks to confirm. These are specific composition families, not
 a default container for application content.
 Reserve functional elevation for floating surfaces such as menus, dialogs, and
 the Agent conversation. Product illustrations may use soft shadows and overlap

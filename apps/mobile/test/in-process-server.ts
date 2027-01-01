@@ -6,6 +6,7 @@ import {
   Category,
   FidyApi,
   HostedTurnApi,
+  type ListedNotice,
   type PendingBrowserLoginPairing,
   ProviderRefusal,
   StartedBrowserLoginPairing,
@@ -71,6 +72,8 @@ const { getReviewWorkspace, getReviewItem, getReviewMaterial, applyReviewEdit } 
 const { getBudgetStatus, createBudget, updateBudget, deleteBudget } =
   FidyApi.groups.budgets.endpoints;
 
+const { listNotices, markNoticesSeen } = FidyApi.groups.notices.endpoints;
+
 const { listRecurringSeries } = FidyApi.groups.recurring.endpoints;
 
 const { getRecurringWorkspace, applyRecurringEdit } = FidyApi.groups.recurringPlans.endpoints;
@@ -112,6 +115,7 @@ const ServedApi = HttpApi.make("fidy")
       applyRecurringEdit
     )
   )
+  .add(HttpApiGroup.make("notices").add(listNotices, markNoticesSeen))
   .add(HostedTurnApi.groups.hostedTurn)
   .add(AppLoginApi.groups.appLogin)
   .add(
@@ -133,6 +137,7 @@ export type Account = {
   budgets: ReadonlyArray<ServedBudget>;
   recurring: ServedRecurring;
   readonly agent: ServedAgent;
+  notices: ReadonlyArray<ListedNotice>;
 };
 
 type Receipt = Readonly<{ input: string; response: HttpServerResponse.HttpServerResponse }>;
@@ -536,6 +541,30 @@ const recurringHandlers = (served: Served): Handled<"recurring"> =>
       .handle("applyRecurringEdit", (asked) => replannedRecurring(served, asked))
   );
 
+const markSeen = (
+  notices: ReadonlyArray<ListedNotice>,
+  ids: ReadonlyArray<string>,
+  seenAt: DateTime.Utc
+): ReadonlyArray<ListedNotice> =>
+  notices.map((notice) =>
+    ids.includes(notice.id) ? { ...notice, seenAt: Option.some(seenAt) } : notice
+  );
+
+const noticeHandlers = (served: Served): Handled<"notices"> =>
+  HttpApiBuilder.group(ServedApi, "notices", (handlers) =>
+    handlers
+      .handle("listNotices", ({ request }) =>
+        Effect.map(accountOf(served, request), ({ notices }) => ({ data: notices, next: [] }))
+      )
+      .handle("markNoticesSeen", ({ request, payload: { ids } }) =>
+        Effect.zipWith(accountOf(served, request), DateTime.now, (account, now) => {
+          account.notices = markSeen(account.notices, ids, now);
+
+          return { data: { marked: ids.length }, next: [] };
+        })
+      )
+  );
+
 const hostedStatuses = {
   unauthenticated: 401,
   validation_failed: 400,
@@ -845,6 +874,7 @@ export const inProcessServer = Effect.fn(function* (
         reviewHandlers(served),
         budgetHandlers(served),
         recurringHandlers(served),
+        noticeHandlers(served),
         hostedHandlers(served),
         appLoginHandlers(served),
         providerHandlers(served),

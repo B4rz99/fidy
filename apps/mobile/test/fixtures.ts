@@ -1,6 +1,7 @@
 import {
   type CanonicalSuccess,
   type Currency,
+  type ListedNotice,
   NeedsReviewItemId,
   ReviewDraft,
   Transaction,
@@ -207,6 +208,7 @@ type Contents = Readonly<{
   reviewsPerPage: number;
   budgets: ReadonlyArray<ServedBudget>;
   recurring: ServedRecurring;
+  notices: ReadonlyArray<ListedNotice>;
 }>;
 
 export const accountOf = ({
@@ -216,6 +218,7 @@ export const accountOf = ({
   reviewsPerPage,
   budgets,
   recurring,
+  notices,
 }: Contents & Readonly<{ id: string }>): Account => ({
   user: user(id),
   ledger: { transactions, version: 1 },
@@ -224,4 +227,5 @@ export const accountOf = ({
   budgets,
   recurring,
   agent: servedAgent(),
+  notices,
 });

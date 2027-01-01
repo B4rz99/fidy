@@ -1588,6 +1588,18 @@ export const userStoreHistory: BaselinedStoreHistory = {
       id: "hosted-turn-cards",
       statements: ["ALTER TABLE hosted_turns ADD COLUMN cards_json TEXT NOT NULL DEFAULT '[]'"],
     },
+    {
+      version: 67,
+      id: "readable-notices",
+      statements: [
+        "DELETE FROM whatsapp_notices WHERE kind='ManualForwardOutcome' AND outcome IS NULL",
+        ...noticesAdmitting("'PhotoOutcome','DailyTurnsSpent','HourlyPhotosSpent'").map(
+          (statement) => statement.replace(",CHECK(outcome IS NULL OR notice_json IS NULL)", "")
+        ),
+        "ALTER TABLE whatsapp_notices ADD COLUMN seen_ms INTEGER",
+        "ALTER TABLE hosted_turns ADD COLUMN told_notices_json TEXT NOT NULL DEFAULT '[]'",
+      ],
+    },
   ],
 };
 

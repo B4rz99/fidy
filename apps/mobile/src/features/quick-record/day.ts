@@ -1,4 +1,4 @@
-import { DateTime, Option } from "effect";
+import { Array as Arr, DateTime, Option } from "effect";
 import type { Day } from "./draft";
 
 export const dayAt = ({
@@ -54,8 +54,49 @@ export const dayLabel = ({
 export const fullDayLabel = (day: Day): string =>
   formatted(day, { weekday: "long", day: "numeric", month: "long", year: "numeric" });
 
-export const longDay = (day: Day): string =>
+const longDay = (day: Day): string =>
   formatted(day, { day: "numeric", month: "long", year: "numeric" });
+
+const monthsInYear = 12;
+
+const monthNumber = (day: string): number => {
+  const [year = 0, month = 0] = day.split("-").map(Number);
+
+  return year * monthsInYear + month;
+};
+
+export const withoutObviousYear = ({
+  label,
+  day,
+  today,
+}: Readonly<{ label: string; day: string; today: Day }>): string =>
+  Math.abs(monthNumber(day) - monthNumber(today)) < monthsInYear
+    ? label.replace(/ de \d{4}$/u, "")
+    : label;
+
+const dayTitle = ({ day, today }: Readonly<{ day: Day; today: Day }>): string => {
+  const label = dayLabel({ chosen: Option.some(day), today });
+
+  if (!/^\d/u.test(label)) return label;
+
+  return withoutObviousYear({ label: longDay(day), day, today });
+};
+
+export const groupByDay = <Entry>({
+  entries,
+  dayOf,
+  today,
+}: Readonly<{
+  entries: ReadonlyArray<Entry>;
+  dayOf: (entry: Entry) => Day;
+  today: Day;
+}>): ReadonlyArray<Readonly<{ label: string; entries: ReadonlyArray<Entry> }>> =>
+  Arr.isReadonlyArrayNonEmpty(entries)
+    ? Arr.groupWith(entries, (left, right) => dayOf(left) === dayOf(right)).map((group) => ({
+        label: dayTitle({ day: dayOf(group[0]), today }),
+        entries: group,
+      }))
+    : [];
 
 export const weekdayName = (day: Day): string => formatted(day, { weekday: "long" });
 

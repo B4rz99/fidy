@@ -10,6 +10,7 @@ import {
   readLocalReminder,
 } from "~/insights/insights";
 import { readLocalMemories } from "~/memory/memory";
+import { readLocalNotices } from "~/whatsapp/notice-reading";
 import type { UserId } from "~/identity/model.pure";
 import type { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
 import type { UserStoreBindings } from "~/directory/directory-contract";
@@ -68,6 +69,8 @@ export const isLocalBatchRoute = (id: string): boolean =>
     "memory.revise",
     "memory.forget",
     "memory.recall",
+    "notices.listNotices",
+    "notices.markNoticesSeen",
     "insights.getRecurringDigestReport",
     "insights.listPendingInsights",
     "insights.getReminderSchedule",
@@ -87,6 +90,7 @@ export const isLocalBatchRoute = (id: string): boolean =>
 
 type ReadOwner =
   | typeof readLocalMemories
+  | typeof readLocalNotices
   | typeof readLocalReminder
   | typeof readLocalProfile
   | typeof localKeywordRules;
@@ -94,7 +98,8 @@ type ReadOwner =
 type ReadEffect = ReturnType<ReadOwner>;
 
 type NativeRead = (
-  user: Parameters<ReadOwner>[0]
+  user: UserId,
+  current: number
 ) => Effect.Effect<
   Effect.Success<ReadEffect>,
   Effect.Error<ReadEffect>,
@@ -103,6 +108,7 @@ type NativeRead = (
 
 const localReads = new Map<string, NativeRead>([
   ["memory.recall", readLocalMemories],
+  ["notices.listNotices", readLocalNotices],
   ["insights.getReminderSchedule", readLocalReminder],
   ["identity.getCurrentUser", readLocalProfile],
   ["categories.listKeywordRules", localKeywordRules],
@@ -194,7 +200,7 @@ const localBatchQuery = Effect.fn(function* (unit: LocalBatchRoute) {
     yield* runLocalMutation({
       ...unit,
       input: Effect.succeedSome(true),
-      work: (_input, user) => read(user),
+      work: (_input, user, current) => read(user, current),
     })
   );
 });
@@ -380,7 +386,7 @@ export const prepareHostedOwner = Effect.fn(function* (
     return Option.some(
       prepareLocalRead({
         targets: [],
-        commit: read(context.user),
+        commit: read(context.user, context.current),
       })
     );
   }

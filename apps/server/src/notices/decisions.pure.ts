@@ -8,7 +8,9 @@ import {
   NoticeDecision,
   type NoticeFacts,
   NoticeMessage,
+  type NoticeOutcome,
   type NoticeSchedule,
+  readableNoticeKinds,
 } from "./model.pure";
 
 const daysPerWeek = 7;
@@ -78,7 +80,10 @@ const policyOf = (notice: Notice): Policy =>
     Welcome: () => windowText(welcomeText, ""),
     WhatsAppConnected: () => windowText(connectedText, ""),
     ForwardingAddress: ({ address, enablement }) => windowText(address, enablement),
-    ManualForwardOutcome: ({ text, receipt }) => windowText(text, receipt),
+    ManualForwardOutcome: ({
+      text,
+      receipt,
+    }: Readonly<{ text: TranscriptText; receipt: string }>) => windowText(text, receipt),
     PhotoOutcome: ({ text, message, askedAt }) => ({
       ...windowText(text, message),
       cap: Option.some({ count: photoOutcomeCap, withinMs: dayMs }),
@@ -95,7 +100,6 @@ const policyOf = (notice: Notice): Policy =>
     }),
     UnsupportedSender: ({ text, digest }) => ({
       ...windowText(text, digest),
-      timing: retained(dayMs, dayMs),
       cap: Option.some({ count: unsupportedSenderCap, withinMs: dayMs }),
     }),
     GmailForwardingVerified: ({ digest }) => ({
@@ -181,3 +185,15 @@ export const decideNotice = (facts: NoticeFacts): NoticeDecision => {
     Template: () => sendInHours(facts, policy),
   });
 };
+
+export const keepsContent = (notice: Notice): boolean =>
+  readableNoticeKinds.some((kind) => kind === notice._tag);
+
+export const outcomeOnceSeen = ({
+  outcome,
+  started,
+}: Readonly<{
+  outcome: Option.Option<NoticeOutcome>;
+  started: boolean;
+}>): Option.Option<NoticeOutcome> =>
+  started ? outcome : Option.orElseSome(outcome, () => "withdrawn");

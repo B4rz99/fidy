@@ -59,6 +59,8 @@ export type AuditCredentialOperation =
   | "memory.recall"
   | "memory.remember"
   | "memory.revise"
+  | "notices.listNotices"
+  | "notices.markNoticesSeen"
   | "operations.executeAtomicBatch"
   | "quota.getQuota"
   | "subscription.cancelSubscription"

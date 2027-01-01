@@ -315,6 +315,16 @@
     "route": "/memories"
   },
   {
+    "id": "notices.listNotices",
+    "method": "GET",
+    "route": "/notices"
+  },
+  {
+    "id": "notices.markNoticesSeen",
+    "method": "POST",
+    "route": "/notices/seen"
+  },
+  {
     "id": "subscription.getUpgradeUrl",
     "method": "GET",
     "route": "/subscription/upgrade-url"

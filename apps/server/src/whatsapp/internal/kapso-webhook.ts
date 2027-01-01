@@ -205,11 +205,13 @@ export const RawKapsoEnvelope = Schema.Union([
   }),
 ]);
 
+const LifecycleStatus = Schema.Literals(["sent", "delivered", "failed", "read"]);
+
 const RawDisclosureStatus = Schema.Struct({
   recipient_user_id: Schema.optionalKey(WhatsAppBusinessScopedUserId),
   recipient_id: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[1-9][0-9]{7,14}$/u))),
   id: WhatsAppProviderMessageId,
-  status: Schema.Literals(["sent", "delivered", "failed"]),
+  status: LifecycleStatus,
   timestamp: Schema.String.check(Schema.isPattern(/^[0-9]{1,16}$/u)),
   biz_opaque_callback_data: Schema.String.check(Schema.isUUID()),
   errors: Schema.Struct({ code: Schema.Int }).pipe(Schema.Array, Model.optionalOption),
@@ -217,7 +219,6 @@ const RawDisclosureStatus = Schema.Struct({
 
 const RawReceiptStatus = Schema.Struct({
   ...RawDisclosureStatus.fields,
-  status: Schema.Literals(["sent", "delivered", "failed", "read"]),
   biz_opaque_callback_data: Model.optionalOption(Schema.String.check(Schema.isUUID())),
 });
 
@@ -234,7 +235,7 @@ const RawLifecycleHint = Schema.Struct({
     id: WhatsAppProviderMessageId,
     kapso: Schema.Struct({
       direction: Schema.Literal("outbound"),
-      status: Schema.Literals(["sent", "delivered", "failed"]),
+      status: LifecycleStatus,
       statuses: Model.optionalOption(Schema.Unknown),
     }),
   }),
@@ -508,6 +509,7 @@ export const DisclosureLifecycleEventName = Schema.Literals([
   "whatsapp.message.sent",
   "whatsapp.message.delivered",
   "whatsapp.message.failed",
+  "whatsapp.message.read",
 ]);
 
 type LatestDisclosureStatus = Readonly<{
@@ -586,7 +588,7 @@ const projectDecodedDisclosureLifecycleStatus = Effect.fn(function* (input: {
 
 const lifecycleStatus = (
   eventName: typeof DisclosureLifecycleEventName.Type
-): "sent" | "delivered" | "failed" => {
+): typeof LifecycleStatus.Type => {
   switch (eventName) {
     case "whatsapp.message.sent":
       return "sent";
@@ -594,6 +596,8 @@ const lifecycleStatus = (
       return "delivered";
     case "whatsapp.message.failed":
       return "failed";
+    case "whatsapp.message.read":
+      return "read";
   }
 };
 
@@ -624,7 +628,7 @@ const latestDisclosureLifecycleStatus = Effect.fn(function* (
 
 const projectReceiptHistory = Effect.fn(function* (
   statuses: ReadonlyArray<typeof RawReceiptStatus.Type>,
-  requested: "sent" | "delivered" | "failed",
+  requested: typeof LifecycleStatus.Type,
   receivedAt: DateTime.Utc
 ) {
   yield* Effect.forEach(statuses, (status) => parseOccurredAt(status.timestamp, receivedAt));
@@ -686,7 +690,7 @@ export const lookupLifecycleStatus = Effect.fn(function* (
     outboundHttp: OutboundHttpService;
     businessPhoneNumberId: WhatsAppBusinessPhoneNumberId;
     messageId: WhatsAppProviderMessageId;
-    status: "sent" | "delivered" | "failed";
+    status: typeof LifecycleStatus.Type;
     receivedAt: DateTime.Utc;
   }>
 ) {
@@ -879,7 +883,7 @@ export const projectHostedStatus = (
         outcome: "failed",
         reason: latest.evidence.outcome === "failed" ? latest.evidence.reason : "invalid_response",
       }
-    : { ...evidence, outcome: status.status };
+    : { ...evidence, outcome: status.status === "read" ? "delivered" : status.status };
 };
 
 export const projectIdentityChange = Effect.fn(function* (

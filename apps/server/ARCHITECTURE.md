@@ -110,6 +110,7 @@ per-child accountability and the batch result share one commit. PAT and app WebS
 original 24-hour window and rechecks current authority. Raw one-time credential results stay out of
 retained response bodies. Hosted confirmation binds ordered child effects and revisions to the
 original Session. The confirming Turn records each child outcome with the parent tool call.
+A Turn executes at most one confirmed change, so the User's request burst never refuses it.
 
 The Core minute Cron calls Maintenance to inspect overdue User and Directory work and check Pricing
 and independent Erasure. A durable Maintenance reservation precedes registered User work. The
@@ -145,7 +146,15 @@ staging is idempotent per User, kind and natural key and enforces the daily caps
 unsupported-sender explanations, five Gmail verifications, 64 photo outcomes). A WhatsApp photo
 is not kept once 50 photos of the User were accepted in the last hour or are still being read; the
 User is told at most once an hour. A WhatsApp message that
-finds no Turn left in the day, which starts at midnight in Bogotá, is not kept; the User is told once per day and limit. The User's alarm delivers due Notices
+finds no Turn left in the day, which starts at midnight in Bogotá, is not kept; the User is told once per day and limit.
+Six kinds can also be read through `notices.listNotices`, by the Fidy app and the User's agents: the
+welcome, the Forwarding address, a Manual forward outcome, the unsupported-sender explanation, the Gmail
+verification and the linking reminder. They keep their content until their retention ends, whatever WhatsApp
+did with them; the other kinds lose it once settled. Seen state is one per Notice: WhatsApp's delivery
+or read confirmation and `notices.markNoticesSeen` set it, never an accepted send alone, and a Notice marked before its send
+started is withdrawn from WhatsApp. The hosted agent's marks stay with its Turn: they apply when the User's
+channel confirms it received an answer in the model's own words, for WhatsApp also after the Turn ended, and never from a batch. The answer that activates email in the app marks the Forwarding address it tells the same way. The WhatsApp slice owns the Notice record and is the only one that
+reads or writes it; the Notices slice owns its schemas, operations and pure decisions. The User's alarm delivers due Notices
 before it offers a Turn answer; answers that mention a Notice do not depend on that order.
 Delivery waits for the User's established WhatsApp route in the Directory, charges the User's spend
 and then the shared spend, and keeps both charges when nothing is sent. It then records delivery
@@ -194,7 +203,7 @@ Counterparty match an earlier accepted Email capture of the User links that Tran
 duplicate before any categorization, instead of creating another. A signed bank email Fidy cannot
 read becomes a NeedsReviewItem. A
 Manual forward from an unsupported sender is refused unretained; its explanation is one Notice per
-email digest, at most three a day, and the digest expires after a day. A Gmail forwarding
+email digest, at most three a day, and the Notice and its digest expire after seven days. A Gmail forwarding
 verification is confirmed with Google only while the User has a Notice slot left for that day, and
 one of five daily confirmation requests is reserved atomically before Google is asked. A day after
 Activation, inside the delivery window and while no other disclosure is unanswered, the User

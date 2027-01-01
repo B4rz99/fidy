@@ -524,7 +524,8 @@ _Avoid_: Tier override, fake Subscription, extended trial.
 Something Fidy tells a User on its own initiative rather than as the answer to their message, such
 as the welcome, a Manual forward result or the trial-end linking reminder. It is one record staged
 with the fact it announces, independent of any channel: WhatsApp delivers it at most once, and the
-Fidy app and the User's own agents read the same record. It is never pushed. Once the User has seen
+Fidy app and the User's own agents read the same record, except for the four kinds that only answer
+a WhatsApp message or connection. It is never pushed. Once the User has seen
 it through any channel, it is no longer new anywhere. The next-day onboarding offer, the weekly
 summary and the reminders are proactive messages outside the Notice set; they keep their own Consent
 decision and can be pushed to the Fidy app.

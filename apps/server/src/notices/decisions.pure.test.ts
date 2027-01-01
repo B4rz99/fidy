@@ -7,9 +7,12 @@ import {
   composeNoticeMessage,
   decideNotice,
   decideNoticeAdmission,
+  keepsContent,
+  outcomeOnceSeen,
   scheduleNotice,
 } from "./decisions.pure";
 import {
+  ManualForwardResult,
   Notice,
   NoticeDecision,
   type NoticeFacts,
@@ -33,7 +36,11 @@ const notices = Notice.cases;
 
 const forwarding = notices.ForwardingAddress.make({ enablement: id, address: text });
 
-const forwardOutcome = notices.ManualForwardOutcome.make({ receipt: id, text });
+const forwardOutcome = notices.ManualForwardOutcome.make({
+  receipt: id,
+  text,
+  outcome: ManualForwardResult.cases.NeedsReview.make({}),
+});
 
 const gmail = notices.GmailForwardingVerified.make({ digest });
 
@@ -184,6 +191,12 @@ it("schedules each Notice from its staging instant or its trial end", () => {
     expiresAt: stagedAt + day,
     retainUntil: stagedAt + 7 * day,
   });
+  expect(scheduleNotice({ notice: unsupported, stagedAt })).toEqual({
+    naturalKey: digest,
+    notBefore: stagedAt,
+    expiresAt: stagedAt + day,
+    retainUntil: stagedAt + 7 * day,
+  });
   expect(scheduleNotice({ notice: gmail, stagedAt })).toEqual({
     naturalKey: digest,
     notBefore: stagedAt,
@@ -246,4 +259,30 @@ it("settles a Notice with one of seven outcomes", () => {
   ];
 
   expect([...outcomes, "delivered", ""].filter(Schema.is(NoticeOutcome))).toEqual(outcomes);
+});
+
+it.each<readonly [string, Notice, boolean]>([
+  ["Welcome", welcome, true],
+  ["ForwardingAddress", forwarding, true],
+  ["ManualForwardOutcome", forwardOutcome, true],
+  ["UnsupportedSender", unsupported, true],
+  ["GmailForwardingVerified", gmail, true],
+  ["ProviderLinkReminder", reminder, true],
+  ["WhatsAppConnected", connected, false],
+  ["PhotoOutcome", photo(now), false],
+  ["HourlyPhotosSpent", hourlyPhotos(now), false],
+  ["DailyTurnsSpent", turnsSpent(now), false],
+])("keeps the content of a settled %s only when it can be read: %#", (_kind, notice, keeps) => {
+  expect(keepsContent(notice)).toBe(keeps);
+});
+
+it("withdraws a seen Notice only while nothing was sent or settled", () => {
+  const settled = Option.some<NoticeOutcome>("unreachable");
+
+  expect(outcomeOnceSeen({ outcome: Option.none(), started: false })).toEqual(
+    Option.some("withdrawn")
+  );
+  expect(outcomeOnceSeen({ outcome: Option.none(), started: true })).toEqual(Option.none());
+  expect(outcomeOnceSeen({ outcome: settled, started: false })).toEqual(settled);
+  expect(outcomeOnceSeen({ outcome: settled, started: true })).toEqual(settled);
 });

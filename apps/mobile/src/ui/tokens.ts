@@ -160,3 +160,5 @@ export const rounded = { label: 8, control: 12, card: 20, full: 9999 } as const;
 export const control = { minimumHeight: 44, recordRowHeight: 56 } as const;
 
 export const focusRing = 2;
+
+export const iosTabBadge = palettes.light.successForeground;

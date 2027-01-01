@@ -10,6 +10,7 @@ import {
 } from "@fidy/server/client";
 import { Schema } from "effect";
 import { Figure } from "@/features/budgets/contract";
+import { TextLink } from "@/ui/links";
 
 export const ConversationSummary = Schema.Struct({
   ...HostedConversations.fields.conversations.value.fields,
@@ -108,15 +109,6 @@ export const FactsCard = Schema.Struct({
 
 export type FactsCard = typeof FactsCard.Type;
 
-export const answerLinkPattern =
-  /([a-z0-9]{24,64}@fidymail\.com|https:\/\/app\.fidyapp\.com\/connections\/continue\?attempt=[\w-]+)/u;
-
-export const AnswerLink = Schema.String.check(
-  Schema.isPattern(new RegExp(`^${answerLinkPattern.source}$`, "u"))
-);
-
-export const isPage = (link: string): boolean => link.startsWith("https:");
-
 export const ReviewRow = Schema.Struct({
   label: Schema.String,
   before: Schema.OptionFromNullOr(Schema.String),
@@ -139,7 +131,7 @@ export const TurnView = Schema.Struct({
   text: ChatTurn.fields.text,
   earlier: ChatTurn.fields.answer,
   answer: ChatTurn.fields.answer,
-  links: Schema.Array(AnswerLink),
+  links: Schema.Array(TextLink),
   status: ChatTurn.fields.status,
   change: ShownTurn.fields.change,
   cards: Schema.Array(FactsCard),
@@ -188,7 +180,7 @@ export const HideForgetFailure = Schema.TaggedStruct("hide-forget-failure", {});
 
 export const OpenCard = Schema.TaggedStruct("open-card", { link: CardLink });
 
-export const FollowLink = Schema.TaggedStruct("follow-link", { link: AnswerLink });
+export const FollowLink = Schema.TaggedStruct("follow-link", { link: TextLink });
 
 export const HideCopyFailure = Schema.TaggedStruct("hide-copy-failure", {});
 

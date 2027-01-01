@@ -32,7 +32,7 @@ import {
   type NoticeOutcome,
   type TemplateNoticeKind,
 } from "~/notices/model.pure";
-import { decideNotice, retryNoticeAt } from "~/notices/decisions.pure";
+import { decideNotice, keepsContent, retryNoticeAt } from "~/notices/decisions.pure";
 import {
   HostedDeliveryCorrelationToken,
   type InsightTemplateUnavailable,
@@ -175,7 +175,7 @@ const settle = Effect.fn(function* ({ row, notice }: Staged, outcome: NoticeOutc
   const sql = yield* SqliteClient;
 
   const settled =
-    yield* sql`UPDATE whatsapp_notices SET outcome=${outcome},notice_json=NULL,due_ms=NULL WHERE id=${row.id} AND outcome IS NULL RETURNING 1`;
+    yield* sql`UPDATE whatsapp_notices SET outcome=${outcome},notice_json=CASE WHEN ${keepsContent(notice) ? 1 : 0} THEN notice_json END,due_ms=NULL WHERE id=${row.id} AND outcome IS NULL RETURNING 1`;
 
   if (settled.length === 1) {
     yield* Effect.logInfo({ component: "whatsapp-notice", kind: notice._tag, outcome });
@@ -263,6 +263,13 @@ const deliveryOf = Effect.fn(function* (due: Due) {
 });
 
 const stillWanted = Effect.fn(function* (due: Due, now: number) {
+  const sql = yield* SqliteClient;
+
+  const pending =
+    yield* sql`SELECT 1 FROM whatsapp_notices WHERE id=${due.row.id} AND outcome IS NULL`;
+
+  if (pending.length === 0) return false;
+
   return Predicate.isTagged(due.notice, "ProviderLinkReminder")
     ? yield* isLinkReminderWanted(due.row.user_id, due.notice.trialEndsAt, now)
     : true;

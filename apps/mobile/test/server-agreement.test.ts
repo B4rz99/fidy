@@ -62,6 +62,8 @@ import {
 } from "./network";
 import { openServedApp } from "./open-app";
 
+const rereadPause = "5 seconds";
+
 const edits = "POST /ingestion/review-workspace/edits";
 
 const openAsAlice = Effect.fnUntraced(function* (
@@ -76,7 +78,7 @@ const openAsAlice = Effect.fnUntraced(function* (
     body: { as: "alice", ...contents },
   });
 
-  const app = yield* openServedApp(server);
+  const app = yield* openServedApp(server, rereadPause);
 
   app.network.answerAll("GET /user", repeatingTheFirst());
   app.network.answerAll("GET /categories", repeatingTheFirst());

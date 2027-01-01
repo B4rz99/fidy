@@ -7,7 +7,8 @@ import {
   connectionLink,
   failedQueryReply,
   forwardingReadReply,
-  isMutation,
+  isChange,
+  markNoticesSeenOperation,
 } from "./tool-reply";
 import { type SettledTool, committedAnswer, createdBudgets } from "./committed-answer";
 import { documentReply } from "./local-document-reply";
@@ -23,6 +24,8 @@ import {
   maximumToolCallsPerTurn,
 } from "~/agent/model.pure";
 import { MemoryText } from "~/memory/model.pure";
+import { MarkNoticesSeenInput } from "~/notices/declarations";
+import { addressNoticesToldIn } from "~/whatsapp/notice-reading";
 import {
   HostedInferenceError,
   type HostedInferenceFailureReason,
@@ -53,6 +56,7 @@ import {
   channelReply,
   channelStatus,
   isResponse,
+  keepToldNotices,
   liveTurn,
   propose,
   unavailable,
@@ -253,7 +257,7 @@ type Progress = {
 const hasCommitted = ({ settled }: Progress): boolean =>
   settled.some(
     ({ action: { event } }) =>
-      Predicate.isTagged(event.outcome, "Succeeded") && isMutation(event.operation)
+      Predicate.isTagged(event.outcome, "Succeeded") && isChange(event.operation)
   );
 
 const committedReply = Effect.fn(function* (
@@ -281,7 +285,7 @@ const committedReply = Effect.fn(function* (
   const read = yield* currentCards({
     context,
     calls: settled.flatMap(({ action, call }) =>
-      !isMutation(call.operation) && Predicate.isTagged(action.event.outcome, "Succeeded")
+      !isChange(call.operation) && Predicate.isTagged(action.event.outcome, "Succeeded")
         ? [call]
         : []
     ),
@@ -298,9 +302,14 @@ const committedReply = Effect.fn(function* (
   };
 });
 
+const keepToldAddress = Effect.fn(function* (turn: LocalTurn, text: TranscriptText) {
+  yield* keepToldNotices(turn, yield* addressNoticesToldIn(text, turn.user_id));
+});
+
 const presentCommitted = Effect.fn(function* (progress: Progress, round: ToolRound) {
   yield* Effect.gen(function* () {
     const reply = yield* committedReply(progress, round);
+    yield* keepToldAddress(round.turn, reply.text);
     yield* present(round.turn, { ...reply, iteration: round.iteration }, round.storage);
   }).pipe(withStoreCapacity("required"));
 });
@@ -312,11 +321,12 @@ const presentReview = Effect.fn(function* (
 ) {
   const { turn, iteration, storage } = round;
 
-  if (!progress.settled.some(({ call }) => isMutation(call.operation))) {
+  if (!progress.settled.some(({ call }) => isChange(call.operation))) {
     return yield* present(turn, { text: effect, iteration, cards: [review] }, storage);
   }
 
   const { text, cards } = yield* committedReply(progress, round);
+  yield* keepToldAddress(turn, text);
 
   const both = Schema.decodeOption(TranscriptText)(`${text}\n\n${effect}`);
 
@@ -412,6 +422,7 @@ const applyToolCall = Effect.fn(function* (
   { round, progress, env }: Readonly<{ round: ToolRound; progress: Progress; env: Environment }>
 ) {
   const { turn, iteration, storage, catalog } = round;
+
   yield* reserveToolRoutes(tool, round, env.DIRECTORY);
 
   const offers =
@@ -538,6 +549,20 @@ const providerRound = Effect.fn(function* (
   return yield* result.failure;
 });
 
+const MarkingCall = Schema.Struct({ payload: MarkNoticesSeenInput });
+
+const noticesToMark = Effect.fnUntraced(function* ({ settled }: Progress) {
+  const marking = settled.flatMap(({ action: { event }, call }) =>
+    event.operation === markNoticesSeenOperation && Predicate.isTagged(event.outcome, "Succeeded")
+      ? [call.params]
+      : []
+  );
+
+  const calls = yield* Schema.decodeUnknownEffect(Schema.Array(MarkingCall))(marking);
+
+  return calls.flatMap(({ payload }) => payload.ids);
+});
+
 const finishReply = Effect.fn(function* (
   result: HostedTextResult<LocalInferenceServices>,
   round: ToolRound,
@@ -548,7 +573,7 @@ const finishReply = Effect.fn(function* (
   if (result.finishReason !== "stop") return yield* new AgentUnavailable();
   const answer = yield* Schema.decodeUnknownEffect(TranscriptText)(result.text);
 
-  const tried = progress.settled.filter(({ call }) => isMutation(call.operation));
+  const tried = progress.settled.filter(({ call }) => isChange(call.operation));
 
   const triedOnlyToRecord =
     tried.length > 0 &&
@@ -561,15 +586,15 @@ const finishReply = Effect.fn(function* (
   const unsaved =
     tried.length > 0 ? Option.none() : unrecordedReply({ request: turn.request_text, answer });
 
-  return yield* present(
-    turn,
-    {
-      text: Option.getOrElse(unsaved, () => guardModelConfirmationReply(answer)),
-      iteration,
-      cards: Option.isSome(unsaved) ? [] : progress.cards,
-    },
-    storage
-  ).pipe(withStoreCapacity("required"));
+  const text = Option.getOrElse(unsaved, () => guardModelConfirmationReply(answer));
+
+  const told = text === answer ? yield* noticesToMark(progress) : [];
+  const cards = Option.isSome(unsaved) ? [] : progress.cards;
+
+  return yield* keepToldNotices(turn, told).pipe(
+    Effect.andThen(present(turn, { text, iteration, cards }, storage)),
+    withStoreCapacity("required")
+  );
 });
 
 const validToolRound = (result: HostedTextResult<LocalInferenceServices>, total: number): boolean =>
@@ -645,7 +670,7 @@ const completeRound = Effect.fn(function* (
   }
 
   rounds.total += result.toolCalls.length;
-  const changes = result.toolCalls.filter(({ operation }) => isMutation(operation));
+  const changes = result.toolCalls.filter(({ operation }) => isChange(operation));
 
   if (!validToolRound(result, rounds.total) || repeatsIds(result.toolCalls)) {
     progress.dropped = changes.length;

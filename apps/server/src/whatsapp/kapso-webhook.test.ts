@@ -228,7 +228,7 @@ describe("Kapso delivery status webhook", () => {
     ],
     ["no status", eventBody([]), delivered],
     ["a status for another message", eventBody([status({ id: "wamid.other" })]), delivered],
-    ["an unsupported event name", eventBody([status()]), "whatsapp.message.read"],
+    ["an unsupported event name", eventBody([status()]), "whatsapp.message.typing"],
     ["a timestamp out of range", eventBody([status({ timestamp: "8640000000001" })]), delivered],
     [
       "a timestamp ten minutes in the future",
@@ -246,6 +246,22 @@ describe("Kapso delivery status webhook", () => {
   ] as const)("refuses %s", ([, body, name]) =>
     Effect.gen(function* () {
       expect(yield* hosted(yield* delivery(body, name))).toStrictEqual(invalid);
+    })
+  );
+
+  it.effect("takes a read message as delivered, also when its delivery was never reported", () =>
+    Effect.gen(function* () {
+      const exit = yield* hosted(
+        yield* delivery(
+          eventBody([
+            status({ status: "sent", timestamp: at("2026-04-03T12:01:00Z") }),
+            status({ status: "read", timestamp: at("2026-04-03T12:02:00Z") }),
+          ]),
+          "whatsapp.message.read"
+        )
+      );
+
+      expect(Exit.map(exit, ({ outcome }) => outcome)).toStrictEqual(Exit.succeed("delivered"));
     })
   );
 

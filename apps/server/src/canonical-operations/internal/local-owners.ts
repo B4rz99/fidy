@@ -6,6 +6,7 @@ import {
   readLocalDigestReport,
 } from "~/insights/insights";
 import { prepareLocalMemory } from "~/memory/memory";
+import { prepareLocalNoticesSeen } from "~/whatsapp/notice-reading";
 import { prepareLocalConnection } from "~/connections/connections";
 import { OperationAccessCaller, userOwnedAgentCapability } from "~/canonical-policy/declarations";
 import { getBoundOperationCatalog } from "~/canonical-catalog/declarations";
@@ -367,6 +368,9 @@ export const localBatchOwners = new Map<string, Prepare>([
   ),
   owner("memory.forget", ({ params }, { user, current }) =>
     prepareLocalMemory({ kind: "forget", id: params.id }, user, current)
+  ),
+  owner("notices.markNoticesSeen", ({ payload }, { user, current }) =>
+    Effect.succeed(prepareLocalNoticesSeen({ ids: payload.ids, user, current }))
   ),
   owner("ingestion.enableEmailForwarding", (_input, { user, storage }) =>
     prepareLocalForwardingEnable(user, storage)

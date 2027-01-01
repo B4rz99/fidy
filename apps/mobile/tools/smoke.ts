@@ -126,13 +126,19 @@ const sensors: Readonly<Record<Platform, PhoneSensor>> = {
   },
 };
 
+const app = (args: ReadonlyArray<string>): ReadonlyArray<string> => ["cli/main.ts", ...args];
+
+const seeded = Effect.forEach(
+  ["--ledger", "--notices"],
+  (data) => step(`seed ${data}`, process.execPath, app(["seed", "--as", "alice", data, "full"])),
+  { discard: true }
+);
+
 const smoke = Effect.fn("smoke")(function* (platform: Platform, parts: ReadonlyArray<Part>) {
   const appId = appIds[platform];
 
   const maestro = (flow: string): ReadonlyArray<string> =>
     flowRun(platform, [`APP_ID=${appId}`, `DEV_SERVER=${devServer}`], flow);
-
-  const app = (args: ReadonlyArray<string>): ReadonlyArray<string> => ["cli/main.ts", ...args];
 
   const sense = (
     answer: keyof PhoneSensor
@@ -185,7 +191,7 @@ const smoke = Effect.fn("smoke")(function* (platform: Platform, parts: ReadonlyA
   });
 
   yield* sense("forget");
-  yield* step("seed", process.execPath, app(["seed", "--as", "alice", "--ledger", "full"]));
+  yield* seeded;
 
   if (platform === "ios") {
     yield* step("launch", "maestro", maestro("maestro/launch.yaml"));

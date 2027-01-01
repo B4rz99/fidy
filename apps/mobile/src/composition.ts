@@ -8,6 +8,7 @@ import { AuthenticationModel } from "@/features/authentication/model";
 import { BudgetsModel } from "@/features/budgets/model";
 import { DashboardModel } from "@/features/dashboard/model";
 import { NeedsReviewModel } from "@/features/needs-review/model";
+import { NoticesModel } from "@/features/notices/model";
 import { QuickRecordModel } from "@/features/quick-record/model";
 import { CorrectionModel, TransactionsModel } from "@/features/transactions/model";
 import { RecurringModel } from "@/features/recurring/model";
@@ -29,6 +30,7 @@ export type AppCore =
   | BudgetsModel
   | RecurringModel
   | AssistantModel
+  | NoticesModel
   | AppLockModel
   | WebSessionOwner
   | BearerTransport;
@@ -46,6 +48,7 @@ export const appCore: Layer.Layer<
   | OfferAnswer
 > = Layer.merge(AuthenticationModel.layer, AppLockModel.layer).pipe(
   Layer.provideMerge(AssistantModel.layer),
+  Layer.provideMerge(NoticesModel.layer),
   Layer.provideMerge(RecurringModel.layer),
   Layer.provideMerge(BudgetsModel.layer),
   Layer.provideMerge(UploadModel.layer),

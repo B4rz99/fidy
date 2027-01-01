@@ -3,8 +3,12 @@ import { Clock, Effect, Schema } from "effect";
 import { afterEach, expect, vi } from "vitest";
 import { newId } from "~/secret-material/secret-material";
 import { type DkimKey, generateDkimKey, signDkimWithTags } from "./dkim-signing.test-fixture";
-import { portfolio } from "./in-process-core.test-fixture";
-import { type InProcessUser, type Journey, startJourney } from "./in-process-user.test-fixture";
+import {
+  type InProcessUser,
+  type Journey,
+  openWindow,
+  startJourney,
+} from "./in-process-user.test-fixture";
 
 const hourMs = 3_600_000;
 
@@ -31,35 +35,6 @@ const Disclosed = Schema.Struct({
   data: Schema.Struct({ address: Schema.Struct({ address: Schema.String }) }),
 });
 
-const openWindow = (user: InProcessUser, instant: number): void => {
-  const [session, turn] = [newId(), newId()];
-  user.rows("UPDATE users SET whatsapp_verified_at_ms=?", instant);
-  user.rows(
-    "INSERT INTO hosted_agent_sessions(id,user_id,basis_json,start_ms,active_ms) VALUES(?,?,'{}',?,?)",
-    session,
-    user.user,
-    instant,
-    instant
-  );
-  user.rows(
-    "INSERT INTO hosted_turns(id,user_id,session_id,start_ms,deadline_ms,request_text,state) VALUES(?,?,?,?,?,'hola','completed')",
-    turn,
-    user.user,
-    session,
-    instant,
-    instant
-  );
-  user.rows(
-    "INSERT INTO hosted_whatsapp_inbound(turn_id,user_id,portfolio,bsuid,message,endpoint,occurred_ms,correlation) VALUES(?,?,?,?,'wamid.hola',?,?,'correlation')",
-    turn,
-    user.user,
-    portfolio,
-    user.recipient,
-    portfolio,
-    instant
-  );
-};
-
 const publish = Effect.fn(function* ({ provider }: Journey, name: string, key: DkimKey) {
   const body = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({
     name,
@@ -85,7 +60,7 @@ type Letter = Readonly<{
 const start = Effect.fn(function* (sinceLastMessage = 0) {
   const journey = startJourney();
   const user = yield* journey.join({ phone: true });
-  openWindow(user, (yield* Clock.currentTimeMillis) - sinceLastMessage);
+  openWindow({ user, instant: (yield* Clock.currentTimeMillis) - sinceLastMessage });
   const { trusted, foreign } = yield* keys;
   yield* publish(journey, "bank._domainkey.davibank.com", trusted);
   yield* publish(journey, "bank._domainkey.google.com", trusted);

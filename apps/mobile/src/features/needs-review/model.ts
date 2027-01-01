@@ -15,9 +15,10 @@ import {
   Ref,
 } from "effect";
 import type { AtomRegistry } from "effect/reactivity";
+import { noticesAtom } from "@/features/notices/model";
 import { TransactionsModel } from "@/features/transactions/model";
 import { Navigator } from "@/navigation/navigator";
-import type { AppRoute } from "@/navigation/routes";
+import { type AppRoute, Movimientos } from "@/navigation/routes";
 import {
   type LedgerClient,
   ifStillCurrent,
@@ -552,6 +553,17 @@ const hidden = (sent: SentReview): ReadonlyArray<SentReview> => {
   return [sent.status === "Failed" ? { ...sent, status: "FailureHidden" } : sent];
 };
 
+const enterWith = Effect.fnUntraced(function* (deps: Deps, registry: Registry) {
+  const queue = registry.get(reviewQueueAtom);
+  const wasRead = queue.loading === "Ready";
+
+  if (wasRead && !canContinue(queue)) yield* write(deps, registry, () => ({ loading: "Idle" }));
+
+  yield* ensureLoadedWith(deps);
+
+  if (wasRead && canContinue(queue)) yield* readOn(deps, registry);
+});
+
 const followRouteWith = Effect.fn("NeedsReviewModel.followRoute")(function* (
   deps: Deps,
   route: AppRoute
@@ -574,7 +586,15 @@ const followRouteWith = Effect.fn("NeedsReviewModel.followRoute")(function* (
     yield* FiberHandle.run(deps.loading, load(deps, registry));
   }
 
-  if (Predicate.isTagged(route, "por-revisar")) yield* ensureLoadedWith(deps);
+  if (Predicate.isTagged(route, "por-revisar")) yield* enterWith(deps, registry);
+});
+
+const leaveWith = Effect.fn("NeedsReviewModel.leave")(function* ({ navigator, owner }: Deps) {
+  const tab = yield* navigator.tab;
+  const { open } = (yield* owner.registry).get(noticesAtom);
+  const fromNotices = open && Predicate.isTagged(tab, "asistente");
+
+  yield* navigator.open(fromNotices ? tab : Movimientos.make({}));
 });
 
 export class NeedsReviewModel extends Context.Service<
@@ -594,6 +614,7 @@ export class NeedsReviewModel extends Context.Service<
     readonly hideFailure: (id: NeedsReviewItemId) => Effect.Effect<void>;
     readonly revealFailures: Effect.Effect<void>;
     readonly followRoute: (route: AppRoute) => Effect.Effect<void>;
+    readonly leave: Effect.Effect<void>;
   }
 >()("@fidy/mobile/features/needs-review/model/NeedsReviewModel") {
   static readonly make = Effect.gen(function* () {
@@ -636,6 +657,7 @@ export class NeedsReviewModel extends Context.Service<
         sent.status === "FailureHidden" ? { ...sent, status: "Failed" } : sent,
       ]),
       followRoute: (route) => followRouteWith(deps, route),
+      leave: leaveWith(deps),
     });
   });
 

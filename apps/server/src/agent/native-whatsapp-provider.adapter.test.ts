@@ -8,6 +8,8 @@ import {
   type FixtureCall,
   alice,
   hostedTurns,
+  keepUnseenNotice,
+  markSeen,
   turnInstant,
   whatsappSender,
 } from "./in-process-turn.test-fixture";
@@ -25,6 +27,8 @@ const apology = "No pude completar tu solicitud en este momento. Inténtalo más
 const deadlineMs = 135_000;
 
 const answerReserveMs = 10_000;
+
+const hourMs = 3_600_000;
 
 const dayMs = 86_400_000;
 
@@ -62,6 +66,8 @@ const SentMessages = Schema.Array(
     }),
   })
 );
+
+const seenNotices = "SELECT id FROM whatsapp_notices WHERE seen_ms IS NOT NULL";
 
 const Rounds = Schema.Struct({ rounds: Schema.Int });
 
@@ -745,6 +751,65 @@ it.effect.each([
       { text: "¿Lo registraste?", state: "proposed" },
     ]);
     expect((yield* turns.sent).at(-1)).toStrictEqual(plain("Listo."));
+  })
+);
+
+it.effect.each<{ outcome: "delivered" | "failed"; seen: number }>([
+  { outcome: "delivered", seen: 1 },
+  { outcome: "failed", seen: 0 },
+])(
+  "counts $seen Notices as seen when WhatsApp reports their answer $outcome",
+  ({ outcome, seen }) =>
+    Effect.gen(function* () {
+      const turns = yield* whatsAppConversation();
+      yield* keepUnseenNotice(turns);
+      turns.modelReplies([[markSeen], { says: "Tienes un aviso." }]);
+      yield* turns.control("kapso-accept");
+      yield* turns.receiveWhatsApp("¿Qué avisos tengo?");
+      yield* turns.settle;
+      expect(yield* turns.sent).toStrictEqual([plain("Tienes un aviso.")]);
+      expect(turns.exec(seenNotices)).toEqual([]);
+
+      yield* turns.deliver("wamid.outbound-1", outcome);
+
+      expect(turns.exec(seenNotices)).toHaveLength(seen);
+    })
+);
+
+it.effect("counts a Notice as seen when its answer reaches the phone after the Turn ended", () =>
+  Effect.gen(function* () {
+    const turns = yield* whatsAppConversation();
+    yield* keepUnseenNotice(turns);
+    turns.modelReplies([[markSeen], { says: "Tienes un aviso." }]);
+    yield* turns.control("kapso-accept");
+    yield* turns.receiveWhatsApp("¿Qué avisos tengo?");
+    yield* turns.settle;
+    vi.setSystemTime(turnInstant + hourMs);
+    yield* turns.runAlarm;
+    expect(turns.exec("SELECT state FROM hosted_turns")).toEqual([{ state: "interrupted" }]);
+
+    yield* turns.deliver("wamid.outbound-1");
+
+    expect(turns.exec(seenNotices)).toHaveLength(1);
+  })
+);
+
+it.effect("keeps a Notice unseen when WhatsApp delivers an apology instead of its answer", () =>
+  Effect.gen(function* () {
+    const turns = yield* whatsAppConversation();
+    yield* keepUnseenNotice(turns);
+    turns.exec(
+      "CREATE TRIGGER answer_lost BEFORE UPDATE OF answer ON hosted_turns WHEN NEW.answer='Tienes un aviso.' BEGIN SELECT RAISE(ABORT,'lost'); END"
+    );
+    turns.modelReplies([[markSeen], { says: "Tienes un aviso." }]);
+    yield* turns.control("kapso-accept");
+    yield* turns.receiveWhatsApp("¿Qué avisos tengo?");
+    yield* turns.settle;
+    expect(yield* turns.sent).toStrictEqual([plain(apology)]);
+
+    yield* turns.deliver("wamid.outbound-1");
+
+    expect(turns.exec(seenNotices)).toEqual([]);
   })
 );
 

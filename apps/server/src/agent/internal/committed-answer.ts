@@ -26,7 +26,8 @@ import { payloadOf } from "./confirmation-facts";
 import {
   type HostedToolAction,
   confirmedQueryResult,
-  isMutation,
+  isChange,
+  markNoticesSeenOperation,
   nextStepReply,
 } from "./tool-reply";
 import type { CreatedBudget } from "./turn-cards";
@@ -359,7 +360,7 @@ const tellingOf = ({ call }: Change): Option.Option<Telling> =>
 const isSameChange = (one: Change, other: Change): boolean => {
   if (one.call.operation !== other.call.operation) return false;
 
-  if (!isMutation(one.call.operation)) return true;
+  if (!isChange(one.call.operation)) return true;
 
   return Option.exists(tellingOf(one), ({ subject }) => {
     const [first, second] = [subject(one), subject(other)];
@@ -375,7 +376,10 @@ const wasTriedAgain = (change: Change, changes: ReadonlyArray<Change>): boolean 
 const changesIn = ({ settled, startedAt }: Asked): ReadonlyArray<Change> => {
   const changes = settled.map((tool) => ({ ...tool, startedAt }));
 
-  return changes.filter((change) => !wasTriedAgain(change, changes));
+  return changes.filter(
+    (change) =>
+      change.call.operation !== markNoticesSeenOperation && !wasTriedAgain(change, changes)
+  );
 };
 
 export const createdBudgets = (asked: Asked): ReadonlyArray<CreatedBudget> =>
@@ -384,7 +388,7 @@ export const createdBudgets = (asked: Asked): ReadonlyArray<CreatedBudget> =>
   );
 
 const refusedSentence = (change: Change, setting: Setting): Sentence =>
-  isMutation(change.call.operation)
+  isChange(change.call.operation)
     ? tellingOf(change).pipe(
         Option.flatMap(({ refused }) => refused(change, setting)),
         Option.getOrElse(() => refusedChange)
@@ -398,7 +402,7 @@ const counted = (sentences: ReadonlyArray<Sentence>): ReadonlyArray<string> =>
 
 const isFailed = (change: Change): boolean =>
   !wasMade(change) &&
-  (isMutation(change.call.operation) || !confirmedQueryResult(change.action.event.outcome));
+  (isChange(change.call.operation) || !confirmedQueryResult(change.action.event.outcome));
 
 const afterCreatedBudget = (text: string): string =>
   text.replace(/^No pude crear el presupuesto de /u, "No pude crear el de ");
@@ -426,7 +430,7 @@ export const committedAnswer = ({
 
   const untold = done.filter(
     (change) =>
-      isMutation(change.call.operation) &&
+      isChange(change.call.operation) &&
       Option.isNone(describe(change)) &&
       Option.isNone(recordedTransaction(change))
   );

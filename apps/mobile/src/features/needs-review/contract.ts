@@ -94,6 +94,8 @@ export const SkipReview = Schema.TaggedStruct("skip", {});
 
 export const UndoSkip = Schema.TaggedStruct("undo-skip", {});
 
+export const LeaveReviews = Schema.TaggedStruct("leave-reviews", {});
+
 export const RetryReview = Schema.TaggedStruct("retry-review", {});
 
 export const HideReviewFailure = Schema.TaggedStruct("hide-review-failure", {
@@ -107,6 +109,7 @@ export const NeedsReviewCommand = Schema.Union([
   ConfirmReview,
   SkipReview,
   UndoSkip,
+  LeaveReviews,
   RetryReview,
   HideReviewFailure,
 ]);

@@ -15,6 +15,7 @@ const published = {
   insights:
     "dismissInsight getRecurringDigestReport getReminderSchedule listPendingInsights markInsightDelivered markInsightRead updateReminderSchedule",
   memory: "forget recall remember revise",
+  notices: "listNotices markNoticesSeen",
   operations: "executeAtomicBatch",
   quota: "getQuota",
   recurring: "listRecurringSeries",

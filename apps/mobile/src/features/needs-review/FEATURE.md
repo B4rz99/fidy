@@ -28,6 +28,7 @@ tabs. Skipped and expired items are listed only on the web.
   While the Currency is unknown an amount keeps up to four decimals; choosing one that allows fewer asks for it again.
 - Days are those of the time zone the item was captured in. A day that has not arrived there counts as
   missing, because the server refuses it.
+- Entering Por revisar reads the queue again, so what arrived since the last read is there.
 - "Confirmar" is optimistic: a toast confirms it, the next item opens, and the answer is sent
   in the background. Once the server settles it, Inicio and Movimientos reload.
 - "Omitir" waits four seconds before it is sent. "Deshacer" cancels it and returns to that item with
@@ -43,5 +44,5 @@ tabs. Skipped and expired items are listed only on the web.
   pending. An attempt runs only while its WebSession is current.
 
 Commands: `open por-revisar`, `review` with any of `--amount`, `--currency`, `--direction`, `--day`,
-`--category` and `--counterparty`, `review-fact <fact|close>`, `search-currency <text>`, `confirm`, `skip`, `undo-skip`,
+`--category` and `--counterparty`, `review-fact <fact|close>`, `search-currency <text>`, `confirm`, `skip`, `undo-skip`, `leave-reviews`,
 `retry-review`, `hide-review-failure <NeedsReviewItemId>` and `refresh`.

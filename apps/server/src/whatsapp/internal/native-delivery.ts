@@ -1,4 +1,4 @@
-import { reconcileLocalHostedReceipt } from "~/agent/agent";
+import { markToldNotices, reconcileLocalHostedReceipt } from "~/agent/agent";
 import {
   claimLocalDisclosure,
   claimLocalReminderPurpose,
@@ -206,6 +206,21 @@ const settledStatus = Effect.fn(function* (
   return answer(noContentStatus);
 });
 
+const markReceived = Effect.fnUntraced(function* ({
+  family,
+  userId,
+  operationId,
+  evidence: { occurredAtMs },
+}: typeof DeliveredObservation.Type) {
+  const sql = yield* SqliteClient;
+
+  if (family === "notice") {
+    yield* sql`UPDATE whatsapp_notices SET seen_ms=coalesce(seen_ms,${occurredAtMs}) WHERE id=${operationId} AND user_id=${userId}`;
+  }
+
+  if (family === "hosted") yield* markToldNotices({ userId, turnId: operationId }, occurredAtMs);
+});
+
 const status = Effect.fn(function* (work: typeof DeliveredObservation.Type, limits: WeeklyLimits) {
   const sql = yield* SqliteClient;
   const event = work.evidence;
@@ -237,6 +252,8 @@ const status = Effect.fn(function* (work: typeof DeliveredObservation.Type, limi
     WHEN state='rejected' THEN state WHEN ${event.outcome}='failed' THEN 'rejected' WHEN family<>'hosted' AND state IN ('sending','ambiguous') THEN 'accepted' ELSE state END,
     delivered_at_ms=CASE WHEN ${event.outcome}='delivered' AND (family<>'hosted' OR state<>'rejected') AND (family<>'hosted' OR ${event.receivedAtMs}<=original_deadline_ms) THEN coalesce(delivered_at_ms,${event.occurredAtMs}) ELSE delivered_at_ms END
     WHERE user_id=${work.userId} AND family=${work.family} AND operation_id=${work.operationId}`;
+
+  if (event.outcome === "delivered") yield* markReceived(work);
 
   return yield* settled;
 });

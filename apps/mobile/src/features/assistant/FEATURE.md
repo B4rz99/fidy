@@ -9,6 +9,7 @@ texts: the suggested messages and the notices.
 
 - Asistente opens ready for a new question, with the three most recent conversations below. "Ver todas"
   lists them by day. The conversation that was open stays open while Fidy runs.
+- Above the suggestions, the "Avisos" row opens the [Notices](../notices/FEATURE.md).
 - Each conversation has its own memory. It expires 30 days after its last use. WhatsApp messages do not
   appear here.
 - The first message names the conversation. Its row shows the latest answer or, when it ends on a change,

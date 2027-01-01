@@ -75,7 +75,7 @@ const DeliveryRow = Schema.Struct({
   delivered: Schema.NullOr(Schema.Finite),
 });
 
-const signed = { recipient: alice.caller, secret: "test-kapso-secret" };
+const signed = { recipient: alice.caller, secret: "test-kapso-secret", reported: "delivered" };
 
 const setup = Effect.gen(function* () {
   const { runtime, objects } = yield* inProcessPlatform;
@@ -130,7 +130,7 @@ const setup = Effect.gen(function* () {
   const callback = Effect.fn(function* (
     operation: number,
     occurredMs: number,
-    { recipient, secret }: Readonly<{ recipient: string; secret: string }> = signed
+    { recipient, secret, reported }: typeof signed = signed
   ) {
     const id = `wamid.out-${operation}`;
 
@@ -141,7 +141,7 @@ const setup = Effect.gen(function* () {
           statuses: [
             {
               id,
-              status: "delivered",
+              status: reported,
               timestamp: String(Math.floor(occurredMs / 1000)),
               biz_opaque_callback_data: correlationOf(operation),
               recipient_user_id: recipient,
@@ -154,7 +154,7 @@ const setup = Effect.gen(function* () {
 
     const response = yield* signedWebhook(runtime, new TextEncoder().encode(body), {
       secret,
-      event: "whatsapp.message.delivered",
+      event: `whatsapp.message.${reported}`,
     });
 
     yield* native(() => response.arrayBuffer());
@@ -252,6 +252,16 @@ it.live(
       expect(yield* callback(1, occurredMs)).toBe(200);
       expect(yield* delivery(1)).toEqual(deliveredAt(occurredMs));
     })
+);
+
+it.live("marks a delivery delivered when WhatsApp reports only that it was read", () =>
+  Effect.gen(function* () {
+    const { delivery, started, callback } = yield* setup;
+    yield* started(1);
+    const occurredMs = yield* Clock.currentTimeMillis;
+    expect(yield* callback(1, occurredMs, { ...signed, reported: "read" })).toBe(200);
+    expect(yield* delivery(1)).toEqual(deliveredAt(occurredMs));
+  })
 );
 
 it.live("refuses a claim for a BSUID the User no longer has", () =>

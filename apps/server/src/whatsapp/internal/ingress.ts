@@ -13,6 +13,7 @@ import {
 } from "~/whatsapp/whatsapp-contract";
 import { Digest, SecureRandom } from "effect/crypto";
 import { OutboundHttpLive, installedProviderFetch } from "~/outbound-http/outbound-http-runtime";
+import { DisclosureLifecycleEventName } from "./kapso-webhook";
 import { nativeStatusAdmission } from "./registered-send";
 import { TranscriptText } from "~/agent/model.pure";
 import { Sha256Digest } from "~/consent/declarations";
@@ -422,10 +423,7 @@ const handleHostedLifecycle = (
     return answer(HTTP_OK);
   });
 
-const isLifecycleEvent = (name: string): boolean =>
-  name === "whatsapp.message.sent" ||
-  name === "whatsapp.message.delivered" ||
-  name === "whatsapp.message.failed";
+const isLifecycleEvent = Schema.is(DisclosureLifecycleEventName);
 
 const handleWebhook = (
   request: Request,

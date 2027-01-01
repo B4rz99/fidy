@@ -6,6 +6,7 @@ import { useIsFocused } from "expo-router";
 import { type JSX, useState } from "react";
 import { BackHandler, Keyboard } from "react-native";
 import { appLockAtom } from "@/features/app-lock/model";
+import { NoticesModel, noticesAtom } from "@/features/notices/model";
 import { run } from "@/native/app-runtime";
 import { sessionAtom } from "@/session/owner";
 import { Toast } from "@/ui/toast";
@@ -18,6 +19,11 @@ const withModel = (
   use: (model: AssistantModel["Service"]) => Effect.Effect<void>
 ): Effect.Effect<void, never, AssistantModel> =>
   AssistantModel.pipe(Effect.service, Effect.flatMap(use));
+
+const withNotices = (
+  use: (model: NoticesModel["Service"]) => Effect.Effect<void>
+): Effect.Effect<void, never, NoticesModel> =>
+  NoticesModel.pipe(Effect.service, Effect.flatMap(use));
 
 const loadMore = (): void => run(withModel((model) => model.loadMore));
 
@@ -44,6 +50,7 @@ const seeAll = (): void => run(withModel((model) => model.listAll(true)));
 
 const back = (): void => {
   Keyboard.dismiss();
+  run(withNotices((model) => model.open(false)));
   run(
     withModel((model) =>
       Effect.flatMap(model.state, ({ open }) =>
@@ -89,18 +96,20 @@ const SystemBack = (): JSX.Element => {
 export const AssistantFeature = (): JSX.Element => {
   const state = useAtomValue(assistantAtom);
   const view = useAtomValue(assistantViewAtom);
+  const { open: showsNotices } = useAtomValue(noticesAtom);
   const { covered } = useAtomValue(appLockAtom);
   const [refreshing, setRefreshing] = useState(false);
-  const canGoBack = useIsFocused() && (state.listsAll || Option.isSome(state.open));
+  const canGoBack = useIsFocused() && (showsNotices || state.listsAll || Option.isSome(state.open));
 
   useAtomMount(sessionLoadAtom);
 
   const refresh = (): void => {
     setRefreshing(true);
     run(
-      withModel((model) => model.refresh).pipe(
-        Effect.ensuring(Effect.sync(() => setRefreshing(false)))
-      )
+      Effect.all([withModel((model) => model.refresh), withNotices((model) => model.refresh)], {
+        concurrency: 2,
+        discard: true,
+      }).pipe(Effect.ensuring(Effect.sync(() => setRefreshing(false))))
     );
   };
 
@@ -114,7 +123,7 @@ export const AssistantFeature = (): JSX.Element => {
           ) : null,
         onSome: (shown) => (
           <AssistantScreen
-            {...{ state, covered, refreshing }}
+            {...{ state, covered, refreshing, showsNotices }}
             view={shown}
             onRefresh={refresh}
             onLoadMore={loadMore}
