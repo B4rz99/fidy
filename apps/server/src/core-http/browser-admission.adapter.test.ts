@@ -6,6 +6,7 @@ import { operationCatalog } from "~/api";
 import { directoryName } from "~/directory/directory-contract";
 import {
   closeSharedNativeRuntimes,
+  grantProcessingForJourney,
   sharedNativeTransactionJourney,
 } from "~/test-support/financial-user-store.test-fixture";
 import { native } from "~/test-support/user-store.test-fixture";
@@ -88,7 +89,7 @@ const seedSession = (
   );
 };
 
-const openFleet = Effect.gen(function* () {
+const fleetWithoutGrant = Effect.gen(function* () {
   vi.useFakeTimers({ toFake: ["Date"], now: instant });
   const lostReplies = new Set<string>();
 
@@ -203,13 +204,18 @@ const change = (owner: Owner, sql: string, ...bindings: ReadonlyArray<string | n
   owner.storage.sql.exec(sql, ...bindings);
 };
 
-const withdraw = ({ alice: owner }: Fleet): void => {
+const grant = ({ alice: owner }: Fleet): void => {
   change(
     owner,
     "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms) VALUES('grant',?,'processing_grant',?)",
     alice.user,
     instant - 2
   );
+};
+
+const openFleet = fleetWithoutGrant.pipe(Effect.tap((fleet) => Effect.sync(() => grant(fleet))));
+
+const withdraw = ({ alice: owner }: Fleet): void => {
   change(
     owner,
     "INSERT INTO consent_history(id,user_id,record_type,grant_record_id,session_id,occurred_at_ms) VALUES('20000000-0000-4000-8000-000000000001',?,'processing_withdrawal','grant',?,?)",
@@ -421,13 +427,14 @@ const initialContext = (
 
 it.effect("tells an application by cookie alone when Processing Consent is absent", () =>
   Effect.gen(function* () {
-    const fleet = yield* openFleet;
+    const fleet = yield* fleetWithoutGrant;
     const before = recordsOf(fleet.alice);
 
     expect(yield* initialContext(fleet, { cookie })).toMatchObject({
       status: 200,
       body: { binding: alice.session, initial: { status: "Missing", withdrawal: null } },
     });
+    grant(fleet);
     withdraw(fleet);
     expect(yield* initialContext(fleet, { cookie })).toMatchObject({
       status: 200,
@@ -495,7 +502,7 @@ const deployedListings = Effect.gen(function* () {
     owner,
     send,
     subjects: [own, other],
-  } = yield* sharedNativeTransactionJourney;
+  } = yield* sharedNativeTransactionJourney.pipe(Effect.tap(grantProcessingForJourney));
 
   yield* native(() =>
     owner(own.user).exec(

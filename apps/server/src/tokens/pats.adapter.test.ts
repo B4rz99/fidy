@@ -8,6 +8,7 @@ import {
   type NativeSubject,
   category,
   closeSharedNativeRuntimes,
+  grantProcessingForJourney,
   makeSharedNativeTransactionJourney,
   nativeBrowserWrite,
   seedNativePAT,
@@ -91,6 +92,7 @@ const issuance = Effect.map(Clock.currentTimeMillis, (now) => ({
 
 const world = Effect.fn(function* (platform: typeof nativeTransactionReadPlatform = inProcess) {
   const db = yield* makeSharedNativeTransactionJourney(platform);
+  yield* grantProcessingForJourney(db);
   const [owner, other] = db.subjects;
 
   const sql = (query: string, ...bindings: Bindings): Rows =>

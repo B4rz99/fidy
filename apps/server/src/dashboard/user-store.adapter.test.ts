@@ -7,6 +7,7 @@ import {
   type NativeSubject,
   category,
   closeSharedNativeRuntimes,
+  grantProcessingForJourney,
   makeSharedNativeTransactionJourney,
 } from "~/test-support/financial-user-store.test-fixture";
 import {
@@ -35,7 +36,9 @@ afterAll(closeSharedNativeRuntimes);
 
 const ceiling = 4 * 1024 * 1024;
 
-const journey = makeSharedNativeTransactionJourney(nativeCapacityPlatform, String(ceiling));
+const journey = makeSharedNativeTransactionJourney(nativeCapacityPlatform, String(ceiling)).pipe(
+  Effect.tap(grantProcessingForJourney)
+);
 
 const initializeDashboard = "dashboard.initializeDashboard";
 

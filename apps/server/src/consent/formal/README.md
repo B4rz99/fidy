@@ -4,7 +4,11 @@ Run `bun run formal:check` from the root. Set `TLC_JAR` to a local tla2tools.jar
 to compare tla-ts with TLC. Both engines check Consent.cfg and the same
 deliberately broken copies in the temporary directory.
 
-The initial state assumes one valid signup. Revision zero identifies the grant.
+The initial state has no processing grant. Admission and decisions are blocked
+until signup records the first grant at revision zero. The browser adapter
+compares the same read before signup evidence, after a grant, during withdrawal
+and after renewal. Consent status remains available throughout. The missing
+grant control permits admission before signup and must violate Admission.
 Up to five subsequent decisions use their append position as a unique receipt.
 The server uses the stored grant or renewal ID for withdrawal and the latest
 open withdrawal ID for renewal. Ordering uses SQLite insertion order, so equal
@@ -21,7 +25,7 @@ unchanged. They may differ in HTTP response and admission accounting.
 | CN-02, CN-04, CN-05        | Evidence excludes foreign users, expired sessions, stale renewal proof and mismatched disclosures | One invalid condition at a time. The adapter checks actual credentials and disclosure references.                                                                       |
 | CN-03, CN-06, CN-07, CN-11 | Decisions alternate and reference the immediately preceding revision                              | Replaying a decision cannot append it twice. Receipt equality is tested in the adapter.                                                                                 |
 | CN-08, CN-09, CN-10        | Append decision evidence and a matching audit together                                            | Atomic commit is assumed. Browser adapter tests exercise SQLite abort, ignore, update and delete paths. The model abstracts subject, timestamp and disclosure contents. |
-| CN-12                      | Active status agrees with the decision count independently of the stored flag                     | Missing signup, erasure, PAT evidence and category consent are outside this model.                                                                                      |
+| CN-12                      | Active status agrees with the decision count independently of the stored flag                     | Erasure, PAT evidence and category consent are outside this model.                                                                                      |
 
 ## Queued work and scheduled occurrences
 

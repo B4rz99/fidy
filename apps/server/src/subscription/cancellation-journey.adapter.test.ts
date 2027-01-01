@@ -4,6 +4,7 @@ import { Clock, DateTime, Effect } from "effect";
 import { expect } from "vitest";
 import {
   alice,
+  grantProcessingForJourney,
   makeNativeTransactionJourney,
   seedNativePAT,
 } from "~/test-support/financial-user-store.test-fixture";
@@ -25,6 +26,7 @@ const token = `fin_abcdefgh_${"p".repeat(43)}`;
 
 const openJourney = Effect.gen(function* () {
   const db = yield* makeNativeTransactionJourney(undefined, nativeBillingPlatform);
+  yield* grantProcessingForJourney(db);
   const { runtime } = db;
 
   const provider = yield* native(() =>

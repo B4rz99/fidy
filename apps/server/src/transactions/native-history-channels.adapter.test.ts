@@ -161,12 +161,27 @@ const userOf = Effect.fnUntraced(function* (db: Database, subject: NativeSubject
 
 type User = Effect.Success<ReturnType<typeof userOf>>;
 
+const grantProcessing = Effect.fnUntraced(function* (user: User) {
+  const disclosure = yield* Schema.encodeEffect(Schema.fromJsonString(DisclosureSnapshot))(
+    whatsappSignupDisclosure()
+  );
+
+  yield* user.rows(
+    "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms,disclosure_json) VALUES(?,?,'processing_grant',?,?)",
+    newId(),
+    user.id,
+    yield* Clock.currentTimeMillis,
+    disclosure
+  );
+});
+
 const usersOf = Effect.fnUntraced(function* (db: Database) {
-  return {
-    db,
-    alice: yield* userOf(db, db.subjects[0]),
-    bob: yield* userOf(db, db.subjects[1]),
-  };
+  const alice = yield* userOf(db, db.subjects[0]);
+  const bob = yield* userOf(db, db.subjects[1]);
+  yield* grantProcessing(alice);
+  yield* grantProcessing(bob);
+
+  return { db, alice, bob };
 });
 
 const hostedUsers = makeSharedNativeTransactionJourney(nativeHostedPlatform).pipe(
@@ -298,20 +313,6 @@ const retain = Effect.fnUntraced(function* (user: User, ...facts: ReadonlyArray<
     "INSERT INTO transactions(id,user_id,amount,currency,direction,counterparty,category_id,occurred_at_ms,created_at_ms) SELECT value->>'id',?,value->>'$.money.amount',value->>'$.money.currency',value->>'direction',value->>'counterparty',value->>'categoryId',unixepoch(value->>'occurredAt')*1000,unixepoch(value->>'createdAt')*1000 FROM json_each(?)",
     user.id,
     yield* Schema.encodeEffect(Body)(facts.map(record))
-  );
-});
-
-const grantProcessing = Effect.fnUntraced(function* (user: User) {
-  const disclosure = yield* Schema.encodeEffect(Schema.fromJsonString(DisclosureSnapshot))(
-    whatsappSignupDisclosure()
-  );
-
-  yield* user.rows(
-    "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms,disclosure_json) VALUES(?,?,'processing_grant',?,?)",
-    newId(),
-    user.id,
-    yield* Clock.currentTimeMillis,
-    disclosure
   );
 });
 
@@ -587,7 +588,6 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
   test.effect("isolates query totals by currency after reconciliation and restart", () =>
     Effect.gen(function* () {
       const { alice, bob, db } = yield* hostedUsers;
-      yield* grantProcessing(alice);
       const read = yield* alice.pat("read");
       const current = yield* Clock.currentTimeMillis;
       const cost = 12345;
@@ -660,7 +660,6 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
   test.effect("keeps retained sources scoped across channels, linking and eviction", () =>
     Effect.gen(function* () {
       const { db, alice, bob } = yield* hostedUsers;
-      yield* grantProcessing(alice);
       yield* retain(alice, { index: 1 }, { index: 2 }, { index: 3 });
       yield* retain(bob, { index: 9 });
       const agent = yield* alice.pat("read");
@@ -725,7 +724,6 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
   test.effect.each([9, 10])("hides retained sources from a hosted non-owner for id %i", (index) =>
     Effect.gen(function* () {
       const { db, alice, bob } = yield* hostedUsers;
-      yield* grantProcessing(alice);
       yield* retain(bob, { index: 9 });
       yield* bob.rows(
         "INSERT INTO source_attestations(id,user_id,transaction_id,kind,service_market,locale,time_zone,interpretation_revision,created_at_ms) SELECT id,user_id,id,'manual','CO','es-CO','America/Bogota','capture-v1',created_at_ms FROM transactions"
@@ -784,7 +782,6 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
   test.effect("answers a PAT and the hosted agent with the same private history", () =>
     Effect.gen(function* () {
       const { db, alice, bob } = yield* hostedUsers;
-      yield* grantProcessing(alice);
 
       const coffee = { index: 1, amount: "12500.5", counterparty: "Café Central" };
       const canteen = { index: 2, amount: "12500.5", counterparty: "Cafetería Sur" };
@@ -871,7 +868,6 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
   test.effect("hides foreign and malformed Transaction ids from every channel", () =>
     Effect.gen(function* () {
       const { db, alice, bob } = yield* hostedUsers;
-      yield* grantProcessing(alice);
       yield* retain(bob, { index: 9 });
       const agent = yield* alice.pat("read");
 
@@ -919,7 +915,6 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
   test.effect("keeps PAT refusals away from the hosted agent and fails its unreadable Turn", () =>
     Effect.gen(function* () {
       const { db, alice } = yield* hostedUsers;
-      yield* grantProcessing(alice);
       yield* retain(alice, { index: 1 });
       const agent = yield* alice.pat("read");
       const tool = { name: "transactions__listTransactions", arguments: { query: {} } };

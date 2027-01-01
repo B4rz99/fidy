@@ -51,7 +51,7 @@ export const patMetadataQuery = (
       params: [...users.params, current],
     },
     subject: ConsentSubject.Owner({ column: "pats.user_id" }),
-    requirement: "unrevoked",
+    requirement: "active",
   });
 
   const sessionGuard = Option.map(session, (subject) =>
