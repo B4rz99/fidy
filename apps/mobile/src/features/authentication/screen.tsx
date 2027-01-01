@@ -27,6 +27,7 @@ import {
   type SheetProvider,
   type WaitingForWhatsApp,
   loginChoice,
+  methodName,
 } from "./contract";
 
 const iconSize = 20;
@@ -38,13 +39,6 @@ const widestValidityEms = 10.43;
 const codeGroupsPerLine = 3;
 
 const confirmationNumberSize = { fontSize: 56, lineHeight: 62 } as const;
-
-const methodName: Readonly<Record<LoginMethod, string>> = {
-  apple: "Apple",
-  google: "Google",
-  microsoft: "Microsoft",
-  whatsapp: "WhatsApp",
-};
 
 const providerIcon: Readonly<Record<SheetProvider, number>> = {
   google: googleIcon,

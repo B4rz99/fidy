@@ -6,6 +6,7 @@ import {
   Continue,
   ContinueWithWhatsApp,
   EraseAccount,
+  Logout,
   RenewConsent,
   State,
 } from "@/commands/catalog";
@@ -18,7 +19,9 @@ import {
   WithdrawConsent,
   WriteToFidy,
 } from "@/features/account/contract";
+import { AccountModel } from "@/features/account/model";
 import { Unlock } from "@/features/app-lock/contract";
+import { AppLockModel } from "@/features/app-lock/model";
 import {
   Cancel,
   type LoginMethod,
@@ -38,6 +41,7 @@ import type { Observed } from "./local-app";
 import { become, goTo, openProtected } from "./moves";
 import { limited, lostAnswer, noConnection, unavailable } from "./network";
 import { type Opening, openApp } from "./open-app";
+import { renewConsent, withdrawConsent } from "./served-consent";
 
 const standing = "GET /web/consent";
 
@@ -85,7 +89,9 @@ const stepIn = ({ account }: Pick<Observed, "account">): Option.Option<string> =
 
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
-const withNumber = Schema.decodeSync(SessionUser.fields.logins)({
+const decodeLogins = Schema.decodeSync(SessionUser.fields.logins);
+
+const withNumber = decodeLogins({
   providers: [{ provider: "apple", contactEmail: "alice@icloud.com" }],
   whatsapp: { phoneNumber: "+573005550142" },
 });
@@ -103,14 +109,8 @@ const openAccount = Effect.fnUntraced(function* (opening: Partial<Opening> = {})
 
   return {
     ...app,
-    withdrawOnWeb: (): void => {
-      consent.withdrawnAt = Option.some(now.epochMilliseconds);
-      consent.decisions += 1;
-    },
-    renewOnWeb: (): void => {
-      consent.withdrawnAt = Option.none();
-      consent.decisions += 1;
-    },
+    withdrawOnWeb: (): void => withdrawConsent({ consent, at: now.epochMilliseconds }),
+    renewOnWeb: (): void => renewConsent(consent),
     bearer: Effect.map(app.storage.memory.read, (stored) =>
       Redacted.value(Option.getOrThrow(stored).bearer)
     ),
@@ -230,21 +230,24 @@ describe("a Consent withdrawn on the web", () => {
   );
 
   it.effect.each([
-    { name: "refreshing", moves: [refresh] },
-    { name: "reading the state", moves: [lookAt] },
-    { name: "returning to Fidy", moves: [become("background"), become("active")] },
-  ])("opens again after a renewal on the web, by $name", ({ moves }) =>
+    { name: "trying again", move: AccountModel.use((model) => model.refresh) },
+    { name: "reading the state", move: WebSessionOwner.use(({ state }) => state) },
+    {
+      name: "returning to Fidy",
+      move: AppLockModel.use(({ changePresence }) =>
+        Effect.andThen(changePresence("background"), changePresence("active"))
+      ),
+    },
+  ])("opens again after a renewal on the web, by $name", ({ move }) =>
     Effect.gen(function* () {
-      const { run, renewOnWeb, storage } = yield* openPaused();
+      const { run, within, observed, renewOnWeb, storage } = yield* openPaused();
       const kept = yield* storage.memory.read;
 
       renewOnWeb();
-      yield* Effect.forEach(moves, run);
+      yield* within(move);
 
-      const shown = yield* run(refresh);
-
-      expect(shown.session).toMatchObject(signedInAsAlice);
-      expect(showsFeed(shown)).toBe(true);
+      expect((yield* observed).session).toMatchObject(signedInAsAlice);
+      expect(showsFeed(yield* run(refresh))).toBe(true);
       expect(yield* storage.memory.read).toStrictEqual(kept);
     })
   );
@@ -282,6 +285,11 @@ describe("a Consent withdrawn on the web", () => {
       expect(shown.session).toMatchObject(paused);
       expect(shown.lock.screen).toBe("App");
       expect([...sessions.keys()]).toStrictEqual([yield* bearer]);
+
+      yield* run(openWindow("renew"));
+      yield* run(tick);
+
+      expect((yield* run(renew("alice"))).lock.screen).toBe("Offer");
     })
   );
 });
@@ -299,7 +307,6 @@ describe("a WebSession that the server refuses", () => {
       ).pipe(Effect.forkChild);
 
       yield* asked;
-      yield* Effect.yieldNow.pipe(Effect.repeat({ times: 200 }));
       yield* release;
       yield* Fiber.join(reloads);
 
@@ -342,7 +349,7 @@ describe("Fidy opened without a connection", () => {
 
         network.answerAll("GET /user", noConnection);
 
-        const part = route === "privacidad" ? "consent" : "account";
+        const part = route === "privacidad" ? "consent" : "user";
         const offline = yield* run(goTo(route));
 
         expect(offline.session).toStrictEqual(UserUnavailable.make({}));
@@ -432,7 +439,7 @@ describe("Tu cuenta", () => {
 
       const { account, accountView } = yield* run(goTo("tu-cuenta"));
 
-      expect(account.account.loading).toBe("Ready");
+      expect(account.user.loading).toBe("Ready");
       expect(accountView.createdOn).toStrictEqual(Option.some("31 de diciembre de 2025"));
       expect(accountView).toMatchObject({
         entersWith: "Google, Microsoft, Apple y WhatsApp",
@@ -440,17 +447,34 @@ describe("Tu cuenta", () => {
         trial: Option.some({ isOver: true, text: "Terminó el 7 de enero" }),
       });
       expect(
-        accountView.logins.map(({ name, contactName, contact }) => ({ name, contactName, contact }))
+        accountView.logins.map(({ contactName, contact }) => ({ contactName, contact }))
       ).toStrictEqual([
-        { name: "Google", contactName: "Correo", contact: Option.some("alice@gmail.com") },
-        { name: "Microsoft", contactName: "Correo", contact: Option.none() },
-        { name: "Apple", contactName: "Correo", contact: Option.none() },
-        { name: "WhatsApp", contactName: "WhatsApp", contact: Option.none() },
+        { contactName: "Correo", contact: Option.some("alice@gmail.com") },
+        { contactName: "Correo", contact: Option.none() },
+        { contactName: "Correo", contact: Option.none() },
+        { contactName: "WhatsApp", contact: Option.none() },
       ]);
       expect(accountView.logins[0]).toMatchObject({
-        erase: "Entrar con Google y eliminar",
-        renew: "Entrar con Google y autorizar",
+        enter: {
+          Erase: "Entrar con Google y eliminar",
+          Renew: "Entrar con Google y autorizar",
+        },
       });
+    })
+  );
+
+  it.effect("leaves a number from another country as the server wrote it", () =>
+    Effect.gen(function* () {
+      const { run, accounts } = yield* openAccount();
+
+      accounts.alice.consent.logins = decodeLogins({
+        providers: [],
+        whatsapp: { phoneNumber: "+34600111222" },
+      });
+
+      const { accountView } = yield* run(goTo("tu-cuenta"));
+
+      expect(accountView.logins).toMatchObject([{ contact: Option.some("+34600111222") }]);
     })
   );
 
@@ -463,7 +487,7 @@ describe("Tu cuenta", () => {
       const { accountView } = yield* run(goTo("tu-cuenta"));
 
       expect(accountView.logins).toMatchObject([
-        { method: "whatsapp", contact: Option.some("+573005550142") },
+        { method: "whatsapp", contact: Option.some("+57 300 555 0142") },
       ]);
       expect(accountView.entersWith).toBe("WhatsApp");
       expect(accountView.proof).toBe(
@@ -480,12 +504,31 @@ describe("Tu cuenta", () => {
 
       const failed = yield* run(goTo("ajustes"));
 
-      expect(failed.account.account).toStrictEqual({ loading: "Failed", value: Option.none() });
+      expect(failed.account.user).toStrictEqual({ loading: "Failed", value: Option.none() });
       expect(failed.session).toMatchObject(signedInAsAlice);
 
       network.answerNormally();
 
-      expect((yield* run(refresh)).account.account.loading).toBe("Ready");
+      expect((yield* run(refresh)).account.user.loading).toBe("Ready");
+    })
+  );
+
+  it.effect("shows a login added on the web when the User comes back to Ajustes", () =>
+    Effect.gen(function* () {
+      const { run, network, accounts } = yield* openAccount();
+      const before = yield* run(goTo("ajustes"));
+
+      accounts.alice.consent.logins = withNumber;
+      yield* run(goTo("inicio"));
+      network.answerAll(webUser, noConnection);
+
+      const offline = yield* run(goTo("tu-cuenta"));
+
+      expect(offline.account.user).toStrictEqual({ ...before.account.user, loading: "Failed" });
+
+      network.answerNormally();
+
+      expect((yield* run(goTo("ajustes"))).accountView.entersWith).toBe("Apple y WhatsApp");
     })
   );
 });
@@ -508,6 +551,17 @@ describe("Privacidad", () => {
       expect((yield* run(WriteToFidy.make({}))).openedPage).toStrictEqual(
         Option.some("mailto:obarboza@fidyapp.com")
       );
+    })
+  );
+
+  it.effect("pauses Fidy when it finds the Consent withdrawn on the web", () =>
+    Effect.gen(function* () {
+      const { within, observed, withdrawOnWeb } = yield* openPrivacy();
+
+      withdrawOnWeb();
+      yield* within(AccountModel.use(({ followRoute }) => followRoute));
+
+      expect((yield* observed).session).toMatchObject(paused);
     })
   );
 
@@ -561,6 +615,20 @@ describe("Privacidad", () => {
 
       yield* run(openWindow("withdraw"));
       yield* run(WithdrawConsent.make({}));
+
+      expect((yield* run(RetryWithdrawal.make({}))).session).toMatchObject(paused);
+    })
+  );
+
+  it.effect("withdraws the latest decision on retry", () =>
+    Effect.gen(function* () {
+      const { run, network, withdrawOnWeb, renewOnWeb } = yield* openPrivacy();
+
+      network.answerNext(withdrawal, unavailable);
+      yield* run(openWindow("withdraw"));
+      yield* run(WithdrawConsent.make({}));
+      withdrawOnWeb();
+      renewOnWeb();
 
       expect((yield* run(RetryWithdrawal.make({}))).session).toMatchObject(paused);
     })
@@ -657,7 +725,7 @@ describe("deleting the account", () => {
     })
   );
 
-  it.effect("counts as done when its answer is lost and every WebSession ended", () =>
+  it.effect("asks again when its answer is lost, and says that it was done", () =>
     Effect.gen(function* () {
       const { run, network, storage } = yield* openDeletion();
 
@@ -666,7 +734,28 @@ describe("deleting the account", () => {
       const shown = yield* run(erase("alice"));
 
       expect(shown.account.erased).toBe(true);
+      expect(network.sent(erasure)).toBe(2);
       expect(yield* storage.memory.read).toStrictEqual(Option.none());
+    })
+  );
+
+  it.effect("claims nothing when the WebSessions ended before the server took it", () =>
+    Effect.gen(function* () {
+      const { run, network, sessions } = yield* openDeletion();
+      const { asked, release } = yield* network.hold(erasure, noConnection);
+
+      network.answerAll("GET /user", noConnection);
+
+      const erasing = yield* Effect.forkChild(run(erase("alice")));
+
+      yield* asked;
+      sessions.clear();
+      yield* release;
+
+      const shown = yield* Fiber.join(erasing);
+
+      expect(shown.account.erased).toBe(false);
+      expect(reasonIn(shown)).toStrictEqual(Option.some("Unknown"));
     })
   );
 
@@ -675,7 +764,7 @@ describe("deleting the account", () => {
       const { run, network, sessions, storage, bearer } = yield* openDeletion();
       const kept = yield* storage.memory.read;
 
-      network.answerNext(erasure, unavailable);
+      network.answerNext(erasure, unavailable, unavailable);
 
       const shown = yield* run(erase("alice"));
 
@@ -698,7 +787,7 @@ describe("deleting the account", () => {
       const { run, network, storage } = yield* openDeletion();
       const kept = yield* storage.memory.read;
 
-      network.answerNext(erasure, lostAnswer);
+      network.answerAll(erasure, lostAnswer);
       network.answerAll(standing, noConnection);
 
       const shown = yield* run(erase("alice"));
@@ -713,6 +802,15 @@ describe("deleting the account", () => {
         })
       );
       expect(yield* storage.memory.read).toStrictEqual(kept);
+
+      network.answerNormally();
+      network.answerAll("GET /user", noConnection);
+
+      const retried = yield* run(erase("deny"));
+
+      expect(retried.session).toStrictEqual(signedOut);
+      expect(retried.authentication).toMatchObject({ notice: SessionEnded.make({}) });
+      expect(yield* storage.memory.read).toStrictEqual(Option.none());
     })
   );
 });
@@ -739,6 +837,59 @@ describe("the login of a sensitive action", () => {
       expect(network.sent(erasure)).toBe(0);
       expect([...sessions.keys()]).toStrictEqual([yield* bearer]);
       expect(yield* storage.memory.read).toStrictEqual(kept);
+    })
+  );
+
+  it.effect("ends with the session that asked for it", () =>
+    Effect.gen(function* () {
+      const { run, within, network, sessions } = yield* openDeletion();
+      const { asked } = yield* network.hold("GET /app/providers/google/authorize");
+      const erasing = yield* Effect.forkChild(run(erase("alice")));
+
+      yield* asked;
+      sessions.clear();
+      yield* within(DashboardModel.use(({ reload }) => reload));
+
+      expect((yield* Fiber.join(erasing)).session).toStrictEqual(signedOut);
+      expect(network.sent("POST /app/pairings/redeem")).toBe(0);
+    })
+  );
+
+  it.effect("sends nothing while the phone is locked", () =>
+    Effect.gen(function* () {
+      const { run, follow, network, clock } = yield* openProtected({ waits: "Skipped" });
+
+      yield* run(become("active"));
+      yield* run(goTo("eliminar-cuenta"));
+      yield* run(tick);
+
+      const { asked, release } = yield* network.hold("GET /app/providers/google/authorize");
+      const erasing = yield* Effect.forkChild(run(erase("alice")));
+
+      yield* asked;
+      yield* follow("background");
+      clock.shiftWall("6 minutes");
+      yield* release;
+      yield* Fiber.join(erasing);
+
+      expect(network.sent("POST /app/pairings/redeem")).toBeGreaterThan(0);
+      expect(network.sent(erasure)).toBe(0);
+    })
+  );
+
+  it.effect("is forgotten when the User unlocks Fidy after an absence", () =>
+    Effect.gen(function* () {
+      const { run, follow, clock } = yield* openProtected();
+
+      yield* run(become("active"));
+      yield* run(goTo("eliminar-cuenta"));
+
+      expect((yield* run(tick)).account.ticked).toBe(true);
+
+      yield* follow("background");
+      yield* clock.pass("6 minutes");
+
+      expect((yield* follow("active")).account.ticked).toBe(false);
     })
   );
 
@@ -888,7 +1039,11 @@ const openUnsent = Effect.fnUntraced(function* () {
 describe("authorizing again", () => {
   it.effect("changes only the bearer, and sends what was waiting", () =>
     Effect.gen(function* () {
-      const { run, until, network, sessions, storage, bearer, accounts } = yield* openUnsent();
+      const { run, until, observed, network, sessions, storage, bearer, accounts } =
+        yield* openUnsent();
+
+      expect((yield* observed).quickRecord.pending).toStrictEqual([]);
+
       const before = Option.getOrThrow(yield* storage.memory.read);
       const saved = accounts.alice.ledger.transactions.length;
       const sending = yield* network.hold(recordings);
@@ -913,7 +1068,7 @@ describe("authorizing again", () => {
     })
   );
 
-  it.effect("needs the notice read and its checkbox", () =>
+  it.effect("needs its window and its checkbox", () =>
     Effect.gen(function* () {
       const { run, network } = yield* openPaused();
 
@@ -921,9 +1076,102 @@ describe("authorizing again", () => {
       yield* run(renew("alice"));
       yield* run(tick);
       yield* run(OpenAccountWindow.make({ window: Option.none() }));
+      yield* run(tick);
       yield* run(renew("alice"));
 
       expect(network.sent("POST /app/pairings")).toBe(0);
+    })
+  );
+
+  it.effect("waits for the notice that the User has to read", () =>
+    Effect.gen(function* () {
+      const { run, network, withdrawOnWeb } = yield* openAccount();
+
+      network.answerAll("GET /web/consent/authorization", noConnection);
+      withdrawOnWeb();
+      yield* run(refresh);
+      yield* run(openWindow("renew"));
+      yield* run(tick);
+      yield* run(renew("alice"));
+
+      expect(network.sent("POST /app/pairings")).toBe(0);
+    })
+  );
+
+  it.effect.each(["logout", "renewal"] as const)(
+    "gives way to a logout asked for while it is sent, when the %s is answered first",
+    (first) =>
+      Effect.gen(function* () {
+        const { run, network, sessions, storage } = yield* openRenewal();
+        const renewed = yield* network.holdAnswer(renewal);
+        const renewing = yield* Effect.forkChild(run(renew("alice")));
+
+        yield* renewed.asked;
+
+        const revoked = yield* network.hold(revocation);
+        const leaving = yield* Effect.forkChild(run(Logout.make({})));
+
+        yield* revoked.asked;
+
+        const logout = Effect.andThen(revoked.release, Fiber.join(leaving));
+        const answer = Effect.andThen(renewed.release, Fiber.join(renewing));
+
+        yield* Effect.all(first === "logout" ? [logout, answer] : [answer, logout]);
+
+        const shown = yield* run(lookAt);
+
+        expect(shown.session).toStrictEqual(signedOut);
+        expect(shown.authentication).toStrictEqual(choosingLogin);
+        expect(yield* storage.memory.read).toStrictEqual(Option.none());
+        expect(sessions.size).toBe(0);
+      })
+  );
+
+  it.effect("gives way to a logout asked for while the User loads", () =>
+    Effect.gen(function* () {
+      const { run, network, sessions, storage } = yield* openRenewal();
+      const user = yield* network.hold("GET /user");
+      const renewing = yield* Effect.forkChild(run(renew("alice")));
+
+      yield* user.asked;
+
+      const revoked = yield* network.hold(revocation);
+      const leaving = yield* Effect.forkChild(run(Logout.make({})));
+
+      yield* revoked.asked;
+      yield* user.release;
+      yield* Fiber.join(renewing);
+      yield* revoked.release;
+
+      const shown = yield* Fiber.join(leaving);
+
+      expect(shown.session).toStrictEqual(signedOut);
+      expect(shown.authentication).toStrictEqual(choosingLogin);
+      expect(yield* storage.memory.read).toStrictEqual(Option.none());
+      expect(sessions.size).toBe(0);
+    })
+  );
+
+  it.effect("is not undone by what the server said about the earlier bearer", () =>
+    Effect.gen(function* () {
+      const { run, within, network } = yield* openRenewal();
+      const before = yield* network.holdAnswer(standing);
+      const reading = yield* Effect.forkChild(within(WebSessionOwner.use(({ state }) => state)));
+
+      yield* before.asked;
+
+      const user = yield* network.hold("GET /user");
+      const renewing = yield* Effect.forkChild(run(renew("alice")));
+
+      yield* user.asked;
+      yield* before.release;
+      yield* Fiber.join(reading);
+      yield* user.release;
+
+      const shown = yield* Fiber.join(renewing);
+
+      expect(shown.session).toMatchObject(signedInAsAlice);
+      expect(showsFeed(shown)).toBe(true);
     })
   );
 

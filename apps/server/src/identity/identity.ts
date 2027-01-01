@@ -118,7 +118,7 @@ export const observeWhatsAppPhone = Effect.fn(function* (
 ) {
   const sql = yield* SqliteClient;
 
-  yield* sql`UPDATE users SET whatsapp_phone=${Option.getOrNull(phone)} WHERE id=${user} AND whatsapp_bsuid IS NOT NULL`;
+  yield* sql`UPDATE users SET whatsapp_phone=COALESCE(${Option.getOrNull(phone)},whatsapp_phone) WHERE id=${user} AND whatsapp_bsuid IS NOT NULL`;
 });
 
 const Registration = Schema.Tuple([

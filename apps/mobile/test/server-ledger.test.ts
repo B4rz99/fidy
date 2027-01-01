@@ -169,7 +169,7 @@ const signedOutState: AppState = {
   notices: { loading: "Idle", notices: [], refreshFailed: false, open: false, newIds: [] },
   noticesView: Option.none(),
   account: {
-    account: { loading: "Idle", value: Option.none() },
+    user: { loading: "Idle", value: Option.none() },
     consent: { loading: "Idle", value: Option.none() },
     window: Option.none(),
     ticked: false,

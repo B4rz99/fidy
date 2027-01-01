@@ -61,21 +61,25 @@ everything that uses the bearer, and supplies it to transport through `BearerSou
   and changes nothing else. Once sent, the action cannot be interrupted. Biometrics never count as
   freshness.
 - An erasure deletes everything stored and sets `accountErasedAtom`, which outlives the registry until
-  the User acknowledges it. Without a clear answer, the new bearer reads the Consent: a `401` means the
-  erasure was admitted, an answer means it was not, and silence is `Unknown`. A `401` to the erasure
-  itself is also `Unknown`, because the WebSession may have ended for another reason.
+  the User acknowledges it. Without an answer the same request is sent once more, because the server
+  repeats its receipt to the WebSession that asked. Only a receipt counts as erased. Otherwise the new
+  bearer reads the Consent: an answer means that the erasure was not admitted, and a `401` or silence is
+  `Unknown`, because a WebSession may end for another reason.
+- A fresh login that fails, other than by cancelling, asks the server about the stored WebSession, so a
+  session that already ended never reads as an unchanged account.
 - A renewal replaces only the stored bearer, revokes the old WebSession and loads the User. Without a
-  clear answer, the new bearer reads the Consent to decide.
+  clear answer, the new bearer reads the Consent to decide. It replaces the bearer only while Fidy is
+  still in the pause it started from and nobody is logging out; otherwise it revokes the new WebSession.
 - When Fidy opens with a stored session and the User does not load, state projects `UserUnavailable`:
   the app opens Inicio instead of the login, and Inicio can load the User later. A login whose
   User does not load stays at the login with its notice. A signup that
   created a User still shows its recovery code, and then the login without a notice.
 - Retirement deletes the bearer and then replaces the Atom registry, so no session-bound state
   survives and nobody sees the new registry with the old bearer. A logout answered late retires only
-  the session it started from, and a `401` that arrives while the User logs out does not say that
+  the session it started from, a paused Fidy does not open while the User logs out, and a `401` that arrives while the User logs out does not say that
   the session ended.
-- `startedByLoginAtom` says that this run's session came from a login or signup, not from storage. The
-  app lock offers unlock only then.
+- `startedByLoginAtom` says that this run's session came from a login or signup, not from storage. It
+  survives a pause and a renewal. The app lock offers unlock only then.
 
 Headlessly, secure storage is in memory. The command catalog's `LoginApproval` approves pairings
 through `login-approval.fixture.ts`; the owner never sees fixture names. On a device,

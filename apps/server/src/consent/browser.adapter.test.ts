@@ -108,9 +108,13 @@ const forbidden = { status: 403, body: { error: { code: "consent_unavailable" } 
 
 type Answer = Readonly<{ status: number; body: unknown }>;
 
-const authorizationOf = (reference: string, disclosure: DisclosureSnapshot): Answer => ({
+const authorizationOf = (
+  reference: string,
+  disclosure: DisclosureSnapshot,
+  since = acceptedAtMs
+): Answer => ({
   status: 200,
-  body: { authorization: { reference, acceptedAtMs, disclosure } },
+  body: { authorization: { reference, acceptedAtMs: since, disclosure } },
 });
 
 const beforeGrant = Effect.gen(function* () {
@@ -615,7 +619,9 @@ it.layer(Layer.merge(NodeFileSystem.layer, Reactivity.layer), { excludeTestServi
           const withdrawal = yield* withdrawOnce(user);
           expect(yield* call(alice, "authorization")).toEqual(original);
           const { decision: earlier, renewal } = yield* renewOnce(user, withdrawal);
-          expect(yield* call(alice, "authorization")).toEqual(original);
+          expect(yield* call(alice, "authorization")).toEqual(
+            authorizationOf(webGrant, webSignupDisclosure(), renewal.acceptedAtMs)
+          );
 
           expect(yield* call(alice, "withdraw", withdrawing(webGrant))).toEqual(forbidden);
           const again = yield* call(alice, "withdraw", withdrawing(renewal.reference));

@@ -12,8 +12,8 @@ import { Window } from "@/ui/popup";
 import { Text } from "@/ui/text";
 import { usePalette } from "@/ui/theme";
 import { spacing } from "@/ui/tokens";
-import { type AccountState, type AccountView, type AccountWindow, contactEmail } from "./contract";
-import { FreshLogin, type FreshLoginActions, LoginFailure, WhileInWhatsApp } from "./fresh-login";
+import { type AccountWindow, supportEmail } from "./contract";
+import { FreshLogin, LoginFailure, type Shown, WhileInWhatsApp } from "./fresh-login";
 import { Page } from "./rows";
 import { AcceptedText, Loading } from "./screen";
 
@@ -30,8 +30,6 @@ const lost = [
 const Bottom = ({ children }: Readonly<{ children: ReactNode }>): JSX.Element => (
   <View style={{ marginTop: "auto", gap: spacing.sm }}>{children}</View>
 );
-
-type Shown = Readonly<{ state: AccountState; view: AccountView; actions: FreshLoginActions }>;
 
 export const EraseScreen = ({
   onBack,
@@ -198,7 +196,7 @@ export const ErasedScreen = ({
       un poco más.
     </Text>
     <Text variant="body" tone="secondary">
-      {`Si tienes preguntas, escribe a ${contactEmail}.`}
+      {`Si tienes preguntas, escribe a ${supportEmail}.`}
     </Text>
     <Bottom>
       <Button testID="acknowledge" kind="primary" label="Entendido" onPress={onAcknowledge} />

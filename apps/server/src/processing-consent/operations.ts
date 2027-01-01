@@ -1,6 +1,7 @@
 import { Effect, Option, Schema } from "effect";
 import { ProcessingConsentStatus } from "./declarations";
 import { withdrawalErasesAtMs } from "~/consent/decisions.pure";
+import { openWithdrawals } from "~/consent/operations";
 import { webSessionCredentialAuthority } from "~/web-session/operations";
 import type { WebSessionSubject } from "~/web-session/declarations";
 import type { OwnedStatement } from "~/owner-write/declarations";
@@ -13,8 +14,8 @@ const receiptRead = (condition: OwnedStatement): OwnedStatement => ({
     (SELECT id FROM consent_history d WHERE d.user_id=w.user_id
       AND d.record_type IN ('processing_grant','processing_renewal') ORDER BY d.rowid DESC LIMIT 1) AS decisionReference,
     r.id AS reference, r.occurred_at_ms AS occurredAtMs,
-    COALESCE(r.erasure_from_ms,r.occurred_at_ms) AS countsFromMs
-    FROM web_sessions w LEFT JOIN (SELECT w.id,w.user_id,w.grant_record_id,w.session_id,w.occurred_at_ms,w.erasure_from_ms FROM consent_history w WHERE w.record_type='processing_withdrawal' AND NOT EXISTS(SELECT 1 FROM consent_history n WHERE n.record_type='processing_renewal' AND n.withdrawal_id=w.id AND n.user_id=w.user_id)) r ON r.user_id = w.user_id
+    r.counts_from_ms AS countsFromMs
+    FROM web_sessions w LEFT JOIN (${openWithdrawals}) r ON r.user_id = w.user_id
     WHERE ${condition.sql}`,
   params: condition.params,
 });

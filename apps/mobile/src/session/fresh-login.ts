@@ -1,16 +1,11 @@
 import type { ProcessingConsentRenewal } from "@fidy/server/client";
 import { Effect, Equal, Option } from "effect";
+import type { AtomRegistry } from "effect/reactivity";
 import { ActionFailure, SessionFailure } from "./contract";
 import type { BearerCustody } from "./custody";
 import type { PairingApprover, RefusalPolicy } from "./pairing";
 import type { StoredBearer } from "./secure-storage";
-import {
-  type ConsentClients,
-  consentRead,
-  isUnauthorizedResponse,
-  pausedBy,
-  readStanding,
-} from "./standing";
+import { type ConsentClients, consentRead, pausedBy, readStanding } from "./standing";
 import { failureDiagnostic } from "@/transport/diagnostics";
 
 export type FreshLogin = Readonly<{
@@ -29,6 +24,8 @@ export type SensitiveActions = Readonly<{
   ) => Effect.Effect<void, SessionFailure | ActionFailure>;
 }>;
 
+type Session = AtomRegistry.AtomRegistry;
+
 type Deps = Readonly<{
   custody: BearerCustody["Service"];
   clients: ConsentClients;
@@ -38,10 +35,12 @@ type Deps = Readonly<{
   revokeAbandoned: (bearer: StoredBearer) => Effect.Effect<void>;
   settleStored: Effect.Effect<void, SessionFailure>;
   projectErased: (stored: StoredBearer) => Effect.Effect<void>;
-  readUser: Effect.Effect<unknown, SessionFailure>;
+  currentSession: Effect.Effect<Session>;
+  whilePaused: <E>(session: Session, effect: Effect.Effect<void, E>) => Effect.Effect<boolean, E>;
+  leavePause: (session: Session) => Effect.Effect<unknown, SessionFailure>;
 }>;
 
-type Bearers = Readonly<{ stored: StoredBearer; fresh: StoredBearer }>;
+type Proven = Readonly<{ session: Session; stored: StoredBearer; fresh: StoredBearer }>;
 
 const unavailable = SessionFailure.make({ reason: "Unavailable" });
 
@@ -51,7 +50,7 @@ const usableBearer = ({ custody }: Deps): Effect.Effect<StoredBearer, SessionFai
     Option.match({ onNone: () => Effect.fail(unavailable), onSome: Effect.succeed })
   );
 
-const requireSameUser = Effect.fnUntraced(function* (deps: Deps, { stored, fresh }: Bearers) {
+const requireSameUser = Effect.fnUntraced(function* (deps: Deps, { stored, fresh }: Proven) {
   const idOf = (bearer: StoredBearer): Effect.Effect<string, SessionFailure> =>
     Effect.flatMap(deps.clients(bearer), (client) =>
       client.user().pipe(
@@ -75,38 +74,40 @@ const requireSameUser = Effect.fnUntraced(function* (deps: Deps, { stored, fresh
 const withFreshBearer = (
   deps: Deps,
   login: FreshLogin,
-  act: (bearers: Bearers) => Effect.Effect<void, ActionFailure>
+  act: (proven: Proven) => Effect.Effect<void, ActionFailure>
 ): Effect.Effect<void, SessionFailure | ActionFailure> =>
   Effect.uninterruptibleMask((restore) =>
     Effect.gen(function* () {
+      const session = yield* deps.currentSession;
       const stored = yield* usableBearer(deps);
-      const fresh = yield* restore(deps.obtain(login));
-      const bearers = { stored, fresh };
 
-      yield* restore(requireSameUser(deps, bearers)).pipe(
+      const fresh = yield* deps.obtain(login).pipe(
+        Effect.tapError(({ reason }) =>
+          reason === "ApprovalCancelled" ? Effect.void : Effect.ignore(deps.settleStored)
+        ),
+        restore
+      );
+
+      const proven = { session, stored, fresh };
+
+      yield* restore(requireSameUser(deps, proven)).pipe(
         Effect.andThen(login.onSending),
-        Effect.andThen(act(bearers)),
+        Effect.andThen(act(proven)),
         Effect.onError(() => deps.revokeAbandoned(fresh))
       );
     })
   );
 
-const wasErased = (
-  { clients }: Deps,
-  { fresh }: Bearers,
-  failure: unknown
-): Effect.Effect<void, ActionFailure> =>
+const notErased = ({ clients }: Deps, { fresh }: Proven): Effect.Effect<never, ActionFailure> =>
   readStanding({ clients, bearer: fresh }).pipe(
-    Effect.matchEffect({
-      onSuccess: () => Effect.fail(ActionFailure.make({ reason: "Failed" })),
-      onFailure: ({ reason }) =>
-        reason === "SignedOut" && !isUnauthorizedResponse(failure)
-          ? Effect.void
-          : Effect.fail(ActionFailure.make({ reason: "Unknown" })),
-    })
+    Effect.match({
+      onSuccess: () => ActionFailure.make({ reason: "Failed" }),
+      onFailure: () => ActionFailure.make({ reason: "Unknown" }),
+    }),
+    Effect.flatMap((failure) => Effect.fail(failure))
   );
 
-const wasRenewed = ({ clients }: Deps, { fresh }: Bearers): Effect.Effect<void, ActionFailure> =>
+const wasRenewed = ({ clients }: Deps, { fresh }: Proven): Effect.Effect<void, ActionFailure> =>
   readStanding({ clients, bearer: fresh }).pipe(
     Effect.mapError(({ reason }) =>
       ActionFailure.make({ reason: reason === "SignedOut" ? "Failed" : "Unknown" })
@@ -123,39 +124,43 @@ const logged =
   (failure: unknown): Effect.Effect<void> =>
     Effect.logWarning(message, failureDiagnostic(failure));
 
-const keepRenewed = (deps: Deps, { stored, fresh }: Bearers): Effect.Effect<void> =>
+const keepRenewed = (deps: Deps, { session, stored, fresh }: Proven): Effect.Effect<void> =>
   Effect.gen(function* () {
-    const left = yield* deps.custody.replace({ from: stored, to: fresh }).pipe(
-      Effect.as(stored),
-      Effect.tapError(logged("The renewed WebSession was not stored")),
-      Effect.orElseSucceed(() => fresh)
-    );
+    const isKept = yield* deps
+      .whilePaused(session, deps.custody.replace({ from: stored, to: fresh }))
+      .pipe(
+        Effect.tapError(logged("The renewed WebSession was not stored")),
+        Effect.orElseSucceed(() => false)
+      );
 
-    yield* Effect.ignore(deps.readUser);
-    yield* deps.revokeAbandoned(left);
+    yield* Effect.ignore(deps.leavePause(session));
+    yield* deps.revokeAbandoned(isKept ? stored : fresh);
   });
 
 export const sensitiveActions = (deps: Deps): SensitiveActions => ({
   erase: (login) =>
-    withFreshBearer(deps, login, (bearers) =>
-      Effect.flatMap(deps.clients(bearers.fresh), (client) =>
-        client.erase({ payload: { confirm: true } })
+    withFreshBearer(deps, login, (proven) =>
+      Effect.flatMap(deps.clients(proven.fresh), (client) =>
+        client
+          .erase({ payload: { confirm: true } })
+          .pipe(
+            Effect.tapError(logged("The erasure was not confirmed")),
+            Effect.retry({ times: 1 })
+          )
       ).pipe(
-        Effect.asVoid,
-        Effect.tapError(logged("The erasure was not confirmed")),
-        Effect.catch((failure) => wasErased(deps, bearers, failure)),
-        Effect.andThen(deps.projectErased(bearers.stored))
+        Effect.catch(() => notErased(deps, proven)),
+        Effect.andThen(deps.projectErased(proven.stored))
       )
     ).pipe(Effect.withSpan("WebSessionOwner.erase")),
   renew: (login, renewal) =>
-    withFreshBearer(deps, login, (bearers) =>
-      Effect.flatMap(deps.clients(bearers.fresh), (client) =>
+    withFreshBearer(deps, login, (proven) =>
+      Effect.flatMap(deps.clients(proven.fresh), (client) =>
         client.renew({ payload: { confirm: true, ...renewal } })
       ).pipe(
         Effect.asVoid,
         Effect.tapError(logged("The renewal was not confirmed")),
-        Effect.catch(() => wasRenewed(deps, bearers)),
-        Effect.andThen(keepRenewed(deps, bearers))
+        Effect.catch(() => wasRenewed(deps, proven)),
+        Effect.andThen(keepRenewed(deps, proven))
       )
     ).pipe(Effect.withSpan("WebSessionOwner.renew")),
 });

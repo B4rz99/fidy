@@ -1,4 +1,8 @@
-import { ProcessingAuthorization } from "@fidy/server/client";
+import {
+  GrantedProcessingConsent,
+  ProcessingAuthorization,
+  SessionUser,
+} from "@fidy/server/client";
 import { type Option, Schema } from "effect";
 import {
   LoginMethod,
@@ -15,16 +19,16 @@ export const AccountLogin = Schema.Struct({
 
 export type AccountLogin = typeof AccountLogin.Type;
 
-export const Account = Schema.Struct({
-  createdAt: Schema.DateTimeUtcFromMillis,
-  trialEndsAt: Schema.DateTimeUtcFromMillis,
+export const AccountUser = Schema.Struct({
+  createdAt: SessionUser.fields.createdAt,
+  trialEndsAt: SessionUser.fields.trialEndsAt,
   logins: Schema.Array(AccountLogin),
 });
 
-export type Account = typeof Account.Type;
+export type AccountUser = typeof AccountUser.Type;
 
 export const Consent = Schema.Struct({
-  decisionReference: Schema.OptionFromNullOr(Schema.String),
+  decisionReference: Schema.OptionFromNullOr(GrantedProcessingConsent.fields.decisionReference),
   authorization: Schema.OptionFromNullOr(
     ProcessingAuthorization.fields.authorization.members[0].pipe(Schema.toCodecJson)
   ),
@@ -34,7 +38,7 @@ export type Consent = typeof Consent.Type;
 
 const Loading = Schema.Literals(["Idle", "Loading", "Ready", "Failed"]);
 
-const AccountPart = Schema.Struct({ loading: Loading, value: Schema.OptionFromNullOr(Account) });
+const UserPart = Schema.Struct({ loading: Loading, value: Schema.OptionFromNullOr(AccountUser) });
 
 const ConsentPart = Schema.Struct({ loading: Loading, value: Schema.OptionFromNullOr(Consent) });
 
@@ -74,7 +78,7 @@ export type AttemptFailure = typeof AttemptFailure.Type;
 export const Withdrawal = Schema.Literals(["Idle", "Sending", "Failed", "Unknown"]);
 
 export const AccountState = Schema.Struct({
-  account: AccountPart,
+  user: UserPart,
   consent: ConsentPart,
   window: Schema.OptionFromNullOr(AccountWindow),
   ticked: Schema.Boolean,
@@ -90,11 +94,9 @@ const OptionalText = Schema.OptionFromNullOr(Schema.String);
 
 export const LoginTexts = Schema.Struct({
   method: LoginMethod,
-  name: Schema.String,
   contactName: Schema.String,
   contact: OptionalText,
-  erase: Schema.String,
-  renew: Schema.String,
+  enter: Schema.Record(SensitiveAction, Schema.String),
 });
 
 export type LoginTexts = typeof LoginTexts.Type;
@@ -125,7 +127,9 @@ export const AccountView = Schema.Struct({
 
 export type AccountView = typeof AccountView.Type;
 
-export const contactEmail = "obarboza@fidyapp.com";
+export const supportEmail = "obarboza@fidyapp.com";
+
+export const userNotLoaded = "No pudimos cargar tu cuenta";
 
 export const OpenAccountWindow = Schema.TaggedStruct("account-window", {
   window: Schema.OptionFromNullOr(AccountWindow),

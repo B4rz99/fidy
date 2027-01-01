@@ -16,7 +16,7 @@ export const nothingAsked = {
 const unread = { loading: "Idle", value: Option.none() } as const;
 
 const noAccount: AccountRecord = {
-  account: unread,
+  user: unread,
   consent: unread,
   withdrawal: "Idle",
   login: Option.none(),

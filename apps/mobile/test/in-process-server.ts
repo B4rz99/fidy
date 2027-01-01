@@ -171,6 +171,7 @@ type Receipt = Readonly<{ input: string; response: HttpServerResponse.HttpServer
 type Served = {
   readonly accounts: Readonly<Record<string, Account>>;
   readonly sessions: Map<string, Account>;
+  readonly erasedBy: Set<string>;
   readonly startedAt: Map<string, number>;
   readonly receipts: Map<string, Receipt>;
   readonly pairingLifetime: Duration.Input;
@@ -715,12 +716,15 @@ const renewed = Effect.fnUntraced(function* (
 
 const erased = Effect.fnUntraced(function* (served: Served, request: Request) {
   const account = yield* freshSessionFor(served, request);
+  const bearer = bearerOf(request);
 
-  if (Option.isNone(account)) return refused("unauthenticated");
+  if (Option.isSome(account)) served.erasedBy.add(bearer);
+
+  if (!served.erasedBy.has(bearer)) return refused("unauthenticated");
 
   [...served.sessions]
-    .filter(([, owner]) => owner === account.value)
-    .forEach(([bearer]) => served.sessions.delete(bearer));
+    .filter(([, owner]) => Option.contains(account, owner))
+    .forEach(([held]) => served.sessions.delete(held));
 
   return yield* successOf(erase, {
     reference: "70000000-0000-4000-8003-000000000001",
@@ -1002,6 +1006,7 @@ export const inProcessServer = Effect.fn(function* (
   const served: Served = {
     accounts,
     sessions: new Map(),
+    erasedBy: new Set(),
     startedAt: new Map(),
     receipts: new Map(),
     pairingLifetime,

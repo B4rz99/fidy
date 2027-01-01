@@ -143,10 +143,14 @@ const disposeRegistry = (registry: AtomRegistry.AtomRegistry): void => registry.
 const asSessionFailure = (failure: unknown): SessionFailure =>
   Schema.is(SessionFailure)(failure) ? failure : unavailable();
 
-const startingWith = (session: SessionState): AtomRegistry.AtomRegistry => {
+const successorOf = (
+  current: AtomRegistry.AtomRegistry,
+  session: SessionState
+): AtomRegistry.AtomRegistry => {
   const registry = AtomRegistry.make();
 
   registry.set(sessionAtom, session);
+  registry.set(startedByLoginAtom, current.get(startedByLoginAtom));
 
   return registry;
 };
@@ -159,15 +163,15 @@ type Held = Readonly<{
 }>;
 
 type Succeed = (
-  successorOf: (current: Registry) => Effect.Effect<Option.Option<Registry>>
+  decide: (current: Registry) => Effect.Effect<Option.Option<Registry>>
 ) => Effect.Effect<boolean>;
 
 const succeedIn =
   ({ registry }: Held): Succeed =>
-  (successorOf) =>
+  (decide) =>
     registry.pipe(
       SubscriptionRef.modifySomeEffect((current) =>
-        Effect.map(successorOf(current), (next) => [Option.as(next, current), next] as const)
+        Effect.map(decide(current), (next) => [Option.as(next, current), next] as const)
       ),
       Effect.tap((left) => Effect.sync(() => Option.map(left, disposeRegistry))),
       Effect.map(Option.isSome),
@@ -225,7 +229,7 @@ const pauseIn =
           return Option.none();
         }
 
-        return Option.some(startingWith(paused));
+        return Option.some(successorOf(current, paused));
       })
     ).pipe(
       Effect.andThen(SubscriptionRef.get(held.registry)),
@@ -272,13 +276,25 @@ const projectIn =
       Effect.sync(() => {
         if (current !== expected) return Option.none();
 
-        if (Option.isSome(current.get(pausedAtom))) return Option.some(startingWith(session));
+        if (Option.isSome(current.get(pausedAtom))) {
+          return current.get(loggingOutAtom)
+            ? Option.none()
+            : Option.some(successorOf(current, session));
+        }
 
         current.set(sessionAtom, session);
 
         return Option.none();
       })
     ).pipe(Effect.asVoid);
+
+const startLeaving = (current: Registry): Option.Option<Registry> => {
+  if (current.get(loggingOutAtom)) return Option.none();
+
+  current.set(loggingOutAtom, true);
+
+  return Option.some(current);
+};
 
 const makeSessionRegistry = Effect.gen(function* () {
   const custody = yield* BearerCustody;
@@ -305,6 +321,27 @@ const makeSessionRegistry = Effect.gen(function* () {
       )
     );
 
+  const whilePaused = <E>(
+    expected: Registry,
+    effect: Effect.Effect<void, E>
+  ): Effect.Effect<boolean, E> =>
+    registry.pipe(
+      SubscriptionRef.modifySomeEffect((current) => {
+        const isPaused =
+          current === expected &&
+          !current.get(loggingOutAtom) &&
+          Option.isSome(current.get(pausedAtom));
+
+        return Effect.as(isPaused ? effect : Effect.void, [isPaused, Option.none()] as const);
+      })
+    );
+
+  const startLogout = registry.pipe(
+    SubscriptionRef.modifySomeEffect((current) =>
+      Effect.sync(() => [startLeaving(current), Option.none()] as const)
+    )
+  );
+
   const held = { custody, registry };
   const succeed = succeedIn(held);
 
@@ -316,6 +353,8 @@ const makeSessionRegistry = Effect.gen(function* () {
     project: projectIn(succeed),
     writeIfCurrent,
     whileCurrent,
+    whilePaused,
+    startLogout,
   };
 });
 
@@ -326,14 +365,14 @@ type Identity = Effect.Success<typeof makeIdentity>;
 const projectedSession = (registry: SessionRegistry): Effect.Effect<SessionState> =>
   Effect.map(registry.current, (current) => current.get(sessionAtom));
 
-type Standing = Readonly<{
+type StandingDeps = Readonly<{
   custody: BearerCustody["Service"];
   registry: SessionRegistry;
   clients: ConsentClients;
 }>;
 
 const applyStanding = (
-  { registry }: Standing,
+  { registry }: StandingDeps,
   { session, asked }: Readonly<{ session: Registry; asked: StoredBearer }>,
   standing: Effect.Effect<ProcessingConsentStatus, SessionFailure>
 ): Effect.Effect<boolean, SessionFailure> =>
@@ -351,7 +390,7 @@ const applyStanding = (
   );
 
 const decideStanding = Effect.fn("WebSessionOwner.decideStanding")(function* (
-  standing: Standing,
+  standing: StandingDeps,
   session: Registry
 ): Effect.fn.Return<boolean, SessionFailure> {
   const { custody, registry, clients } = standing;
@@ -373,7 +412,7 @@ const decideStanding = Effect.fn("WebSessionOwner.decideStanding")(function* (
 
 type Settle = (session: Registry) => Effect.Effect<boolean, SessionFailure>;
 
-const makeSettle = (standing: Standing): Effect.Effect<Settle, never, Scope.Scope> =>
+const makeSettle = (standing: StandingDeps): Effect.Effect<Settle, never, Scope.Scope> =>
   Effect.map(sharingRuns<Registry, boolean, SessionFailure>(), (share) => (session) => {
     const isCurrent = Effect.map(standing.registry.current, (current) => current === session);
 
@@ -418,14 +457,16 @@ const makeReadUser = ({
     )
   );
 
-const makeLeavePause = (
-  { custody, registry }: Standing,
-  readUser: Effect.Effect<SessionState, SessionFailure>
-): Effect.Effect<SessionState, SessionFailure> =>
-  Effect.gen(function* () {
-    const session = yield* registry.current;
+type LeavePause = (session: Registry) => Effect.Effect<SessionState, SessionFailure>;
 
-    yield* custody.lend(true);
+const makeLeavePause = (
+  { custody, registry }: StandingDeps,
+  readUser: Effect.Effect<SessionState, SessionFailure>
+): LeavePause =>
+  Effect.fnUntraced(function* (session) {
+    if (!(yield* registry.whilePaused(session, custody.lend(true)))) {
+      return yield* settledSession(registry);
+    }
 
     return yield* Effect.tapError(readUser, () =>
       registry.project(session, UserUnavailable.make({}))
@@ -438,18 +479,18 @@ const makeLoadUser = (
   {
     readUser,
     leavePause,
-  }: Readonly<Record<"readUser" | "leavePause", Effect.Effect<SessionState, SessionFailure>>>
+  }: Readonly<{ readUser: Effect.Effect<SessionState, SessionFailure>; leavePause: LeavePause }>
 ): Effect.Effect<SessionState, SessionFailure> =>
   Effect.gen(function* () {
     const session = yield* registry.current;
 
     if (Option.isNone(session.get(pausedAtom))) return yield* readUser;
 
-    return (yield* settle(session)) ? yield* settledSession(registry) : yield* leavePause;
+    return (yield* settle(session)) ? yield* settledSession(registry) : yield* leavePause(session);
   });
 
 const makeWithdraw =
-  (standing: Standing): ((decisionReference: string) => Effect.Effect<void, ActionFailure>) =>
+  (standing: StandingDeps): ((decisionReference: string) => Effect.Effect<void, ActionFailure>) =>
   (decisionReference) =>
     Effect.gen(function* () {
       const { custody, registry, clients } = standing;
@@ -570,9 +611,11 @@ const makeLogout = (
   revoke: (bearer: StoredBearer) => Effect.Effect<void, SessionFailure>
 ): Effect.Effect<SessionState, SessionFailure> =>
   Effect.gen(function* () {
-    const leaving = yield* registry.current;
+    const started = yield* registry.startLogout;
 
-    if (leaving.get(loggingOutAtom)) return yield* projectedSession(registry);
+    if (Option.isNone(started)) return yield* projectedSession(registry);
+
+    const leaving = started.value;
 
     const revokeAndRetire = Effect.gen(function* () {
       const bearer = yield* custody.storedIgnoringGate;
@@ -581,8 +624,6 @@ const makeLogout = (
 
       return yield* registry.retireIfCurrent(leaving);
     });
-
-    yield* registry.writeIfCurrent(leaving, loggingOutAtom, true);
 
     return yield* Effect.ensuring(
       revokeAndRetire,
@@ -609,7 +650,7 @@ const obtainWith = (
   });
 
 const makeReadConsent = (
-  { custody, registry, clients }: Standing,
+  { custody, registry, clients }: StandingDeps,
   endIfCurrent: WebSessionOwner["Service"]["endIfCurrent"]
 ): WebSessionOwner["Service"]["readConsent"] =>
   Effect.fn("WebSessionOwner.readConsent")(function* (read) {
@@ -640,7 +681,9 @@ export class WebSessionOwner extends Context.Service<
       registry: AtomRegistry.AtomRegistry
     ) => Effect.Effect<SessionState, SessionFailure>;
     readonly readConsent: <A, E>(
-      read: (client: ConsentClient) => Effect.Effect<A, E>
+      read: (
+        client: Pick<ConsentClient, "user" | "status" | "authorization">
+      ) => Effect.Effect<A, E>
     ) => Effect.Effect<A, SessionFailure>;
     readonly withdraw: (decisionReference: string) => Effect.Effect<void, ActionFailure>;
     readonly erase: SensitiveActions["erase"];
@@ -699,7 +742,9 @@ export class WebSessionOwner extends Context.Service<
       revokeAbandoned,
       settleStored: Effect.asVoid(settleCurrent),
       projectErased: registry.projectErased,
-      readUser: leavePause,
+      currentSession: registry.current,
+      whilePaused: registry.whilePaused,
+      leavePause,
     });
 
     return WebSessionOwner.of({

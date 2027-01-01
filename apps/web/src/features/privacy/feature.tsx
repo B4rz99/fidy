@@ -79,7 +79,7 @@ const WithdrawalChoice = ({
 const ConsentReceipt = ({
   value,
 }: Readonly<{ value: Extract<ProcessingConsentStatus, { status: "Revoked" }> }>): JSX.Element => (
-  <section aria-label="Constancia de retiro" className="mt-4 flex flex-col gap-2">
+  <section aria-label="Constancia de retiro" className="mt-4 mb-6 flex flex-col gap-2">
     <h2 className="text-xl font-semibold">Autorización retirada</h2>
     <p className="break-words">Referencia: {value.withdrawal.reference}</p>
     <p className="break-words">

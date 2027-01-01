@@ -49,6 +49,8 @@ export {
   pairingExpiryEvidenceStatement as expiredPairingConsentIdentities,
 } from "~/consent/internal/protected-actions";
 
+export { openWithdrawals } from "~/consent/internal/open-withdrawals";
+
 export { whatsappGrantStatement as recordWhatsAppGrant } from "~/consent/internal/whatsapp-grant";
 
 export {

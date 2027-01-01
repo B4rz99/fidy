@@ -46,7 +46,7 @@ import { SessionFailure, SignedIn, SignedInUser, signedOut } from "@/session/con
 import { userStatus } from "./local-app";
 import { LocalServerProcess, localServer } from "./local-server";
 import { goTo } from "./moves";
-import type { Answer } from "./network";
+import { type Answer, lostAnswer } from "./network";
 import { openServedApp } from "./open-app";
 
 const redeem = "POST /app/pairings/redeem";
@@ -283,7 +283,7 @@ it.layer(
 
   it.effect("pauses a withdrawn User, opens again when they authorize, and deletes them", () =>
     Effect.gen(function* () {
-      const { run, signUp, bearer, statusOf, memory } = yield* openLogin();
+      const { run, signUp, bearer, statusOf, memory, network } = yield* openLogin();
       const id = userOf(yield* signUp("apple", "carol"));
 
       yield* run(RecoveryCodeSaved.make({}));
@@ -309,6 +309,8 @@ it.layer(
 
       yield* run(goTo("eliminar-cuenta"));
       yield* run(TickAccount.make({ ticked: true }));
+
+      network.answerNext("POST /web/privacy/erasure", lostAnswer);
 
       const erased = yield* run(EraseAccount.make({ method: "apple", as: "carol" }));
 

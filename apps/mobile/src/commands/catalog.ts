@@ -580,8 +580,7 @@ const refreshRoute = Effect.fnUntraced(function* (route: AppRoute) {
   }
 
   yield* Match.value(route).pipe(
-    Match.tag("tu-cuenta", "privacidad", "eliminar-cuenta", () => account.refresh),
-    Match.tag("ajustes", () => Effect.andThen(dashboard.reload, account.refresh)),
+    Match.tag("ajustes", "tu-cuenta", "privacidad", "eliminar-cuenta", () => account.refresh),
     Match.tag("asistente", () => Effect.andThen(assistant.refresh, notices.refresh)),
     Match.tag("movimientos", () => Effect.andThen(transactions.refresh, reviews.refresh)),
     Match.tag("por-revisar", () => reviews.refresh),

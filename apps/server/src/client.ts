@@ -291,6 +291,7 @@ export {
   ProcessingAuthorization,
   type ProcessingConsentRenewal,
   type ProcessingConsentStatus,
+  GrantedProcessingConsent,
   RevokedProcessingConsent,
   SessionUser,
   type PrivacyTransactionPage,

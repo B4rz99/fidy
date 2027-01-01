@@ -15,7 +15,6 @@ import {
   openWhatsApp,
   whatsAppApprover,
 } from "@/features/authentication/model";
-import { QuickRecordModel } from "@/features/quick-record/model";
 import { Navigator } from "@/navigation/navigator";
 import { type AppRoute, Inicio } from "@/navigation/routes";
 import type { ActionFailure, SessionFailure } from "@/session/contract";
@@ -30,16 +29,16 @@ import {
 import { type SharedRun, sharingRuns } from "@/session/shared-run";
 import { failureDiagnostic } from "@/transport/diagnostics";
 import {
-  type Account,
   type AccountLogin,
   type AccountState,
+  type AccountUser,
   type AccountWindow,
   type Consent,
   type LoginStep,
   type Part,
   SendingAction,
   type SensitiveAction,
-  contactEmail,
+  supportEmail,
 } from "./contract";
 import {
   type AccountRecord,
@@ -60,11 +59,10 @@ type Registry = AtomRegistry.AtomRegistry;
 type Deps = Readonly<{
   owner: WebSessionOwner["Service"];
   authentication: AuthenticationModel["Service"];
-  quickRecord: QuickRecordModel["Service"];
   navigator: Navigator["Service"];
   pages: ExternalPage["Service"];
   signsInWithApple: boolean;
-  account: SharedRun<Registry, void, never>;
+  user: SharedRun<Registry, void, never>;
   consent: SharedRun<Registry, void, never>;
   attempt: FiberHandle.FiberHandle;
 }>;
@@ -90,7 +88,7 @@ const loginsOf = (
   })),
 ];
 
-const readAccount = ({ owner, signsInWithApple }: Deps): Effect.Effect<Account, SessionFailure> =>
+const readUser = ({ owner, signsInWithApple }: Deps): Effect.Effect<AccountUser, SessionFailure> =>
   Effect.map(
     owner.readConsent((client) => client.user()),
     (user) => ({
@@ -133,13 +131,12 @@ const load = <A>({
     })
   );
 
-const loadAccount = (deps: Deps, registry: Registry): Effect.Effect<void> =>
-  deps.account(
+const loadUser = (deps: Deps, registry: Registry): Effect.Effect<void> =>
+  deps.user(
     registry,
     load({
-      read: readAccount(deps),
-      show: (part) =>
-        write(deps, registry, ({ account }) => ({ account: { ...account, ...part } })),
+      read: readUser(deps),
+      show: (part) => write(deps, registry, ({ user }) => ({ user: { ...user, ...part } })),
     })
   );
 
@@ -153,7 +150,7 @@ const loadConsent = (deps: Deps, registry: Registry): Effect.Effect<void> =>
     })
   );
 
-const showsAccount: ReadonlySet<AppRoute["_tag"]> = new Set([
+const showsUser: ReadonlySet<AppRoute["_tag"]> = new Set([
   "ajustes",
   "tu-cuenta",
   "eliminar-cuenta",
@@ -162,12 +159,12 @@ const showsAccount: ReadonlySet<AppRoute["_tag"]> = new Set([
 const shownBy = (
   registry: Registry,
   route: AppRoute["_tag"]
-): Record<"account" | "consent", boolean> => {
+): Record<"user" | "consent", boolean> => {
   const isPaused = Option.isSome(registry.get(pausedAtom));
   const isSignedIn = Option.isSome(signedIn(registry));
 
   return {
-    account: isPaused || (isSignedIn && showsAccount.has(route)),
+    user: isPaused || (isSignedIn && showsUser.has(route)),
     consent: isPaused || (isSignedIn && route === "privacidad"),
   };
 };
@@ -179,18 +176,18 @@ const loadShown = Effect.fnUntraced(function* (
   const registry = yield* deps.owner.registry;
 
   if (isUserUnavailable(registry)) {
-    return yield* write(deps, registry, ({ account, consent }) => ({
-      account: { ...account, loading: "Failed" },
+    return yield* write(deps, registry, ({ user, consent }) => ({
+      user: { ...user, loading: "Failed" },
       consent: { ...consent, loading: "Failed" },
     }));
   }
 
   const shown = shownBy(registry, (yield* deps.navigator.current)._tag);
-  const { account, consent } = registry.get(accountRecordAtom);
+  const { user, consent } = registry.get(accountRecordAtom);
 
   yield* Effect.all(
     [
-      shown.account && isNeeded(account) ? loadAccount(deps, registry) : Effect.void,
+      shown.user && isNeeded(user) ? loadUser(deps, registry) : Effect.void,
       shown.consent && isNeeded(consent) ? loadConsent(deps, registry) : Effect.void,
     ],
     { concurrency: 2, discard: true }
@@ -390,10 +387,10 @@ const followSessionWith = Effect.fnUntraced(function* (deps: Deps) {
   const registry = yield* deps.owner.registry;
   const isSignedIn = Option.isSome(signedIn(registry));
 
-  yield* Effect.all(
-    [cancelWith(deps), isSignedIn ? deps.quickRecord.resume : ensureLoadedWith(deps)],
-    { concurrency: 2, discard: true }
-  );
+  yield* Effect.all([cancelWith(deps), isSignedIn ? Effect.void : ensureLoadedWith(deps)], {
+    concurrency: 2,
+    discard: true,
+  });
 });
 
 export class AccountModel extends Context.Service<
@@ -422,11 +419,10 @@ export class AccountModel extends Context.Service<
     const deps: Deps = {
       owner: yield* WebSessionOwner,
       authentication: yield* AuthenticationModel,
-      quickRecord: yield* QuickRecordModel,
       navigator: yield* Navigator,
       pages: yield* ExternalPage,
       signsInWithApple: yield* SignsInWithApple,
-      account: yield* sharingRuns<Registry, void, never>(),
+      user: yield* sharingRuns<Registry, void, never>(),
       consent: yield* sharingRuns<Registry, void, never>(),
       attempt: yield* FiberHandle.make(),
     };
@@ -443,7 +439,10 @@ export class AccountModel extends Context.Service<
       ),
       ensureLoaded: ensureLoadedWith(deps),
       refresh: refreshWith(deps),
-      followRoute: Effect.andThen(leaveWith(deps), ensureLoadedWith(deps)),
+      followRoute: leaveWith(deps).pipe(
+        Effect.andThen(loadShown(deps, () => true)),
+        Effect.withSpan("AccountModel.followRoute")
+      ),
       leave: leaveWith(deps),
       openWindow: (window) => openWindowWith(deps, window),
       tick: (ticked) => change(deps, () => ({ ticked })).pipe(Effect.withSpan("AccountModel.tick")),
@@ -463,7 +462,7 @@ export class AccountModel extends Context.Service<
         Effect.withSpan("AccountModel.acknowledgeErasure")
       ),
       openPolicy: openPolicyWith(deps),
-      writeToFidy: openPage(deps, `mailto:${contactEmail}`).pipe(
+      writeToFidy: openPage(deps, `mailto:${supportEmail}`).pipe(
         Effect.withSpan("AccountModel.writeToFidy")
       ),
     });

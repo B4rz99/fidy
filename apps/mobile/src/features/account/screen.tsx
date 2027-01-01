@@ -20,15 +20,14 @@ import {
   type AccountWindow,
   type Consent,
   type Part,
-  contactEmail,
+  supportEmail,
+  userNotLoaded,
 } from "./contract";
 import { ActionRow, Arrow, Box, Fact, Page, Row, Separator } from "./rows";
 
 const portraitSize = 72;
 
 const portraitIconSize = 36;
-
-const accountNotLoaded = "No pudimos cargar tu cuenta";
 
 export const Loading = ({
   part,
@@ -102,7 +101,7 @@ export type SettingsScreenProps = Readonly<{
 }>;
 
 export const SettingsScreen = ({
-  state: { account },
+  state: { user },
   view,
   onBack,
   onRetry,
@@ -111,8 +110,8 @@ export const SettingsScreen = ({
 }: SettingsScreenProps): JSX.Element => (
   <Page id="settings" title="Ajustes" variant="screenTitle" onBack={onBack}>
     <LogoutFailedFeature />
-    <Loading part={account} title={accountNotLoaded} onRetry={onRetry} />
-    {Option.isSome(account.value) ? <Person view={view} /> : null}
+    <Loading part={user} title={userNotLoaded} onRetry={onRetry} />
+    {Option.isSome(user.value) ? <Person view={view} /> : null}
     <Box>
       <ActionRow
         testID="open-account"
@@ -131,7 +130,7 @@ export const SettingsScreen = ({
         busy={false}
         icon={ShieldIcon}
         title="Privacidad"
-        detail={Option.isSome(account.value) ? "Autorización vigente" : ""}
+        detail={Option.isSome(user.value) ? "Autorización vigente" : ""}
         end={<Arrow />}
         onPress={onOpenPrivacy}
       />
@@ -171,7 +170,7 @@ const factsOf = ({
 ];
 
 export const AccountScreen = ({
-  state: { account },
+  state: { user },
   view,
   onBack,
   onRetry,
@@ -179,8 +178,8 @@ export const AccountScreen = ({
 }: Pick<SettingsScreenProps, "state" | "view" | "onBack" | "onRetry"> &
   Readonly<{ onDelete: () => void }>): JSX.Element => (
   <Page id="tu-cuenta" title="Tu cuenta" variant="sectionTitle" onBack={onBack}>
-    <Loading part={account} title={accountNotLoaded} onRetry={onRetry} />
-    {Option.isSome(account.value) ? (
+    <Loading part={user} title={userNotLoaded} onRetry={onRetry} />
+    {Option.isSome(user.value) ? (
       <>
         <Box>
           {factsOf(view).map((fact, index) => (
@@ -349,7 +348,7 @@ const Authorization = ({
       busy={false}
       icon={MailIcon}
       title="Escríbenos sobre tus datos"
-      detail={contactEmail}
+      detail={supportEmail}
       end={<Arrow />}
       onPress={onWrite}
     />

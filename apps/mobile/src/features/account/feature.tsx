@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { Effect, Option } from "effect";
-import { router } from "expo-router";
+import { router, useIsFocused } from "expo-router";
 import type { JSX, ReactNode } from "react";
 import { appLockAtom } from "@/features/app-lock/model";
 import {
@@ -131,6 +131,8 @@ export const PrivacyFeature = (): JSX.Element => (
 
 export const WithdrawalToastFeature = (): JSX.Element => {
   const { withdrawalFailure } = useAtomValue(accountViewAtom);
+
+  if (!useIsFocused()) return <></>;
 
   return (
     <Toast

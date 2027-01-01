@@ -13,6 +13,13 @@ export const LoginMethod = Schema.Union([Provider, Schema.Literal("whatsapp")]);
 
 export type LoginMethod = typeof LoginMethod.Type;
 
+export const methodName: Readonly<Record<LoginMethod, string>> = {
+  apple: "Apple",
+  google: "Google",
+  microsoft: "Microsoft",
+  whatsapp: "WhatsApp",
+};
+
 export const SignsInWithApple = Context.Reference<boolean>(
   "@fidy/mobile/features/authentication/contract/SignsInWithApple",
   { defaultValue: () => true }

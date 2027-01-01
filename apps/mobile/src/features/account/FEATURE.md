@@ -5,9 +5,10 @@ What Ajustes shows about the User: Tu cuenta, Privacidad, Eliminar cuenta, and F
 `accountViewAtom`. The [session](../../session/FEATURE.md) owns `pausedAtom`, `accountErasedAtom` and
 the fresh login.
 
-- The account loads with Ajustes, Tu cuenta, Eliminar cuenta and the pause; the Consent and the notice
-  the User accepted load with Privacidad and the pause. A load that fails says so, keeps what it had,
-  and `refresh` tries again.
+- The User loads with Ajustes, Tu cuenta, Eliminar cuenta and the pause; the Consent and the notice
+  the User accepted load with Privacidad and the pause. Entering a screen reads its part again and keeps
+  the earlier value on screen meanwhile. A load that fails says so, keeps what it had, and `refresh`
+  tries again.
 - `logins` lists every way this User can log in on this phone. Apple is left out on Android, through
   `SignsInWithApple`. A provider without an email and a WhatsApp login without a number have no
   `contact`. The screens offer one button for each login, and the model takes the chosen one.
@@ -41,7 +42,8 @@ the fresh login.
   inside the tabs. Going back to it clears what Eliminar cuenta had asked.
 - While a login goes through WhatsApp, the login's own "Confirma en WhatsApp" takes the whole screen. A
   provider's sheet opens over the buttons, which stay disabled until the action ends.
-- A withdrawal that was not saved shows a toast with "Reintentar", which stays after leaving Privacidad. A failed load, erasure or renewal shows
+- A withdrawal that was not saved shows a toast with "Reintentar", which stays after leaving Privacidad and
+  appears only on the focused screen. A failed load, erasure or renewal shows
   a notice where the User asked for it.
 
 Commands: `open <tu-cuenta|privacidad|eliminar-cuenta>`, `account-window

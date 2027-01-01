@@ -1,14 +1,14 @@
 import { DateTime, Match, Option, Predicate } from "effect";
 import { Atom } from "effect/reactivity";
-import type { LoginMethod } from "@/features/authentication/contract";
+import { type LoginMethod, methodName } from "@/features/authentication/contract";
 import { codeValidityOf } from "@/features/authentication/model";
 import { type Day, dayAt, dayOfYear, longDay } from "@/features/quick-record/contract";
 import { todayAtom } from "@/features/quick-record/model";
 import { pausedAtom } from "@/session/owner";
 import type {
-  Account,
   AccountLogin,
   AccountState,
+  AccountUser,
   AccountView,
   AttemptFailure,
   LoginInProgress,
@@ -23,23 +23,22 @@ const fullDate = (instant: DateTime.Utc): string => instant.pipe(dayOf, longDay)
 
 const dayAndMonth = (instant: DateTime.Utc): string => instant.pipe(dayOf, dayOfYear);
 
-const methodNames: Readonly<Record<LoginMethod, string>> = {
-  apple: "Apple",
-  google: "Google",
-  microsoft: "Microsoft",
-  whatsapp: "WhatsApp",
-};
+const colombianNumber = /^(\+57)(\d{3})(\d{3})(\d{4})$/u;
 
 const textsOf = ({ method, contact }: AccountLogin): LoginTexts => {
-  const name = methodNames[method];
+  const name = methodName[method];
 
   return {
     method,
-    name,
     contactName: method === "whatsapp" ? name : "Correo",
-    contact,
-    erase: `Entrar con ${name} y eliminar`,
-    renew: `Entrar con ${name} y autorizar`,
+    contact:
+      method === "whatsapp"
+        ? Option.map(contact, (number) => number.replace(colombianNumber, "$1 $2 $3 $4"))
+        : contact,
+    enter: {
+      Erase: `Entrar con ${name} y eliminar`,
+      Renew: `Entrar con ${name} y autorizar`,
+    },
   };
 };
 
@@ -51,8 +50,8 @@ const proofFor = (names: ReadonlyArray<string>): string =>
     ? `Para saber que eres tú, te pedimos entrar otra vez con ${listed(names)}.`
     : "Para saber que eres tú, te pedimos entrar otra vez. Elige cómo.";
 
-const emailFor = (account: Option.Option<Account>, method: LoginMethod): Option.Option<string> =>
-  account.pipe(
+const emailFor = (user: Option.Option<AccountUser>, method: LoginMethod): Option.Option<string> =>
+  user.pipe(
     Option.filter(() => method !== "whatsapp"),
     Option.flatMap(({ logins }) =>
       Option.fromUndefinedOr(logins.find((login) => login.method === method))
@@ -79,13 +78,13 @@ const unknown: Readonly<Record<SensitiveAction, string>> = {
 
 const failureText = (
   { action, method, reason }: AttemptFailure,
-  account: Option.Option<Account>
+  user: Option.Option<AccountUser>
 ): FailureText => {
   if (reason === "OtherUser") {
     return {
       tone: "error",
       title: "Esa no es tu cuenta de Fidy",
-      body: Option.match(emailFor(account, method), {
+      body: Option.match(emailFor(user, method), {
         onNone: () => "Entra con la misma cuenta que usas en Fidy.",
         onSome: (email) => `Entra con la misma cuenta: ${email}.`,
       }),
@@ -130,7 +129,7 @@ const progressOf = ({ action, step }: LoginInProgress): Option.Option<string> =>
   Match.value(step).pipe(
     Match.tags({
       Sending: () => Option.some(sending[action]),
-      Waiting: ({ provider }) => Option.some(`Esperando confirmación de ${methodNames[provider]}…`),
+      Waiting: ({ provider }) => Option.some(`Esperando confirmación de ${methodName[provider]}…`),
     }),
     Match.orElse(() => Option.none())
   );
@@ -145,7 +144,7 @@ const withdrawalFailures: Readonly<
 };
 
 const trialOf = (
-  { trialEndsAt }: Account,
+  { trialEndsAt }: AccountUser,
   today: Day
 ): Option.Option.Value<AccountView["trial"]> => {
   const isOver = dayOf(trialEndsAt) < today;
@@ -163,10 +162,10 @@ const codeValidityAtom = codeValidityOf(
 );
 
 export const accountViewAtom = Atom.make((get): AccountView => {
-  const { account, consent, login, failure, withdrawal } = get(accountRecordAtom);
+  const { user, consent, login, failure, withdrawal } = get(accountRecordAtom);
   const today = get(todayAtom);
-  const logins = Option.match(account.value, { onNone: () => [], onSome: (read) => read.logins });
-  const names = logins.map(({ method }) => methodNames[method]);
+  const logins = Option.match(user.value, { onNone: () => [], onSome: (read) => read.logins });
+  const names = logins.map(({ method }) => methodName[method]);
 
   const acceptedAt = consent.value.pipe(
     Option.flatMap(({ authorization }) => authorization),
@@ -177,15 +176,15 @@ export const accountViewAtom = Atom.make((get): AccountView => {
     logins: logins.map(textsOf),
     entersWith: listed(names),
     proof: proofFor(names),
-    trial: Option.map(account.value, (read) => trialOf(read, today)),
-    createdOn: Option.map(account.value, ({ createdAt }) => fullDate(createdAt)),
+    trial: Option.map(user.value, (read) => trialOf(read, today)),
+    createdOn: Option.map(user.value, ({ createdAt }) => fullDate(createdAt)),
     acceptedOn: Option.map(acceptedAt, (at) => `La diste el ${fullDate(at)}`),
     paused: Option.map(get(pausedAtom), ({ withdrawnAt, erasesAt }) => ({
       withdrawn: `Retiraste tu autorización el ${fullDate(withdrawnAt)}. Fidy no registra ni responde nada hasta que vuelvas a autorizar.`,
       erases: `Si no vuelves a autorizar antes del ${dayAndMonth(erasesAt)}, eliminamos tu cuenta.`,
     })),
     progress: Option.flatMap(login, progressOf),
-    failure: Option.map(failure, (failed) => failureText(failed, account.value)),
+    failure: Option.map(failure, (failed) => failureText(failed, user.value)),
     withdrawalFailure: withdrawalFailures[withdrawal],
     codeValidity: get(codeValidityAtom),
   };

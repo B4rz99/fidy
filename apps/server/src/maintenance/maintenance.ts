@@ -126,6 +126,14 @@ export const maintenanceStoreHistory: StoreHistory = {
         "INSERT INTO directory_recovery VALUES(1,NULL,0,0)",
       ],
     },
+    {
+      version: 8,
+      id: "withdrawal-erasure-inspection",
+      statements: [
+        "UPDATE lifetime_registry SET recovery_seeded=0,observed_ms=unixepoch()*1000 WHERE retired=0 AND NOT EXISTS(SELECT 1 FROM user_recovery r WHERE r.user_id=lifetime_registry.user_id)",
+        "UPDATE user_recovery SET due_ms=min(due_ms,unixepoch()*1000)",
+      ],
+    },
   ],
 };
 

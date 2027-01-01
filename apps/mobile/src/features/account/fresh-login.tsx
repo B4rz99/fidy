@@ -3,14 +3,20 @@ import type { JSX, ReactNode } from "react";
 import { View } from "react-native";
 import type { LoginMethod } from "@/features/authentication/contract";
 import { WhatsAppWaitingView } from "@/features/authentication/feature";
+import { AnnouncedOnIos } from "@/ui/announced-on-ios";
 import { Button } from "@/ui/button";
 import { NoticeView } from "@/ui/notice";
-import { Retry } from "@/ui/retry";
 import { Text } from "@/ui/text";
 import { spacing } from "@/ui/tokens";
 import { WaitingRow } from "@/ui/waiting-row";
-import type { AccountState, AccountView, SensitiveAction } from "./contract";
+import {
+  type AccountState,
+  type AccountView,
+  type SensitiveAction,
+  userNotLoaded,
+} from "./contract";
 import { Tick } from "./rows";
+import { Loading } from "./screen";
 
 export type FreshLoginActions = Readonly<{
   onTick: (ticked: boolean) => void;
@@ -20,7 +26,11 @@ export type FreshLoginActions = Readonly<{
   onRetry: () => void;
 }>;
 
-type Shown = Readonly<{ state: AccountState; view: AccountView; actions: FreshLoginActions }>;
+export type Shown = Readonly<{
+  state: AccountState;
+  view: AccountView;
+  actions: FreshLoginActions;
+}>;
 
 export const LoginFailure = ({ view }: Pick<Shown, "view">): JSX.Element =>
   Option.match(view.failure, {
@@ -28,23 +38,23 @@ export const LoginFailure = ({ view }: Pick<Shown, "view">): JSX.Element =>
     onSome: (failure) => <NoticeView {...failure} />,
   });
 
-const buttonKind = { Erase: "destructive", Renew: "primary" } as const;
+const buttonOf = {
+  Erase: { kind: "destructive", testID: "erase" },
+  Renew: { kind: "primary", testID: "renew" },
+} as const;
 
 export const FreshLogin = ({
   action,
   tick,
-  state: { account, ticked, login },
+  state: { user, ticked, login },
   view,
   actions,
 }: Shown & Readonly<{ action: SensitiveAction; tick: string }>): JSX.Element => {
   const isBusy = Option.isSome(login);
+  const { kind, testID } = buttonOf[action];
 
   if (view.logins.length === 0) {
-    return account.loading === "Failed" ? (
-      <Retry title="No pudimos cargar tu cuenta" onRetry={actions.onRetry} />
-    ) : (
-      <></>
-    );
+    return <Loading part={user} title={userNotLoaded} onRetry={actions.onRetry} />;
   }
 
   return (
@@ -56,14 +66,23 @@ export const FreshLogin = ({
             {view.proof}
           </Text>
         ),
-        onSome: (progress) => <WaitingRow>{progress}</WaitingRow>,
+        onSome: (progress) => (
+          <AnnouncedOnIos
+            message={progress}
+            accessible
+            accessibilityLabel={progress}
+            accessibilityLiveRegion="polite"
+          >
+            <WaitingRow>{progress}</WaitingRow>
+          </AnnouncedOnIos>
+        ),
       })}
       {view.logins.map((each) => (
         <Button
           key={each.method}
-          testID={`${action === "Erase" ? "erase" : "renew"}-${each.method}`}
-          kind={buttonKind[action]}
-          label={action === "Erase" ? each.erase : each.renew}
+          testID={`${testID}-${each.method}`}
+          kind={kind}
+          label={each.enter[action]}
           disabled={!ticked || isBusy}
           onPress={() => actions.onLogin(action, each.method)}
         />

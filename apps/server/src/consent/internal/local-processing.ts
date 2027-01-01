@@ -61,7 +61,8 @@ const receipt = Effect.fnUntraced(function* (subject: WebSessionSubject, current
 const granted = Effect.fnUntraced(function* (user: string) {
   const sql = yield* SqliteClient;
 
-  const rows = yield* sql`SELECT id AS reference,occurred_at_ms AS acceptedAtMs,
+  const rows = yield* sql`SELECT id AS reference,
+    (SELECT max(occurred_at_ms) FROM consent_history WHERE user_id=${user} AND record_type IN ('processing_grant','processing_renewal')) AS acceptedAtMs,
     CASE WHEN length(disclosure_json)<=${maximumAuthorizationTextLength} THEN disclosure_json END AS disclosure
     FROM consent_history WHERE user_id=${user} AND record_type='processing_grant' LIMIT 2`;
 
