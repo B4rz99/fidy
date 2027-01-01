@@ -25,7 +25,7 @@ unchanged. They may differ in HTTP response and admission accounting.
 | CN-02, CN-04, CN-05        | Evidence excludes foreign users, expired sessions, stale renewal proof and mismatched disclosures | One invalid condition at a time. The adapter checks actual credentials and disclosure references.                                                                       |
 | CN-03, CN-06, CN-07, CN-11 | Decisions alternate and reference the immediately preceding revision                              | Replaying a decision cannot append it twice. Receipt equality is tested in the adapter.                                                                                 |
 | CN-08, CN-09, CN-10        | Append decision evidence and a matching audit together                                            | Atomic commit is assumed. Browser adapter tests exercise SQLite abort, ignore, update and delete paths. The model abstracts subject, timestamp and disclosure contents. |
-| CN-12                      | Active status agrees with the decision count independently of the stored flag                     | Erasure, PAT evidence and category consent are outside this model.                                                                                      |
+| CN-12                      | Active status agrees with the decision count independently of the stored flag                     | Erasure, PAT evidence and category consent are outside this model.                                                                                                      |
 
 ## Queued work and scheduled occurrences
 

@@ -8,6 +8,7 @@ import { webSignupDisclosure } from "~/consent/operations";
 import { browser } from "~/test-support/browser-bootstrap.test-fixture";
 import {
   closeSharedNativeRuntimes,
+  grantProcessingForJourney,
   history,
   makeNativeTransactionJourney,
   makeSharedNativeTransactionJourney,
@@ -355,6 +356,8 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       Effect.gen(function* () {
         const { approve, pair, web, rotate, user, directory, db, subject, credential } =
           yield* support;
+
+        yield* grantProcessingForJourney(db);
 
         const other = {
           ...subject,

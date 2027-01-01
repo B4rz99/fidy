@@ -100,6 +100,11 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
     Effect.gen(function* () {
       const { runtime } = yield* inProcessPlatform;
       const owner = yield* seed(runtime, alice, false);
+      yield* owner.exec(
+        "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms) VALUES('grant',?,'processing_grant',?)",
+        alice.user,
+        owner.now
+      );
       const operate = yield* operatorOf(runtime);
 
       const others = [
