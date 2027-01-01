@@ -17,7 +17,7 @@ import { WorkspaceHeader } from "@/ui/components/workspace-layout";
 import { ConsentStatusPreviewContext } from "./fixture-context";
 import { RefreshButton } from "@/ui/components/refresh-button";
 import { Badge } from "@/ui/components/badge";
-import { formatPrivacyTime } from "./presentation";
+import { formatErasureDate, formatPrivacyTime } from "./presentation";
 import { AuthorizationCopy } from "./authorization-copy";
 import { ConsentRenewal } from "./renewal";
 
@@ -79,7 +79,7 @@ const WithdrawalChoice = ({
 const ConsentReceipt = ({
   value,
 }: Readonly<{ value: Extract<ProcessingConsentStatus, { status: "Revoked" }> }>): JSX.Element => (
-  <section aria-label="Constancia de retiro" className="flex flex-col gap-2">
+  <section aria-label="Constancia de retiro" className="mt-4 flex flex-col gap-2">
     <h2 className="text-xl font-semibold">Autorización retirada</h2>
     <p className="break-words">Referencia: {value.withdrawal.reference}</p>
     <p className="break-words">
@@ -88,7 +88,10 @@ const ConsentReceipt = ({
         {formatPrivacyTime(value.withdrawal.occurredAtMs)}
       </time>
     </p>
-    <p>La eliminación de datos requiere una solicitud separada.</p>
+    <p>
+      Si no vuelves a autorizar antes del {formatErasureDate(value.withdrawal.erasesAtMs)},
+      eliminamos tu cuenta.
+    </p>
   </section>
 );
 
@@ -144,9 +147,12 @@ const PrivacyExplanation = ({
         </output>
       ) : null}
     </div>
-    <p className="settings-section-description">
-      Retirarla detiene nuevas solicitudes; no elimina tus datos ni cancela tu suscripción.
-    </p>
+    {Predicate.isTagged(status, "Ready") && status.value.status === "Revoked" ? null : (
+      <p className="settings-section-description">
+        Retirarla detiene nuevas solicitudes. Si no vuelves a autorizar en 30 días, eliminamos tu
+        cuenta.
+      </p>
+    )}
   </>
 );
 

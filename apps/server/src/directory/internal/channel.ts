@@ -1,6 +1,10 @@
 import { Clock, Duration, Effect, Option, Predicate, Schema } from "effect";
 import { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
-import { FrozenChannelApproval, localChannelApprovalUrl } from "~/directory/directory-contract";
+import {
+  ChannelApprovalRequest,
+  FrozenChannelApproval,
+  localChannelApprovalUrl,
+} from "~/directory/directory-contract";
 import {
   type BrowserLoginPublicCode,
   ConfirmationNumberChallenge,
@@ -165,10 +169,13 @@ export const answerChannelConfirmation = Effect.fn(function* (
 
   if (!Predicate.isTagged(result, "Approving")) return yield* answer(result);
 
+  const body = yield* Schema.encodeEffect(Schema.fromJsonString(ChannelApprovalRequest))({
+    id: result.id,
+    phoneNumber: inbound.phoneNumber,
+  });
+
   const approval = yield* Effect.tryPromise((signal) =>
-    users
-      .getByName(result.user)
-      .fetch(localChannelApprovalUrl, { method: "POST", body: result.id, signal })
+    users.getByName(result.user).fetch(localChannelApprovalUrl, { method: "POST", body, signal })
   );
 
   if (approval.status >= unavailableStatus) return approval;

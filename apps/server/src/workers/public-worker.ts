@@ -17,7 +17,7 @@ import {
 } from "~/provider-authentication/declarations";
 import { oauthPaths } from "~/oauth-agents/declarations";
 import { whatsappConnectionPaths } from "~/onboarding/declarations";
-import { processingConsentTransport } from "~/processing-consent/runtime";
+import { appConsentPath, processingConsentTransport } from "~/processing-consent/runtime";
 import { connectionBrowserTransport } from "~/connections/runtime";
 import {
   pricePublicationPath,
@@ -470,9 +470,11 @@ const forwardsSession = (request: Request, path: string): boolean =>
   memoryPath(path) ||
   (path === listCategoriesPath && request.headers.has("cookie"));
 
+const sharedCarrierPath = (path: string): boolean =>
+  path === userPath || hostedBrowserPaths.has(path) || appConsentPath(path);
+
 const credentialPath = (path: string): boolean =>
-  path === userPath ||
-  hostedBrowserPaths.has(path) ||
+  sharedCarrierPath(path) ||
   path === appLoginPaths.logout ||
   filePath(path) ||
   transactionPath(path) ||
@@ -608,6 +610,10 @@ const specialForwardedHeaders = (request: Request, path: string): Option.Option<
 };
 
 const forwardedHeaders = (request: Request, path: string): Headers => {
+  const bearerHeaders = credentialBearerHeaders(request, path);
+
+  if (Option.isSome(bearerHeaders)) return bearerHeaders.value;
+
   const special = specialForwardedHeaders(request, path);
 
   if (Option.isSome(special)) return special.value;
@@ -615,9 +621,6 @@ const forwardedHeaders = (request: Request, path: string): Headers => {
   const direct = directHeaders(request, path);
 
   if (Option.isSome(direct)) return direct.value;
-  const bearerHeaders = credentialBearerHeaders(request, path);
-
-  if (Option.isSome(bearerHeaders)) return bearerHeaders.value;
 
   if (isBrowserMutation(path)) return browserHeaders(request, path);
 
@@ -781,14 +784,11 @@ const oauthBrowserPath = (path: string): boolean =>
   ].some((owned) => owned === path);
 
 const appBearerRequest = (request: Request, path: string): boolean =>
-  (path === userPath || hostedBrowserPaths.has(path)) &&
-  request.headers.has("authorization") &&
-  !request.headers.has("cookie");
+  sharedCarrierPath(path) && request.headers.has("authorization") && !request.headers.has("cookie");
 
 const requiresBrowserOrigin = (request: Request, path: string): boolean =>
-  dedicatedBrowserPath(path) ||
+  ((dedicatedBrowserPath(path) || sessionPaths.has(path)) && !appBearerRequest(request, path)) ||
   oauthBrowserPath(path) ||
-  (sessionPaths.has(path) && !appBearerRequest(request, path)) ||
   enrollmentPath(path) ||
   (cookieAdmittedPath(path) && request.headers.has("cookie")) ||
   patBrowserRoute(path);

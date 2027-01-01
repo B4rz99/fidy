@@ -69,7 +69,11 @@ const consentRequest = (
 
 const Withdrawn = Schema.Struct({
   status: Schema.Literal("Revoked"),
-  withdrawal: Schema.Struct({ reference: Schema.String, occurredAtMs: Schema.Int }),
+  withdrawal: Schema.Struct({
+    reference: Schema.String,
+    occurredAtMs: Schema.Int,
+    erasesAtMs: Schema.Int,
+  }),
 });
 
 const Renewed = Schema.Struct({
@@ -370,11 +374,12 @@ const decideInStore = Effect.fn(function* (
     band: "normal",
   } as const);
 
-  return yield* handleLocalProcessingConsent(
-    new Request(request, { signal: controller.signal }),
+  return yield* handleLocalProcessingConsent({
+    request: new Request(request, { signal: controller.signal }),
     origin,
-    (id) => id === owner.user
-  ).pipe(
+    storage: { getAlarm: () => Promise.resolve(null), setAlarm: () => Promise.resolve() },
+    owns: (id) => id === owner.user,
+  }).pipe(
     Effect.provideService(SqliteClient, client),
     Effect.provideService(SqlClient.SqlClient, client),
     Effect.provideService(StoreCapacity, { measure: capacity, observe: capacity }),

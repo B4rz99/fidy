@@ -29,7 +29,9 @@ requires a privacy-preserving login next to Google on iOS.
   receives the bearer once. Provider callbacks still never mint a session. Signup in the app shows
   the onboarding Consent disclosure, as on the web.
 - **Logout and revocation are server-side.** Logout revokes the WebSession and erases the stored
-  bearer; revoke-all, erasure and Consent withdrawal end app sessions exactly like browser sessions.
+  bearer; revoke-all and erasure end app sessions exactly like browser sessions. Consent withdrawal
+  ends neither carrier: ordinary canonical work is refused, while Consent status, renewal, logout,
+  the account read and erasure keep working.
 - **Biometric unlock is optional and local.** After a login or signup the app offers Face ID or
   fingerprint protection of the stored bearer, until the User declines it on that phone. It gates
   the device copy only, is never authority, and never replaces login when the WebSession expires or
@@ -49,4 +51,6 @@ requires a privacy-preserving login next to Google on iOS.
 - WebSession is no longer browser-only; the glossary defines it with both carriers.
 - A stolen device bearer is a full WebSession until it expires or is revoked, so device storage and
   the optional biometric gate are the only local protections.
-- The server accepts a second carrier and must keep origin-bound browser routes cookie-only.
+- The server accepts a second carrier. Consent, whole-User erasure and the account read accept either
+  the cookie with the exact origin and session binding, or the bearer with neither cookie nor Origin.
+  The other origin-bound browser routes stay cookie-only.

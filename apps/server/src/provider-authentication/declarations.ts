@@ -20,6 +20,11 @@ export const AuthenticationProvider = Schema.Literals(["google", "microsoft", "a
 
 export type AuthenticationProvider = typeof AuthenticationProvider.Type;
 
+export const ProviderLogin = Schema.Struct({
+  provider: AuthenticationProvider,
+  contactEmail: Schema.NullOr(Schema.String),
+});
+
 export const SheetProvider = Schema.Literals(["google", "microsoft"]);
 
 export type SheetProvider = typeof SheetProvider.Type;

@@ -20,7 +20,7 @@ import {
   workerRelease,
 } from "~/runtime/telemetry/telemetry";
 import { verifyReleaseTransaction } from "~/storage-bootstrap/storage-bootstrap";
-import { handleLocalProcessingConsent } from "~/consent/consent-runtime";
+import { armWithdrawalErasure, handleLocalProcessingConsent } from "~/consent/consent-runtime";
 import { processingConsentTransport } from "~/processing-consent/runtime";
 import { recoverLocalAudit, repairLocalAuditAlarm } from "~/audit/audit";
 import { inspectUncertainty } from "~/user-store/internal/uncertainty";
@@ -76,7 +76,7 @@ import {
   offerErasureHandoff,
   repairErasureHandoff,
 } from "~/user-store/internal/erasure-handoff";
-import { requestLocalErasure } from "~/user-store/internal/erasure-request";
+import { eraseUnrenewedUser, requestLocalErasure } from "~/user-store/internal/erasure-request";
 import { HttpClient } from "effect/http";
 import {
   Cause,
@@ -611,6 +611,15 @@ export class UserStore extends DurableObject<UserStoreEnvironment> {
     ];
   }
 
+  private erasureWork(): readonly [
+    ReturnType<typeof eraseUnrenewedUser>,
+    ReturnType<typeof offerErasureHandoff>,
+  ] {
+    return [
+      eraseUnrenewedUser(this.ctx.storage, this.owns),
+      offerErasureHandoff(this.ctx.storage, this.env.ERASURE, this.owns),
+    ];
+  }
   private billingOffers(
     current: number
   ): readonly [
@@ -641,7 +650,7 @@ export class UserStore extends DurableObject<UserStoreEnvironment> {
     return this.runtime.runPromise(
       Effect.flatMap(Clock.currentTimeMillis, (current) => {
         const families = [
-          offerErasureHandoff(this.ctx.storage, this.env.ERASURE, this.owns),
+          ...this.erasureWork(),
           offerLoginEmail(this.env.BROWSER_PAIRING_EMAIL_QUEUE, this.ctx.storage).pipe(
             Effect.mapError((cause) => new Cause.UnknownError(cause))
           ),
@@ -991,6 +1000,7 @@ export class UserStore extends DurableObject<UserStoreEnvironment> {
         const inspections = yield* Effect.all(
           [
             repairErasureHandoff(storage),
+            armWithdrawalErasure(storage),
             repairLoginAlarm(current, storage),
             repairLocalHostedAlarm(current, storage),
             repairLocalReminderAlarm(current, storage, remindersEnabled),
@@ -1211,7 +1221,12 @@ export class UserStore extends DurableObject<UserStoreEnvironment> {
     if (Option.isSome(processingConsentTransport(new URL(request.url).pathname))) {
       return Option.some(
         this.runtime.runPromise(
-          handleLocalProcessingConsent(request, this.env.BROWSER_ORIGIN, owns)
+          handleLocalProcessingConsent({
+            request,
+            origin: this.env.BROWSER_ORIGIN,
+            storage: this.ctx.storage,
+            owns,
+          })
         )
       );
     }

@@ -1,5 +1,6 @@
 import { Effect, Option, Schema } from "effect";
 import { ProcessingConsentStatus } from "./declarations";
+import { withdrawalErasesAtMs } from "~/consent/decisions.pure";
 import { webSessionCredentialAuthority } from "~/web-session/operations";
 import type { WebSessionSubject } from "~/web-session/declarations";
 import type { OwnedStatement } from "~/owner-write/declarations";
@@ -47,9 +48,13 @@ export const decodeProcessingConsentStatusRead = (
       status: row.status,
       decisionReference: row.decisionReference,
       withdrawal:
-        row.reference === null
+        row.reference === null || row.occurredAtMs === null
           ? null
-          : { reference: row.reference, occurredAtMs: row.occurredAtMs },
+          : {
+              reference: row.reference,
+              occurredAtMs: row.occurredAtMs,
+              erasesAtMs: withdrawalErasesAtMs(row.occurredAtMs),
+            },
     });
 
     return Option.some(result);

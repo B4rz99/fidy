@@ -55,7 +55,11 @@ const missing = { status: "Missing", withdrawal: null };
 
 const revoked = {
   status: "Revoked",
-  withdrawal: { reference: uid(90), occurredAtMs: now - 86_400_000 },
+  withdrawal: {
+    reference: uid(90),
+    occurredAtMs: now - 86_400_000,
+    erasesAtMs: now + 2_505_600_000,
+  },
 };
 
 const consent =

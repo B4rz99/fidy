@@ -1,12 +1,15 @@
 import { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
 import { Clock, Data, Effect, Option, Result, Schema } from "effect";
 import { DisclosureSnapshot } from "~/consent/model.pure";
+import { readRegistration } from "~/identity/identity";
 import { UserId } from "~/identity/model.pure";
+import { listProviderLogins } from "~/provider-authentication/provider-authentication";
 import {
   ProcessingAuthorization,
   ProcessingConsentRenewal,
   ProcessingConsentRenewalReceipt,
   ProcessingConsentWithdrawal,
+  SessionUser,
 } from "~/processing-consent/declarations";
 import {
   decodeProcessingConsentStatusRead,
@@ -22,10 +25,11 @@ import {
 } from "~/canonical-admission/canonical-admission";
 import { RequestBodyPolicy } from "~/http/http-contract";
 import { boundedJsonBody } from "~/http/http";
-import { withStoreCapacity } from "~/runtime/sqlite/sqlite";
+import { type StoreAlarm, withStoreCapacity } from "~/runtime/sqlite/sqlite";
 import { newId } from "~/secret-material/secret-material";
-import { readBoundWebSessionProof } from "~/web-session/web-session";
+import { provesCarrierOrigin, readBoundWebSessionProof } from "~/web-session/web-session";
 import { consentResponse } from "./browser";
+import { armWithdrawalErasure } from "./withdrawal-deadline";
 
 const ok = (body: unknown): Response =>
   Response.json(body, { headers: { "cache-control": "no-store" } });
@@ -165,15 +169,29 @@ const renew = Effect.fnUntraced(function* (
   );
 });
 
+const sessionUser = Effect.fnUntraced(function* (subject: WebSessionSubject) {
+  const user = yield* Schema.decodeEffect(UserId)(subject.userId);
+  const { whatsapp, ...registration } = yield* readRegistration(user);
+  const providers = yield* listProviderLogins(user);
+
+  return yield* Schema.encodeEffect(SessionUser)({
+    ...registration,
+    logins: { providers, whatsapp },
+  });
+});
+
 type Decision =
-  | { action: "status" | "authorization" }
+  | { action: "status" | "authorization" | "user" }
   | { action: "withdraw"; body: typeof ProcessingConsentWithdrawal.Type }
   | { action: "renew"; body: typeof ProcessingConsentRenewal.Type };
 
 const readDecision = Effect.fnUntraced(function* (request: Request, action: string) {
   if (request.signal.aborted) return yield* Effect.fail("consent_request_aborted" as const);
 
-  if (action === "status" || action === "authorization") return Option.some<Decision>({ action });
+  if (action === "status" || action === "authorization" || action === "user") {
+    return Option.some<Decision>({ action });
+  }
+
   const raw = yield* boundedJsonBody({ request, policy: bodyPolicy, schema: Schema.Unknown });
   const strict = { onExcessProperty: "error" } as const;
 
@@ -209,6 +227,8 @@ const observeDecision = Effect.fnUntraced(function* (
       );
     }
 
+    case "user":
+      return ok(yield* sessionUser(subject));
     case "status":
       return Option.match(yield* receipt(subject, current), { onNone: noAuthority, onSome: ok });
   }
@@ -265,7 +285,17 @@ const missingRoute = 404,
   wrongMethod = 405;
 
 export const localProcessingConsent = Effect.fn(
-  function* (request: Request, origin: string, owns: (id: string) => boolean) {
+  function* ({
+    request,
+    origin,
+    storage,
+    owns,
+  }: Readonly<{
+    request: Request;
+    origin: string;
+    storage: StoreAlarm;
+    owns: (id: string) => boolean;
+  }>) {
     const url = new URL(request.url);
     const transport = processingConsentTransport(url.pathname);
 
@@ -273,9 +303,7 @@ export const localProcessingConsent = Effect.fn(
 
     if (request.method !== transport.value.method) return consentResponse(wrongMethod);
 
-    if (request.headers.get("origin") !== origin || request.headers.has("authorization")) {
-      return consentResponse(forbidden);
-    }
+    if (!provesCarrierOrigin({ request, browserOrigin: origin })) return consentResponse(forbidden);
 
     if (url.search !== "") return consentResponse(badInput);
     const proof = yield* Effect.tryPromise(() => readBoundWebSessionProof(request));
@@ -290,6 +318,9 @@ export const localProcessingConsent = Effect.fn(
       { ...proof.value, signal: request.signal },
       owns
     ).pipe(
+      Effect.tap(() =>
+        transport.value.operation === "withdraw" ? armWithdrawalErasure(storage) : Effect.void
+      ),
       withStoreCapacity("required"),
       Effect.catchTag("RetiredConsentProof", () => Effect.succeed(noAuthority()))
     );

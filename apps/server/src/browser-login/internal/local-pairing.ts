@@ -4,6 +4,7 @@ import { pairingRedemptionPaths, proofPolicy } from "~/browser-login/browser-log
 import type { WebSessionCarrier } from "~/canonical-policy/declarations";
 import { protectConsentStatement } from "~/consent/operations";
 import {
+  ChannelApprovalRequest,
   ChannelCallerCheck,
   FrozenChannelApproval,
   channelInspectUrl,
@@ -22,6 +23,7 @@ import { newId, newSecret } from "~/secret-material/secret-material";
 import { boundedJsonBody } from "~/http/http";
 import { withStoreCapacity } from "~/runtime/sqlite/sqlite";
 import { sessionSetCookie } from "~/web-session/web-session";
+import { observeWhatsAppPhone } from "~/identity/identity";
 import { UserId } from "~/identity/model.pure";
 
 const isResponse = Schema.is(Schema.instanceOf(Response));
@@ -254,6 +256,24 @@ export const redeemLocalPairing = Effect.fn(function* (
   );
 });
 
+const answerCaller = Effect.fn(function* (request: Request, owns: (user: string) => boolean) {
+  const sql = yield* SqliteClient;
+
+  const caller = yield* Schema.decodeEffect(Schema.fromJsonString(ChannelCallerCheck))(
+    yield* Effect.tryPromise(() => request.text())
+  );
+
+  const [raw] =
+    yield* sql`SELECT id FROM users WHERE whatsapp_portfolio_id=${caller.portfolio} AND whatsapp_bsuid=${caller.bsuid} AND lifetime_registered=1 AND NOT EXISTS(SELECT 1 FROM erasure_requests)`;
+
+  return new Response(null, {
+    status:
+      raw !== undefined && owns(yield* Schema.decodeUnknownEffect(UserId)(raw.id))
+        ? noContentStatus
+        : unauthorizedStatus,
+  });
+});
+
 export const localChannelRequest = Effect.fn(function* (
   request: Request,
   directory: Pick<DurableObjectNamespace, "getByName">,
@@ -261,23 +281,11 @@ export const localChannelRequest = Effect.fn(function* (
 ) {
   const sql = yield* SqliteClient;
 
-  if (request.url === localCallerUrl) {
-    const caller = yield* Schema.decodeEffect(Schema.fromJsonString(ChannelCallerCheck))(
-      yield* Effect.tryPromise(() => request.text())
-    );
+  if (request.url === localCallerUrl) return yield* answerCaller(request, owns);
 
-    const [raw] =
-      yield* sql`SELECT id FROM users WHERE whatsapp_portfolio_id=${caller.portfolio} AND whatsapp_bsuid=${caller.bsuid} AND lifetime_registered=1 AND NOT EXISTS(SELECT 1 FROM erasure_requests)`;
-
-    return new Response(null, {
-      status:
-        raw !== undefined && owns(yield* Schema.decodeUnknownEffect(UserId)(raw.id))
-          ? noContentStatus
-          : unauthorizedStatus,
-    });
-  }
-
-  const id = yield* Effect.tryPromise(() => request.text());
+  const { id, phoneNumber } = yield* Schema.decodeEffect(
+    Schema.fromJsonString(ChannelApprovalRequest)
+  )(yield* Effect.tryPromise(() => request.text()));
 
   const res = yield* Effect.tryPromise((signal) =>
     directory
@@ -326,6 +334,7 @@ export const localChannelRequest = Effect.fn(function* (
     if (later !== undefined) return invalidPairing();
     yield* sql`UPDATE browser_handoffs SET state='invalidated' WHERE state='ready' AND ordinal<${handoff.ordinal}`;
     yield* sql`INSERT INTO browser_handoffs(id,pairing_id,user_id,ordinal,verifier_digest,expires_at_ms,wrong_attempts,last_poll_ms,minimum_poll_seconds,outcome,state) VALUES(${handoff.id},${handoff.pairing_id},${handoff.user_id},${handoff.ordinal},${handoff.verifier_digest},${handoff.expires_at_ms},${handoff.wrong_attempts},${handoff.last_poll_ms},${handoff.minimum_poll_seconds},'committed','ready')`;
+    yield* observeWhatsAppPhone(handoff.user_id, phoneNumber);
 
     return new Response(null, { status: 204 });
   }).pipe(withStoreCapacity("growth"));

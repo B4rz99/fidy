@@ -19,4 +19,14 @@ Privacy requests, authentication and necessary security controls remain availabl
 
 See [operator procedure](titular-requests-1273.md), [server authority](../../apps/server/ARCHITECTURE.md),
 [domain timing](../../GLOSSARY.md) and [security consent timing](../../SECURITY_STANDARDS.md).
-Withdrawal does not physically erase data, cancel Subscription renewal or revoke individual credentials.
+Withdrawal does not by itself cancel Subscription renewal or revoke individual credentials, and it
+erases nothing at once.
+
+## Automatic erasure after 30 days
+
+By product owner decision in #2568, a User who has not authorized again exactly 30 × 24 hours after
+the withdrawal instant is erased through the ordinary whole-User erasure. This applies to withdrawals
+from the web, the app and WhatsApp, including those recorded before this rule existed. Renewal before
+erasure starts cancels it, and a later withdrawal starts a new 30 days. `GET /web/consent` returns the
+instant as `withdrawal.erasesAtMs`. The resulting `erasure_requests` row has no `session_id`; a row
+with one was requested by the User.

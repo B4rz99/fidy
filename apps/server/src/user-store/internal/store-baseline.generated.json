@@ -468,10 +468,17 @@
       "id": "readable-notices",
       "checksum": "e9d27c608cb9ec1ded165567d261ca99aec5df849161908c63f6b3c7349168b6",
       "layout": "9d12b52f187a31883ceb7a6a300904004f5c35ff0732edc9f57eeaeeb766e521"
+    },
+    {
+      "owner": "user",
+      "version": 68,
+      "id": "whatsapp-phone-evidence",
+      "checksum": "5696719f76caf11e85e9d796dec91bcc6382fd9ac6cccc650139d58727c9d9de",
+      "layout": "11851214c2e8a671c41ca0cbc2b5eab68f538e8e0e6429c8c3153f307b01daf5"
     }
   ],
   "statements": [
-    "CREATE TABLE users (\n  id TEXT PRIMARY KEY NOT NULL CHECK (length(id) = 36),\n  service_market TEXT NOT NULL CHECK (service_market = 'CO'),\n  locale TEXT NOT NULL CHECK (locale = 'es-CO'),\n  time_zone TEXT NOT NULL CHECK (length(time_zone) BETWEEN 1 AND 128),\n  created_at_ms INTEGER NOT NULL,\n  trial_started_at_ms INTEGER,\n  trial_ends_at_ms INTEGER,\n  whatsapp_portfolio_id TEXT,\n  whatsapp_bsuid TEXT,\n  whatsapp_verified_at_ms INTEGER, lifetime_registered INTEGER NOT NULL DEFAULT 0 CHECK(lifetime_registered IN (0,1)), whatsapp_revision INTEGER NOT NULL DEFAULT 1, whatsapp_endpoint TEXT,\n  CHECK ((trial_started_at_ms IS NULL AND trial_ends_at_ms IS NULL)\n    OR (trial_started_at_ms IS NOT NULL AND trial_ends_at_ms IS NOT NULL\n      AND trial_ends_at_ms=trial_started_at_ms+604800000)),\n  CHECK ((whatsapp_portfolio_id IS NULL AND whatsapp_bsuid IS NULL AND whatsapp_verified_at_ms IS NULL)\n    OR (whatsapp_portfolio_id IS NOT NULL AND whatsapp_bsuid IS NOT NULL AND whatsapp_verified_at_ms IS NOT NULL))\n) STRICT",
+    "CREATE TABLE users (\n  id TEXT PRIMARY KEY NOT NULL CHECK (length(id) = 36),\n  service_market TEXT NOT NULL CHECK (service_market = 'CO'),\n  locale TEXT NOT NULL CHECK (locale = 'es-CO'),\n  time_zone TEXT NOT NULL CHECK (length(time_zone) BETWEEN 1 AND 128),\n  created_at_ms INTEGER NOT NULL,\n  trial_started_at_ms INTEGER,\n  trial_ends_at_ms INTEGER,\n  whatsapp_portfolio_id TEXT,\n  whatsapp_bsuid TEXT,\n  whatsapp_verified_at_ms INTEGER, lifetime_registered INTEGER NOT NULL DEFAULT 0 CHECK(lifetime_registered IN (0,1)), whatsapp_revision INTEGER NOT NULL DEFAULT 1, whatsapp_endpoint TEXT, whatsapp_phone TEXT,\n  CHECK ((trial_started_at_ms IS NULL AND trial_ends_at_ms IS NULL)\n    OR (trial_started_at_ms IS NOT NULL AND trial_ends_at_ms IS NOT NULL\n      AND trial_ends_at_ms=trial_started_at_ms+604800000)),\n  CHECK ((whatsapp_portfolio_id IS NULL AND whatsapp_bsuid IS NULL AND whatsapp_verified_at_ms IS NULL)\n    OR (whatsapp_portfolio_id IS NOT NULL AND whatsapp_bsuid IS NOT NULL AND whatsapp_verified_at_ms IS NOT NULL))\n) STRICT",
     "CREATE TABLE web_sessions (\n  id TEXT PRIMARY KEY NOT NULL CHECK (length(id) = 36),\n  pairing_id TEXT NOT NULL UNIQUE,\n  user_id TEXT NOT NULL REFERENCES users(id),\n  token_digest BLOB NOT NULL UNIQUE CHECK (length(token_digest) = 32),\n  created_at_ms INTEGER NOT NULL,\n  fresh_until_ms INTEGER NOT NULL CHECK (fresh_until_ms = created_at_ms + 600000),\n  idle_expires_at_ms INTEGER NOT NULL CHECK (idle_expires_at_ms >= created_at_ms AND idle_expires_at_ms <= hard_expires_at_ms),\n  hard_expires_at_ms INTEGER NOT NULL CHECK (hard_expires_at_ms = created_at_ms + 7776000000),\n  revoked_at_ms INTEGER\n) STRICT",
     "CREATE TABLE erasure_requests (\n id TEXT PRIMARY KEY NOT NULL, user_id TEXT NOT NULL UNIQUE REFERENCES users(id), state TEXT NOT NULL\n, requested_at_ms INTEGER, session_id TEXT, handoff_due_ms INTEGER, sample_cursor TEXT NOT NULL DEFAULT '', observed_custody TEXT CHECK(observed_custody IS NULL OR json_valid(observed_custody))) STRICT",
     "CREATE TABLE categories (\n  id TEXT PRIMARY KEY NOT NULL,\n  label TEXT NOT NULL,\n  display_order INTEGER NOT NULL UNIQUE CHECK (display_order >= 0)\n) STRICT",

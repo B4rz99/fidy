@@ -1600,6 +1600,11 @@ export const userStoreHistory: BaselinedStoreHistory = {
         "ALTER TABLE hosted_turns ADD COLUMN told_notices_json TEXT NOT NULL DEFAULT '[]'",
       ],
     },
+    {
+      version: 68,
+      id: "whatsapp-phone-evidence",
+      statements: ["ALTER TABLE users ADD COLUMN whatsapp_phone TEXT"],
+    },
   ],
 };
 

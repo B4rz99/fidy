@@ -1,9 +1,11 @@
 import { ErasureReceipt, ErasureRequest } from "~/erasure/model.pure";
 import { Schema } from "effect";
-import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
+import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api";
 import { DisclosureSnapshot, OnboardingConsentGrantId, Sha256Digest } from "~/consent/model.pure";
 import { Transaction } from "~/transactions/model.pure";
-import { UserPreferences } from "~/identity/model.pure";
+import { E164PhoneNumber, UserId, UserPreferences } from "~/identity/model.pure";
+import { UtcTimestamp } from "~/kernel/time.pure";
+import { ProviderLogin } from "~/provider-authentication/declarations";
 import { Category } from "~/categories/model.pure";
 import { ResourceLimited } from "~/public-http/declarations";
 
@@ -66,6 +68,7 @@ export const RevokedProcessingConsent = Schema.Struct({
   withdrawal: Schema.Struct({
     reference: Schema.String.check(Schema.isUUID()),
     occurredAtMs: publicReceiptTime,
+    erasesAtMs: publicReceiptTime,
   }),
 });
 
@@ -98,6 +101,18 @@ export const ProcessingConsentRenewalReceipt = Schema.Struct({
   }),
 });
 
+export const SessionUser = Schema.Struct({
+  id: UserId,
+  createdAt: UtcTimestamp,
+  trialEndsAt: UtcTimestamp,
+  logins: Schema.Struct({
+    providers: Schema.Array(ProviderLogin),
+    whatsapp: Schema.NullOr(Schema.Struct({ phoneNumber: Schema.NullOr(E164PhoneNumber) })),
+  }),
+});
+
+export type SessionUser = typeof SessionUser.Type;
+
 const acceptedStatus = 202;
 
 export const ProcessingConsentGroup = HttpApiGroup.make("processingConsent").add(
@@ -117,6 +132,13 @@ export const ProcessingConsentGroup = HttpApiGroup.make("processingConsent").add
     success: ProcessingAuthorization,
     error: ResourceLimited,
   }),
+  HttpApiEndpoint.get("user", "/web/user", {
+    success: SessionUser,
+    error: ResourceLimited,
+  }).annotate(
+    OpenApi.Description,
+    "Read the stable User of this WebSession, browser or app, with the logins that reach it, its creation and the end of its TrialPeriod. It answers after Consent withdrawal and is never available to User-owned agents."
+  ),
   HttpApiEndpoint.post("transactions", "/web/privacy/transactions", {
     payload: PrivacyTransactionRequest,
     success: PrivacyTransactionPage,

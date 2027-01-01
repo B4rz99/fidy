@@ -9,8 +9,9 @@ import { prepareCurrentUser } from "./operations";
 import { IdentityUnavailable } from "./identity-contract";
 import { DateTime, Effect, Option, Schema } from "effect";
 import {
+  E164PhoneNumber,
   User,
-  type UserId,
+  UserId,
   type UserPreferences,
   type WhatsAppBusinessPhoneNumberId,
   type WhatsAppBusinessPortfolioId,
@@ -52,7 +53,7 @@ export const activateWhatsAppIdentity = Effect.fn(function* (change: typeof Rese
   const sql = yield* SqliteClient;
 
   const rows =
-    yield* sql`UPDATE users SET whatsapp_bsuid=${change.next_key},whatsapp_revision=whatsapp_revision+1,whatsapp_verified_at_ms=${change.occurred_at_ms} WHERE id=${change.user_id} AND whatsapp_portfolio_id=${change.scope} AND whatsapp_bsuid=${change.prior_key} AND whatsapp_verified_at_ms<${change.occurred_at_ms} AND whatsapp_revision=${change.revision} AND lifetime_registered=1 AND NOT EXISTS(SELECT 1 FROM erasure_requests) RETURNING 1`;
+    yield* sql`UPDATE users SET whatsapp_bsuid=${change.next_key},whatsapp_phone=NULL,whatsapp_revision=whatsapp_revision+1,whatsapp_verified_at_ms=${change.occurred_at_ms} WHERE id=${change.user_id} AND whatsapp_portfolio_id=${change.scope} AND whatsapp_bsuid=${change.prior_key} AND whatsapp_verified_at_ms<${change.occurred_at_ms} AND whatsapp_revision=${change.revision} AND lifetime_registered=1 AND NOT EXISTS(SELECT 1 FROM erasure_requests) RETURNING 1`;
 
   return rows.length === 1;
 });
@@ -104,7 +105,38 @@ export const detachWhatsAppIdentity = Effect.fn(function* (user: UserId) {
   const sql = yield* SqliteClient;
 
   const detached =
-    yield* sql`UPDATE users SET whatsapp_portfolio_id=NULL,whatsapp_bsuid=NULL,whatsapp_endpoint=NULL,whatsapp_verified_at_ms=NULL WHERE id=${user} AND whatsapp_bsuid IS NOT NULL AND NOT EXISTS(SELECT 1 FROM erasure_requests) RETURNING 1`;
+    yield* sql`UPDATE users SET whatsapp_portfolio_id=NULL,whatsapp_bsuid=NULL,whatsapp_endpoint=NULL,whatsapp_phone=NULL,whatsapp_verified_at_ms=NULL WHERE id=${user} AND whatsapp_bsuid IS NOT NULL AND NOT EXISTS(SELECT 1 FROM erasure_requests) RETURNING 1`;
 
   return detached.length === 1;
+});
+
+export const observeWhatsAppPhone = Effect.fn(function* (
+  user: UserId,
+  phone: Option.Option<E164PhoneNumber>
+) {
+  const sql = yield* SqliteClient;
+
+  yield* sql`UPDATE users SET whatsapp_phone=${Option.getOrNull(phone)} WHERE id=${user} AND whatsapp_bsuid IS NOT NULL`;
+});
+
+const Registration = Schema.Tuple([
+  Schema.Struct({
+    id: UserId,
+    createdAt: Schema.DateTimeUtcFromMillis,
+    trialEndsAt: Schema.DateTimeUtcFromMillis,
+    connected: Schema.Literals([0, 1]),
+    phoneNumber: Schema.NullOr(E164PhoneNumber),
+  }),
+]);
+
+export const readRegistration = Effect.fn(function* (user: UserId) {
+  const sql = yield* SqliteClient;
+
+  const [{ connected, phoneNumber, ...registration }] = yield* Schema.decodeUnknownEffect(
+    Registration
+  )(
+    yield* sql`SELECT id,created_at_ms AS createdAt,trial_ends_at_ms AS trialEndsAt,whatsapp_bsuid IS NOT NULL AS connected,whatsapp_phone AS phoneNumber FROM users WHERE id=${user}`
+  );
+
+  return { ...registration, whatsapp: connected === 1 ? { phoneNumber } : null };
 });

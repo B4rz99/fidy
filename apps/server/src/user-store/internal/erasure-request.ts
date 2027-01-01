@@ -1,12 +1,14 @@
 import { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
 import { Clock, Effect, Option, Schema } from "effect";
+import { findWithdrawalErasure } from "~/consent/consent-runtime";
 import { ErasureReference, ErasureRequest } from "~/erasure/model.pure";
 import { UserId } from "~/identity/model.pure";
 import { boundedJsonBody } from "~/http/http";
 import { RequestBodyPolicy } from "~/http/http-contract";
-import { preserveStoreAlarm, withStoreCapacity } from "~/runtime/sqlite/sqlite";
+import { type StoreAlarm, preserveStoreAlarm, withStoreCapacity } from "~/runtime/sqlite/sqlite";
 import { newId } from "~/secret-material/secret-material";
-import { readBoundWebSessionProof } from "~/web-session/web-session";
+import type { WebSessionId } from "~/web-session/model.pure";
+import { provesCarrierOrigin, readBoundWebSessionProof } from "~/web-session/web-session";
 
 const invalidStatus = 400;
 
@@ -32,6 +34,46 @@ const json = (status: number, body: unknown): Response =>
 
 const refused = (status: number): Response => json(status, { error: "erasure-unavailable" });
 
+const admitErasure = Effect.fnUntraced(function* ({
+  user,
+  session,
+  now,
+}: Readonly<{ user: UserId; session: Option.Option<WebSessionId>; now: number }>) {
+  const sql = yield* SqliteClient;
+
+  const inserted =
+    yield* sql`INSERT INTO erasure_requests(id,user_id,state,requested_at_ms,session_id,handoff_due_ms,observed_custody)
+    SELECT ${newId()},${user},'Draining',${now},${Option.getOrNull(session)},${now},json_object('whatsapp',whatsapp,'wompi',wompi,'resend',resend) FROM local_erasure_custody WHERE true ON CONFLICT(user_id) DO NOTHING RETURNING id`;
+
+  if (inserted.length > 0) {
+    yield* sql`UPDATE ingest_sample_decisions SET phase='removing',artifact=NULL,due_ms=${now} WHERE phase='approved' AND user_id=${user}`;
+  }
+});
+
+export const eraseUnrenewedUser = Effect.fn(function* (
+  storage: StoreAlarm,
+  owns: (id: string) => boolean
+) {
+  const erasure = yield* findWithdrawalErasure;
+
+  if (Option.isNone(erasure)) return { attempted: 0, failed: 0 };
+  const { user, erasesAtMs } = erasure.value;
+
+  if (!owns(user)) return { attempted: 0, failed: 1 };
+  const now = yield* Clock.currentTimeMillis;
+
+  if (now < erasesAtMs) {
+    yield* preserveStoreAlarm(storage, erasesAtMs);
+
+    return { attempted: 0, failed: 0 };
+  }
+
+  yield* admitErasure({ user, session: Option.none(), now });
+  yield* preserveStoreAlarm(storage, now);
+
+  return { attempted: 1, failed: 0 };
+}, withStoreCapacity("required"));
+
 export const requestLocalErasure = Effect.fn(
   function* ({
     request,
@@ -44,7 +86,7 @@ export const requestLocalErasure = Effect.fn(
     storage: DurableObjectStorage;
     owns: (id: string) => boolean;
   }>) {
-    if (request.headers.get("origin") !== origin) return refused(forbiddenStatus);
+    if (!provesCarrierOrigin({ request, browserOrigin: origin })) return refused(forbiddenStatus);
 
     if (request.method !== "POST") return refused(methodStatus);
 
@@ -79,13 +121,7 @@ export const requestLocalErasure = Effect.fn(
 
         if (Option.isNone(user) || !owns(user.value)) return refused(unauthorizedStatus);
 
-        const inserted =
-          yield* sql`INSERT INTO erasure_requests(id,user_id,state,requested_at_ms,session_id,handoff_due_ms,observed_custody)
-          SELECT ${newId()},${user.value},'Draining',${now},${binding},${now},json_object('whatsapp',whatsapp,'wompi',wompi,'resend',resend) FROM local_erasure_custody WHERE true ON CONFLICT(user_id) DO NOTHING RETURNING id`;
-
-        if (inserted.length > 0) {
-          yield* sql`UPDATE ingest_sample_decisions SET phase='removing',artifact=NULL,due_ms=${now} WHERE phase='approved' AND user_id=${user.value}`;
-        }
+        yield* admitErasure({ user: user.value, session: Option.some(binding), now });
 
         const [record] =
           yield* sql`SELECT id,handoff_due_ms FROM erasure_requests WHERE user_id=${user.value} AND session_id=${binding}`;

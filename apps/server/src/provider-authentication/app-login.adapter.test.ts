@@ -6,6 +6,7 @@ import {
   linkFixtureProviders,
   prepareFixtureUser,
 } from "~/web-session/app-login.test-fixture";
+import { sendAs } from "~/web-session/browser-session.test-fixture";
 import { native } from "~/test-support/user-store.test-fixture";
 import {
   type SheetProvider,
@@ -131,6 +132,39 @@ it.live(
       expect(yield* redemption(at, "app", loggedIn.value)).toStrictEqual([200, null]);
       expect(yield* routes(at)).toHaveLength(1);
     })
+);
+
+it.live("a User who withdrew Consent still logs in through the provider and reads their User", () =>
+  Effect.gen(function* () {
+    const at = yield* providers();
+    const identity = { subject: "apple-001", scenario: "valid" };
+    const signedUp = yield* nativeApple(at, { ...identity, scenario: "privateRelay" });
+    const userId = yield* pairedUser(at, signedUp.value);
+
+    yield* storageRows(
+      at.runtime,
+      { type: "UserStore", name: userId },
+      "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms,grant_record_id) SELECT '80000000-0000-4000-8000-000000000001',user_id,'processing_withdrawal',occurred_at_ms,id FROM consent_history WHERE record_type='processing_grant'"
+    );
+
+    const loggedIn = yield* nativeApple(at, identity, login);
+    const session = yield* field(yield* redeem(at, "app", loggedIn.value), "session");
+    const headers = { authorization: `Bearer ${session}` };
+
+    expect((yield* sendAs(at.runtime, "/user", { headers })).status).toBe(401);
+    expect((yield* sendAs(at.runtime, "/web/consent", { headers })).body).toContain("Revoked");
+
+    const answer = yield* sendAs(at.runtime, "/web/user", { headers });
+    const user = yield* Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown))(answer.body);
+
+    expect(user).toMatchObject({
+      id: userId,
+      logins: {
+        providers: [{ provider: "apple", contactEmail: "x7k2m9q4@privaterelay.appleid.com" }],
+        whatsapp: null,
+      },
+    });
+  })
 );
 
 it.live("a refused native Apple attempt cannot be completed with a valid token for its nonce", () =>

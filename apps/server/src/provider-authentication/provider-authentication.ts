@@ -5,6 +5,8 @@ export {
   linkLocalProvider,
 } from "~/provider-authentication/internal/local-link";
 
+export { listProviderLogins } from "~/provider-authentication/internal/logins";
+
 export { providerConfiguration } from "~/provider-authentication/internal/configuration";
 
 export {

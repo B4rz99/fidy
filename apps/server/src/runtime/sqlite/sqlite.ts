@@ -513,8 +513,10 @@ export const storeReadiness = Effect.fn(function* ({
   return Response.json({ workerVersionId: release, history: markers.map((row) => row.checksum) });
 });
 
+export type StoreAlarm = Pick<DurableObjectStorage, "getAlarm" | "setAlarm">;
+
 export const preserveStoreAlarm = Effect.fnUntraced(function* (
-  storage: DurableObjectStorage,
+  storage: StoreAlarm,
   instant: number
 ) {
   const earlier = yield* Effect.tryPromise(() => storage.getAlarm());

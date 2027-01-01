@@ -1,7 +1,7 @@
 import type { OpenAiEnvironment } from "~/ai/ai-contract";
 import { preflightRefusal, validateAdmission } from "./local-inference";
 import { observedReminderChoice, proactivityOfferOpen } from "~/insights/insights-runtime";
-import { withdrawThroughWhatsApp } from "~/consent/consent-runtime";
+import { armWithdrawalErasure, withdrawThroughWhatsApp } from "~/consent/consent-runtime";
 import { withdrawsConsent } from "~/consent/decisions.pure";
 import { OutboundHttpLive } from "~/outbound-http/outbound-http-runtime";
 import { whatsAppDirectSender } from "~/whatsapp/runtime";
@@ -133,12 +133,14 @@ const otherDecisionOpen = Effect.gen(function* () {
 
 const observedWithdrawal = Effect.fn(function* (
   event: WhatsAppTurnAdmission,
-  env: HostedTextEnvironment
+  env: HostedTextEnvironment,
+  storage: DurableObjectStorage
 ) {
   if (!withdrawsConsent(event.text)) return Option.none<Response>();
 
   const withdrawal = yield* otherDecisionOpen.pipe(
     Effect.flatMap((open) => withdrawThroughWhatsApp(event, open)),
+    Effect.tap(() => armWithdrawalErasure(storage)),
     withStoreCapacity("required")
   );
 
@@ -169,7 +171,7 @@ export const hostedText = Effect.fn(
       return channelReply(channelStatus.forbidden)({ status: "unauthenticated" });
     }
 
-    const withdrawal = yield* observedWithdrawal(event, env);
+    const withdrawal = yield* observedWithdrawal(event, env, storage);
 
     if (Option.isSome(withdrawal)) return withdrawal.value;
 

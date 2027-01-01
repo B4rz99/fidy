@@ -60,7 +60,11 @@ it("changes only the authorization request and the closing paragraph to connect 
 });
 
 it("pairs a withdrawal receipt with Revoked and with no other processing Consent status", () => {
-  const withdrawal = { reference: "10000000-0000-4000-8000-000000000001", occurredAtMs: 1 };
+  const withdrawal = {
+    reference: "10000000-0000-4000-8000-000000000001",
+    occurredAtMs: 1,
+    erasesAtMs: 2,
+  };
 
   const statuses = [
     { status: "Granted", decisionReference: "grant" },

@@ -48,8 +48,9 @@ The server declares canonical operations once. HTTP clients, MCP and hosted tool
 declarations and share owner behavior and authorization. Web, Mobile and CLI consume browser-safe
 contracts and published transport resources. Dedicated authentication, payment, privacy and delivery
 transports retain their own authority boundaries. WebSessions, PATs and OAuth agent grants remain
-distinct credentials. The app carries its WebSession as a bearer; web-session-only operations admit
-only the browser cookie carrier.
+distinct credentials. The app carries its WebSession as a bearer. Consent, the account read and
+whole-User erasure admit both WebSession carriers; other web-session-only operations admit only the
+carriers they declare.
 
 A slice's `internal/` directories are importable only from that slice; its other production files
 form its interface and may re-export private values. Domain code stays independent of native

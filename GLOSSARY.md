@@ -483,14 +483,17 @@ The legal term under Ley 1581 for the person a piece of personal data is about. 
 speaking about data-protection rights, never as a synonym for User.
 
 **ErasureRequest**:
-A freshly authenticated User decision to delete that User's application data in full, with deletion
-reapplied if a supported backup restores it. It immediately fences new admissions while existing
+The admitted decision to delete a User's application data in full, with deletion reapplied if a
+supported backup restores it. A freshly authenticated User makes it, or Fidy does when a User who
+withdrew processing Consent has not authorized again 30 days (30 × 24 hours) after that withdrawal;
+the second kind names no WebSession. It immediately fences new admissions while existing
 work drains and every outstanding upload is confirmed settled; an unknown write outcome can keep
 deletion pending indefinitely. Local deletion removes database records and User file prefixes.
 Completion additionally requires verified applicable external cleanup; processor acceptance alone
 is insufficient. A minimal independent marker protects restoration, without preserving User content
 or per-file locators. Deletion metadata expires after external completion and the supported backup
-horizon. Ordinary Transaction deletion and processing-Consent withdrawal have separate meanings.
+horizon. Ordinary Transaction deletion and processing-Consent withdrawal have separate meanings: a
+withdrawal only starts the 30 days, and renewal before erasure starts cancels them.
 _Avoid_: Delete-account flag, selective retention, withdrawal receipt, operator retention approval.
 
 **ErasureCustodyEvidence**:

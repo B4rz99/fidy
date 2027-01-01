@@ -24,6 +24,7 @@ export const fixtureConsent = ({
         withdrawal: {
           reference: "88000000-0000-4000-8000-000000000001",
           occurredAtMs: 1764000000000,
+          erasesAtMs: 1766592000000,
         },
       };
     case "demo":

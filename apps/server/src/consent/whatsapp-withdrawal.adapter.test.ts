@@ -1,8 +1,9 @@
 import { it } from "@effect/vitest";
-import { Effect } from "effect";
+import { Clock, Effect, Option, Schema } from "effect";
 import { afterEach, beforeEach, expect, vi } from "vitest";
+import { whatsappSignupDisclosure } from "./operations";
 import { type InProcessUser, at, openUsers } from "~/insights/in-process-user.test-fixture";
-import { alice } from "~/test-support/financial-user-store.test-fixture";
+import { alice, bob } from "~/test-support/financial-user-store.test-fixture";
 
 const signedUpAt = "2026-10-14T15:00:00.000Z";
 
@@ -139,5 +140,206 @@ it.live("records nothing once Erasure starts", () =>
 
     expect(withdrawals(user)).toEqual([]);
     expect(user.sent("text")).toEqual([]);
+  })
+);
+
+const withdrawnAt = "2026-10-14T15:05:00.000Z";
+
+const lastMoment = "2026-11-13T15:04:59.999Z";
+
+const deadline = "2026-11-13T15:05:00.000Z";
+
+const renewedAt = "2026-11-10T15:00:00.000Z";
+
+const withdrawnAgainAt = "2026-11-12T15:00:00.000Z";
+
+const secondDeadline = "2026-12-12T15:00:00.000Z";
+
+const openPair = Effect.gen(function* () {
+  const join = yield* openUsers();
+  const user = yield* join(alice);
+  const other = yield* join(bob);
+  yield* at(withdrawnAt);
+
+  return { user, other };
+}).pipe(Effect.orDie);
+
+const Standing = Schema.Struct({
+  status: Schema.String,
+  decisionReference: Schema.optionalKey(Schema.String),
+  withdrawal: Schema.NullOr(
+    Schema.Struct({ reference: Schema.String, occurredAtMs: Schema.Int, erasesAtMs: Schema.Int })
+  ),
+});
+
+const standingOf = Effect.fn(function* (user: InProcessUser) {
+  const answer = yield* user.call("GET", "/web/consent");
+  expect(answer.status).toBe(200);
+
+  return yield* Schema.decodeUnknownEffect(Standing)(answer.body);
+}, Effect.orDie);
+
+const withdrawOnWeb = Effect.fn(function* (user: InProcessUser) {
+  const { decisionReference } = yield* standingOf(user);
+
+  const answer = yield* user.call("POST", "/web/consent/withdraw", {
+    confirm: true,
+    decisionReference,
+  });
+
+  expect(answer.status).toBe(200);
+
+  return yield* Schema.decodeUnknownEffect(Standing)(answer.body);
+}, Effect.orDie);
+
+const freshRenewal = Effect.fn(function* (user: InProcessUser) {
+  const { withdrawal } = yield* standingOf(user);
+  const [grant] = user.sql("SELECT id FROM consent_history WHERE record_type='processing_grant'");
+  user.sql(
+    "UPDATE web_sessions SET created_at_ms=?1,fresh_until_ms=?1+600000,idle_expires_at_ms=?1+7776000000,hard_expires_at_ms=?1+7776000000",
+    yield* Clock.currentTimeMillis
+  );
+
+  return {
+    confirm: true,
+    withdrawalReference: withdrawal?.reference,
+    authorizationReference: grant?.["id"],
+    disclosureSha256: whatsappSignupDisclosure().contentSha256,
+  };
+}, Effect.orDie);
+
+const renewOnWeb = Effect.fn(function* (user: InProcessUser) {
+  const renewal = yield* freshRenewal(user);
+
+  return (yield* user.call("POST", "/web/consent/renew", renewal)).status;
+}, Effect.orDie);
+
+const erasures = (user: InProcessUser): ReadonlyArray<unknown> =>
+  user.sql("SELECT requested_at_ms AS at,session_id AS session FROM erasure_requests");
+
+it.live.each([
+  { from: "the web", withdraw: withdrawOnWeb },
+  {
+    from: "WhatsApp",
+    withdraw: (user: InProcessUser): ReturnType<typeof withdrawOnWeb> =>
+      user.say("No acepto").pipe(Effect.andThen(standingOf(user))),
+  },
+])("erases a User exactly 30 days after they withdraw from $from and nobody else", ({ withdraw }) =>
+  Effect.gen(function* () {
+    const { user, other } = yield* openPair;
+    expect((yield* withdraw(user)).withdrawal).toMatchObject({
+      occurredAtMs: Date.parse(withdrawnAt),
+      erasesAtMs: Date.parse(deadline),
+    });
+
+    yield* at(lastMoment);
+    expect(yield* user.alarm).toEqual(Option.some(Date.parse(deadline)));
+    expect(erasures(user)).toEqual([]);
+    expect((yield* standingOf(user)).status).toBe("Revoked");
+
+    yield* at(deadline);
+    yield* user.work;
+    expect(erasures(user)).toEqual([{ at: Date.parse(deadline), session: null }]);
+    expect((yield* user.call("GET", "/web/consent")).status).toBe(401);
+    expect(erasures(other)).toEqual([]);
+    expect((yield* standingOf(other)).status).toBe("Granted");
+  })
+);
+
+it.live("keeps one ErasureRequest when the alarm runs again after the deadline", () =>
+  Effect.gen(function* () {
+    const { user } = yield* openPair;
+    yield* withdrawOnWeb(user);
+    yield* at(deadline);
+    yield* user.work;
+    const first = user.sql("SELECT id,requested_at_ms FROM erasure_requests");
+    expect(first).toHaveLength(1);
+    expect(user.sql("SELECT handoff_due_ms AS due FROM erasure_requests")).toEqual([{ due: null }]);
+
+    yield* at("2026-11-13T15:05:30.000Z");
+    yield* user.alarm;
+    expect(yield* user.alarm).toEqual(Option.none());
+    expect(user.sql("SELECT id,requested_at_ms FROM erasure_requests")).toEqual(first);
+  })
+);
+
+it.live("leaves the ErasureRequest a User made before the deadline as it was", () =>
+  Effect.gen(function* () {
+    const { user } = yield* openPair;
+    yield* withdrawOnWeb(user);
+    user.sql(
+      "INSERT INTO erasure_requests(id,user_id,state,requested_at_ms,session_id) VALUES('erase',?,'Draining',?,?)",
+      user.id,
+      Date.parse(withdrawnAt),
+      alice.session
+    );
+    yield* at(deadline);
+    yield* user.work;
+    expect(erasures(user)).toEqual([{ at: Date.parse(withdrawnAt), session: alice.session }]);
+  })
+);
+
+it.live("counts 30 days from the latest withdrawal once the User authorizes again", () =>
+  Effect.gen(function* () {
+    const { user } = yield* openPair;
+    yield* withdrawOnWeb(user);
+    yield* at(renewedAt);
+    expect(yield* renewOnWeb(user)).toBe(200);
+    yield* at(withdrawnAgainAt);
+    expect((yield* withdrawOnWeb(user)).withdrawal?.erasesAtMs).toBe(Date.parse(secondDeadline));
+
+    yield* at(deadline);
+    yield* user.work;
+    yield* at("2026-12-12T14:59:59.999Z");
+    yield* user.alarm;
+    expect(erasures(user)).toEqual([]);
+
+    yield* at(secondDeadline);
+    yield* user.work;
+    expect(erasures(user)).toEqual([{ at: Date.parse(secondDeadline), session: null }]);
+  })
+);
+
+it.live("keeps a User who authorizes again before the deadline", () =>
+  Effect.gen(function* () {
+    const { user } = yield* openPair;
+    yield* withdrawOnWeb(user);
+    yield* at(lastMoment);
+    expect(yield* renewOnWeb(user)).toBe(200);
+    yield* at(deadline);
+    yield* user.work;
+    expect(erasures(user)).toEqual([]);
+    expect((yield* standingOf(user)).status).toBe("Granted");
+  })
+);
+
+const meetDeadline = Effect.gen(function* () {
+  const { user } = yield* openPair;
+  yield* withdrawOnWeb(user);
+  yield* at(deadline);
+  const renewal = yield* freshRenewal(user);
+
+  return { user, renew: user.call("POST", "/web/consent/renew", renewal) };
+});
+
+it.live("keeps the data when a renewal commits at the deadline before the alarm", () =>
+  Effect.gen(function* () {
+    const { user, renew } = yield* meetDeadline;
+    expect((yield* renew).status).toBe(200);
+    yield* user.alarm;
+    expect(erasures(user)).toEqual([]);
+    expect((yield* standingOf(user)).status).toBe("Granted");
+  })
+);
+
+it.live("refuses a renewal once the alarm has started the erasure at the deadline", () =>
+  Effect.gen(function* () {
+    const { user, renew } = yield* meetDeadline;
+    yield* user.alarm;
+    expect(erasures(user)).toHaveLength(1);
+    expect((yield* renew).status).toBe(401);
+    expect(
+      user.sql("SELECT 1 FROM consent_history WHERE record_type='processing_renewal'")
+    ).toEqual([]);
   })
 );
