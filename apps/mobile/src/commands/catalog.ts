@@ -2,6 +2,20 @@ import { Effect, Match, Option, Predicate, Schema } from "effect";
 import { AppLockCommand, AppLockState } from "@/features/app-lock/contract";
 import { AppLockModel } from "@/features/app-lock/model";
 import {
+  type AnswerChange,
+  type AskToForget,
+  AssistantCommand,
+  AssistantState,
+  AssistantView,
+  type DraftMessage,
+  type FollowLink,
+  type ListConversations,
+  type OpenCard,
+  type OpenConversation,
+} from "@/features/assistant/contract";
+import { AssistantModel } from "@/features/assistant/model";
+import { assistantViewAtom } from "@/features/assistant/presentation";
+import {
   type AcceptConsent,
   AuthenticationCommand,
   AuthenticationState,
@@ -151,6 +165,7 @@ export const AppCommand = Schema.Union([
   ...UploadCommand.members,
   ...BudgetsCommand.members,
   ...RecurringScreenCommand.members,
+  ...AssistantCommand.members,
 ]);
 
 export type AppCommand = typeof AppCommand.Type;
@@ -183,6 +198,8 @@ export const AppState = Schema.Struct({
   recurringView: Schema.OptionFromNullOr(RecurringView),
   recurringFormView: Schema.OptionFromNullOr(RecurringFormView),
   recurringWindowView: Schema.OptionFromNullOr(RecurringWindowView),
+  assistant: AssistantState,
+  assistantView: Schema.OptionFromNullOr(AssistantView),
   openedPage: Schema.OptionFromNullOr(Schema.String),
 });
 
@@ -206,6 +223,7 @@ export type AppServices =
   | UploadModel
   | BudgetsModel
   | RecurringModel
+  | AssistantModel
   | AuthenticationModel;
 
 const settle = Effect.gen(function* () {
@@ -216,6 +234,9 @@ const settle = Effect.gen(function* () {
   const reviews = yield* NeedsReviewModel;
   const budgets = yield* BudgetsModel;
   const recurring = yield* RecurringModel;
+  const assistant = yield* AssistantModel;
+
+  if (Predicate.isTagged(route, "asistente")) yield* assistant.ensureLoaded;
 
   if (Predicate.isTagged(route, "inicio")) yield* dashboard.ensureLoaded;
 
@@ -263,6 +284,8 @@ const settle = Effect.gen(function* () {
     recurringView: registry.get(recurringViewAtom),
     recurringFormView: registry.get(recurringFormViewAtom),
     recurringWindowView: registry.get(recurringWindowViewAtom),
+    assistant: yield* assistant.state,
+    assistantView: registry.get(assistantViewAtom),
   };
 });
 
@@ -401,6 +424,28 @@ const recurringActions = Effect.map(RecurringModel, (recurring) => ({
   "close-recurring": (): Effect.Effect<void> => recurring.closeForm,
 }));
 
+const assistantActions = Effect.map(AssistantModel, (assistant) => ({
+  "message-draft": ({ text }: typeof DraftMessage.Type): Effect.Effect<void> =>
+    assistant.write(text),
+  "send-message": (): Effect.Effect<void> => assistant.send,
+  "retry-message": (): Effect.Effect<void> => assistant.retry,
+  "answer-change": ({ accepted }: typeof AnswerChange.Type): Effect.Effect<void> =>
+    assistant.answerChange(accepted),
+  conversation: ({ id }: typeof OpenConversation.Type): Effect.Effect<void> =>
+    assistant.openConversation(id),
+  conversations: ({ all }: typeof ListConversations.Type): Effect.Effect<void> =>
+    assistant.listAll(all),
+  "ask-forget-conversation": ({ id }: typeof AskToForget.Type): Effect.Effect<void> =>
+    assistant.askToForget(id),
+  "forget-conversation": (): Effect.Effect<void> => assistant.forget,
+  "retry-forget-conversation": (): Effect.Effect<void> => assistant.retryForget,
+  "hide-forget-failure": (): Effect.Effect<void> => assistant.hideForgetFailure,
+  "open-card": ({ link }: typeof OpenCard.Type): Effect.Effect<void> => assistant.openCard(link),
+  "follow-link": ({ link }: typeof FollowLink.Type): Effect.Effect<void> =>
+    assistant.followLink(link),
+  "hide-copy-failure": (): Effect.Effect<void> => assistant.hideCopyFailure,
+}));
+
 const openRoute = Effect.fnUntraced(function* (route: AppRoute) {
   yield* (yield* QuickRecordModel).openDetail(Option.none());
   yield* (yield* Navigator).open(route);
@@ -410,6 +455,7 @@ const openRoute = Effect.fnUntraced(function* (route: AppRoute) {
   yield* (yield* UploadModel).followRoute(route);
   yield* (yield* BudgetsModel).followRoute(route);
   yield* (yield* RecurringModel).followRoute(route);
+  yield* (yield* AssistantModel).followRoute(route);
 });
 
 const refreshRoute = Effect.fnUntraced(function* (route: AppRoute) {
@@ -418,8 +464,10 @@ const refreshRoute = Effect.fnUntraced(function* (route: AppRoute) {
   const reviews = yield* NeedsReviewModel;
   const budgets = yield* BudgetsModel;
   const recurring = yield* RecurringModel;
+  const assistant = yield* AssistantModel;
 
   yield* Match.value(route).pipe(
+    Match.tag("asistente", () => assistant.refresh),
     Match.tag("movimientos", () => Effect.andThen(transactions.refresh, reviews.refresh)),
     Match.tag("por-revisar", () => reviews.refresh),
     Match.tag("presupuestos", () => Effect.andThen(budgets.refresh, recurring.refresh)),
@@ -433,6 +481,8 @@ const loadMoreAt = Effect.fnUntraced(function* (route: AppRoute) {
   const { window } = yield* uploads.state;
 
   if (Option.exists(window, Predicate.isTagged("Recorded"))) return yield* uploads.loadMore;
+
+  if (Predicate.isTagged(route, "asistente")) return yield* (yield* AssistantModel).loadMore;
 
   yield* Predicate.isTagged(route, "movimientos")
     ? (yield* TransactionsModel).loadMore
@@ -483,6 +533,7 @@ export const runCommand = Effect.fn("AppCommand.run")(function* (
       ...(yield* uploadActions),
       ...(yield* budgetActions),
       ...(yield* recurringActions),
+      ...(yield* assistantActions),
       record: () => quickRecord.record,
       "retry-recording": () => quickRecord.retry,
       "hide-failure": ({ retryKey }) => quickRecord.hideFailure(retryKey),

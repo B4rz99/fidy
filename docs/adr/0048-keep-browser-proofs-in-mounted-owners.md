@@ -30,8 +30,8 @@ submission with an uncertain outcome may use the same request identity inside it
 authorization lifetime without requesting another OTP. A Nequi bearer is borrowed only within its
 consumer and cleared on every exit. Authority to use a source cannot establish payment settlement.
 
-The hosted conversation is mounted across independently authorized product routes. A visibility
-receipt follows commit of the precise reply text in an active, visible document. Unresolved work
+The browser's hosted conversation is mounted across independently authorized product routes. Its
+visibility receipt follows commit of the precise reply text in an active, visible document. Unresolved work
 blocks new submissions. Acceptance clears the disabled draft without claiming visible delivery.
 
 The DaviPlata recurring adapter fixes the document kind to `CC`, the only kind evidenced for the

@@ -9,12 +9,14 @@ import {
 import {
   defaultCompactionMaximumTokens,
   defaultCompactionTriggerTokens,
+  limitDay,
   shouldCompactConversation,
 } from "~/agent/decisions.pure";
 import type { HostedInferenceError, HostedInferenceService } from "~/hosted-inference/declarations";
 import type { SqlClient } from "effect/sql";
 import type { StoreCapacity } from "~/runtime/sqlite/sqlite-contract";
 import { withStoreCapacity } from "~/runtime/sqlite/sqlite";
+import { isHostedConfirmationAttempt } from "./hosted-confirmation";
 import { type LocalTurn } from "./local-turn";
 import { liveTurn } from "./local-turn-store";
 import { AgentUnavailable } from "~/agent/agent-contract";
@@ -24,11 +26,9 @@ const maximumRetainedEntries = 200;
 const maximumRetainedBytes = 2 * defaultCompactionTriggerTokens;
 
 const modelEntry = (entry: TranscriptEntry): TranscriptEntry =>
-  Predicate.isTagged(entry, "UserTranscriptEntry") && entry.text.startsWith("CONFIRMAR ")
+  Predicate.isTagged(entry, "UserTranscriptEntry") && isHostedConfirmationAttempt(entry.text)
     ? { ...entry, text: TranscriptText.make("Confirmé la operación revisada.") }
     : entry;
-
-const dayMs = 86400000;
 
 export const continuity = Effect.fn(function* (
   turn: LocalTurn,
@@ -79,10 +79,10 @@ const reserve = Effect.fn(function* (turn: LocalTurn) {
     sql = yield* SqliteClient;
 
   yield* liveTurn(turn, now);
-  const day = Math.floor(now / dayMs) * dayMs;
+  const { startsAt } = limitDay(now);
 
   const granted =
-    yield* sql`INSERT INTO hosted_compaction_budgets(user_id,day_ms,used) VALUES(${turn.user_id},${day},1) ON CONFLICT(user_id,day_ms) DO UPDATE SET used=used+1 WHERE used<3 RETURNING 1`;
+    yield* sql`INSERT INTO hosted_compaction_budgets(user_id,day_ms,used) VALUES(${turn.user_id},${startsAt},1) ON CONFLICT(user_id,day_ms) DO UPDATE SET used=used+1 WHERE used<3 RETURNING 1`;
 
   return granted.length === 1;
 });

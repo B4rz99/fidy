@@ -80,6 +80,8 @@ import {
   shownRecurringAtom,
 } from "./state";
 
+export { frequencyLabels, uncategorizedEmoji } from "./labels";
+
 type Registry = AtomRegistry.AtomRegistry;
 
 type Deps = Readonly<{
@@ -190,34 +192,33 @@ const inTurn = (deps: Deps): Effect.Effect<void> =>
     yield* Fiber.await(fiber);
   });
 
-const changeMonth = Effect.fn("RecurringModel.changeMonth")(function* (deps: Deps, offset: number) {
+const showMonth = Effect.fn("RecurringModel.showMonth")(function* (deps: Deps, shown: string) {
   const registry = yield* deps.owner.registry;
+  const month = RecurringMonth.makeOption(shown);
   const user = signedIn(registry);
-
-  const month = monthOf(registry.get(recurringAtom)).pipe(
-    Option.map((shown) => monthFrom({ day: `${shown}-01`, months: offset }).slice(0, monthLength)),
-    Option.flatMap(RecurringMonth.makeOption)
-  );
 
   if (Option.isNone(month) || Option.isNone(user)) return;
 
-  yield* showMonth(deps, registry, { month: month.value, timeZone: user.value.timeZone });
-});
-
-const showMonth = Effect.fnUntraced(function* (
-  deps: Deps,
-  registry: Registry,
-  { month, timeZone }: Readonly<{ month: string; timeZone: string }>
-) {
-  const current = yield* currentMonth(timeZone);
+  const current = yield* currentMonth(user.value.timeZone);
 
   yield* write(deps, registry, () => ({ picked: Option.none() }));
   yield* deps.owner.writeIfCurrent(
     registry,
     chosenMonthAtom,
-    Option.liftPredicate(month, (chosen) => chosen !== current)
+    Option.filter(month, (chosen) => chosen !== current)
   );
   yield* inTurn(deps);
+});
+
+const changeMonth = Effect.fn("RecurringModel.changeMonth")(function* (deps: Deps, offset: number) {
+  const shown = monthOf((yield* deps.owner.registry).get(recurringAtom));
+
+  if (Option.isNone(shown)) return;
+
+  yield* showMonth(
+    deps,
+    monthFrom({ day: `${shown.value}-01`, months: offset }).slice(0, monthLength)
+  );
 });
 
 const followMonth = (deps: Deps): Effect.Effect<void> =>
@@ -589,7 +590,7 @@ const create = (deps: Deps, { registry, state }: Place, form: RecurringForm): Ef
 
     yield* leaveForm(deps);
     yield* submitAtOnce(deps, { registry, state }, [created.value]);
-    yield* showMonth(deps, registry, { month: form.draft.day.slice(0, monthLength), timeZone });
+    yield* showMonth(deps, form.draft.day.slice(0, monthLength));
     yield* FiberHandle.awaitEmpty(deps.loading);
   });
 
@@ -660,6 +661,7 @@ export class RecurringModel extends Context.Service<
     readonly hideFailure: Effect.Effect<void>;
     readonly revealFailures: Effect.Effect<void>;
     readonly changeMonth: (offset: number) => Effect.Effect<void>;
+    readonly showMonth: (month: string) => Effect.Effect<void>;
     readonly pickDay: (day: Option.Option<string>) => Effect.Effect<void>;
     readonly openForm: (payment: Option.Option<string>) => Effect.Effect<void>;
     readonly edit: (changes: RecurringDraftChanges) => Effect.Effect<void>;
@@ -717,6 +719,7 @@ export class RecurringModel extends Context.Service<
       hideFailure: failuresShown(deps, false),
       revealFailures: failuresShown(deps, true),
       changeMonth: (offset) => changeMonth(deps, offset),
+      showMonth: (month) => showMonth(deps, month),
       pickDay: (picked) =>
         Effect.flatMap(owner.registry, (registry) =>
           write(deps, registry, () => ({ picked }))

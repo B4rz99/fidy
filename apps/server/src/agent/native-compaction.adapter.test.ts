@@ -17,9 +17,9 @@ const idleMs = 900_000;
 
 const requestRefillMs = 60_000;
 
-const day = Date.parse("2026-12-10T00:00:00Z");
+const day = Date.parse("2026-12-10T05:00:00Z");
 
-const nextDay = Date.parse("2026-12-11T00:00:00Z");
+const nextDay = Date.parse("2026-12-11T05:00:00Z");
 
 const firstSession = "24460000-0000-4000-8000-000000000001";
 
@@ -229,7 +229,7 @@ it.effect.each([
   })
 );
 
-it.effect("shares three Compaction attempts a UTC day between Sessions", () =>
+it.effect("shares three Compaction attempts a day in Bogotá between Sessions", () =>
   Effect.gen(function* () {
     const turns = yield* longConversation(short);
     yield* turns.compaction("invalid");

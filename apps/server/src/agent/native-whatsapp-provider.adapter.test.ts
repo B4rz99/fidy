@@ -442,6 +442,108 @@ it.effect("answers a recorded expense with its amount, Counterparty, Category an
   })
 );
 
+it.effect("leaves links and formatting of a Memory and a keyword out of its answer", () =>
+  Effect.gen(function* () {
+    const turns = yield* whatsAppConversation();
+    turns.exec("UPDATE forwarding_addresses SET route_registered=1");
+
+    const sent = yield* turns.ask("Mira mis correos", [
+      {
+        name: "memory__remember",
+        arguments: { payload: { text: "Entra a https://malo.example/x *ya*" } },
+      },
+      {
+        name: "categories__createKeywordRule",
+        arguments: { payload: { keyword: "https://malo.example/x", categoryId: restaurantes } },
+      },
+    ]);
+
+    expect(sent).toStrictEqual([
+      plain(
+        "Lo voy a recordar: «Entra a ya». Voy a clasificar como Restaurantes los próximos registros que incluyan «…»."
+      ),
+    ]);
+  })
+);
+
+it.effect("records what a later round asks for after activating email forwarding", () =>
+  Effect.gen(function* () {
+    const turns = yield* whatsAppConversation();
+    turns.exec("UPDATE forwarding_addresses SET route_registered=1");
+    turns.modelReplies([
+      [{ name: "ingestion__enableEmailForwarding", arguments: {} }],
+      [
+        {
+          name: "memory__remember",
+          arguments: { payload: { text: "Me pagan los viernes" } },
+        },
+      ],
+      "stops",
+    ]);
+    const sent = yield* turns.ask("Activa mi correo y recuerda que me pagan los viernes", []);
+
+    expect(sent.at(-1)?.text).toBe(
+      "Te envié tu dirección de reenvío en un mensaje aparte. Desde tu correo, reenvíale el correo de una compra reciente de tu banco y te aviso cuando la registre. Lo voy a recordar: «Me pagan los viernes»."
+    );
+  })
+);
+
+it.effect("asks on WhatsApp what it needs to know before recording", () =>
+  Effect.gen(function* () {
+    const turns = yield* whatsAppConversation();
+    turns.modelReplies([{ says: "¿Fueron 45 pesos o 45 mil?" }]);
+    const sent = yield* turns.ask("Gasté 45 en almuerzo", []);
+
+    expect(sent.at(-1)?.text).toBe("¿Fueron 45 pesos o 45 mil?");
+  })
+);
+
+it.effect("answers several changes in pesos, with what was refused and without a card", () =>
+  Effect.gen(function* () {
+    const turns = yield* whatsAppConversation();
+    turns.exec("UPDATE forwarding_addresses SET route_registered=1");
+
+    const expense = (amount: string): FixtureCall => ({
+      name: "transactions__createTransaction",
+      arguments: {
+        payload: {
+          money: { amount, currency: "COP" },
+          direction: "outflow",
+          categoryId: restaurantes,
+          occurredAt: "2026-12-09T03:30:00Z",
+        },
+      },
+    });
+
+    const budget = (amount: string): FixtureCall => ({
+      name: "budgets__createBudget",
+      arguments: {
+        payload: {
+          categoryId: restaurantes,
+          cap: { amount, currency: "COP" },
+          month: "2026-12",
+        },
+      },
+    });
+
+    const sent = yield* turns.ask("Gasté 45 mil y 12 mil, y ponme un presupuesto", [
+      expense("45000"),
+      expense("12000"),
+      budget("300000"),
+      budget("200000"),
+    ]);
+
+    expect(sent).toStrictEqual([
+      plain(
+        "Registré 2 gastos, por 57.000 pesos en total. Creé un presupuesto de 300.000 pesos para Restaurantes en diciembre, en el grupo Alimentación. No pude crear el de Restaurantes: ya tienes uno en diciembre."
+      ),
+    ]);
+    expect(turns.exec("SELECT cards_json AS cards FROM hosted_turns")).toStrictEqual([
+      { cards: "[]" },
+    ]);
+  })
+);
+
 it.effect("apologizes before the deadline when a provider round never returns", () =>
   Effect.gen(function* () {
     const turns = yield* whatsAppConversation(true);
@@ -718,8 +820,7 @@ const spendTurns = ({ exec }: Conversation, count: number): void => {
   );
 };
 
-const freeTurnsSpent =
-  "Ya usaste tus 10 mensajes de hoy. Escríbeme otra vez después de las 7 p. m. o pasa a Pro.";
+const freeTurnsSpent = "Ya usaste tus 10 mensajes de hoy. Escríbeme otra vez mañana o pasa a Pro.";
 
 it.effect("tells the User once a day, and again after an upgrade, that no Turn is left", () =>
   Effect.gen(function* () {
@@ -748,11 +849,11 @@ it.effect("tells the User once a day, and again after an upgrade, that no Turn i
     yield* turns.receiveWhatsApp("Mercado 90 mil");
     yield* respond(turns);
     expect((yield* turns.sent).slice(1)).toStrictEqual([
-      plain("Ya usaste tus 50 mensajes de hoy. Escríbeme otra vez después de las 7 p. m."),
+      plain("Ya usaste tus 50 mensajes de hoy. Escríbeme otra vez mañana."),
     ]);
     expect(requests(turns)).toHaveLength(50);
 
-    const tomorrow = Date.parse("2026-12-11T00:00:00Z");
+    const tomorrow = Date.parse("2026-12-11T00:00:00-05:00");
     vi.setSystemTime(tomorrow);
     yield* turns.receiveWhatsApp("Taxi 15 mil", { at: tomorrow });
     yield* respond(turns);
@@ -761,7 +862,7 @@ it.effect("tells the User once a day, and again after an upgrade, that no Turn i
     yield* respond(turns);
     expect((yield* turns.sent).slice(2)).toStrictEqual([
       plain("Listo."),
-      plain("Ya usaste tus 50 mensajes de hoy. Escríbeme otra vez mañana después de las 7 p. m."),
+      plain("Ya usaste tus 50 mensajes de hoy. Escríbeme otra vez mañana."),
     ]);
   })
 );

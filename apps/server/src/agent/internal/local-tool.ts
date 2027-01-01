@@ -1,4 +1,9 @@
-import { type ConfirmationRead, describeConfirmation } from "./confirmation-description";
+import {
+  type ConfirmationRead,
+  type Context,
+  describeConfirmation,
+} from "./confirmation-description";
+import { reviewCard } from "./confirmation-facts";
 import { meterHistory } from "./local-history";
 import { stageChallenge } from "./local-challenge";
 import {
@@ -116,7 +121,7 @@ const channelContext = (
   });
 };
 
-const describeChange = Effect.fnUntraced(function* (
+export const changeContext = Effect.fnUntraced(function* (
   { turn, storage, catalog: allowed }: Action,
   current: number
 ) {
@@ -142,7 +147,7 @@ const describeChange = Effect.fnUntraced(function* (
         Effect.catchIf(isCanonicalRejection, (rejection) =>
           Effect.logDebug({
             component: "agent",
-            operation: "describeChange",
+            operation: "readForAnswer",
             outcome: rejection.code,
           }).pipe(Effect.as(Option.none<Schema.Json>()))
         )
@@ -151,18 +156,33 @@ const describeChange = Effect.fnUntraced(function* (
       Effect.tapError(() =>
         Effect.logWarning({
           component: "agent",
-          operation: "describeChange",
+          operation: "readForAnswer",
           outcome: "undescribed",
         })
       ),
       Effect.orElseSucceed(() => Option.none())
     );
 
+  return { timeZone: user.timeZone, read } satisfies Context;
+});
+
+const describeChange = Effect.fnUntraced(function* (action: Action, current: number) {
+  const context = yield* changeContext(action, current);
+
   return (
     operation: string,
     input: Schema.Json
   ): Effect.Effect<Option.Option<string>, never, SqliteClient> =>
-    describeConfirmation({ context: { timeZone: user.timeZone, read }, operation, input });
+    describeConfirmation({ context, operation, input });
+});
+
+export const reviewedChange = Effect.fn(function* (
+  { operation, params }: HostedTextToolCall,
+  action: Action
+) {
+  const context = yield* changeContext(action, yield* Clock.currentTimeMillis);
+
+  return yield* reviewCard({ context, operation, input: params });
 });
 
 const confirmationFacts = Effect.fnUntraced(function* (

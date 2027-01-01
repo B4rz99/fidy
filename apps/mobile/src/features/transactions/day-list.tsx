@@ -8,8 +8,7 @@ import { Overline } from "@/ui/overline";
 import { useStacked } from "@/ui/stacked";
 import { Amount, Text } from "@/ui/text";
 import { spacing } from "@/ui/tokens";
-import { type FeedRow, feedDays } from "./contract";
-import { signedAmount } from "./presentation";
+import { type FeedRow, feedDays, signedAmount } from "./contract";
 
 const wideAmountLength = 18;
 

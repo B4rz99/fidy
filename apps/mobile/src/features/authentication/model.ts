@@ -32,6 +32,7 @@ import {
   Cancelled,
   type Choosing,
   ChoosingSignup,
+  Clipboard,
   CodeExpired,
   CodeRefused,
   type ConsentDisclosure,
@@ -43,7 +44,6 @@ import {
   type Intent,
   type Provider,
   type ProviderSurfaces,
-  RecoveryClipboard,
   RecoveryCode,
   Refused,
   SessionEnded,
@@ -469,10 +469,7 @@ const openPolicyWith = (owner: Owner, pages: ExternalPage["Service"]): Effect.Ef
       .pipe(Effect.catch(logOpenFailure("The privacy policy")));
   }).pipe(Effect.withSpan("AuthenticationModel.openPolicy"));
 
-const copyRecoveryCodeWith = (
-  owner: Owner,
-  clipboard: RecoveryClipboard["Service"]
-): Effect.Effect<void> =>
+const copyRecoveryCodeWith = (owner: Owner, clipboard: Clipboard["Service"]): Effect.Effect<void> =>
   Effect.gen(function* () {
     const registry = yield* owner.registry;
     const code = registry.get(recoveryCodeAtom);
@@ -517,7 +514,7 @@ export class AuthenticationModel extends Context.Service<
     const transport = yield* BearerTransport;
     const attempts = yield* FiberHandle.make<void, never>();
     const pages = yield* ExternalPage;
-    const clipboard = yield* RecoveryClipboard;
+    const clipboard = yield* Clipboard;
 
     const client = yield* HttpApiClient.makeWith(AppLoginApi, {
       httpClient: transport.anonymous,

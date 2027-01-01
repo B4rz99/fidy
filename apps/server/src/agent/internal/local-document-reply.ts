@@ -58,7 +58,10 @@ export const refuseDocument = Effect.fn(function* (
 ) {
   const sql = yield* SqliteClient;
   yield* sql`UPDATE hosted_turns SET state='running' WHERE id=${turn.id} AND user_id=${turn.user_id} AND state='queued'`;
-  yield* preserveStoreAlarm(storage, yield* propose(turn, refusalText[refusal], 1));
+  yield* preserveStoreAlarm(
+    storage,
+    yield* propose(turn, { text: refusalText[refusal], iteration: 1, cards: [] })
+  );
 });
 
 export const retainOrigin = Effect.fn(function* (
@@ -139,7 +142,7 @@ export const documentReply = Effect.fn(function* (
     }
   }
 
-  yield* preserveStoreAlarm(storage, yield* propose(turn, text, 1));
+  yield* preserveStoreAlarm(storage, yield* propose(turn, { text, iteration: 1, cards: [] }));
 
   return true;
 });

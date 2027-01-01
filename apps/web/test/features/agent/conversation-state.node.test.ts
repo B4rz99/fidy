@@ -49,12 +49,13 @@ const unreadable: Answer = {
   afterSeconds: 0,
 };
 
-const plainReply = answer({ text: "Hola", turnId, receipt: "a".repeat(64) });
+const plainReply = answer({ text: "Hola", turnId, receipt: "a".repeat(64), cards: [] });
 
 const changeReply = answer({
   text: "¿Registro el café?",
   turnId,
   receipt: "a".repeat(64),
+  cards: [],
   confirmation: { command },
 });
 

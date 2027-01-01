@@ -2,9 +2,7 @@ import { type JSX, useState } from "react";
 import { TextInput, View } from "react-native";
 import { focusInput } from "./focus-input";
 import { usePalette } from "./theme";
-import { largestFontScale, rounded, spacing, typography } from "./tokens";
-
-const focusRing = 2;
+import { focusRing, largestFontScale, rounded, spacing, typography } from "./tokens";
 
 const fieldPadding = 11;
 

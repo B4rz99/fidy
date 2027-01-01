@@ -1,6 +1,5 @@
 import {
   AuthenticationProviderSchema,
-  type BackupRecoveryCode,
   StartedBrowserLoginPairing,
   type appProviderPaths,
 } from "@fidy/server/client";
@@ -165,15 +164,13 @@ export class ExternalPage extends Context.Service<
   { readonly open: (url: string) => Effect.Effect<void, NativeActionFailed> }
 >()("@fidy/mobile/features/authentication/contract/ExternalPage") {}
 
-export class RecoveryClipboard extends Context.Service<
-  RecoveryClipboard,
+export class Clipboard extends Context.Service<
+  Clipboard,
   {
-    readonly copy: (
-      code: Redacted.Redacted<BackupRecoveryCode>
-    ) => Effect.Effect<void, NativeActionFailed>;
+    readonly copy: (text: Redacted.Redacted<string>) => Effect.Effect<void, NativeActionFailed>;
   }
->()("@fidy/mobile/features/authentication/contract/RecoveryClipboard") {
-  static readonly memory: Layer.Layer<RecoveryClipboard> = Layer.succeed(
+>()("@fidy/mobile/features/authentication/contract/Clipboard") {
+  static readonly memory: Layer.Layer<Clipboard> = Layer.succeed(
     this,
     this.of({ copy: () => Effect.void })
   );

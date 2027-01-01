@@ -126,6 +126,9 @@ const hostedPaths = [
   "/web/hosted-turns",
   "/web/hosted-turns/progress",
   "/web/hosted-turns/delivery",
+  "/web/hosted-turns/conversations",
+  "/web/hosted-turns/conversation",
+  "/web/hosted-turns/conversation/forget",
 ];
 
 it.effect.each([

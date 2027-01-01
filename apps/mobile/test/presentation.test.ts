@@ -225,6 +225,7 @@ const paletteOf = (scheme: ColorScheme): Palette => ({
   primaryPressedBorder: token("button-primary-pressed-border", scheme),
   secondaryPressed: token("button-secondary-pressed-background", scheme),
   selected: token("choice-selected-background", scheme),
+  bubble: token("message-user-background", scheme),
   canvas: token("background-canvas", scheme),
   surface: token("background-surface", scheme),
   raised: token("background-raised", scheme),

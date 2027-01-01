@@ -94,7 +94,12 @@ export function toApiFailure({
         error: {
           code: "validation_failed",
           message: `A User may retain at most ${failure.maximum} keyword rules. Edit or delete an existing rule before creating another.`,
-          fields: [],
+          fields: [
+            {
+              path: "keywordRules",
+              message: `All ${failure.maximum} keyword rules are in use.`,
+            },
+          ],
         },
         next: keywordRuleRecovery(caller),
       }),

@@ -533,7 +533,12 @@ const nativeSessionWrite = (path: string, nativePrivacy: boolean): boolean =>
   );
 
 const appSessionPath = (request: Request, path: string): boolean => {
-  if (request.method === "POST") return path === appLoginPaths.logout;
+  if (request.method === "POST") {
+    return (
+      path === appLoginPaths.logout ||
+      (isLocalHostedPath(path) && Option.isSome(sessionBearer(request)))
+    );
+  }
 
   if (request.method === "PUT") return Option.isSome(submittedFileId(path));
 
@@ -565,13 +570,13 @@ const nativeIdentityResponse = (
     return Option.some(routeSessionRequest({ request, environment }));
   }
 
-  if (request.method === "POST" && nativeSessionWrite(path, environment.USER_STORE !== undefined)) {
-    return Option.some(routeSessionRequest({ request, environment }));
-  }
-
   const bearerIdentity = bearerIdentityResponse(input, path);
 
   if (Option.isSome(bearerIdentity)) return bearerIdentity;
+
+  if (request.method === "POST" && nativeSessionWrite(path, environment.USER_STORE !== undefined)) {
+    return Option.some(routeSessionRequest({ request, environment }));
+  }
 
   if (
     [

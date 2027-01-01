@@ -78,22 +78,55 @@ const change = (
     }))
   );
 
+const storedTransaction = Effect.fnUntraced(function* (
+  { owner, client }: Deps,
+  registry: Registry,
+  id: TransactionId
+) {
+  const history = registry.get(historyAtom);
+
+  const loaded = Predicate.isTagged(history, "Ready")
+    ? Arr.findFirst(history.transactions, (each) => each.id === id)
+    : Option.none();
+
+  if (Option.isSome(loaded)) return loaded;
+
+  return yield* ifStillCurrent({
+    owner,
+    registry,
+    request: client.transactions.getTransaction({ params: { id } }),
+  }).pipe(
+    retryUnanswered,
+    Effect.map(({ data }) => Option.some<Transaction>({ ...data, id })),
+    Effect.catchIf(isUnauthenticatedError, () =>
+      Effect.as(owner.endIfCurrent(registry), Option.none<Transaction>())
+    ),
+    Effect.catch((failure) =>
+      Effect.as(
+        Effect.logWarning("The Transaction was not read", failureDiagnostic(failure)),
+        Option.none<Transaction>()
+      )
+    )
+  );
+});
+
 const openWith = Effect.fn("CorrectionModel.open")(function* (deps: Deps, id: TransactionId) {
   const registry = yield* deps.owner.registry;
   const user = signedIn(registry);
-  const history = registry.get(historyAtom);
 
-  if (Option.isNone(user) || !Predicate.isTagged(history, "Ready")) return;
+  if (Option.isNone(user)) return;
 
-  const chosen = Arr.findFirst(
+  const from = yield* deps.navigator.current;
+  const stored = yield* storedTransaction(deps, registry, id);
+
+  const chosen = Arr.head(
     withCorrections({
-      transactions: history.transactions,
+      transactions: Option.toArray(stored),
       sent: registry.get(correctionsAtom).sent,
-    }),
-    (each) => each.id === id
+    })
   );
 
-  if (Option.isNone(chosen)) return;
+  if (Option.isNone(chosen)) return yield* deps.navigator.open(Movimientos.make({}));
 
   const initial = draftOf({ transaction: chosen.value, timeZone: user.value.timeZone });
 
@@ -105,6 +138,7 @@ const openWith = Effect.fn("CorrectionModel.open")(function* (deps: Deps, id: Tr
       opened: Option.none(),
       missingAmount: false,
       question: Option.none(),
+      from: Predicate.isTagged(from, "asistente") ? from : Movimientos.make({}),
     }),
   }));
   yield* deps.navigator.open(Correccion.make({}));
@@ -138,8 +172,14 @@ const close = (deps: Deps): Effect.Effect<void> =>
     write(deps, registry, () => ({ open: Option.none() }))
   );
 
-const leave = (deps: Deps): Effect.Effect<void> =>
-  deps.navigator.open(Movimientos.make({})).pipe(Effect.andThen(close(deps)));
+const leave = Effect.fnUntraced(function* (deps: Deps) {
+  const { open } = (yield* deps.owner.registry).get(correctionsAtom);
+
+  yield* deps.navigator.open(
+    Option.match(open, { onNone: () => Movimientos.make({}), onSome: ({ from }) => from })
+  );
+  yield* close(deps);
+});
 
 type Editing = Readonly<{ registry: Registry; correction: OpenedCorrection; timeZone: string }>;
 

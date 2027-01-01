@@ -38,6 +38,8 @@ export {
 } from "~/operations/declarations";
 
 export {
+  HostedConversation,
+  HostedConversations,
   HostedTurnApi,
   HostedTurnRequest,
   HostedTurnQuotaExceeded,
@@ -46,7 +48,10 @@ export {
   HostedTurnProcessing,
   HostedTurnProgressRequest,
   type HostedTurnApiGroups,
+  pendingExecutionRecoveryMs,
 } from "~/agent/declarations";
+
+export { HostedAgentSessionId, TranscriptText, TranscriptTurnId } from "~/agent/model.pure";
 
 export {
   OAuthConnectionId,
@@ -271,6 +276,8 @@ export {
   browserSessionBindingHeader,
   browserSessionBindingPath,
 } from "~/browser-transport/declarations";
+
+export { HostedCard, ReviewOutcome } from "~/agent/cards.pure";
 
 export { Budget, BudgetStatusReport, defaultBudgetGroup } from "~/budgets/model.pure";
 

@@ -4,11 +4,9 @@ import { focusInput } from "./focus-input";
 import { CancelIcon, SearchIcon } from "./icon";
 import { IconButton } from "./icon-button";
 import { usePalette } from "./theme";
-import { control, largestFontScale, rounded, spacing, typography } from "./tokens";
+import { control, focusRing, largestFontScale, rounded, spacing, typography } from "./tokens";
 
 const iconSize = 20;
-
-const focusRing = 2;
 
 const frame = {
   flex: 1,

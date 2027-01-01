@@ -211,6 +211,8 @@ describe("edge policy", () => {
           /web/providers/disclosure /providers/kapso/callback /providers/wompi/billing-events
           /web/session/binding /web/session/logout /web/pairings /web/pairings/redeem
           /web/hosted-turns /web/hosted-turns/delivery /web/hosted-turns/progress
+          /web/hosted-turns/conversations /web/hosted-turns/conversation
+          /web/hosted-turns/conversation/forget
           /web/consent /web/consent/authorization /web/consent/renew /web/consent/withdraw
           /web/privacy/transactions /web/privacy/erasure
           /web/connections/review /web/connections/begin

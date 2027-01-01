@@ -1,0 +1,62 @@
+appId: ${APP_ID}
+name: Asking Fidy, recording, confirming a change and deleting a conversation in Asistente
+---
+- tapOn: "Asistente"
+- extendedWaitUntil:
+    visible: "¿En qué te ayudo?"
+    timeout: 30000
+- waitForAnimationToEnd
+- takeScreenshot: 41-assistant-start
+- tapOn:
+    id: "idea-Pregunta"
+- extendedWaitUntil:
+    visible: "Ver en Inicio"
+    timeout: 60000
+- takeScreenshot: 42-assistant-spending
+- tapOn:
+    id: "message"
+- inputText: "Gasté 45.000 en almuerzo"
+- tapOn:
+    id: "send-message"
+- extendedWaitUntil:
+    visible: "Ver el movimiento"
+    timeout: 60000
+- takeScreenshot: 43-assistant-recorded
+- tapOn:
+    id: "message"
+- inputText: "Elimina el almuerzo"
+- tapOn:
+    id: "send-message"
+- extendedWaitUntil:
+    visible:
+      id: "accept-change"
+    timeout: 60000
+- waitForAnimationToEnd
+- takeScreenshot: 44-assistant-review
+- tapOn:
+    id: "accept-change"
+- extendedWaitUntil:
+    visible: "Movimiento eliminado"
+    timeout: 60000
+- takeScreenshot: 45-assistant-confirmed
+- tapOn:
+    id: "close-conversation"
+- extendedWaitUntil:
+    visible: "Conversaciones recientes"
+    timeout: 30000
+- swipe:
+    from:
+      id: "conversation"
+    direction: LEFT
+- waitForAnimationToEnd
+- takeScreenshot: 46-assistant-swiped
+- tapOn:
+    id: "delete-conversation"
+- assertVisible: "¿Eliminar esta conversación?"
+- waitForAnimationToEnd
+- takeScreenshot: 47-assistant-delete
+- tapOn:
+    id: "confirm"
+- extendedWaitUntil:
+    notVisible: "Conversaciones recientes"
+    timeout: 30000

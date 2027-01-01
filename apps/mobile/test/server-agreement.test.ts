@@ -7,6 +7,15 @@ import { type AppState, Login, Logout, SensorAnswers } from "@/commands/catalog"
 import { postToFixture } from "@/commands/login-approval.fixture";
 import { SetProtection } from "@/features/app-lock/contract";
 import {
+  AnswerChange,
+  AskToForget,
+  DraftMessage,
+  ForgetConversation,
+  OpenConversation,
+  SendMessage,
+  type ShownTurn,
+} from "@/features/assistant/contract";
+import {
   type BudgetGroupChanges,
   type BudgetGroupKey,
   type BudgetKey,
@@ -143,6 +152,14 @@ const paymentIn = ({ recurringView }: Pick<AppState, "recurringView">): Recurrin
     Option.flatMap(({ days }) => Arr.head(days.flatMap(({ entries }) => entries))),
     Option.getOrThrow
   );
+
+const changesIn = ({
+  assistant,
+}: Observed): ReadonlyArray<Option.Option.Value<ShownTurn["change"]>> =>
+  Option.match(assistant.open, {
+    onNone: () => [],
+    onSome: ({ turns }) => turns.flatMap(({ change }) => Option.toArray(change)),
+  });
 
 const budgetsSettled = ({ budgetEditing }: Observed): boolean =>
   budgetEditing.sent.length === 0 && Option.isNone(budgetEditing.window);
@@ -487,6 +504,45 @@ it.layer(
       yield* until(({ recurringEditing: { sent } }) => sent.length === 0);
 
       expect(paymentIn(yield* run(RefreshDashboard.make({}))).status).not.toBe("completed");
+    })
+  );
+
+  it.effect("changes a Transaction from a conversation, reads it again and deletes it", () =>
+    Effect.gen(function* () {
+      const { run, until } = yield* openAsAlice({ ledger: "full" });
+
+      yield* run(goTo("asistente"));
+      yield* run(DraftMessage.make({ text: "El de Cabify fue 32.500 y era de Restaurantes" }));
+      yield* run(SendMessage.make({}));
+
+      const asked = yield* until((state) => changesIn(state).includes("Pending"));
+      const { id } = Option.getOrThrow(asked.assistant.open);
+
+      yield* run(AnswerChange.make({ accepted: true }));
+      yield* until((state) => changesIn(state).includes("Confirmed"));
+
+      yield* run(goTo("movimientos"));
+
+      const listed = yield* until(({ historyRows }) => historyRows.length > 0);
+
+      expect(rowOf(listed, "Cabify")).toMatchObject({
+        categoryId: categoryIds.restaurantes,
+        amount: "COP 32.500,00",
+      });
+
+      yield* run(goTo("asistente"));
+      yield* run(OpenConversation.make({ id: Option.none() }));
+
+      const reopened = yield* run(OpenConversation.make({ id: Option.some(id) }));
+
+      expect(changesIn(reopened)).toEqual(["Confirmed"]);
+
+      yield* run(AskToForget.make({ id: Option.some(id) }));
+      yield* run(ForgetConversation.make({}));
+
+      const { assistant } = yield* run(goTo("asistente"));
+
+      expect(assistant.conversations).toEqual([]);
     })
   );
 

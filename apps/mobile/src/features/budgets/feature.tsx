@@ -28,6 +28,8 @@ import { BudgetsScreen, type BudgetsScreenProps } from "./screen";
 import { budgetEditingAtom, budgetsAtom, nextUnsavedBudget } from "./state";
 import { OpenedGroupWindow } from "./windows";
 
+export { Balance, Meter } from "./figures";
+
 const withModel = (
   use: (model: BudgetsModel["Service"]) => Effect.Effect<void>
 ): Effect.Effect<void, never, BudgetsModel> =>

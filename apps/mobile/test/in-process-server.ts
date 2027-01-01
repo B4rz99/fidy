@@ -5,6 +5,7 @@ import {
   type CanonicalInput,
   Category,
   FidyApi,
+  HostedTurnApi,
   type PendingBrowserLoginPairing,
   ProviderRefusal,
   StartedBrowserLoginPairing,
@@ -26,6 +27,7 @@ import {
   Predicate,
   Record,
   Redacted,
+  Result,
   Schema,
 } from "effect";
 import {
@@ -39,6 +41,16 @@ import {
 } from "effect/http";
 import { HttpApi, HttpApiBuilder, type HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
 import { type Ledger, changeLedger, corrected, readLedger, totalsIn } from "./served-ledger";
+import {
+  type ServedAgent,
+  acknowledge,
+  beginTurn,
+  forgetChat,
+  listChats,
+  progressOf,
+  readChat,
+  servedAgent,
+} from "./served-conversations";
 import { type ServedBudget, createdBudget, readPlan, updatedBudget } from "./served-budgets";
 import { type ServedRecurring, editedRecurring, readRecurring } from "./served-recurring";
 import { type ServedReview, readWorkspace, resolveReview, reviewNumbered } from "./served-reviews";
@@ -100,6 +112,7 @@ const ServedApi = HttpApi.make("fidy")
       applyRecurringEdit
     )
   )
+  .add(HostedTurnApi.groups.hostedTurn)
   .add(AppLoginApi.groups.appLogin)
   .add(
     HttpApiGroup.make("appProviderAuthentication").add(
@@ -119,6 +132,7 @@ export type Account = {
   reviews: ReadonlyArray<ServedReview>;
   budgets: ReadonlyArray<ServedBudget>;
   recurring: ServedRecurring;
+  readonly agent: ServedAgent;
 };
 
 type Receipt = Readonly<{ input: string; response: HttpServerResponse.HttpServerResponse }>;
@@ -522,6 +536,81 @@ const recurringHandlers = (served: Served): Handled<"recurring"> =>
       .handle("applyRecurringEdit", (asked) => replannedRecurring(served, asked))
   );
 
+const hostedStatuses = {
+  unauthenticated: 401,
+  validation_failed: 400,
+  awaiting_delivery: 409,
+  conversation_ended: 409,
+  capacity_exceeded: 429,
+  interrupted: 503,
+} as const;
+
+const hostedRefusal = (status: keyof typeof hostedStatuses): Response =>
+  HttpServerResponse.jsonUnsafe({ status }, { status: hostedStatuses[status] });
+
+const agentOf = ({ sessions }: Served, request: Request): ServedAgent =>
+  sessions.get(bearerOf(request))?.agent ?? servedAgent();
+
+const hostedHandlers = (served: Served): Handled<"hostedTurn"> =>
+  HttpApiBuilder.group(ServedApi, "hostedTurn", (handlers) =>
+    handlers
+      .handle("propose", ({ request, payload: { text, conversation } }) =>
+        Effect.map(DateTime.now, ({ epochMilliseconds: at }) => {
+          if (conversation === undefined) return hostedRefusal("validation_failed");
+
+          const agent = agentOf(served, request);
+
+          return Result.match(beginTurn({ agent, text, conversation, at }), {
+            onFailure: hostedRefusal,
+            onSuccess: (turnId) => ({ status: "processing" as const, turnId }),
+          });
+        })
+      )
+      .handle("progress", ({ request, payload: { turnId } }) =>
+        Effect.sync(() => {
+          const progress = progressOf({ agent: agentOf(served, request), id: turnId });
+
+          if (progress === "processing") return { status: "processing" as const, turnId };
+
+          return progress === "interrupted" || progress === "unauthenticated"
+            ? hostedRefusal(progress)
+            : progress;
+        })
+      )
+      .handle("acknowledge", ({ request, payload: { turnId } }) =>
+        Effect.sync(() =>
+          acknowledge({ agent: agentOf(served, request), id: turnId })
+            ? { status: "completed" as const }
+            : hostedRefusal("unauthenticated")
+        )
+      )
+      .handle("conversations", ({ request, payload: { before } }) =>
+        Effect.sync(() =>
+          served.sessions.has(bearerOf(request))
+            ? listChats({ agent: agentOf(served, request), before: Option.fromUndefinedOr(before) })
+            : hostedRefusal("unauthenticated")
+        )
+      )
+      .handle("conversation", ({ request, payload: { id, before } }) =>
+        Effect.sync(() =>
+          served.sessions.has(bearerOf(request))
+            ? readChat({
+                agent: agentOf(served, request),
+                id,
+                before: Option.fromUndefinedOr(before),
+              })
+            : hostedRefusal("unauthenticated")
+        )
+      )
+      .handle("forgetConversation", ({ request, payload: { id } }) =>
+        Effect.sync(() =>
+          forgetChat({ agent: agentOf(served, request), id })
+            ? { status: "forgotten" as const }
+            : hostedRefusal("awaiting_delivery")
+        )
+      )
+  );
+
 const bearerLength = 43;
 
 const pollingIntervalSeconds = 5;
@@ -756,6 +845,7 @@ export const inProcessServer = Effect.fn(function* (
         reviewHandlers(served),
         budgetHandlers(served),
         recurringHandlers(served),
+        hostedHandlers(served),
         appLoginHandlers(served),
         providerHandlers(served),
       ]),

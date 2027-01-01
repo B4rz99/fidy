@@ -1,7 +1,7 @@
 import { Effect, Layer, Redacted } from "effect";
 import { setStringAsync } from "expo-clipboard";
 import { Linking } from "react-native";
-import { ExternalPage, NativeActionFailed, RecoveryClipboard } from "./contract";
+import { Clipboard, ExternalPage, NativeActionFailed } from "./contract";
 import { WhatsApp } from "./whatsapp";
 
 const failed = (): NativeActionFailed => NativeActionFailed.make({});
@@ -16,12 +16,12 @@ export const nativeExternalPage: Layer.Layer<ExternalPage> = Layer.succeed(
 
 export const nativeWhatsApp: Layer.Layer<WhatsApp> = Layer.succeed(WhatsApp, WhatsApp.of({ open }));
 
-export const nativeRecoveryClipboard: Layer.Layer<RecoveryClipboard> = Layer.succeed(
-  RecoveryClipboard,
-  RecoveryClipboard.of({
-    copy: (code) =>
+export const nativeClipboard: Layer.Layer<Clipboard> = Layer.succeed(
+  Clipboard,
+  Clipboard.of({
+    copy: (text) =>
       Effect.tryPromise({
-        try: () => code.pipe(Redacted.value, setStringAsync),
+        try: () => text.pipe(Redacted.value, setStringAsync),
         catch: failed,
       }).pipe(Effect.asVoid),
   })

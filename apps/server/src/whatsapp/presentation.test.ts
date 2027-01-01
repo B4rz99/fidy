@@ -33,6 +33,8 @@ describe("WhatsApp presentation", () => {
       Option.some("Almacenes Éxito Colombia Sucursal Centro"),
     ],
     ["Crepes & Waffles", Option.some("Crepes & Waffles")],
+    [`${"a".repeat(39)}🍕 y más`, Option.some(`${"a".repeat(39)}🍕`)],
+    ["Ho\u200bgar\n\u202eoculto", Option.some("Ho gar oculto")],
   ])("echoes the Counterparty name %s without links or formatting", (name, shown) => {
     expect(formatWhatsAppCounterparty(name)).toStrictEqual(shown);
   });

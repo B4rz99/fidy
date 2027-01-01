@@ -143,6 +143,23 @@ bun run fidy-app close-recurring
 bun run fidy-app recurring-form <key>
 bun run fidy-app recurring-draft --amount 95.000
 bun run fidy-app save-recurring --scope forward
+bun run fidy-app open asistente
+bun run fidy-app message-draft "Gasté 45.000 en almuerzo"
+bun run fidy-app send-message
+bun run fidy-app open-card transaction <TransactionId>
+bun run fidy-app message-draft "Elimina el almuerzo"
+bun run fidy-app send-message
+bun run fidy-app answer-change accept
+bun run fidy-app retry-message
+bun run fidy-app conversation new
+bun run fidy-app conversations all
+bun run fidy-app conversation <HostedAgentSessionId>
+bun run fidy-app ask-forget-conversation <HostedAgentSessionId>
+bun run fidy-app forget-conversation
+bun run fidy-app retry-forget-conversation
+bun run fidy-app hide-forget-failure
+bun run fidy-app follow-link <link>
+bun run fidy-app hide-copy-failure
 bun run fidy-app logout
 bun run fidy-app recover
 bun run fidy-app intent signup
@@ -195,7 +212,7 @@ bun run fidy-app --remote state
 
 `bun run smoke ios` (or `android`) drives login, a refused login, Inicio, leaving Ajustes, recording
 a Transaction, finding, correcting and deleting one in Movimientos, reviewing a waiting movement, uploading a statement, planning a Budget, confirming
-a detected payment and creating a plan in Recurrentes, WhatsApp login, a WhatsApp login refused with another number, signup, and turning on
+a detected payment and creating a plan in Recurrentes, asking Fidy and confirming a change in Asistente, WhatsApp login, a WhatsApp login refused with another number, signup, and turning on
 unlock, staying locked and unlocking through the real screens with Maestro; on a simulator the
 system sheet opens the local fixture provider. On iOS it resets the simulator's keychain and enrolls
 Face ID. On Android it sets the PIN `1111` and enrolls a fingerprint through the system settings,

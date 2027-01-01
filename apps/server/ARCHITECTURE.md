@@ -145,7 +145,7 @@ staging is idempotent per User, kind and natural key and enforces the daily caps
 unsupported-sender explanations, five Gmail verifications, 64 photo outcomes). A WhatsApp photo
 is not kept once 50 photos of the User were accepted in the last hour or are still being read; the
 User is told at most once an hour. A WhatsApp message that
-finds no Turn left in the UTC day is not kept; the User is told once per day and limit. The User's alarm delivers due Notices
+finds no Turn left in the day, which starts at midnight in Bogotá, is not kept; the User is told once per day and limit. The User's alarm delivers due Notices
 before it offers a Turn answer; answers that mention a Notice do not depend on that order.
 Delivery waits for the User's established WhatsApp route in the Directory, charges the User's spend
 and then the shared spend, and keeps both charges when nothing is sent. It then records delivery

@@ -30,9 +30,10 @@ import {
   type HistoryPanel,
   type HistoryState,
   noFilters,
+  signedAmount,
 } from "./contract";
 import { DayList, type DayListInstance, TransactionFacts } from "./day-list";
-import { type ActiveFilter, activeFilters, directionChoices, signedAmount } from "./presentation";
+import { type ActiveFilter, activeFilters, directionChoices } from "./presentation";
 
 export type HistoryScreenProps = Readonly<{
   notice: ReactNode;

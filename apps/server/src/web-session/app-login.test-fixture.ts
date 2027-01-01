@@ -7,12 +7,20 @@ import {
 import { categoryIds } from "~/categories/model.pure";
 import type { Direction } from "~/transactions/model.pure";
 import { AuthenticatedAppPairing, browserLoginApprovalMessage } from "~/browser-login/declarations";
+import { DisclosureSnapshot } from "~/consent/declarations";
+import { whatsappSignupDisclosure } from "~/consent/operations";
 import { ownerCheckUrl } from "~/maintenance/maintenance-contract";
 import { productionTopology } from "~/runtime/runtime-contract";
 import { storeReadinessUrl } from "~/runtime/sqlite/sqlite-contract";
 import { chatWith, inboundWith } from "~/test-support/signed-whatsapp.test-fixture";
 import { native } from "~/test-support/user-store.test-fixture";
 import { fixtureProviderIssuers } from "~/directory/oidc-issuers.test-fixture";
+
+const consent = Schema.encodeSync(Schema.fromJsonString(DisclosureSnapshot))(
+  whatsappSignupDisclosure()
+);
+
+export const fixtureGrantId = "24000000-0000-4000-8000-000000000601";
 
 const secondMs = 1000;
 
@@ -66,9 +74,11 @@ export const prepareFixtureUser = Effect.fn(function* (
   );
   yield* native(() =>
     owner.exec(
-      "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms) VALUES('fixture-grant',?,'processing_grant',?)",
+      "INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms,disclosure_json) VALUES(?,?,'processing_grant',?,?)",
+      fixtureGrantId,
       userId,
-      now
+      now,
+      consent
     )
   );
   yield* native(() =>

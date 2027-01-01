@@ -2,6 +2,7 @@ import { Effect, Fiber, ManagedRuntime, Option, Stream } from "effect";
 import type { AtomRegistry } from "effect/reactivity";
 import { AppLockModel } from "@/features/app-lock/model";
 import { followPresence } from "@/features/app-lock/presence.adapter";
+import { AssistantModel } from "@/features/assistant/model";
 import { BudgetsModel } from "@/features/budgets/model";
 import { NeedsReviewModel } from "@/features/needs-review/model";
 import { RecurringModel } from "@/features/recurring/model";
@@ -31,6 +32,7 @@ export const observeRoute = (route: AppRoute): void =>
       const uploads = yield* UploadModel;
       const budgets = yield* BudgetsModel;
       const recurring = yield* RecurringModel;
+      const assistant = yield* AssistantModel;
 
       yield* Effect.all(
         [
@@ -40,6 +42,7 @@ export const observeRoute = (route: AppRoute): void =>
           uploads.followRoute(route),
           budgets.followRoute(route),
           recurring.followRoute(route),
+          assistant.followRoute(route),
         ],
         { concurrency: "unbounded", discard: true }
       );

@@ -4,6 +4,7 @@ import { UserId } from "~/identity/model.pure";
 import {
   dailyTurnsSpentText,
   decideHostedAdmission,
+  limitDay,
   shouldCompactConversation,
   terminalPrefixCursor,
 } from "./decisions.pure";
@@ -184,25 +185,24 @@ describe("hosted admission", () => {
   });
 });
 
-it("names the day's limit and when it restarts, from any hour in Bogotá", () => {
-  const resetsAt = Date.parse("2026-12-31T00:00:00Z");
+it("restarts the day's limits at midnight in Bogotá", () => {
+  const day = {
+    startsAt: Date.parse("2026-12-30T00:00:00-05:00"),
+    resetsAt: Date.parse("2026-12-31T00:00:00-05:00"),
+  };
 
-  const told = (tier: "free" | "pro", bogota: string): string =>
-    dailyTurnsSpentText({ tier, resetsAt, now: Date.parse(`2026-12-${bogota}-05:00`) });
+  expect(limitDay(day.startsAt)).toEqual(day);
+  expect(limitDay(Date.parse("2026-12-30T19:00:00-05:00"))).toEqual(day);
+  expect(limitDay(day.resetsAt - 1)).toEqual(day);
+  expect(limitDay(day.resetsAt).startsAt).toBe(day.resetsAt);
+});
 
-  const free =
-    "Ya usaste tus 10 mensajes de hoy. Escríbeme otra vez después de las 7 p. m. o pasa a Pro.";
-
-  expect(told("free", "30T00:00:00")).toBe(free);
-  expect(told("free", "30T18:59:59")).toBe(free);
-  expect(told("free", "29T23:59:59")).toBe(
-    "Ya usaste tus 10 mensajes de hoy. Escríbeme otra vez mañana después de las 7 p. m. o pasa a Pro."
+it("names the day's limit, and Pro only to a Free User", () => {
+  expect(dailyTurnsSpentText("free")).toBe(
+    "Ya usaste tus 10 mensajes de hoy. Escríbeme otra vez mañana o pasa a Pro."
   );
-  expect(told("pro", "30T09:00:00")).toBe(
-    "Ya usaste tus 50 mensajes de hoy. Escríbeme otra vez después de las 7 p. m."
-  );
-  expect(told("pro", "29T19:00:00")).toBe(
-    "Ya usaste tus 50 mensajes de hoy. Escríbeme otra vez mañana después de las 7 p. m."
+  expect(dailyTurnsSpentText("pro")).toBe(
+    "Ya usaste tus 50 mensajes de hoy. Escríbeme otra vez mañana."
   );
 });
 

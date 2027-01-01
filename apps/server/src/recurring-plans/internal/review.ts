@@ -11,6 +11,7 @@ import {
   type RecurringEdit,
   type RecurringPlanInput,
 } from "~/recurring-plans/model.pure";
+import { planAt } from "~/recurring-plans/decisions.pure";
 import { type UserId } from "~/identity/model.pure";
 import { readLocalRecurringSeries } from "~/recurring/recurring";
 
@@ -66,9 +67,10 @@ const planText = (plan: RecurringPlanInput): string =>
   `${quote(plan.name)}: ${kindText[plan.kind]}, ${amountText(plan)}, ${frequencyText[plan.frequency]}, ${scheduleText(plan)}${planDetailText(plan)}`;
 
 const planName = (document: RecurringDocument, id: string, date: string): string =>
-  document.plans
-    .find((plan) => plan.id === id)
-    ?.revisions.findLast((revision) => revision.from <= date)?.plan.name ?? id;
+  Option.fromUndefinedOr(document.plans.find((plan) => plan.id === id)).pipe(
+    Option.map((plan) => planAt({ plan, date }).name),
+    Option.getOrElse(() => id)
+  );
 
 const currentPlanName = (document: RecurringDocument, id: string): string =>
   document.plans.find((plan) => plan.id === id)?.revisions.at(-1)?.plan.name ?? id;

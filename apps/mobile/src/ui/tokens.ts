@@ -10,6 +10,7 @@ export type Palette = Readonly<{
   primaryPressedBorder: string;
   secondaryPressed: string;
   selected: string;
+  bubble: string;
   canvas: string;
   surface: string;
   raised: string;
@@ -67,6 +68,7 @@ export const palettes: Readonly<Record<ColorScheme, Palette>> = {
     primaryPressedBorder: "#141414",
     secondaryPressed: "#E8DED5",
     selected: "#FAE3D9",
+    bubble: "#CDEB9C",
     canvas: "#FFFAF6",
     surface: "#FFFFFF",
     raised: "#FFFFFF",
@@ -97,6 +99,7 @@ export const palettes: Readonly<Record<ColorScheme, Palette>> = {
     primaryPressedBorder: "#6BA414",
     secondaryPressed: "#383838",
     selected: "#403029",
+    bubble: brandGreen,
     canvas: "#141414",
     surface: "#202020",
     raised: "#2E2E2E",
@@ -155,3 +158,5 @@ export const spacing = { xs: 4, sm: 8, md: 16, lg: 24, xl: 32 } as const;
 export const rounded = { label: 8, control: 12, card: 20, full: 9999 } as const;
 
 export const control = { minimumHeight: 44, recordRowHeight: 56 } as const;
+
+export const focusRing = 2;

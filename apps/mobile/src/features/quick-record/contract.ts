@@ -11,6 +11,7 @@ export {
   dayLabel,
   dayOfYear,
   lastDayOf,
+  longDay,
   monthFrom,
   monthLabel,
   phoneTimeZone,

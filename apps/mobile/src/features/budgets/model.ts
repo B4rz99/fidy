@@ -90,6 +90,8 @@ import {
 } from "./state";
 import { supersededBy, withFailure, withNew, withRetry } from "./superseding";
 
+export { figureOf } from "./presentation";
+
 type Registry = AtomRegistry.AtomRegistry;
 
 type Deps = Readonly<{
@@ -189,13 +191,9 @@ const inTurn = (deps: Deps): Effect.Effect<void> =>
     yield* Fiber.await(fiber);
   });
 
-const changeMonth = Effect.fn("BudgetsModel.changeMonth")(function* (deps: Deps, offset: number) {
+const showMonth = Effect.fn("BudgetsModel.showMonth")(function* (deps: Deps, shown: string) {
   const registry = yield* deps.owner.registry;
-
-  const month = Option.map(monthOf(registry.get(budgetsAtom)), (shown) =>
-    monthShifted(shown, offset)
-  ).pipe(Option.flatMap(BudgetMonth.makeOption));
-
+  const month = BudgetMonth.makeOption(shown);
   const user = signedIn(registry);
 
   if (Option.isNone(month) || Option.isNone(user)) return;
@@ -209,6 +207,12 @@ const changeMonth = Effect.fn("BudgetsModel.changeMonth")(function* (deps: Deps,
     Option.filter(month, (chosen) => chosen !== today)
   );
   yield* inTurn(deps);
+});
+
+const changeMonth = Effect.fn("BudgetsModel.changeMonth")(function* (deps: Deps, offset: number) {
+  const shown = monthOf((yield* deps.owner.registry).get(budgetsAtom));
+
+  if (Option.isSome(shown)) yield* showMonth(deps, monthShifted(shown.value, offset));
 });
 
 const followMonth = (deps: Deps): Effect.Effect<void> =>
@@ -680,6 +684,7 @@ export class BudgetsModel extends Context.Service<
     readonly editing: Effect.Effect<BudgetEditing>;
     readonly refresh: Effect.Effect<void>;
     readonly changeMonth: (offset: number) => Effect.Effect<void>;
+    readonly showMonth: (month: string) => Effect.Effect<void>;
     readonly openGroup: (group: Option.Option<BudgetGroupKey>) => Effect.Effect<void>;
     readonly openBudget: (budget: BudgetKey) => Effect.Effect<void>;
     readonly startBudget: (from: NewBudgetFrom) => Effect.Effect<void>;
@@ -720,6 +725,7 @@ export class BudgetsModel extends Context.Service<
       ),
       refresh: inTurn(deps),
       changeMonth: (offset) => unlessWaiting(deps, () => changeMonth(deps, offset)),
+      showMonth: (month) => unlessWaiting(deps, () => showMonth(deps, month)),
       openGroup: (openedGroup) =>
         unlessWaiting(deps, (registry) =>
           write(deps, registry, () => ({ ...noBudgetWindow, openedGroup }))
