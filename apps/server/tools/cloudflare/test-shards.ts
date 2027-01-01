@@ -1,6 +1,8 @@
+const isolationSuite = "src/transactions/native-history-channels.adapter.test.ts";
+
 const estimatedSeconds = new Map(
   Object.entries({
-    "src/transactions/native-history-channels.adapter.test.ts": 18.39,
+    [isolationSuite]: 18.39,
     "src/transactions/transactions.adapter.test.ts": 14.36,
     "src/recurring-plans/user-store.adapter.test.ts": 11.14,
     "src/ingestion/native-platform.adapter.test.ts": 9.28,
@@ -134,6 +136,9 @@ export const cloudflareTestShards = ({
   });
 
   const ordered = [...files].sort((left, right) => {
+    if (left === isolationSuite) return -1;
+
+    if (right === isolationSuite) return 1;
     const difference = duration(right) - duration(left);
 
     if (difference !== 0) return difference;

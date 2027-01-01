@@ -372,3 +372,16 @@ layer(BunFileSystem.layer)((it) => {
     })
   );
 });
+
+it.each([
+  "apps/server/src/transactions/native-history-channels.adapter.test.ts",
+  "apps/server/src/transactions/declarations.ts",
+  "apps/server/src/canonical-policy/declarations.ts",
+  "apps/server/src/canonical-catalog/declarations.ts",
+  "apps/server/tools/cloudflare/test-shards.ts",
+  "apps/server/tools/cloudflare/vitest.config.ts",
+  "scripts/transaction-isolation.ts",
+  ".github/workflows/ci.yml",
+])("requires adapter evidence for %s", (path) => {
+  expect(selectChecks([path])["cloudflare-adapters"]).toBe(true);
+});

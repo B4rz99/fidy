@@ -4,6 +4,7 @@ import { selectChecks } from "./ci-changes";
 import {
   type CiJob,
   evaluateMergeGate,
+  isolationStep,
   publishedCandidatesStep,
   publishedCliStep,
 } from "./merge-gate";
@@ -17,7 +18,13 @@ const nothing: Selection = {
   mobile: false,
 };
 
-const job = (name: string, conclusion = "success", steps: CiJob["steps"] = []): CiJob => ({
+const job = (
+  name: string,
+  conclusion = "success",
+  steps: CiJob["steps"] = name === "Cloudflare adapters (1/4)"
+    ? [{ name: isolationStep, conclusion: Option.some("success") }]
+    : []
+): CiJob => ({
   name,
   conclusion,
   steps,
@@ -75,7 +82,10 @@ it("always requires the plan, the Workspace Gate and the secret scan", () => {
 const checkJobs = [
   "Builds",
   "Unit and artifact tests",
-  "Cloudflare adapters",
+  "Cloudflare adapters (1/4)",
+  "Cloudflare adapters (2/4)",
+  "Cloudflare adapters (3/4)",
+  "Cloudflare adapters (4/4)",
   "Cloudflare infrastructure tests",
   "SAST",
   "SCA",
@@ -97,13 +107,13 @@ it("requires every selected job to succeed", () => {
     reasonsFor(everyCheck, [
       job("Builds", "failure"),
       job("Unit and artifact tests", "cancelled"),
-      job("Cloudflare adapters", "skipped"),
+      job("Cloudflare adapters (1/4)", "skipped"),
       ...checkJobs.slice(3).map((name) => job(name)),
     ])
   ).toStrictEqual([
     "Builds concluded failure",
     "Unit and artifact tests concluded cancelled",
-    "Cloudflare adapters concluded skipped",
+    "Cloudflare adapters (1/4) concluded skipped",
   ]);
 });
 
@@ -122,17 +132,27 @@ it("lets an unselected job only be skipped", () => {
   ).toStrictEqual(checkJobs.map((name) => `${name} was not selected but ran`));
 });
 
-it("counts every instance of a matrix job", () => {
-  const instances = (second: string): ReadonlyArray<CiJob> => [
-    ...checkJobs.flatMap((name) => (name === "Cloudflare adapters" ? [] : [job(name)])),
-    job("Cloudflare adapters (1)"),
-    job("Cloudflare adapters (2)", second),
-  ];
-
-  expect(reasonsFor(everyCheck, instances("success"))).toStrictEqual([]);
-  expect(reasonsFor(everyCheck, instances("failure"))).toStrictEqual([
-    "Cloudflare adapters (2) concluded failure",
+it("rejects a missing adapter shard even if another shard reports twice", () => {
+  const missing = "Cloudflare adapters (2/4)";
+  const jobs = checkJobs.map((name) => job(name === missing ? "Cloudflare adapters (1/4)" : name));
+  expect(reasonsFor(everyCheck, jobs)).toStrictEqual([
+    missing + " was selected but did not report",
   ]);
+  expect(
+    reasonsFor(
+      everyCheck,
+      checkJobs.map((name) => job(name, name === missing ? "failure" : "success"))
+    )
+  ).toStrictEqual([missing + " concluded failure"]);
+});
+
+it("requires the execution evidence step even when the shard is green", () => {
+  expect(
+    reasonsFor(
+      everyCheck,
+      checkJobs.map((name) => job(name, "success", []))
+    )
+  ).toStrictEqual(["PILOT-06 missing successful Transaction isolation check"]);
 });
 
 const emulator = "Android emulator / Development client";

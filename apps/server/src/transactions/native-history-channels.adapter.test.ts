@@ -2,7 +2,8 @@ import * as fc from "fast-check";
 import { NodeFileSystem } from "@effect/platform-node";
 import { it } from "@effect/vitest";
 import { Clock, DateTime, Effect, Option, Schema, Struct } from "effect";
-import { afterAll, expect } from "vitest";
+import { operationCatalog } from "~/api";
+import { afterAll, afterEach, beforeEach, expect } from "vitest";
 import { HostedTurnProcessing, HostedTurnProposal } from "~/agent/declarations";
 import { DisclosureSnapshot } from "~/consent/declarations";
 import { whatsappSignupDisclosure } from "~/consent/operations";
@@ -38,8 +39,43 @@ const post = (path: string, body: Schema.Json): Call => ({ path, method: "POST",
 
 const Body = Schema.fromJsonString(Schema.Json);
 
+const replaySeed = 2834;
+
+const observed: Array<string> = [];
+
+const actors = new Set<string>();
+
+beforeEach(() => {
+  observed.length = 0;
+  actors.clear();
+});
+
+afterEach(({ task }) => {
+  Object.assign(task.meta, {
+    calls: observed.slice(),
+    actors: actors.size,
+    checks: expect.getState().assertionCalls,
+  });
+});
+
+it("assembles the Transaction isolation inventory", ({ task }) => {
+  const inventory = operationCatalog.operations
+    .filter(({ id }) => id.startsWith("transactions."))
+    .map(({ id, method, route, policy, atomicBatchEligible, httpFields }) => ({
+      id,
+      method,
+      route,
+      policy,
+      atomicBatchEligible,
+      httpFields,
+    }));
+
+  expect(inventory.length).toBeGreaterThan(0);
+  Object.assign(task.meta, { inventory, replaySeed });
+});
+
 const sendAs =
-  (db: Database, credentials: Readonly<Record<string, string>>) =>
+  (db: Database, actor: string, credentials: Readonly<Record<string, string>>) =>
   (call: Call): Effect.Effect<Reply> =>
     Effect.gen(function* () {
       const headers = new Headers({ ...credentials, "content-type": "application/json" });
@@ -57,6 +93,9 @@ const sendAs =
       );
 
       const text = yield* native(() => response.text());
+      actors.add(actor);
+      const route = call.path.split("?")[0]?.replace(/\/[a-f0-9-]{36}(?=\/|$)/u, "/:id");
+      observed.push([call.method ?? "GET", route, response.status].join(" "));
 
       return {
         status: response.status,
@@ -93,7 +132,7 @@ const userOf = Effect.fnUntraced(function* (db: Database, subject: NativeSubject
     const current = yield* Clock.currentTimeMillis;
     yield* seedNativePAT({ db, userId: subject.user, token, scopes: [scope], current });
 
-    return sendAs(db, { authorization: "Bearer " + token });
+    return sendAs(db, subject.user, { authorization: "Bearer " + token });
   });
 
   return {
@@ -104,7 +143,7 @@ const userOf = Effect.fnUntraced(function* (db: Database, subject: NativeSubject
     evict: native(() =>
       db.runtime.unsafeEvictDurableObject("core", "UserStore", { name: subject.user })
     ),
-    browser: sendAs(db, {
+    browser: sendAs(db, subject.user, {
       origin: "https://app.fidyapp.com",
       cookie: "__Host-fidy_session=" + subject.bearer,
       "fidy-session-binding": subject.session,
@@ -371,7 +410,7 @@ const writeOwners = Effect.gen(function* () {
 });
 
 const sharedKeys = await fc.sample(fc.integer({ min: 1000, max: 9999 }), {
-  seed: 2834,
+  seed: replaySeed,
   numRuns: 2,
 });
 
