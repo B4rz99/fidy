@@ -162,7 +162,11 @@ export const evaluateMergeGate = (
   return { passed: reasons.length === 0, reasons: [...new Set(reasons)] };
 };
 
-const Pull = Schema.Struct({ base: Schema.Struct({ sha: Schema.String }) });
+const Pull = Schema.Struct({
+  user: Schema.Struct({ id: Schema.Int }),
+  head: Schema.Struct({ sha: Schema.String }),
+  base: Schema.Struct({ sha: Schema.String }),
+});
 
 const JobsPage = Schema.Struct({
   jobs: Schema.Array(
@@ -254,7 +258,8 @@ const report = (input: {
 
 const changedPaths = (
   pullNumber: string,
-  base: string
+  base: string,
+  head: string
 ): Effect.Effect<ReadonlyArray<string>, MergeGateFailure> =>
   Effect.try({
     try: () => {
@@ -267,6 +272,15 @@ const changedPaths = (
       ]);
 
       if (fetched.exitCode !== 0) throw new Error("cannot fetch the pull request commits");
+
+      const fetchedHead = Bun.spawnSync(["git", "rev-parse", "refs/remotes/pull/head"]);
+
+      if (
+        fetchedHead.exitCode !== 0 ||
+        new TextDecoder().decode(fetchedHead.stdout).trim() !== head
+      ) {
+        throw new Error("Pull request head changed during review");
+      }
 
       const diff = Bun.spawnSync([
         "git",
@@ -284,10 +298,98 @@ const changedPaths = (
     catch: (cause) => failure(String(cause)),
   });
 
+const ownerId = 124634329;
+
+const Review = Schema.Struct({
+  user: Schema.NullOr(Schema.Struct({ id: Schema.Int })),
+  state: Schema.String,
+  commit_id: Schema.NullOr(Schema.String),
+  body: Schema.NullOr(Schema.String),
+});
+
+export const ownerApproved = (
+  input: Readonly<{ reviews: ReadonlyArray<typeof Review.Type>; head: string; author: number }>
+): boolean => {
+  const review = input.reviews.findLast(
+    (item) => item.user?.id === ownerId && item.state !== "PENDING"
+  );
+
+  if (review === undefined || review.commit_id !== input.head) return false;
+
+  if (input.author !== ownerId) return review.state === "APPROVED";
+
+  return review.state === "COMMENTED" && review.body?.trim() === "Aprobado " + input.head;
+};
+
+export const needsOwnerReview = (
+  input: Readonly<{ paths: ReadonlyArray<string>; rules: string }>
+): boolean => {
+  const entries = input.rules
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line !== "" && !line.startsWith("#"));
+
+  if (!entries.includes("/.github/CODEOWNERS @B4rz99")) {
+    throw failure("Missing verification owners");
+  }
+
+  return entries.some((entry) => {
+    const [pattern, login, extra] = entry.split(/\s+/u);
+
+    if (
+      pattern === undefined ||
+      !/^\/[a-zA-Z0-9_.*/-]+$/u.test(pattern) ||
+      login !== "@B4rz99" ||
+      extra !== undefined
+    ) {
+      throw failure("Unsupported verification owner rule");
+    }
+
+    const path = pattern.slice(1);
+    const matcher = new Bun.Glob(path.endsWith("/") ? path + "**" : path);
+
+    return input.paths.some((file) => matcher.match(file));
+  });
+};
+
+const checkOwner = Effect.fn(function* (
+  input: Readonly<{
+    repository: string;
+    pullNumber: string;
+    paths: ReadonlyArray<string>;
+    head: string;
+    author: number;
+  }>
+) {
+  const rules = yield* Effect.tryPromise({
+    try: () => Bun.file(".github/CODEOWNERS").text(),
+    catch: () => failure("Cannot read trusted CODEOWNERS"),
+  });
+
+  if (!needsOwnerReview({ rules, paths: input.paths })) return true;
+
+  const text = yield* readText(
+    `/repos/${input.repository}/pulls/${input.pullNumber}/reviews?per_page=100`
+  );
+
+  const reviews = yield* Schema.decodeEffect(Review.pipe(Schema.Array, Schema.fromJsonString))(
+    text
+  ).pipe(Effect.mapError((cause) => failure(String(cause))));
+
+  if (reviews.length === pageLimit) return yield* failure("Too many reviews to verify");
+
+  return ownerApproved({ reviews, head: input.head, author: input.author });
+});
+
 const readPlan = (
   repository: string,
-  pullNumber: string
-): Effect.Effect<Selection, MergeGateFailure, HttpClient.HttpClient> =>
+  pullNumber: string,
+  head: string
+): Effect.Effect<
+  Selection & Readonly<{ approved: boolean }>,
+  MergeGateFailure,
+  HttpClient.HttpClient
+> =>
   Effect.gen(function* () {
     const pull = yield* readText(`/repos/${repository}/pulls/${pullNumber}`);
 
@@ -295,9 +397,19 @@ const readPlan = (
       Effect.mapError((cause) => failure(String(cause)))
     );
 
-    const paths = yield* changedPaths(pullNumber, base.base.sha);
+    if (base.head.sha !== head) return yield* failure("The reviewed commit is no longer current");
+    const paths = yield* changedPaths(pullNumber, base.base.sha, head);
+
+    const approved = yield* checkOwner({
+      repository,
+      pullNumber,
+      paths,
+      head,
+      author: base.user.id,
+    });
 
     return {
+      approved,
       native: selectNativeChecks(paths),
       nativeHarness: selectNativeHarness(paths),
       mobile: selectMobileChecks(paths),
@@ -345,9 +457,19 @@ const run = Effect.gen(function* () {
   const runId = required("RUN_ID");
   const { head, pullNumber } = yield* coordinates;
 
-  const selection = yield* readPlan(repository, pullNumber);
+  const selection = yield* readPlan(repository, pullNumber, head);
   const jobs = yield* readJobs(repository, runId);
-  const verdict = evaluateMergeGate({ ...selection, jobs });
+  const checks = evaluateMergeGate({ ...selection, jobs });
+
+  const verdict = selection.approved
+    ? checks
+    : {
+        passed: false,
+        reasons: [
+          ...checks.reasons,
+          "Owner review required for this commit. Re-run Merge Gate after review.",
+        ],
+      };
 
   yield* report({
     repository,

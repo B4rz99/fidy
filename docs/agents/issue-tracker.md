@@ -43,3 +43,11 @@ Used by `/wayfinder`. The **map** is a single issue with **child** issues as tic
 - **Frontier query**: list the map's open children (`gh issue list --state open`, scoped to the map's sub-issues / task list), drop any with an open blocker (`issue_dependencies_summary.blocked_by > 0`, or an open issue in the `Blocked by` line) or an assignee; first in map order wins.
 - **Claim**: `gh issue edit <n> --add-assignee @me` — the session's first write.
 - **Resolve**: `gh issue comment <n> --body "<answer>"`, then `gh issue close <n>`, then append a context pointer (gist + link) to the map's Decisions-so-far.
+
+## Verification owner review
+
+For changes matched by `.github/CODEOWNERS`, wait for the repository owner to review the latest commit. Agents must never submit an approval or an approval comment on the owner's behalf, including through shared credentials.
+
+- For another author's PR, @B4rz99 selects **Approve** under **Files changed → Review changes**.
+- For a PR authored by @B4rz99, GitHub disables self-approval. The owner selects **Comment** under **Files changed → Review changes** and submits exactly `Aprobado <full commit SHA>`, replacing the placeholder with the 40-character PR head SHA. A conversation comment does not qualify.
+- If **Merge Gate** already ran, re-run that workflow after review. A new commit requires a new review. The gate reads the ownership rules from the trusted default branch. Keep patterns rooted and use only literal paths, directory suffixes and single-segment wildcards.

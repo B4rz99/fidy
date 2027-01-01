@@ -1,4 +1,5 @@
 /.github/CODEOWNERS @B4rz99
+/scripts/install-bun.sh @B4rz99
 /.github/workflows/ci.yml @B4rz99
 /.github/workflows/merge-gate.yml @B4rz99
 /.github/workflows/mutation.yml @B4rz99
@@ -23,3 +24,7 @@
 /apps/server/src/test-support/user-store.test-fixture.ts @B4rz99
 /apps/server/src/*/formal/ @B4rz99
 /tools/formal/ @B4rz99
+/docs/agents/issue-tracker.md @B4rz99
+/apps/server/src/transactions/declarations.ts @B4rz99
+/apps/server/src/canonical-policy/declarations.ts @B4rz99
+/apps/server/src/canonical-catalog/declarations.ts @B4rz99

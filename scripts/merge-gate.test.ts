@@ -5,6 +5,8 @@ import {
   type CiJob,
   evaluateMergeGate,
   isolationStep,
+  needsOwnerReview,
+  ownerApproved,
   publishedCandidatesStep,
   publishedCliStep,
 } from "./merge-gate";
@@ -250,4 +252,47 @@ it("reports native jobs that are missing, and ones that ran unselected", () => {
     `${conformance} was not selected but ran`,
     `${candidatePlan} was not selected but ran`,
   ]);
+});
+
+const rules = await Bun.file(".github/CODEOWNERS").text();
+
+it("requires owner review for verification files including the ownership and enforcement rules", () => {
+  for (const file of [
+    ".github/CODEOWNERS",
+    ".github/workflows/merge-gate.yml",
+    "scripts/merge-gate.ts",
+    "scripts/transaction-isolation.test.ts",
+    "apps/server/src/transactions/native-history-channels.adapter.test.ts",
+    "apps/server/src/agent/user-store.adapter.test.ts",
+    "apps/server/src/transactions/formal/Isolation.tla",
+    "tools/formal/check.sh",
+  ]) {
+    expect(needsOwnerReview({ paths: ["README.md", file], rules })).toBe(true);
+  }
+
+  expect(
+    needsOwnerReview({ paths: ["README.md", "apps/server/src/transactions/runtime.ts"], rules })
+  ).toBe(false);
+  expect(() => needsOwnerReview({ paths: [], rules: "" })).toThrow();
+});
+
+it("requires the owner's explicit review on the exact head including self-authored PRs", () => {
+  const owner = 124634329;
+  const head = "a".repeat(40);
+  const approval = { user: { id: owner }, state: "APPROVED", body: "", commit_id: head };
+  const own = { ...approval, state: "COMMENTED", body: "Aprobado " + head };
+  const other = { author: 1, head, reviews: [approval] };
+  expect(ownerApproved(other)).toBe(true);
+  expect(ownerApproved({ ...other, reviews: [] })).toBe(false);
+  expect(ownerApproved({ ...other, head: "b".repeat(40) })).toBe(false);
+  expect(ownerApproved({ ...other, reviews: [{ ...approval, user: { id: 1 } }] })).toBe(false);
+  expect(
+    ownerApproved({ ...other, reviews: [approval, { ...approval, state: "CHANGES_REQUESTED" }] })
+  ).toBe(false);
+  expect(ownerApproved({ ...other, reviews: [{ ...approval, state: "DISMISSED" }] })).toBe(false);
+  expect(ownerApproved({ ...other, author: owner })).toBe(false);
+  expect(ownerApproved({ ...other, author: owner, reviews: [own] })).toBe(true);
+  expect(ownerApproved({ ...other, author: owner, reviews: [{ ...own, body: "Aprobado" }] })).toBe(
+    false
+  );
 });
