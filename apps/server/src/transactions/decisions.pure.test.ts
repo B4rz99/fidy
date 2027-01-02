@@ -1,3 +1,4 @@
+import * as fc from "fast-check";
 import { expect, it } from "@effect/vitest";
 import { BigDecimal, DateTime, Effect, Exit, Option, Result, Schema } from "effect";
 import { type CategoryId, categoryIds } from "~/categories/model.pure";
@@ -196,6 +197,60 @@ it("gives every Category a zero share of a total that is not positive", () => {
   );
 
   expect(shares).toStrictEqual([[0], [0, 0]]);
+});
+
+const decimal = (units: bigint, scale: number): string => {
+  if (scale === 0) return String(units);
+
+  const divisor = 10n ** BigInt(scale);
+
+  const fraction = String(units % divisor)
+    .padStart(scale, "0")
+    .replace(/0+$/u, "");
+
+  return String(units / divisor) + (fraction !== "" ? "." + fraction : "");
+};
+
+it("keeps both directions exact across Currency scales when adding small amounts", () => {
+  const currencies = [
+    { currency: "JPY", scale: 0 },
+    { currency: "USD", scale: 2 },
+    { currency: "KWD", scale: 3 },
+    { currency: "UYW", scale: 4 },
+  ] as const;
+
+  return fc.assert(
+    fc.property(
+      fc.constantFrom(...currencies),
+      fc.record({
+        large: fc.bigInt({ min: 9007199254740993n, max: 10n ** 24n }),
+        small: fc.bigInt({ min: 1n, max: 99999n }),
+      }),
+      fc.constantFrom("inflow", "outflow"),
+      ({ currency, scale }, { large, small }, direction) => {
+        const value = (units: bigint): typeof Money.Encoded =>
+          encoded(decimal(units, scale), currency);
+
+        const decode = Schema.decodeSync(Money);
+        const opposite = direction === "inflow" ? "outflow" : "inflow";
+
+        const totals = summarizeTransactionTotals([
+          aggregate(mercado, decode(value(large)), direction),
+          aggregate(transporte, decode(value(small)), direction),
+          aggregate(ingresos, decode(value(small + 1n)), opposite),
+        ]);
+
+        expect(encodeTotals(totals)).toMatchObject([
+          {
+            currency,
+            [direction]: { sum: value(large + small) },
+            [opposite]: { sum: value(small + 1n) },
+          },
+        ]);
+      }
+    ),
+    { seed: 2856, numRuns: 200 }
+  );
 });
 
 it("totals exact minor units beyond what a double holds in every Currency precision", () => {
