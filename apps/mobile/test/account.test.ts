@@ -32,9 +32,11 @@ import {
   SessionEnded,
   choosingLogin,
 } from "@/features/authentication/contract";
+import { AuthenticationModel } from "@/features/authentication/model";
 import { RefreshDashboard } from "@/features/dashboard/contract";
 import { DashboardModel } from "@/features/dashboard/model";
 import { EditDraft, RecordDraft } from "@/features/quick-record/contract";
+import { LeaveCorrection } from "@/features/transactions/contract";
 import { Inicio } from "@/navigation/routes";
 import { UserUnavailable, signedOut } from "@/session/contract";
 import { WebSessionOwner } from "@/session/owner";
@@ -88,12 +90,30 @@ const erase = (as: string, method: LoginMethod = "google"): typeof EraseAccount.
 const renew = (as: string, method: LoginMethod = "google"): typeof RenewConsent.Type =>
   RenewConsent.make({ method, as });
 
-const renewAsScreen = Effect.fnUntraced(function* (as: string) {
+const withGoogle = Effect.fnUntraced(function* (as: string) {
   const sheet = (yield* ProviderSheets).as(as);
   const apple = (yield* AppleSignIns).as(as);
 
-  yield* AccountModel.use(({ renew: send }) =>
-    send({ method: "google", surfaces: { sheet, apple } })
+  return { method: "google", surfaces: { sheet, apple } } as const;
+});
+
+const renewAsScreen = Effect.fnUntraced(function* (as: string) {
+  const login = yield* withGoogle(as);
+
+  yield* AccountModel.use((account) => account.renew(login));
+});
+
+const eraseAsScreen = Effect.fnUntraced(function* (as: string) {
+  const login = yield* withGoogle(as);
+
+  yield* AccountModel.use((account) => account.erase(login));
+});
+
+const loginAsScreen = Effect.fnUntraced(function* (as: string) {
+  const { surfaces } = yield* withGoogle(as);
+
+  yield* AuthenticationModel.use((authentication) =>
+    authentication.continueWith("google", surfaces)
   );
 });
 
@@ -160,7 +180,7 @@ const openRenewal = Effect.fnUntraced(function* (opening: Partial<Opening> = {})
   return app;
 });
 
-const openDeletion = Effect.fnUntraced(function* (opening: Partial<Opening> = {}) {
+const openErasure = Effect.fnUntraced(function* (opening: Partial<Opening> = {}) {
   const app = yield* openAccount(opening);
 
   yield* app.run(goTo("eliminar-cuenta"));
@@ -500,7 +520,7 @@ describe("Tu cuenta", () => {
     })
   );
 
-  it.effect("leaves out Apple on a phone that cannot use it", () =>
+  it.effect("shows Apple on a phone that cannot use it, without asking to enter with it", () =>
     Effect.gen(function* () {
       const { run, accounts } = yield* openAccount({ signsInWithApple: false });
 
@@ -509,12 +529,39 @@ describe("Tu cuenta", () => {
       const { accountView } = yield* run(goTo("tu-cuenta"));
 
       expect(accountView.logins).toMatchObject([
-        { method: "whatsapp", contact: Option.some("+57 300 555 0142") },
+        { method: "apple", contact: Option.some("alice@icloud.com"), usable: false },
+        { method: "whatsapp", contact: Option.some("+57 300 555 0142"), usable: true },
       ]);
-      expect(accountView.entersWith).toBe("WhatsApp");
+      expect(accountView.entersWith).toBe("Apple y WhatsApp");
       expect(accountView.proof).toBe(
         "Para saber que eres tú, te pedimos entrar otra vez con WhatsApp."
       );
+    })
+  );
+
+  it.effect("says where to go when no login works on this phone", () =>
+    Effect.gen(function* () {
+      const { run, accounts } = yield* openAccount({ signsInWithApple: false });
+
+      accounts.alice.consent.logins = { ...withNumber, whatsapp: null };
+
+      const { accountView } = yield* run(goTo("eliminar-cuenta"));
+
+      expect(accountView.logins).toMatchObject([{ method: "apple", usable: false }]);
+      expect(accountView.proof).toBe(
+        "Entras con Apple y este teléfono no lo permite. Hazlo desde la web de Fidy o desde un iPhone."
+      );
+    })
+  );
+
+  it.effect.each([...consentRequests])("ends the session when %s is refused as ended", (request) =>
+    Effect.gen(function* () {
+      const { run, network } = yield* openAccount();
+
+      network.answerAll(request, unauthorized);
+      network.answerAll(standing, unauthorized);
+
+      expect((yield* run(goTo("ajustes"))).session).toStrictEqual(signedOut);
     })
   );
 
@@ -616,6 +663,39 @@ describe("Privacidad", () => {
     })
   );
 
+  it.effect("says that it is being withdrawn, also on retry", () =>
+    Effect.gen(function* () {
+      const { run, observed, network } = yield* openPrivacy();
+
+      yield* run(openWindow("withdraw"));
+
+      const first = yield* network.hold(withdrawal, unavailable);
+      const withdrawing = yield* Effect.forkChild(run(WithdrawConsent.make({})));
+
+      yield* first.asked;
+
+      const during = yield* observed;
+
+      yield* first.release;
+      yield* Fiber.join(withdrawing);
+
+      const second = yield* network.hold(withdrawal);
+      const retrying = yield* Effect.forkChild(run(RetryWithdrawal.make({})));
+
+      yield* second.asked;
+
+      const again = yield* observed;
+
+      yield* second.release;
+      yield* Fiber.join(retrying);
+
+      expect([during, again].map(({ accountView }) => accountView.progress)).toStrictEqual([
+        Option.some("Retirando tu autorización…"),
+        Option.some("Retirando tu autorización…"),
+      ]);
+    })
+  );
+
   it.effect("finds out what happened when the answer to a withdrawal is lost", () =>
     Effect.gen(function* () {
       const { run, network } = yield* openPrivacy();
@@ -670,7 +750,7 @@ describe("Privacidad", () => {
     Effect.gen(function* () {
       const { run, network } = yield* openPrivacy();
 
-      network.answerNext(withdrawal, lostAnswer);
+      network.answerNext(withdrawal, noConnection);
       network.answerAll(standing, noConnection);
       yield* run(openWindow("withdraw"));
 
@@ -681,6 +761,10 @@ describe("Privacidad", () => {
         Option.some({ tone: "warning", title: "No sabemos si se retiró tu autorización" })
       );
       expect(shown.session).toMatchObject(signedInAsAlice);
+
+      network.answerNormally();
+
+      expect((yield* run(goTo("privacidad"))).account.withdrawal).toBe("Failed");
     })
   );
 });
@@ -718,10 +802,10 @@ describe("a withdrawal answered during a logout", () => {
   );
 });
 
-describe("deleting the account", () => {
+describe("erasing the account", () => {
   it.effect("needs the checkbox, which leaving the screen clears", () =>
     Effect.gen(function* () {
-      const { run, network } = yield* openDeletion();
+      const { run, network } = yield* openErasure();
 
       yield* run(goTo("tu-cuenta"));
 
@@ -738,7 +822,7 @@ describe("deleting the account", () => {
     "leaves nothing stored and says so until the User acknowledges it, with %s",
     (method) =>
       Effect.gen(function* () {
-        const { run, storage, sessions, reopen } = yield* openDeletion();
+        const { run, storage, sessions, reopen } = yield* openErasure();
         const erased = yield* run(erase("alice", method));
 
         expect(erased.session).toStrictEqual(signedOut);
@@ -769,7 +853,7 @@ describe("deleting the account", () => {
 
   it.effect("changes nothing for another User's account", () =>
     Effect.gen(function* () {
-      const { run, network, sessions, storage, bearer } = yield* openDeletion();
+      const { run, network, sessions, storage, bearer } = yield* openErasure();
       const kept = yield* storage.memory.read;
       const shown = yield* run(erase("bob"));
 
@@ -792,7 +876,7 @@ describe("deleting the account", () => {
 
   it.effect("asks again when its answer is lost, and says that it was done", () =>
     Effect.gen(function* () {
-      const { run, network, storage } = yield* openDeletion();
+      const { run, network, storage } = yield* openErasure();
 
       network.answerNext(erasure, lostAnswer);
 
@@ -806,7 +890,7 @@ describe("deleting the account", () => {
 
   it.effect("claims nothing when the WebSessions ended before the server took it", () =>
     Effect.gen(function* () {
-      const { run, network, sessions } = yield* openDeletion();
+      const { run, network, sessions } = yield* openErasure();
       const { asked, release } = yield* network.hold(erasure, noConnection);
 
       network.answerAll("GET /user", noConnection);
@@ -829,7 +913,7 @@ describe("deleting the account", () => {
     { refusal: "a limit", answer: limited },
   ])("does not repeat an erasure that the server refused with $refusal", ({ answer }) =>
     Effect.gen(function* () {
-      const { run, network } = yield* openDeletion();
+      const { run, network } = yield* openErasure();
 
       network.answerNext(erasure, answer);
 
@@ -842,7 +926,7 @@ describe("deleting the account", () => {
 
   it.effect("still claims nothing when the User retries without a connection", () =>
     Effect.gen(function* () {
-      const { run, network } = yield* openDeletion();
+      const { run, network } = yield* openErasure();
 
       network.answerAll(erasure, lostAnswer);
       network.answerAll(standing, noConnection);
@@ -858,7 +942,7 @@ describe("deleting the account", () => {
 
   it.effect("says that the account is the same once the server confirms it", () =>
     Effect.gen(function* () {
-      const { run, network } = yield* openDeletion();
+      const { run, network } = yield* openErasure();
 
       network.answerAll(erasure, noConnection);
       network.answerAll(standing, noConnection);
@@ -877,7 +961,7 @@ describe("deleting the account", () => {
 
   it.effect("keeps its failure for a User who already left the screen", () =>
     Effect.gen(function* () {
-      const { run, within, network } = yield* openDeletion();
+      const { run, within, network } = yield* openErasure();
       const { asked, release } = yield* network.hold(erasure, unavailable);
 
       network.answerNext(erasure, unavailable);
@@ -892,9 +976,98 @@ describe("deleting the account", () => {
     })
   );
 
+  it.effect.each([
+    { visits: ["tu-cuenta", "ajustes"] },
+    { visits: ["tu-cuenta", "ajustes", "inicio"] },
+  ] as const)("tells its failure once to a User who went back through $visits", ({ visits }) =>
+    Effect.gen(function* () {
+      const { run, within, observed, network } = yield* openErasure();
+      const { asked, release } = yield* network.hold(erasure, unavailable);
+
+      network.answerNext(erasure, unavailable);
+
+      const erasing = yield* Effect.forkChild(within(eraseAsScreen("alice")));
+
+      yield* asked;
+
+      const passed = yield* Effect.forEach(visits, (visit) => run(goTo(visit)));
+
+      yield* release;
+      yield* Fiber.join(erasing);
+
+      const ended = yield* observed;
+      const ajustes = yield* run(goTo("ajustes"));
+
+      expect(passed[0].accountView.progress).toStrictEqual(Option.some("Eliminando tu cuenta…"));
+      expect(reasonIn(ended)).toStrictEqual(Option.some("Failed"));
+      expect(reasonIn(ajustes)).toStrictEqual(
+        visits.length === 2 ? Option.none() : Option.some("Failed")
+      );
+      expect(reasonIn(yield* run(goTo("tu-cuenta")))).toStrictEqual(Option.none());
+    })
+  );
+
+  it.effect("tells its failure after the lock that hid it", () =>
+    Effect.gen(function* () {
+      const { run, follow, within, network, clock } = yield* openProtected({
+        longestWait: "14 seconds",
+      });
+
+      yield* run(become("active"));
+      yield* run(goTo("eliminar-cuenta"));
+      yield* run(tick);
+
+      const { asked, release } = yield* network.hold(erasure, unavailable);
+
+      network.answerNext(erasure, unavailable);
+
+      const erasing = yield* Effect.forkChild(within(eraseAsScreen("alice")));
+
+      yield* asked;
+      yield* follow("background");
+      yield* release;
+      yield* Fiber.join(erasing);
+      yield* clock.pass("6 minutes");
+      yield* follow("active");
+
+      expect(reasonIn(yield* run(goTo("ajustes")))).toStrictEqual(Option.some("Failed"));
+    })
+  );
+
+  it.effect("keeps the pause from authorizing while it is sent", () =>
+    Effect.gen(function* () {
+      const { run, network } = yield* openPaused();
+
+      yield* run(goTo("eliminar-cuenta"));
+      yield* run(tick);
+
+      const { asked, release } = yield* network.hold(erasure);
+      const erasing = yield* Effect.forkChild(run(erase("alice")));
+
+      yield* asked;
+
+      expect((yield* run(openWindow("renew"))).account.window).toStrictEqual(Option.none());
+
+      yield* release;
+
+      expect((yield* Fiber.join(erasing)).account.erased).toBe(true);
+    })
+  );
+
+  it.effect("is forgotten when the User goes back to the pause", () =>
+    Effect.gen(function* () {
+      const { run } = yield* openPaused();
+
+      yield* run(goTo("eliminar-cuenta"));
+
+      expect((yield* run(tick)).account.ticked).toBe(true);
+      expect((yield* run(LeaveCorrection.make({}))).account.ticked).toBe(false);
+    })
+  );
+
   it.effect("leaves alone the User who logged in before its answer arrived", () =>
     Effect.gen(function* () {
-      const { run, network, bearer } = yield* openDeletion();
+      const { run, network, bearer } = yield* openErasure();
       const { asked, release } = yield* network.holdAnswer(erasure);
       const erasing = yield* Effect.forkChild(run(erase("alice")));
 
@@ -916,7 +1089,7 @@ describe("deleting the account", () => {
 
   it.effect("is not told to the User whose login was under way", () =>
     Effect.gen(function* () {
-      const { run, network } = yield* openDeletion();
+      const { run, network } = yield* openErasure();
       const { asked, release } = yield* network.holdAnswer(erasure);
       const erasing = yield* Effect.forkChild(run(erase("alice")));
 
@@ -942,7 +1115,7 @@ describe("deleting the account", () => {
 
   it.effect("says that the account is the same when the server did not take it", () =>
     Effect.gen(function* () {
-      const { run, network, sessions, storage, bearer } = yield* openDeletion();
+      const { run, network, sessions, storage, bearer } = yield* openErasure();
       const kept = yield* storage.memory.read;
 
       network.answerNext(erasure, unavailable, unavailable);
@@ -965,7 +1138,7 @@ describe("deleting the account", () => {
 
   it.effect("claims nothing while nobody says whether it was taken", () =>
     Effect.gen(function* () {
-      const { run, network, storage } = yield* openDeletion();
+      const { run, network, storage } = yield* openErasure();
       const kept = yield* storage.memory.read;
 
       network.answerAll(erasure, lostAnswer);
@@ -999,7 +1172,7 @@ describe("deleting the account", () => {
 describe("the login of a sensitive action", () => {
   it.effect("ends its WebSession when it is cancelled before the action", () =>
     Effect.gen(function* () {
-      const { run, network, sessions, storage, bearer } = yield* openDeletion();
+      const { run, network, sessions, storage, bearer } = yield* openErasure();
       const kept = yield* storage.memory.read;
       const { asked } = yield* network.hold(webUser);
       const erasing = yield* Effect.forkChild(run(erase("alice")));
@@ -1023,7 +1196,7 @@ describe("the login of a sensitive action", () => {
 
   it.effect("ends with the session that asked for it", () =>
     Effect.gen(function* () {
-      const { run, within, network, sessions } = yield* openDeletion();
+      const { run, within, network, sessions } = yield* openErasure();
       const { asked } = yield* network.hold("GET /app/providers/google/authorize");
       const erasing = yield* Effect.forkChild(run(erase("alice")));
 
@@ -1038,7 +1211,7 @@ describe("the login of a sensitive action", () => {
 
   it.effect("ends when the server no longer knows the stored WebSession", () =>
     Effect.gen(function* () {
-      const { run, network, sessions, storage, bearer } = yield* openDeletion();
+      const { run, network, sessions, storage, bearer } = yield* openErasure();
       const stored = yield* bearer;
 
       network.answerAll("GET /user", noConnection);
@@ -1099,7 +1272,7 @@ describe("the login of a sensitive action", () => {
 
   it.effect("cannot be cancelled once the action was sent", () =>
     Effect.gen(function* () {
-      const { run, network, storage } = yield* openDeletion();
+      const { run, network, storage } = yield* openErasure();
       const { asked, release } = yield* network.hold(erasure);
       const erasing = yield* Effect.forkChild(run(erase("alice")));
 
@@ -1123,7 +1296,7 @@ describe("the login of a sensitive action", () => {
 
   it.effect("tells the erasure even when another request first finds the WebSession ended", () =>
     Effect.gen(function* () {
-      const { run, network } = yield* openDeletion();
+      const { run, network } = yield* openErasure();
       const { asked, release } = yield* network.holdAnswer(erasure);
       const erasing = yield* Effect.forkChild(run(erase("alice")));
 
@@ -1142,7 +1315,7 @@ describe("the login of a sensitive action", () => {
 
   it.effect("shows the WhatsApp number and code, and ends on leaving the screen", () =>
     Effect.gen(function* () {
-      const { run, network } = yield* openDeletion({ waits: "Held" });
+      const { run, network } = yield* openErasure({ waits: "Held" });
       const waiting = yield* run(erase("dismiss", "whatsapp"));
 
       expect(waiting.account.login).toMatchObject(
@@ -1170,7 +1343,7 @@ describe("the login of a sensitive action", () => {
     "stays visible behind the provider's sheet, like the login, and is covered after it",
     () =>
       Effect.gen(function* () {
-        const { run, observed, network } = yield* openDeletion();
+        const { run, observed, network } = yield* openErasure();
         const { asked, release } = yield* network.hold("GET /app/providers/google/authorize");
         const erasing = yield* Effect.forkChild(run(erase("bob")));
 
@@ -1188,7 +1361,7 @@ describe("the login of a sensitive action", () => {
 
   it.effect("says nothing when the User closes the sheet, and why when it is refused", () =>
     Effect.gen(function* () {
-      const { run, network } = yield* openDeletion();
+      const { run, network } = yield* openErasure();
       const dismissed = yield* run(erase("dismiss"));
       const refused = yield* run(erase("deny"));
 
@@ -1207,7 +1380,7 @@ describe("the login of a sensitive action", () => {
 
   it.effect("keeps both bearers out of everything the app shows", () =>
     Effect.gen(function* () {
-      const { run, observed, network, sessions } = yield* openDeletion();
+      const { run, observed, network, sessions } = yield* openErasure();
       const { asked, release } = yield* network.hold(webUser);
       const erasing = yield* Effect.forkChild(run(erase("bob")));
 
@@ -1301,6 +1474,39 @@ describe("authorizing again", () => {
       network.answerAll("GET /user", noConnection);
 
       expect((yield* run(renew("alice"))).session).toStrictEqual(UserUnavailable.make({}));
+    })
+  );
+
+  it.effect("loads again for a User who logged out while it was loading", () =>
+    Effect.gen(function* () {
+      const { within, until, network, withdrawOnWeb } = yield* openAccount();
+
+      withdrawOnWeb();
+
+      const { asked, release } = yield* network.holdAnswer("GET /web/consent/authorization");
+
+      yield* within(DashboardModel.use(({ reload }) => reload));
+      yield* asked;
+      yield* within(AppLockModel.use(({ logout }) => Effect.orDie(logout)));
+      yield* release;
+      yield* within(loginAsScreen("alice"));
+
+      const shown = yield* until(({ account }) => account.consent.loading === "Ready");
+
+      expect(shown.session).toMatchObject(paused);
+      expect(shown.accountView.logins).toHaveLength(1);
+    })
+  );
+
+  it.effect("does not say that it was not saved when its new session ended", () =>
+    Effect.gen(function* () {
+      const { within, observed, network } = yield* openRenewal();
+
+      network.answerNext(renewal, lostAnswer);
+      network.answerAll(standing, unauthorized);
+      yield* within(renewAsScreen("alice"));
+
+      expect(reasonIn(yield* observed)).toStrictEqual(Option.some("Unknown"));
     })
   );
 

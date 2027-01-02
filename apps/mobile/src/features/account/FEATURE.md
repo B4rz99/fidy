@@ -10,13 +10,14 @@ the fresh login.
   authorization valid, and offer to withdraw it, only from a granted Consent. Entering a screen reads its
   part again and keeps the earlier value on screen meanwhile. A load that fails says so, keeps what it
   had, and `refresh` tries again; its part is `Retrying` until the answer.
-- `logins` lists every way this User can log in on this phone. Apple is left out on Android, through
-  `SignsInWithApple`. A provider without an email and a WhatsApp login without a number have no
-  `contact`. The screens offer one button for each login, and the model takes the chosen one.
+- `logins` lists every way this User logs in. Apple is not `usable` on Android, through
+  `SignsInWithApple`: the account shows it, but no button offers it. With no usable login, the text says
+  where to do it instead. A provider without an email and a WhatsApp login without a number have no
+  `contact`. The screens offer one button for each usable login, and the model takes the chosen one.
 - Withdrawing needs its window. It keeps the WebSession and leaves Fidy in pause. When the answer is
   lost, the session reads the Consent again before `withdrawal` says `Failed`; `Unknown` means that
-  nobody answered. Retrying reads the Consent first, because the decision may have changed.
-- Deleting the account and authorizing again need the checkbox and a login. Authorizing again also needs
+  nobody answered, and becomes `Failed` when a later read shows a granted Consent. Retrying reads the Consent first, because the decision may have changed.
+- Erasing the account and authorizing again need the checkbox and a login. Authorizing again also needs
   its window and the notice the User read. The login is the one of the login screen, with intent
   `login`, so it never creates a User.
 - `login` says which action is under way and its step. It can be cancelled until the step is `Sending`.
@@ -26,10 +27,13 @@ the fresh login.
   `Unknown` means that the app could not find out, so nothing may say that the account is the same. It
   stays `Unknown` in later attempts until the server answers about the Consent.
 - Opening a window or changing screen clears the checkbox, the window and the failure, and cancels a
-  login that has not sent its action. The window of a renewal stays open while the renewal is sent, and an
-  erasure that fails after the User went back says so on the screen behind. Logging out, losing the session and unlocking after an absence do
-  the same.
-- After an erasure `erased` stays true, without a session, until the User acknowledges it.
+  login that has not sent its action. So do logging out, losing the session and unlocking after an
+  absence. The window of a renewal stays open while the renewal is sent, and it does not open while an
+  erasure is sent.
+- Ajustes, Tu cuenta, Eliminar cuenta and the pause show what is being sent and its failure, so a User
+  who went back still learns the result. A failure that arrives on another screen or behind the lock
+  waits until one of them shows it (`failureUnseenAtom`).
+- After an erasure `erased` stays true, without a session, until the User acknowledges it or a new login starts.
 - A recording that was not sent before the pause waits in the phone and is sent after authorizing again.
 - Dates are in the User's words and in Bogotá time. Ajustes stops mentioning the trial once it is over;
   Tu cuenta says when it ended.
@@ -52,5 +56,5 @@ the fresh login.
 Commands: `open <tu-cuenta|privacidad|eliminar-cuenta>`, `account-window
 <authorization|withdraw|renew|close>`, `account-tick <on|off>`, `withdraw-consent`, `retry-withdrawal`,
 `hide-withdrawal-failure`, `erase-account <method> --as <name>`, `renew-consent <method> --as <name>`,
-`acknowledge-erasure` and `write-to-fidy`. `cancel`, `reopen-whatsapp`, `privacy-policy` and `refresh`
+`acknowledge-erasure` and `write-to-fidy`. `back` returns from Eliminar cuenta to the pause. `cancel`, `reopen-whatsapp`, `privacy-policy` and `refresh`
 also serve this feature.

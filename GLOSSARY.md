@@ -496,6 +496,11 @@ horizon. Ordinary Transaction deletion and processing-Consent withdrawal have se
 withdrawal only starts the 30 days, and renewal before erasure starts cancels them.
 _Avoid_: Delete-account flag, selective retention, withdrawal receipt, operator retention approval.
 
+**Pause**:
+What the Fidy app shows while the User's processing Consent is withdrawn («Fidy está en pausa»): only
+authorizing again, erasing the account and logging out. It is not a state of the User or the WebSession.
+_Avoid_: Suspended account, blocked User.
+
 **ErasureCustodyEvidence**:
 A bounded, metadata-only observation of an actual processor's deletion outcome. Acceptance, verified
 deletion, non-applicability and unresolved capability/conflict remain distinct; acceptance does not

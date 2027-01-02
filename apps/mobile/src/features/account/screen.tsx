@@ -6,6 +6,7 @@ import {
   LogoutFeature,
   UnlockSettingFeature,
 } from "@/features/app-lock/feature";
+import { AnnouncedOnIos } from "@/ui/announced-on-ios";
 import { Button } from "@/ui/button";
 import { decorative } from "@/ui/decorative";
 import { FileIcon, LogoutIcon, MailIcon, ShieldIcon, UserIcon } from "@/ui/icon";
@@ -13,9 +14,11 @@ import { NotRefreshed } from "@/ui/not-refreshed";
 import { NoticeView } from "@/ui/notice";
 import { Confirmation, Window } from "@/ui/popup";
 import { Retry } from "@/ui/retry";
+import { Revealed } from "@/ui/revealing-scroll";
 import { Text } from "@/ui/text";
 import { usePalette } from "@/ui/theme";
 import { palettes, rounded, spacing } from "@/ui/tokens";
+import { WaitingRow } from "@/ui/waiting-row";
 import {
   type AccountState,
   type AccountView,
@@ -50,7 +53,7 @@ export const Loading = ({
     );
   }
 
-  return loading === "Failed" || loading === "Retrying" ? (
+  return isStale({ loading, value }) ? (
     <NotRefreshed
       refreshing={loading === "Retrying"}
       loading={label}
@@ -62,11 +65,42 @@ export const Loading = ({
   );
 };
 
+export const Progress = ({ view }: Readonly<{ view: AccountView }>): JSX.Element =>
+  Option.match(view.progress, {
+    onNone: () => <></>,
+    onSome: (progress) => (
+      <Revealed>
+        <AnnouncedOnIos
+          message={progress}
+          accessible
+          accessibilityLabel={progress}
+          accessibilityLiveRegion="polite"
+        >
+          <WaitingRow>{progress}</WaitingRow>
+        </AnnouncedOnIos>
+      </Revealed>
+    ),
+  });
+
 export const LoginFailure = ({ view }: Readonly<{ view: AccountView }>): JSX.Element =>
   Option.match(view.failure, {
     onNone: () => <></>,
-    onSome: (failure) => <NoticeView {...failure} />,
+    onSome: (failure) => (
+      <Revealed>
+        <NoticeView {...failure} />
+      </Revealed>
+    ),
   });
+
+export const Outcome = ({ view }: Readonly<{ view: AccountView }>): JSX.Element => (
+  <>
+    <Progress view={view} />
+    <LoginFailure view={view} />
+  </>
+);
+
+const isStale = ({ loading }: Part<unknown>): boolean =>
+  loading === "Failed" || loading === "Retrying";
 
 const isAuthorized = ({ value }: Part<Consent>): boolean =>
   Option.exists(value, ({ decisionReference }) => Option.isSome(decisionReference));
@@ -136,7 +170,11 @@ export const SettingsScreen = ({
 }: SettingsScreenProps): JSX.Element => (
   <Page id="settings" title="Ajustes" variant="screenTitle" onBack={onBack}>
     <LogoutFailedFeature />
+    <Outcome view={view} />
     <Loading part={user} subject="tu cuenta" onRetry={onRetry} />
+    {user.loading === "Ready" && isStale(consent) ? (
+      <Loading part={consent} subject="tu autorización" onRetry={onRetry} />
+    ) : null}
     {Option.isSome(user.value) ? <Person view={view} /> : null}
     <Box>
       <ActionRow
@@ -200,11 +238,11 @@ export const AccountScreen = ({
   view,
   onBack,
   onRetry,
-  onDelete,
+  onErase,
 }: Pick<SettingsScreenProps, "state" | "view" | "onBack" | "onRetry"> &
-  Readonly<{ onDelete: () => void }>): JSX.Element => (
+  Readonly<{ onErase: () => void }>): JSX.Element => (
   <Page id="tu-cuenta" title="Tu cuenta" variant="sectionTitle" onBack={onBack}>
-    <LoginFailure view={view} />
+    <Outcome view={view} />
     <Loading part={user} subject="tu cuenta" onRetry={onRetry} />
     {Option.isSome(user.value) ? (
       <>
@@ -217,10 +255,10 @@ export const AccountScreen = ({
           ))}
         </Box>
         <Button
-          testID="delete-account"
+          testID="open-erasure"
           kind="destructiveOutline"
           label="Eliminar mi cuenta"
-          onPress={onDelete}
+          onPress={onErase}
         />
       </>
     ) : null}
@@ -383,8 +421,8 @@ const Authorization = ({
 );
 
 export const PrivacyScreen = (props: PrivacyScreenProps): JSX.Element => {
-  const { state, onBack, onRetry, onOpenWindow } = props;
-  const isWithdrawing = state.withdrawal === "Sending";
+  const { state, view, onBack, onRetry, onOpenWindow } = props;
+  const isBusy = Option.isSome(view.progress);
 
   return (
     <Page id="privacidad" title="Privacidad" variant="sectionTitle" onBack={onBack}>
@@ -392,7 +430,8 @@ export const PrivacyScreen = (props: PrivacyScreenProps): JSX.Element => {
       {Option.isSome(state.consent.value) ? (
         <>
           <Authorization {...props} />
-          {isAuthorized(state.consent) ? (
+          <Progress view={view} />
+          {isAuthorized(state.consent) && !isBusy ? (
             <View style={{ gap: spacing.sm }}>
               <Text variant="body" tone="secondary">
                 Si la retiras, Fidy deja de registrar y de responderte. A los 30 días eliminamos tu
@@ -402,8 +441,6 @@ export const PrivacyScreen = (props: PrivacyScreenProps): JSX.Element => {
                 testID="withdraw"
                 kind="destructiveOutline"
                 label="Retirar autorización"
-                disabled={isWithdrawing}
-                aria-busy={isWithdrawing}
                 onPress={() => onOpenWindow(Option.some("withdraw"))}
               />
             </View>

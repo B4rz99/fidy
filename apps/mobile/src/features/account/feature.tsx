@@ -111,7 +111,7 @@ export const AccountFeature = (): JSX.Element => (
     view={useAtomValue(accountViewAtom)}
     onBack={goBack}
     onRetry={refresh}
-    onDelete={openErasure}
+    onErase={openErasure}
   />
 );
 
@@ -167,7 +167,7 @@ const PausedFeature = (): JSX.Element => (
     covered={useAtomValue(appLockAtom).covered}
     actions={actions}
     onOpenWindow={openWindow}
-    onDelete={openErasure}
+    onErase={openErasure}
   />
 );
 

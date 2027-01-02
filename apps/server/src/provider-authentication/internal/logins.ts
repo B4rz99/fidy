@@ -3,12 +3,12 @@ import { Effect, Schema } from "effect";
 import type { UserId } from "~/identity/model.pure";
 import { ProviderLogin } from "~/provider-authentication/declarations";
 
-const Credentials = Schema.Array(ProviderLogin);
+const ProviderLogins = Schema.Array(ProviderLogin);
 
 export const listProviderLogins = Effect.fn(function* (user: UserId) {
   const sql = yield* SqliteClient;
 
-  return yield* Schema.decodeUnknownEffect(Credentials)(
+  return yield* Schema.decodeUnknownEffect(ProviderLogins)(
     yield* sql`SELECT CASE WHEN issuer='https://accounts.google.com' THEN 'google'
       WHEN issuer='https://appleid.apple.com' THEN 'apple'
       WHEN issuer LIKE 'https://login.microsoftonline.com/%' THEN 'microsoft' END AS provider,contact_email AS contactEmail

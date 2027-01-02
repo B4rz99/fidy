@@ -34,7 +34,9 @@ association.
 
 A cross-slice WhatsApp caller reference contains only Business Portfolio and BSUID. Mutable caller
 evidence remains in Identity or the WhatsApp operational adapter and is not embedded in Consent.
-Pending consent and caller-scoped coordination use only the stable reference.
+Pending consent and caller-scoped coordination use only the stable reference. A pending WhatsApp
+connection also holds the caller's number, as evidence that resolves and authorizes nobody. Identity
+owns it once the User confirms; otherwise it goes when the connection is released or expires.
 
 Outbound WhatsApp delivery uses the resolved BSUID as Kapso's `recipient` by default. An explicit
 `sandbox-phone` deployment mode may instead address Kapso's sandbox with `to`, because Kapso rejects

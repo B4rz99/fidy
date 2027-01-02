@@ -61,14 +61,14 @@ everything that uses the bearer, and supplies it to transport through `BearerSou
   and changes nothing else. Once sent, the action cannot be interrupted. Biometrics never count as
   freshness.
 - An erasure deletes everything stored and sets `accountErasedAtom`, which outlives the registry until
-  the User acknowledges it. Without an answer, but not after a refusal, the same request is sent once more,
+  the User acknowledges it or a new login starts. Without an answer, but not after a refusal, the same request is sent once more,
   because the server repeats its receipt to the WebSession that asked. Only a receipt counts as erased. Otherwise the new
   bearer reads the Consent: an answer means that the erasure was not admitted, and a `401` or silence is
   `Unknown`, because a WebSession may end for another reason.
 - A fresh login that fails, other than by cancelling, asks the server about the stored WebSession, so a
   session that already ended never reads as an unchanged account.
 - A renewal replaces only the stored bearer, revokes the old WebSession and loads the User. Without a
-  clear answer, the new bearer reads the Consent to decide. It replaces the bearer only while Fidy is
+  clear answer, the new bearer reads the Consent to decide, and a read that fails is `Unknown`. It replaces the bearer only while Fidy is
   still in the pause it started from and nobody is logging out; otherwise it revokes the new WebSession.
 - When Fidy opens with a stored session and the User does not load, state projects `UserUnavailable`:
   the app opens Inicio instead of the login, and Inicio can load the User later. A login whose

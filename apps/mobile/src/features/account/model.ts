@@ -46,6 +46,7 @@ import {
   type UpdateAccount,
   accountAtom,
   accountRecordAtom,
+  failureUnseenAtom,
   nothingAsked,
   unansweredActionAtom,
 } from "./state";
@@ -79,14 +80,15 @@ const loginsOf = (
   { logins: { providers, whatsapp } }: SessionUser,
   signsInWithApple: boolean
 ): ReadonlyArray<AccountLogin> => [
-  ...providers.flatMap(({ provider, contactEmail }) =>
-    signsInWithApple || provider !== "apple"
-      ? [{ method: provider, contact: Option.fromNullOr(contactEmail) }]
-      : []
-  ),
+  ...providers.map(({ provider, contactEmail }) => ({
+    method: provider,
+    contact: Option.fromNullOr(contactEmail),
+    usable: signsInWithApple || provider !== "apple",
+  })),
   ...Option.toArray(Option.fromNullOr(whatsapp)).map(({ phoneNumber }) => ({
     method: "whatsapp" as const,
     contact: Option.fromNullOr(phoneNumber),
+    usable: true,
   })),
 ];
 
@@ -100,14 +102,22 @@ const readUser = ({ owner, signsInWithApple }: Deps): Effect.Effect<AccountUser,
     })
   );
 
+const isCurrent = ({ owner }: Deps, registry: Registry): Effect.Effect<boolean> =>
+  Effect.map(owner.registry, (current) => current === registry);
+
 const readConsent = Effect.fnUntraced(function* (
-  { owner }: Deps,
+  deps: Deps,
   registry: Registry
 ): Effect.fn.Return<Consent, SessionFailure> {
+  const { owner } = deps;
   const standing = yield* owner.readConsent((client) => client.status());
   const { authorization } = yield* owner.readConsent((client) => client.authorization());
 
-  if (standing.status === "Revoked" && Option.isSome(signedIn(registry))) {
+  if (
+    standing.status === "Revoked" &&
+    (yield* isCurrent(deps, registry)) &&
+    Option.isSome(signedIn(registry))
+  ) {
     yield* owner.endIfCurrent(registry);
   }
 
@@ -145,13 +155,28 @@ const loadUser = (deps: Deps, registry: Registry): Effect.Effect<void> =>
     })
   );
 
+const showConsent = (
+  { consent, withdrawal }: AccountRecord,
+  update: (part: AccountRecord["consent"]) => Partial<AccountRecord["consent"]>
+): Partial<AccountRecord> => {
+  const shown = { ...consent, ...update(consent) };
+
+  const isStillGranted =
+    shown.loading === "Ready" &&
+    Option.exists(shown.value, ({ decisionReference }) => Option.isSome(decisionReference));
+
+  return {
+    consent: shown,
+    withdrawal: withdrawal === "Unknown" && isStillGranted ? "Failed" : withdrawal,
+  };
+};
+
 const loadConsent = (deps: Deps, registry: Registry): Effect.Effect<void> =>
   deps.consent(
     registry,
     load({
       read: readConsent(deps, registry),
-      show: (update) =>
-        write(deps, registry, ({ consent }) => ({ consent: { ...consent, ...update(consent) } })),
+      show: (update) => write(deps, registry, (record) => showConsent(record, update)),
     })
   );
 
@@ -219,8 +244,10 @@ const refreshWith = Effect.fn("AccountModel.refresh")(function* (deps: Deps) {
 const isSending = ({ login }: AccountRecord): boolean =>
   Option.exists(login, ({ step }) => Predicate.isTagged(step, "Sending"));
 
-const isRenewing = (record: AccountRecord): boolean =>
-  isSending(record) && Option.exists(record.login, ({ action }) => action === "Renew");
+const keepsWindow = (record: AccountRecord, asked: Option.Option<AccountWindow>): boolean =>
+  isSending(record) &&
+  (Option.contains(asked, "renew") ||
+    Option.exists(record.login, ({ action }) => action === "Renew"));
 
 const cancelWith = Effect.fn("AccountModel.cancel")(function* (deps: Deps) {
   const registry = yield* deps.owner.registry;
@@ -234,15 +261,44 @@ const openWindowWith = Effect.fn("AccountModel.openWindow")(function* (
 ) {
   const registry = yield* deps.owner.registry;
 
-  if (isRenewing(registry.get(accountRecordAtom))) return;
+  if (keepsWindow(registry.get(accountRecordAtom), window)) return;
 
   yield* cancelWith(deps);
   yield* change(deps, () => ({ ...nothingAsked, window }));
 });
 
+const showsFailure = Effect.fnUntraced(function* ({ navigator }: Deps, registry: Registry) {
+  return Option.isSome(registry.get(pausedAtom)) || showsUser.has((yield* navigator.current)._tag);
+});
+
 const leaveWith = Effect.fn("AccountModel.leave")(function* (deps: Deps) {
+  const registry = yield* deps.owner.registry;
+  const isUnseen = registry.get(failureUnseenAtom);
+
   yield* cancelWith(deps);
-  yield* change(deps, () => nothingAsked);
+  yield* write(deps, registry, ({ failure }) => ({
+    ...nothingAsked,
+    failure: isUnseen ? failure : Option.none(),
+  }));
+});
+
+const followRouteWith = Effect.fn("AccountModel.followRoute")(function* (deps: Deps) {
+  const registry = yield* deps.owner.registry;
+
+  yield* leaveWith(deps);
+
+  if ((yield* isCurrent(deps, registry)) && (yield* showsFailure(deps, registry))) {
+    yield* deps.owner.writeIfCurrent(registry, failureUnseenAtom, false);
+  }
+
+  yield* loadShown(deps, () => true);
+});
+
+const returnToAppWith = Effect.fn("AccountModel.returnToApp")(function* (deps: Deps) {
+  const registry = yield* deps.owner.registry;
+
+  yield* deps.owner.writeIfCurrent(registry, failureUnseenAtom, true);
+  yield* leaveWith(deps);
 });
 
 const sendWithdrawal = Effect.fnUntraced(function* (deps: Deps, registry: Registry) {
@@ -283,7 +339,7 @@ const retryWithdrawalWith = Effect.fn("AccountModel.retryWithdrawal")(function* 
   yield* write(deps, registry, () => ({ withdrawal: "Sending" }));
   yield* loadConsent(deps, registry);
 
-  if ((yield* deps.owner.registry) === registry) yield* sendWithdrawal(deps, registry);
+  if (yield* isCurrent(deps, registry)) yield* sendWithdrawal(deps, registry);
 });
 
 type Attempt = Readonly<{
@@ -306,7 +362,12 @@ const settleUnanswered = Effect.fnUntraced(function* (
     return failed;
   }
 
-  if (!Option.contains(registry.get(unansweredActionAtom), failed.action)) return failed;
+  if (
+    !(yield* isCurrent(deps, registry)) ||
+    !Option.contains(registry.get(unansweredActionAtom), failed.action)
+  ) {
+    return failed;
+  }
 
   const isAnswered = yield* Effect.isSuccess(deps.owner.readConsent((client) => client.status()));
 
@@ -314,7 +375,9 @@ const settleUnanswered = Effect.fnUntraced(function* (
 
   yield* remember(Option.none());
 
-  if (Option.isSome(registry.get(pausedAtom))) yield* deps.owner.state;
+  if ((yield* isCurrent(deps, registry)) && Option.isSome(registry.get(pausedAtom))) {
+    yield* deps.owner.state;
+  }
 
   return failed;
 });
@@ -329,8 +392,14 @@ const attemptWith = Effect.fnUntraced(function* (
 
   const onSending = show(SendingAction.make({}));
 
-  const showFailure = (failure: AttemptFailure): Effect.Effect<void> =>
-    write(deps, registry, () => ({ failure: Option.some(failure) }));
+  const showFailure = Effect.fnUntraced(function* (failure: AttemptFailure) {
+    if (!(yield* isCurrent(deps, registry))) return;
+
+    const isSeen = yield* showsFailure(deps, registry);
+
+    yield* deps.owner.writeIfCurrent(registry, failureUnseenAtom, !isSeen);
+    yield* write(deps, registry, () => ({ failure: Option.some(failure) }));
+  });
 
   const { method } = chosen;
 
@@ -446,6 +515,7 @@ export class AccountModel extends Context.Service<
     readonly ensureLoaded: Effect.Effect<void>;
     readonly refresh: Effect.Effect<void>;
     readonly followRoute: Effect.Effect<void>;
+    readonly returnToApp: Effect.Effect<void>;
     readonly leave: Effect.Effect<void>;
     readonly openWindow: (window: Option.Option<AccountWindow>) => Effect.Effect<void>;
     readonly tick: (ticked: boolean) => Effect.Effect<void>;
@@ -485,10 +555,8 @@ export class AccountModel extends Context.Service<
       ),
       ensureLoaded: ensureLoadedWith(deps),
       refresh: refreshWith(deps),
-      followRoute: leaveWith(deps).pipe(
-        Effect.andThen(loadShown(deps, () => true)),
-        Effect.withSpan("AccountModel.followRoute")
-      ),
+      followRoute: followRouteWith(deps),
+      returnToApp: returnToAppWith(deps),
       leave: leaveWith(deps),
       openWindow: (window) => openWindowWith(deps, window),
       tick: (ticked) => change(deps, () => ({ ticked })).pipe(Effect.withSpan("AccountModel.tick")),

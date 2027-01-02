@@ -15,6 +15,7 @@ import { ActionFailureReason, SessionFailureReason } from "@/session/contract";
 export const AccountLogin = Schema.Struct({
   method: LoginMethod,
   contact: Schema.OptionFromNullOr(Schema.String),
+  usable: Schema.Boolean,
 });
 
 export type AccountLogin = typeof AccountLogin.Type;
@@ -96,6 +97,7 @@ export const LoginTexts = Schema.Struct({
   method: LoginMethod,
   contactName: Schema.String,
   contact: OptionalText,
+  usable: Schema.Boolean,
   enter: Schema.Record(SensitiveAction, Schema.String),
 });
 

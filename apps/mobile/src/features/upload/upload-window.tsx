@@ -36,6 +36,7 @@ export const SourcesPopup = ({
 
   return (
     <ActionPopup
+      closable
       {...window}
       title="Subir"
       warning={Option.none()}
@@ -81,6 +82,7 @@ export const CameraDeniedPopup = ({
 }: PickingProps &
   Readonly<{ onChoosePhoto: () => void; onOpenSettings: () => void }>): JSX.Element => (
   <ActionPopup
+    closable
     {...window}
     title="Fidy no tiene permiso para usar la cámara"
     warning={Option.none()}
@@ -191,6 +193,7 @@ export const RecordedPopup = ({
     onLoadMore: () => void;
   }>): JSX.Element => (
   <ActionPopup
+    closable
     {...window}
     title={recordedTitle(recorded)}
     done="Listo"

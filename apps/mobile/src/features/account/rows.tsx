@@ -1,5 +1,5 @@
 import type { JSX, ReactNode } from "react";
-import { ScrollView, View, useWindowDimensions } from "react-native";
+import { View, useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { screenPadding } from "@/ui/brand-screen";
 import { CheckMark } from "@/ui/check-mark";
@@ -7,6 +7,7 @@ import { Control } from "@/ui/control";
 import { ArrowLeftIcon, ArrowRightIcon } from "@/ui/icon";
 import { IconButton } from "@/ui/icon-button";
 import { takeReaderFocus } from "@/ui/reader-focus";
+import { RevealingScroll } from "@/ui/revealing-scroll";
 import { Text, type TextVariant } from "@/ui/text";
 import { usePalette } from "@/ui/theme";
 import { ScreenHeader } from "@/ui/toast-host";
@@ -62,7 +63,7 @@ export const Page = ({
           </Text>
         </View>
       </ScreenHeader>
-      <ScrollView
+      <RevealingScroll
         testID={id}
         contentContainerStyle={{
           flexGrow: 1,
@@ -73,7 +74,7 @@ export const Page = ({
         }}
       >
         {children}
-      </ScrollView>
+      </RevealingScroll>
     </View>
   );
 };
@@ -230,8 +231,8 @@ export const Tick = ({
   >
     {({ pressed }) => (
       <>
-        <CheckMark checked={checked} pressed={pressed} />
-        <Text variant="body" tone="primary" style={{ flex: 1 }}>
+        <CheckMark {...{ checked, pressed, disabled }} />
+        <Text variant="body" tone={disabled ? "secondary" : "primary"} style={{ flex: 1 }}>
           {label}
         </Text>
       </>

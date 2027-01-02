@@ -30,7 +30,7 @@ export { quickRecordAtom } from "./state";
 
 export { categoryText, optionalText } from "./presentation";
 
-export { todayAtom } from "./today";
+export { bogotaTodayAtom, todayAtom } from "./today";
 
 type Deps = Readonly<{
   owner: WebSessionOwner["Service"];

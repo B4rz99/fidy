@@ -99,8 +99,13 @@ const withFreshBearer = (
     })
   );
 
-const wasNotAnswered = (failure: unknown): boolean =>
+const mayRepeatErasure = (failure: unknown): boolean =>
   HttpClientError.isHttpClientError(failure) && isUnanswered(failure);
+
+const logged =
+  (message: string) =>
+  (failure: unknown): Effect.Effect<void> =>
+    Effect.logWarning(message, failureDiagnostic(failure));
 
 const notErased = ({ clients }: Deps, { fresh }: Proven): Effect.Effect<never, ActionFailure> =>
   readStanding({ clients, bearer: fresh }).pipe(
@@ -113,20 +118,14 @@ const notErased = ({ clients }: Deps, { fresh }: Proven): Effect.Effect<never, A
 
 const wasRenewed = ({ clients }: Deps, { fresh }: Proven): Effect.Effect<void, ActionFailure> =>
   readStanding({ clients, bearer: fresh }).pipe(
-    Effect.mapError(({ reason }) =>
-      ActionFailure.make({ reason: reason === "SignedOut" ? "Failed" : "Unknown" })
-    ),
+    Effect.tapError(logged("Whether the Consent was renewed is unknown")),
+    Effect.mapError(() => ActionFailure.make({ reason: "Unknown" })),
     Effect.filterOrFail(
       (standing) => Option.isNone(pausedBy(standing)),
       () => ActionFailure.make({ reason: "Failed" })
     ),
     Effect.asVoid
   );
-
-const logged =
-  (message: string) =>
-  (failure: unknown): Effect.Effect<void> =>
-    Effect.logWarning(message, failureDiagnostic(failure));
 
 const keepRenewed = (deps: Deps, { session, stored, fresh }: Proven): Effect.Effect<void> =>
   Effect.gen(function* () {
@@ -149,7 +148,7 @@ export const sensitiveActions = (deps: Deps): SensitiveActions => ({
           .erase({ payload: { confirm: true } })
           .pipe(
             Effect.tapError(logged("The erasure was not confirmed")),
-            Effect.retry({ times: 1, while: wasNotAnswered })
+            Effect.retry({ times: 1, while: mayRepeatErasure })
           )
       ).pipe(
         Effect.catch(() => notErased(deps, proven)),

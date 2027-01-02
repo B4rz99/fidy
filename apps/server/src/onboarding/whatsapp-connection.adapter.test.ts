@@ -581,6 +581,7 @@ it.live("detaches the identity when another User took it before the route was es
     yield* web.store.alarm;
 
     expect(yield* web.records).toMatchObject({ identities: [null], settlements: [] });
+    expect(web.store.rows("SELECT whatsapp_phone FROM users")).toEqual([{ whatsapp_phone: null }]);
     expect(yield* web.standing).toEqual({ status: "expired" });
     expect(yield* journey.routes).toEqual([{ user: holder, caller, established: 0 }]);
   })

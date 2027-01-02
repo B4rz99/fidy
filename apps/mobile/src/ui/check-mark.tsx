@@ -11,16 +11,33 @@ const borderWidth = 1.5;
 
 export const checkMarkRadius = 6;
 
+const borderOf = (
+  palette: ReturnType<typeof usePalette>,
+  { checked, disabled }: Readonly<{ checked: boolean; disabled: boolean }>
+): string => {
+  if (disabled) return palette.disabledBorder;
+
+  return checked ? palette.primaryBorder : palette.borderControl;
+};
+
 const fillOf = (
   palette: ReturnType<typeof usePalette>,
-  { checked, pressed }: Readonly<{ checked: boolean; pressed: boolean }>
+  {
+    checked,
+    pressed,
+    disabled,
+  }: Readonly<{ checked: boolean; pressed: boolean; disabled: boolean }>
 ): string => {
+  if (disabled) return palette.disabledFill;
+
   if (checked) return pressed ? palette.primaryPressed : palette.primary;
 
   return pressed ? palette.secondaryPressed : palette.surface;
 };
 
-export const CheckMark = (state: Readonly<{ checked: boolean; pressed: boolean }>): JSX.Element => {
+export const CheckMark = (
+  state: Readonly<{ checked: boolean; pressed: boolean; disabled: boolean }>
+): JSX.Element => {
   const palette = usePalette();
 
   return (
@@ -32,11 +49,16 @@ export const CheckMark = (state: Readonly<{ checked: boolean; pressed: boolean }
         borderWidth,
         alignItems: "center",
         justifyContent: "center",
-        borderColor: state.checked ? palette.primaryBorder : palette.borderControl,
+        borderColor: borderOf(palette, state),
         backgroundColor: fillOf(palette, state),
       }}
     >
-      {state.checked ? <TickIcon size={tickSize} color={palette.onPrimary} /> : null}
+      {state.checked ? (
+        <TickIcon
+          size={tickSize}
+          color={state.disabled ? palette.disabledForeground : palette.onPrimary}
+        />
+      ) : null}
     </View>
   );
 };

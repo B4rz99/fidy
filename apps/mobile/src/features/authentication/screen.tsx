@@ -231,7 +231,7 @@ const Consent = ({
         hitSlop={spacing.sm + spacing.xs}
         style={() => ({ marginTop: spacing.xs / 2, borderRadius: checkMarkRadius })}
       >
-        {({ pressed }) => <CheckMark checked={accepted} pressed={pressed} />}
+        {({ pressed }) => <CheckMark checked={accepted} pressed={pressed} disabled={false} />}
       </Control>
       <Text variant="body" tone="primary" style={{ flex: 1 }}>
         Acepto el tratamiento de datos descrito en la{" "}

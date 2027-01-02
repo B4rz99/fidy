@@ -109,22 +109,30 @@ export const Link = ({
       children: string;
       accessibilityRole: "link" | "button";
     }
->): JSX.Element => (
-  <Control
-    {...props}
-    hitSlop={linkHitSlop}
-    style={({ pressed }) => ({ justifyContent: "center", opacity: pressed ? pressedOpacity : 1 })}
-  >
-    <Text
-      variant="label"
-      tone="primary"
-      maxFontSizeMultiplier={maxFontSizeMultiplier}
-      style={{ textAlign: "center", textDecorationLine: "underline" }}
+>): JSX.Element => {
+  const palette = usePalette();
+
+  return (
+    <Control
+      {...props}
+      accessibilityState={{ disabled: props.disabled === true }}
+      hitSlop={linkHitSlop}
+      style={({ pressed }) => ({ justifyContent: "center", opacity: pressed ? pressedOpacity : 1 })}
     >
-      {children}
-    </Text>
-  </Control>
-);
+      <Text
+        variant="label"
+        tone="primary"
+        maxFontSizeMultiplier={maxFontSizeMultiplier}
+        style={[
+          { textAlign: "center", textDecorationLine: "underline" },
+          props.disabled === true ? { color: palette.disabledForeground } : null,
+        ]}
+      >
+        {children}
+      </Text>
+    </Control>
+  );
+};
 
 export const QuietDanger = ({
   label,

@@ -1,4 +1,4 @@
-import { Option } from "effect";
+import { Option, Predicate } from "effect";
 import type { JSX, ReactNode } from "react";
 import { Image, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -8,14 +8,14 @@ import { EntryHeading, Heading, screenPadding } from "@/ui/brand-screen";
 import { Button } from "@/ui/button";
 import { decorative } from "@/ui/decorative";
 import { DeleteIcon } from "@/ui/icon";
-import { Window } from "@/ui/popup";
+import { ActionPopup, PopupBody } from "@/ui/popup";
 import { Text } from "@/ui/text";
 import { usePalette } from "@/ui/theme";
 import { spacing } from "@/ui/tokens";
-import { type AccountWindow, supportEmail } from "./contract";
+import { type AccountState, type AccountWindow, supportEmail } from "./contract";
 import { FreshLogin, type Shown, WhileInWhatsApp } from "./fresh-login";
 import { Page } from "./rows";
-import { AcceptedText, Loading, LoginFailure } from "./screen";
+import { AcceptedText, Loading, LoginFailure, Outcome } from "./screen";
 
 const iconSize = 20;
 
@@ -26,6 +26,9 @@ const lost = [
   "Tus conversaciones con Fidy",
   "Tu acceso en la app, la web y WhatsApp",
 ];
+
+const isSending = ({ login }: AccountState): boolean =>
+  Option.exists(login, ({ step }) => Predicate.isTagged(step, "Sending"));
 
 const Bottom = ({ children }: Readonly<{ children: ReactNode }>): JSX.Element => (
   <View style={{ marginTop: "auto", gap: spacing.sm }}>{children}</View>
@@ -96,7 +99,7 @@ type PausedScreenProps = Shown &
   Readonly<{
     covered: boolean;
     onOpenWindow: (window: Option.Option<AccountWindow>) => void;
-    onDelete: () => void;
+    onErase: () => void;
   }>;
 
 const RenewWindow = ({ covered, onOpenWindow, ...shown }: PausedScreenProps): JSX.Element => {
@@ -106,37 +109,50 @@ const RenewWindow = ({ covered, onOpenWindow, ...shown }: PausedScreenProps): JS
     Option.isSome(authorization)
   );
 
+  const close = (): void => onOpenWindow(Option.none());
+
   return (
-    <Window
+    <ActionPopup
       title="Volver a autorizar"
       warning={Option.none()}
       done="Cerrar"
+      closable={!isSending(shown.state)}
       covered={covered}
-      onClose={() => onOpenWindow(Option.none())}
+      footer={null}
+      onGone={Option.none()}
+      onDone={close}
+      onClose={close}
     >
-      {isReadable ? (
-        <>
-          <AcceptedText consent={consent.value} />
-          <LoginFailure view={shown.view} />
-          <FreshLogin
-            {...shown}
-            action="Renew"
-            tick="Leí el aviso y autorizo el tratamiento de mis datos."
-          />
-        </>
-      ) : (
-        <Loading
-          part={consent.loading === "Ready" ? { ...consent, loading: "Failed" } : consent}
-          subject="tu autorización"
-          onRetry={shown.actions.onRetry}
-        />
-      )}
-    </Window>
+      <PopupBody>
+        <View style={{ gap: spacing.md }}>
+          {isReadable ? (
+            <>
+              <AcceptedText consent={consent.value} />
+              <LoginFailure view={shown.view} />
+              <FreshLogin
+                {...shown}
+                action="Renew"
+                tick="Leí el aviso y autorizo el tratamiento de mis datos."
+              />
+            </>
+          ) : (
+            <Loading
+              part={{
+                loading: consent.loading === "Ready" ? "Failed" : consent.loading,
+                value: Option.none(),
+              }}
+              subject="tu autorización"
+              onRetry={shown.actions.onRetry}
+            />
+          )}
+        </View>
+      </PopupBody>
+    </ActionPopup>
   );
 };
 
 export const PausedScreen = (props: PausedScreenProps): JSX.Element => {
-  const { state, view, onOpenWindow, onDelete } = props;
+  const { state, view, onOpenWindow, onErase } = props;
 
   return (
     <WhileInWhatsApp {...props}>
@@ -155,12 +171,13 @@ export const PausedScreen = (props: PausedScreenProps): JSX.Element => {
           ),
         })}
         <LogoutFailedFeature />
-        {Option.contains(state.window, "renew") ? null : <LoginFailure view={view} />}
+        {Option.contains(state.window, "renew") ? null : <Outcome view={view} />}
         <Bottom>
           <Button
             testID="renew"
             kind="primary"
             label="Volver a autorizar"
+            disabled={Option.isSome(view.progress)}
             onPress={() => onOpenWindow(Option.some("renew"))}
           />
           <LogoutFeature>
@@ -176,10 +193,10 @@ export const PausedScreen = (props: PausedScreenProps): JSX.Element => {
             )}
           </LogoutFeature>
           <Button
-            testID="delete-account"
+            testID="open-erasure"
             kind="destructiveOutline"
             label="Eliminar mi cuenta"
-            onPress={onDelete}
+            onPress={onErase}
           />
         </Bottom>
         {Option.contains(state.window, "renew") ? <RenewWindow {...props} /> : null}

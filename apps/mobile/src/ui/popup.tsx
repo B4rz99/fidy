@@ -1,5 +1,5 @@
 import { Option } from "effect";
-import { type ComponentProps, type JSX, type ReactNode, useRef } from "react";
+import { type ComponentProps, type JSX, type ReactNode } from "react";
 import {
   FlatList,
   type FlatListProps,
@@ -7,8 +7,6 @@ import {
   Modal,
   Platform,
   Pressable,
-  ScrollView,
-  type ScrollViewInstance,
   StyleSheet,
   View,
 } from "react-native";
@@ -19,6 +17,7 @@ import { useEntering } from "./entering";
 import { screenPadding } from "./brand-screen";
 import { Button, Link } from "./button";
 import { Cover } from "./cover";
+import { RevealingScroll } from "./revealing-scroll";
 import { type NoticeCopy, NoticeView } from "./notice";
 import { Text } from "./text";
 import { usePalette } from "./theme";
@@ -63,22 +62,16 @@ const bodyStyle = { flexGrow: 0, margin: -spacing.xs };
 
 const bodyContentStyle = { padding: spacing.xs };
 
-export const PopupBody = ({ children }: Readonly<{ children: ReactNode }>): JSX.Element => {
-  const scroll = useRef<ScrollViewInstance>(null);
-
-  return (
-    <ScrollView
-      ref={scroll}
-      onContentSizeChange={() => scroll.current?.flashScrollIndicators()}
-      style={bodyStyle}
-      contentContainerStyle={bodyContentStyle}
-      keyboardShouldPersistTaps="handled"
-      alwaysBounceVertical={false}
-    >
-      {children}
-    </ScrollView>
-  );
-};
+export const PopupBody = ({ children }: Readonly<{ children: ReactNode }>): JSX.Element => (
+  <RevealingScroll
+    style={bodyStyle}
+    contentContainerStyle={bodyContentStyle}
+    keyboardShouldPersistTaps="handled"
+    alwaysBounceVertical={false}
+  >
+    {children}
+  </RevealingScroll>
+);
 
 export const PopupList = <Item,>(
   props: Readonly<
@@ -185,16 +178,17 @@ type DoneProps = PopupProps & Readonly<{ onDone: () => void }>;
 
 export const ActionPopup = ({
   done,
+  closable,
   onDone,
   ...props
 }: DoneProps &
   Pick<DialogProps, "warning" | "footer"> &
   Leaving &
-  Readonly<{ done: "Listo" | "Cancelar" | "Cerrar" }>): JSX.Element => (
+  Readonly<{ done: "Listo" | "Cancelar" | "Cerrar"; closable: boolean }>): JSX.Element => (
   <DialogWindow
     {...props}
     action={
-      <Link accessibilityRole="button" onPress={onDone}>
+      <Link accessibilityRole="button" disabled={!closable} onPress={onDone}>
         {done}
       </Link>
     }
@@ -202,7 +196,14 @@ export const ActionPopup = ({
 );
 
 export const Popup = ({ children, ...props }: DoneProps): JSX.Element => (
-  <ActionPopup {...props} warning={Option.none()} done="Listo" footer={null} onGone={Option.none()}>
+  <ActionPopup
+    {...props}
+    closable
+    warning={Option.none()}
+    done="Listo"
+    footer={null}
+    onGone={Option.none()}
+  >
     <PopupBody>{children}</PopupBody>
   </ActionPopup>
 );
@@ -213,7 +214,7 @@ export const Window = ({
 }: PopupProps &
   Pick<ComponentProps<typeof ActionPopup>, "done"> &
   Pick<DialogProps, "warning">): JSX.Element => (
-  <ActionPopup {...props} onDone={props.onClose} footer={null} onGone={Option.none()}>
+  <ActionPopup {...props} closable onDone={props.onClose} footer={null} onGone={Option.none()}>
     <PopupBody>
       <View style={{ gap: spacing.md }}>{children}</View>
     </PopupBody>

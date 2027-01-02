@@ -3,14 +3,12 @@ import type { JSX, ReactNode } from "react";
 import { View } from "react-native";
 import type { LoginMethod } from "@/features/authentication/contract";
 import { WhatsAppWaitingView } from "@/features/authentication/feature";
-import { AnnouncedOnIos } from "@/ui/announced-on-ios";
 import { Button } from "@/ui/button";
 import { Text } from "@/ui/text";
 import { spacing } from "@/ui/tokens";
-import { WaitingRow } from "@/ui/waiting-row";
 import type { AccountState, AccountView, SensitiveAction } from "./contract";
 import { Tick } from "./rows";
-import { Loading } from "./screen";
+import { Loading, Progress } from "./screen";
 
 export type FreshLoginActions = Readonly<{
   onTick: (ticked: boolean) => void;
@@ -45,27 +43,21 @@ export const FreshLogin = ({
     return <Loading part={user} subject="tu cuenta" onRetry={actions.onRetry} />;
   }
 
+  const usable = view.logins.filter((each) => each.usable);
+
+  const proof = (
+    <Text variant="body" tone="secondary">
+      {view.proof}
+    </Text>
+  );
+
+  if (usable.length === 0) return proof;
+
   return (
     <View style={{ gap: spacing.sm }}>
       <Tick label={tick} checked={ticked} disabled={isBusy} onChange={actions.onTick} />
-      {Option.match(view.progress, {
-        onNone: () => (
-          <Text variant="body" tone="secondary">
-            {view.proof}
-          </Text>
-        ),
-        onSome: (progress) => (
-          <AnnouncedOnIos
-            message={progress}
-            accessible
-            accessibilityLabel={progress}
-            accessibilityLiveRegion="polite"
-          >
-            <WaitingRow>{progress}</WaitingRow>
-          </AnnouncedOnIos>
-        ),
-      })}
-      {view.logins.map((each) => (
+      {Option.isSome(view.progress) ? <Progress view={view} /> : proof}
+      {usable.map((each) => (
         <Button
           key={each.method}
           testID={`${testID}-${each.method}`}

@@ -307,7 +307,7 @@ const passWith = (deps: Deps, registry: Registry): Effect.Effect<boolean> =>
     yield* deps.recurring.followRoute(Inicio.make({}));
     yield* deps.reviews.followRoute(Inicio.make({}));
     yield* deps.uploads.openWindow(Option.none());
-    yield* deps.account.leave;
+    yield* deps.account.returnToApp;
     yield* publishTo(deps, registry, {});
     yield* deps.quickRecord.resume;
     yield* deps.uploads.resume;

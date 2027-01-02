@@ -52,11 +52,11 @@ name: Withdraw, authorize again and delete the account
     id: "open-account"
 - extendedWaitUntil:
     visible:
-      id: "delete-account"
+      id: "open-erasure"
     timeout: 30000
 - takeScreenshot: 65-account
 - tapOn:
-    id: "delete-account"
+    id: "open-erasure"
 - assertVisible: "Se borra todo y no se puede recuperar"
 - tapOn:
     id: "tick"
