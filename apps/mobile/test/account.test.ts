@@ -1376,6 +1376,54 @@ describe("erasing the account", () => {
     })
   );
 
+  it.effect("tells the next User nothing, and keeps no screen waiting for its answer", () =>
+    Effect.gen(function* () {
+      const { run, within, observed, network } = yield* openErasure();
+      const { asked, release } = yield* network.hold(erasure, unavailable);
+
+      network.answerNext(erasure, unavailable);
+
+      const erasing = yield* Effect.forkChild(within(eraseAsScreen("alice")));
+
+      yield* asked;
+      yield* run(Logout.make({}));
+      yield* run(Continue.make({ provider: "google", as: "bob" }));
+
+      const during = yield* run(goTo("ajustes"));
+
+      yield* release;
+      yield* Fiber.join(erasing);
+
+      const ended = yield* observed;
+
+      expect(during.account.user.loading).toBe("Ready");
+      expect([during, ended].map(stepIn)).toStrictEqual([Option.none(), Option.none()]);
+      expect([during, ended].map(reasonIn)).toStrictEqual([Option.none(), Option.none()]);
+    })
+  );
+
+  it.effect("leaves the next User no doubt about an erasure they did not ask for", () =>
+    Effect.gen(function* () {
+      const { run, network } = yield* openErasure();
+
+      network.answerAll(erasure, noConnection);
+      network.answerAll(standing, noConnection);
+
+      expect(reasonIn(yield* run(erase("alice")))).toStrictEqual(Option.some("Unknown"));
+
+      network.answerNormally();
+      yield* run(Logout.make({}));
+      yield* run(Continue.make({ provider: "google", as: "bob" }));
+
+      expect(reasonIn(yield* run(goTo("eliminar-cuenta")))).toStrictEqual(Option.none());
+
+      yield* run(tick);
+      network.disconnect();
+
+      expect(reasonIn(yield* run(erase("bob")))).toStrictEqual(Option.some("Unavailable"));
+    })
+  );
+
   it.effect("is not told to the User whose login was under way", () =>
     Effect.gen(function* () {
       const { run, network } = yield* openErasure();
@@ -1872,7 +1920,86 @@ describe("authorizing again", () => {
 
         expect(opened.session).toMatchObject(signedInAsAlice);
         expect([opened, again].map(reasonIn)).toStrictEqual([Option.none(), Option.none()]);
+
+        yield* run(openWindow("renew"));
+        yield* run(tick);
+        network.disconnect();
+
+        expect(reasonIn(yield* run(renew("alice")))).toStrictEqual(Option.some("Unavailable"));
       })
+  );
+
+  it.effect("forgets its failure when Fidy opens without its User", () =>
+    Effect.gen(function* () {
+      const { run, within, until, network, renewOnWeb } = yield* openRenewal();
+
+      network.answerNext(renewal, unavailable);
+
+      expect(reasonIn(yield* run(renew("alice")))).toStrictEqual(Option.some("Failed"));
+
+      renewOnWeb();
+      network.answerAll("GET /user", noConnection);
+      yield* within(readSession);
+
+      const opened = yield* until(({ account }) => Option.isNone(account.failure));
+
+      expect(opened.session).toStrictEqual(UserUnavailable.make({}));
+    })
+  );
+
+  it.effect("keeps no screen waiting for its answer once a renewal on the web opens Fidy", () =>
+    Effect.gen(function* () {
+      const { run, within, network, renewOnWeb } = yield* openRenewal();
+      const { asked, release } = yield* network.holdAnswer(renewal);
+      const renewing = yield* Effect.forkChild(within(renewAsScreen("alice")));
+
+      yield* asked;
+      renewOnWeb();
+      yield* within(readSession);
+
+      const during = yield* run(goTo("tu-cuenta"));
+
+      yield* release;
+      yield* Fiber.join(renewing);
+
+      expect(during.session).toMatchObject(signedInAsAlice);
+      expect(during.account.user.loading).toBe("Ready");
+    })
+  );
+
+  it.effect("stays in doubt after the server answers about an erasure", () =>
+    Effect.gen(function* () {
+      const { run, network } = yield* openRenewal();
+
+      network.answerAll(renewal, noConnection);
+      network.answerAll(erasure, noConnection);
+      network.answerAll(standing, noConnection);
+
+      const renewed = yield* run(renew("alice"));
+
+      yield* run(goTo("eliminar-cuenta"));
+      yield* run(tick);
+
+      const unanswered = yield* run(erase("alice"));
+
+      network.answerNormally();
+      network.answerNext(erasure, unavailable, unavailable);
+
+      const answered = yield* run(erase("alice"));
+
+      yield* run(openWindow("renew"));
+      yield* run(tick);
+      network.disconnect();
+
+      const again = yield* run(renew("alice"));
+
+      expect([renewed, unanswered, answered, again].map(reasonIn)).toStrictEqual([
+        Option.some("Unknown"),
+        Option.some("Unknown"),
+        Option.some("Failed"),
+        Option.some("Unknown"),
+      ]);
+    })
   );
 
   it.effect("leaves the lock usable when it ends after the User cancelled the check", () =>

@@ -1,7 +1,9 @@
-import { useAtomValue } from "@effect/atom-react";
+import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { Effect, Option } from "effect";
+import { Atom } from "effect/reactivity";
 import { router, useIsFocused } from "expo-router";
 import type { JSX, ReactNode } from "react";
+import { BackHandler } from "react-native";
 import { appLockAtom } from "@/features/app-lock/model";
 import {
   AppleSignIn,
@@ -39,6 +41,24 @@ const goBack = (): void => router.back();
 
 const leaveErasure = (isPaused: boolean): void =>
   router.canGoBack() ? router.back() : router.replace(isPaused ? "/login" : "/");
+
+const systemBackAtom = Atom.make((get): void => {
+  const isPaused = Option.isSome(get(pausedAtom));
+
+  const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+    leaveErasure(isPaused);
+
+    return true;
+  });
+
+  get.addFinalizer(() => subscription.remove());
+});
+
+const SystemBack = (): JSX.Element => {
+  useAtomMount(systemBackAtom);
+
+  return <></>;
+};
 
 const openAccount = (): void => go(TuCuenta.make({}));
 
@@ -161,12 +181,15 @@ export const EraseFeature = (): JSX.Element => {
   const isPaused = Option.isSome(useAtomValue(pausedAtom));
 
   return (
-    <EraseScreen
-      state={useAtomValue(accountAtom)}
-      view={useAtomValue(accountViewAtom)}
-      actions={actions}
-      onBack={() => leaveErasure(isPaused)}
-    />
+    <>
+      {useIsFocused() ? <SystemBack /> : null}
+      <EraseScreen
+        state={useAtomValue(accountAtom)}
+        view={useAtomValue(accountViewAtom)}
+        actions={actions}
+        onBack={() => leaveErasure(isPaused)}
+      />
+    </>
   );
 };
 

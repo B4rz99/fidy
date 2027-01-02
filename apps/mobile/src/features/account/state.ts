@@ -4,7 +4,7 @@ import { accountErasedAtom, userRegistryAtom } from "@/session/owner";
 import type { AccountState, SensitiveAction } from "./contract";
 
 export type Attempt = Pick<AccountState, "login" | "failure"> &
-  Readonly<{ isSeen: boolean; unanswered: Option.Option<SensitiveAction> }>;
+  Readonly<{ isSeen: boolean; unanswered: ReadonlyArray<SensitiveAction> }>;
 
 export type AccountRecord = Omit<AccountState, "erased" | "login" | "failure">;
 
@@ -37,7 +37,7 @@ const noAttempt: Attempt = {
   login: Option.none(),
   failure: Option.none(),
   isSeen: false,
-  unanswered: Option.none(),
+  unanswered: [],
 };
 
 export const attemptAtom: Atom.Writable<Attempt, Partial<Attempt>> = Atom.writable(

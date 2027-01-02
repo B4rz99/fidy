@@ -1,4 +1,5 @@
 import { Option } from "effect";
+import { useIsFocused } from "expo-router";
 import { Fragment, type JSX } from "react";
 import { ActivityIndicator, View } from "react-native";
 import {
@@ -93,12 +94,15 @@ export const LoginFailure = ({ view }: Readonly<{ view: AccountView }>): JSX.Ele
     ),
   });
 
-export const Outcome = ({ view }: Readonly<{ view: AccountView }>): JSX.Element => (
-  <>
-    <Progress view={view} />
-    <LoginFailure view={view} />
-  </>
-);
+export const Outcome = ({ view }: Readonly<{ view: AccountView }>): JSX.Element =>
+  useIsFocused() ? (
+    <>
+      <Progress view={view} />
+      <LoginFailure view={view} />
+    </>
+  ) : (
+    <></>
+  );
 
 const isStale = ({ loading }: Part<unknown>): boolean =>
   loading === "Failed" || loading === "Retrying";

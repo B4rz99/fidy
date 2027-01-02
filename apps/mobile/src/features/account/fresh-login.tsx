@@ -42,7 +42,11 @@ export const FreshLogin = ({
   const { kind, testID } = buttonOf[action];
 
   if (view.logins.length === 0) {
-    return <Loading part={user} subject="tu cuenta" onRetry={actions.onRetry} />;
+    return Option.isSome(view.progress) ? (
+      <Progress view={view} />
+    ) : (
+      <Loading part={user} subject="tu cuenta" onRetry={actions.onRetry} />
+    );
   }
 
   const usable = view.logins.filter((each) => each.usable);
