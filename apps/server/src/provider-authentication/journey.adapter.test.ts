@@ -12,8 +12,8 @@ import { inProcessProviders } from "./in-process-providers.test-fixture";
 import {
   beginProvider,
   directoryRows,
-  maintenanceRows,
   identity,
+  maintenanceRows,
   post,
   providerCallback,
   providerStep,

@@ -19,6 +19,9 @@ const Created = Schema.Struct({ data: Schema.Struct({ id: Schema.String }) });
 
 const refused = { isError: true };
 
+const bodyOf = (response: Response): ReturnType<typeof native<unknown>> =>
+  native(() => response.json());
+
 it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
   test.effect("deletes a Budget only on a current, unused confirmation and charges the ask", () =>
     Effect.gen(function* () {
@@ -37,8 +40,7 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       const create = Effect.fn(function* (body: JsonFields) {
         const created = yield* budget("POST", "/budgets", body);
 
-        return (yield* Schema.decodeUnknownEffect(Created)(yield* native(() => created.json())))
-          .data.id;
+        return (yield* Schema.decodeUnknownEffect(Created)(yield* bodyOf(created))).data.id;
       });
 
       const id = yield* create(cap("9"));

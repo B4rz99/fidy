@@ -408,6 +408,8 @@ it.live.each(["google", "microsoft"] as const)(
     })
 );
 
+const anyCode: unknown = expect.any(String);
+
 it.live(
   "a provider-linked User signs in with both providers in the app's browser sheet and receives the missing BackupRecoveryCode once",
   () =>
@@ -428,7 +430,7 @@ it.live(
       });
 
       expect(yield* Effect.forEach(["google", "microsoft"] as const, signIn)).toStrictEqual([
-        [[200, { status: "disclosed", backupRecoveryCode: expect.any(String) }], alice.userId],
+        [[200, { status: "disclosed", backupRecoveryCode: anyCode }], alice.userId],
         [[200, { status: "approved" }], alice.userId],
       ]);
     })

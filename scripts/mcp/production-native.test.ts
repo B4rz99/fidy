@@ -463,9 +463,11 @@ const journeying = (called: Array<string>): Program =>
     yield* link.keys("\x1b[A\r");
     yield* link.print("Allow the fidy MCP server\r\n");
     yield* link.keys("\r");
+
     const replies = [listed, created, recorded, corrected, noticed].map((value) =>
       success(encodeJson(value))
     );
+
     called.push(...(yield* runCalls(link, yield* askClaude(link), replies)));
 
     return 0;
