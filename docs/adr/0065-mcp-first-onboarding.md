@@ -52,10 +52,12 @@ ordinary Corrections.
   - `abandonStatementSubmission`;
   - `updateReminderSchedule`, which opts into proactive messages;
   - account security: `revokePAT`, `revokeAllPATs`;
+  - `cancelSubscription`, which [ADR 0034](0034-weekly-card-renewal.md) requires to be confirmed: it
+    detaches the PaymentSource, and only the User can enroll it again;
   - an atomic batch only when it contains one of these.
 
   Corrections, NeedsReview resolution, Memory revision, Budget, keyword-rule, recurring and
-  Dashboard edits, InsightEvent state and Subscription cancellation no longer require it there.
+  Dashboard edits and InsightEvent state no longer require it there.
   They are `hosted-only` in the canonical policy: Fidy's own hosted agent, in the app and on
   WhatsApp, still shows the change and waits, because it can always ask and the product owner chose
   those reviews for the app conversation on 31 December 2026 (#2566). A hosted atomic batch always

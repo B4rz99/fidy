@@ -1,7 +1,4 @@
-import {
-  CanonicalAdmissionUnavailable,
-  notFoundRejection,
-} from "~/canonical-admission/canonical-admission-contract";
+import { CanonicalAdmissionUnavailable } from "~/canonical-admission/canonical-admission-contract";
 import { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
 import { SqlClient } from "effect/sql";
 
@@ -15,6 +12,7 @@ import { withStoreCapacity } from "~/runtime/sqlite/sqlite";
 import type { LocalMutationResult } from "~/canonical-admission/canonical-admission-contract";
 import {
   repairCancellationAlarm as inspectCancellation,
+  noPaidSubscription,
   retainCancellation,
 } from "~/subscription/internal/local-cancellation";
 import { SubscriptionCancellation, SubscriptionOffers, SubscriptionStatus } from "./model.pure";
@@ -36,7 +34,7 @@ export const cancelLocalSubscription = Effect.fnUntraced(function* (
   const result = yield* retainCancellation(input);
 
   if (Option.isNone(result)) {
-    return yield* notFoundRejection("No paid Subscription belongs to you.");
+    return yield* noPaidSubscription();
   }
 
   const data = yield* Schema.encodeEffect(SubscriptionCancellation)(result.value);

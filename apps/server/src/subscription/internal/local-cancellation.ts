@@ -13,6 +13,10 @@ import { verifyVoidedSource } from "./source-cancellation";
 import { UserId } from "~/identity/model.pure";
 import { BillingAttemptId, SubscriptionCancellation } from "~/subscription/model.pure";
 import { formatWhatsAppLocalDate } from "~/whatsapp/operations";
+import { notFoundRejection } from "~/canonical-admission/canonical-admission-contract";
+
+export const noPaidSubscription = (): ReturnType<typeof notFoundRejection> =>
+  notFoundRejection("No paid Subscription belongs to you.");
 
 const Cancelled = Schema.Struct({
   source_cancellation_state: SubscriptionCancellation.fields.sourceCancellation,
@@ -239,6 +243,8 @@ export const cancellationReview = Effect.fn(function* (user: string) {
 
   const [row] =
     yield* sql`SELECT u.time_zone,a.id AS attempt,src.id AS source,src.method,MIN(a.paid_ends_at_ms,COALESCE((SELECT MIN(r.access_ends_at_ms) FROM refund_attempts r WHERE r.billing_attempt_id=a.id),a.paid_ends_at_ms)) AS paid FROM subscriptions s JOIN users u ON u.id=s.user_id JOIN billing_attempts a ON a.id=s.current_paid_attempt_id AND a.subscription_id=s.id JOIN payment_sources src ON src.id=a.payment_source_id AND src.subscription_id=s.id WHERE s.user_id=${user} AND a.paid_starts_at_ms IS NOT NULL`;
+
+  if (row === undefined) return yield* noPaidSubscription();
 
   const { time_zone: timeZone, ...value } = yield* Schema.decodeUnknownEffect(
     Schema.Struct({
