@@ -1,7 +1,7 @@
 import * as fc from "fast-check";
 import { NodeFileSystem } from "@effect/platform-node";
 import { it } from "@effect/vitest";
-import { Effect, Schema } from "effect";
+import { DateTime, Effect, Schema } from "effect";
 import { afterAll, afterEach, beforeEach, expect, vi } from "vitest";
 import {
   closeSharedNativeRuntimes,
@@ -139,17 +139,26 @@ const boundary = "2026-03-01T05:00:00.000Z";
 
 const beforeBoundary = "2026-03-01T04:59:59.999Z";
 
-const amountOf = (minor: number): string => (minor / 100).toFixed(2).replace(/\.?0+$/u, "");
+const amountOf = (minor: bigint): string =>
+  `${minor / 100n}.${String(minor % 100n).padStart(2, "0")}`.replace(/\.?0+$/u, "");
 
-const histories = await fc.sample(
-  fc.record({
-    base: fc.integer({ min: 101, max: 9000 }),
-    edited: fc.integer({ min: 9001, max: 19000 }),
-  }),
-  { seed: 2832, numRuns: 2 }
-);
+const histories = [
+  { base: 109n, edited: 9001n, offset: 0 },
+  ...(await fc.sample(
+    fc.record({
+      offset: fc.integer({ min: 1, max: 999 }),
+      base: fc.bigInt({ min: 900719925474099301n, max: 999999999999999999n }),
+      edited: fc.bigInt({ min: 1000000000000000001n, max: 1999999999999999999n }),
+    }),
+    { seed: 2832, numRuns: 2 }
+  )),
+];
 
-const financialHistory = Effect.fn(function* ({ base, edited }: (typeof histories)[number]) {
+const financialHistory = Effect.fn(function* ({
+  base,
+  edited,
+  offset,
+}: (typeof histories)[number]) {
   const { db, alice, bob, call, view } = yield* opened(total, budgetBar);
   const sql = (statement: string): Effect.Effect<unknown> => native(() => db.exec(statement));
 
@@ -157,14 +166,22 @@ const financialHistory = Effect.fn(function* ({ base, edited }: (typeof historie
     db.runtime.unsafeEvictDurableObject("core", "UserStore", { name: alice.user })
   );
 
-  const original = movement({ money: cop(amountOf(base)), occurredAt: boundary });
+  const original = movement({
+    money: cop(amountOf(base)),
+    occurredAt: DateTime.formatIso(DateTime.makeUnsafe(Date.parse(boundary) + offset)),
+  });
 
-  const dollars = (minor: number): Movement["money"] => ({
+  const dollars = (minor: bigint): Movement["money"] => ({
     currency: "USD",
     amount: amountOf(minor),
   });
 
-  const moved = { money: dollars(edited), occurredAt: beforeBoundary, categoryId: impuestos };
+  const moved = {
+    money: dollars(edited),
+    occurredAt: DateTime.formatIso(DateTime.makeUnsafe(Date.parse(beforeBoundary) - offset)),
+    categoryId: impuestos,
+  };
+
   yield* capture(bob, original);
   expect(
     (yield* call({
@@ -180,14 +197,38 @@ const financialHistory = Effect.fn(function* ({ base, edited }: (typeof historie
   const second = yield* capture(call, original);
   yield* native(() =>
     db.exec(
-      "INSERT INTO source_attestations(id,user_id,transaction_id,kind,service_market,locale,time_zone,interpretation_revision,created_at_ms) VALUES('import',?,?,'statement-line','CO','es-CO','America/Bogota','statement-v1',?)",
+      "INSERT INTO source_attestations(id,user_id,transaction_id,kind,service_market,locale,time_zone,interpretation_revision,created_at_ms) VALUES('00000000-0000-4000-8000-000000002856',?,?,'statement-line','CO','es-CO','America/Bogota','statement-v1',?)",
       alice.user,
       second,
       0
     )
   );
+
+  const readRows = Schema.decodeUnknownEffect(Schema.Struct({ data: Schema.Array(Schema.Json) }));
+
+  const sources = Effect.fn(function* (id: string) {
+    const reply = yield* call({ method: "GET", path: `/transactions/${id}/source-attestations` });
+    expect(reply.status).toBe(200);
+
+    return (yield* readRows(reply.body)).data;
+  });
+
+  const manual = yield* sources(first);
+  const imported = yield* sources(second);
+  expect(manual).toMatchObject([{ transactionId: first, kind: "manual" }]);
+  expect(imported).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ transactionId: second, kind: "manual" }),
+      expect.objectContaining({
+        transactionId: second,
+        kind: "statement-line",
+        interpretationRevision: "statement-v1",
+      }),
+    ])
+  );
+  expect(imported).toHaveLength(2);
   const pair = { firstTransactionId: first, secondTransactionId: second };
-  const other = movement({ money: dollars(113), occurredAt: boundary });
+  const other = movement({ money: dollars(113n), occurredAt: boundary });
   yield* capture(call, other);
   const fixed = movement({ money: cop("1.07"), categoryId: impuestos });
   yield* capture(call, fixed);
@@ -199,9 +240,15 @@ const financialHistory = Effect.fn(function* ({ base, edited }: (typeof historie
     ready,
     eligible,
   }: Readonly<{ copies: number; previous: boolean; ready: boolean; eligible: number }>) {
-    const budget = cop(amountOf(eligible * base));
-    const current = [spent(amountOf(copies * base + 107)), spent("1.13", "USD")];
+    const budget = cop(amountOf(BigInt(eligible) * base));
+    const current = [spent(amountOf(BigInt(copies) * base + 107n)), spent("1.13", "USD")];
     const earlier = previous ? [spent(amountOf(edited), "USD")] : [];
+
+    const listing = yield* call({ method: "GET", path: "/transactions" });
+
+    const rows = yield* readRows(listing.body);
+
+    expect(rows.data).toHaveLength(3 + copies + Number(previous));
 
     const report = yield* call({
       method: "GET",
@@ -260,6 +307,15 @@ const financialHistory = Effect.fn(function* ({ base, edited }: (typeof historie
   yield* restart;
   expect(yield* request).toEqual(receipt);
   yield* check({ copies: 0, eligible: 0, previous: true, ready: false });
+
+  const byMember = yield* Effect.forEach([first, second], sources);
+
+  for (const linked of byMember) {
+    expect(linked).toHaveLength(3);
+
+    for (const source of [...manual, ...imported]) expect(linked).toContainEqual(source);
+  }
+
   yield* clear;
   yield* sql(rebuild);
   yield* sql("UPDATE transaction_projection_state SET readiness='ready'");
@@ -268,7 +324,11 @@ const financialHistory = Effect.fn(function* ({ base, edited }: (typeof historie
     200
   );
   yield* check({ copies: 1, eligible: 1, previous: true, ready: true });
+  expect(yield* sources(first)).toEqual(manual);
+  expect(yield* sources(second)).toEqual(imported);
   expect((yield* call({ method: "DELETE", path: "/transactions/" + second })).status).toBe(200);
+  expect(yield* request).toEqual(receipt);
+  expect(yield* sources(second)).toEqual(imported);
   yield* check({ copies: 1, eligible: 1, previous: false, ready: true });
 });
 

@@ -39,6 +39,7 @@ on:
       - "apps/server/src/identity/declarations.ts"
       - "apps/server/src/onboarding/whatsapp-signup.adapter.test.ts"
       - "apps/server/src/onboarding/signup-journey.test-fixture.ts"
+      - "apps/server/src/dashboard/stored-view.adapter.test.ts"
       - "apps/server/src/transactions/*.test.ts"
       - "apps/server/src/transactions/*.test-fixture.ts"
       - "apps/server/src/agent/user-store.adapter.test.ts"
