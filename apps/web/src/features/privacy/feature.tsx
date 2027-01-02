@@ -147,12 +147,12 @@ const PrivacyExplanation = ({
         </output>
       ) : null}
     </div>
-    {Predicate.isTagged(status, "Ready") && status.value.status === "Revoked" ? null : (
+    {Predicate.isTagged(status, "Ready") && status.value.status === "Granted" ? (
       <p className="settings-section-description">
         Retirarla detiene nuevas solicitudes. Si no vuelves a autorizar en 30 días, eliminamos tu
         cuenta.
       </p>
-    )}
+    ) : null}
   </>
 );
 

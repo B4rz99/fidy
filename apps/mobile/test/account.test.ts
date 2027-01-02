@@ -31,6 +31,7 @@ import {
   ReopenWhatsApp,
   SessionEnded,
   choosingLogin,
+  recoveryCodeShown,
 } from "@/features/authentication/contract";
 import { AuthenticationModel } from "@/features/authentication/model";
 import { RefreshDashboard } from "@/features/dashboard/contract";
@@ -238,6 +239,27 @@ describe("a Consent withdrawn on the web", () => {
           erases: "Si no vuelves a autorizar antes del 17 de abril, eliminamos tu cuenta.",
         })
       );
+    })
+  );
+
+  it.effect("counts from a later withdrawal found while paused, and can be renewed", () =>
+    Effect.gen(function* () {
+      const { run, accounts } = yield* openPaused();
+      const { consent } = accounts.alice;
+      const later = DateTime.addDuration(now, "2 days");
+
+      renewConsent(consent);
+      withdrawConsent({ consent, at: later.epochMilliseconds });
+
+      expect((yield* run(refresh)).session).toMatchObject({
+        withdrawnAt: later,
+        erasesAt: DateTime.addDuration(later, "30 days"),
+      });
+
+      yield* run(openWindow("renew"));
+      yield* run(tick);
+
+      expect((yield* run(renew("alice"))).session).toMatchObject(signedInAsAlice);
     })
   );
 
@@ -838,6 +860,8 @@ describe("Privacidad", () => {
         Option.some({ tone: "warning", title: "No sabemos si se retiró tu autorización" })
       );
       expect(shown.session).toMatchObject(signedInAsAlice);
+
+      expect((yield* run(goTo("ajustes"))).account.withdrawal).toBe("Unknown");
 
       network.answerNormally();
 
@@ -1543,6 +1567,33 @@ describe("the login of a sensitive action", () => {
 
       expect((yield* Fiber.join(erasing)).session).toStrictEqual(signedOut);
       expect(network.sent("POST /app/pairings/redeem")).toBe(0);
+    })
+  );
+
+  it.effect("finds out that the WebSession ended when the provider refuses the login", () =>
+    Effect.gen(function* () {
+      const { within, observed, sessions } = yield* openErasure();
+
+      sessions.clear();
+      yield* within(eraseAsScreen("deny"));
+
+      expect((yield* observed).session).toStrictEqual(signedOut);
+    })
+  );
+
+  it.effect("leaves another User's first BackupRecoveryCode for their own login", () =>
+    Effect.gen(function* () {
+      const { run, accounts } = yield* openErasure();
+
+      accounts.bob.hasRecoveryCode = false;
+
+      expect(reasonIn(yield* run(erase("bob")))).toStrictEqual(Option.some("OtherUser"));
+
+      yield* run(Logout.make({}));
+
+      const entered = yield* run(Continue.make({ provider: "google", as: "bob" }));
+
+      expect(entered.authentication).toStrictEqual(recoveryCodeShown);
     })
   );
 

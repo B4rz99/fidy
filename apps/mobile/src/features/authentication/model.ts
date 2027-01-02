@@ -422,7 +422,7 @@ const approveLoginWith =
           apiOrigin,
           surfaces: reportedSurfaces(owner, registry, surfaces),
           provider,
-          intent: "login",
+          intent: "reauthenticate",
         },
         pairing
       )

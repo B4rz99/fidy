@@ -565,7 +565,7 @@ export const repairWhatsAppConnectionSettlements = Effect.fn(function* (
 const requireWrite = (written: boolean): Effect.Effect<void, ConnectionUnavailable> =>
   written ? Effect.void : Effect.fail(new ConnectionUnavailable({ cause: "refused" }));
 
-const consents = (sql: SqliteClient, user: UserId): Statement.Fragment => {
+const noOpenWithdrawal = (sql: SqliteClient, user: UserId): Statement.Fragment => {
   const condition = withoutOpenWithdrawal(user);
 
   return sql.unsafe(condition.sql, condition.params);
@@ -575,7 +575,7 @@ const attach = Effect.fn(function* (user: UserId, pending: Pending) {
   const sql = yield* SqliteClient;
 
   const claimed =
-    yield* sql`DELETE FROM whatsapp_connections WHERE user_id=${user} AND exchange_id=${pending.exchange_id} AND ${consents(sql, user)} RETURNING 1`;
+    yield* sql`DELETE FROM whatsapp_connections WHERE user_id=${user} AND exchange_id=${pending.exchange_id} AND ${noOpenWithdrawal(sql, user)} RETURNING 1`;
 
   if (claimed.length !== 1) return yield* new ConnectionRefused({ status: "expired" });
 
@@ -751,7 +751,7 @@ export const offerWhatsAppConnection = Effect.fn(function* (
   const { caller, consent } = offer;
 
   const offered = yield* Schema.decodeUnknownEffect(OfferedConnection)(
-    yield* sql`UPDATE whatsapp_connections SET exchange_id=${consent.exchange},portfolio=${caller.portfolio},bsuid=${caller.bsuid},endpoint=${caller.endpoint},phone=${Option.getOrNull(offer.phoneNumber)},phone_suffix=${offer.phoneSuffix},disclosure_json=${consent.disclosure},disclosure_message=${consent.disclosureMessage},decision_message=${consent.decisionMessage},decided_at_ms=${consent.decidedAt},decision_received_at_ms=${consent.receivedAt} WHERE user_id=${offer.user} AND code_digest=${offer.code} AND expires_at_ms>${now} AND setback IS NULL AND (exchange_id IS NULL OR exchange_id=${consent.exchange}) AND NOT EXISTS(SELECT 1 FROM users WHERE id=${offer.user} AND whatsapp_bsuid IS NOT NULL) AND NOT EXISTS(SELECT 1 FROM erasure_requests) AND ${consents(sql, offer.user)} RETURNING expires_at_ms`.pipe(
+    yield* sql`UPDATE whatsapp_connections SET exchange_id=${consent.exchange},portfolio=${caller.portfolio},bsuid=${caller.bsuid},endpoint=${caller.endpoint},phone=${Option.getOrNull(offer.phoneNumber)},phone_suffix=${offer.phoneSuffix},disclosure_json=${consent.disclosure},disclosure_message=${consent.disclosureMessage},decision_message=${consent.decisionMessage},decided_at_ms=${consent.decidedAt},decision_received_at_ms=${consent.receivedAt} WHERE user_id=${offer.user} AND code_digest=${offer.code} AND expires_at_ms>${now} AND setback IS NULL AND (exchange_id IS NULL OR exchange_id=${consent.exchange}) AND NOT EXISTS(SELECT 1 FROM users WHERE id=${offer.user} AND whatsapp_bsuid IS NOT NULL) AND NOT EXISTS(SELECT 1 FROM erasure_requests) AND ${noOpenWithdrawal(sql, offer.user)} RETURNING expires_at_ms`.pipe(
       withStoreCapacity("growth")
     )
   );

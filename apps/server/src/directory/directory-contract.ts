@@ -65,7 +65,7 @@ export const FrozenBrowserHandoff = Schema.Struct({
   established: Schema.Int,
   disclosure: Schema.NullOr(Schema.String),
   accepted_at_ms: Schema.NullOr(Schema.Int),
-  intent: Schema.Literals(["signup", "login", "oauth"]),
+  intent: Schema.Literals(["signup", "login", "reauthenticate", "oauth"]),
   review_request_id: Schema.NullOr(Schema.String),
   carrier: WebSessionCarrier,
 });

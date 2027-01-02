@@ -29,6 +29,9 @@ the login visible behind the sheet.
   Consent server-side and returns the BackupRecoveryCode once; the app shows it with "Copiar código"
   and "Lo guardé" and keeps it only in memory until acknowledged. Copying goes through the
   `Clipboard` service; the screen confirms "Código copiado" or says the copy failed.
+- An ordinary login discloses a missing BackupRecoveryCode the same way. The fresh login of a
+  sensitive action sends the intent `reauthenticate`, which never issues one: the identity chosen may
+  belong to another User, whose code nobody would see.
 - Apple uses the native Apple sheet (`expo-apple-authentication`), not the browser sheet.
   `POST /app/providers/apple/start` binds the pairing, intent and Consent revision to an attempt and
   returns a one-use nonce; the sheet signs it into Apple's identity token. `POST

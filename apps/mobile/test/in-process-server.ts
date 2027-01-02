@@ -164,6 +164,7 @@ export type Account = {
   readonly agent: ServedAgent;
   notices: ReadonlyArray<ListedNotice>;
   readonly consent: ServedConsent;
+  hasRecoveryCode: boolean;
 };
 
 type Receipt = Readonly<{ input: string; response: HttpServerResponse.HttpServerResponse }>;
@@ -177,7 +178,7 @@ type Served = {
   readonly pairingLifetime: Duration.Input;
   approvedAs: Option.Option<string>;
   isPairingOver: boolean;
-  signsUp: boolean;
+  intent: "signup" | "login" | "reauthenticate";
   sheetIdentity: Option.Option<string>;
   pairings: number;
 };
@@ -863,16 +864,23 @@ const completedAs = (
   served: Served,
   identity: Option.Option<string>
 ): Effect.Effect<Response | (typeof complete)["~Success"]["Type"]> => {
+  const account = Option.flatMap(identity, (name) => Option.fromUndefinedOr(served.accounts[name]));
+
   served.approvedAs = Option.filter(identity, (name) => isKnown(served, name));
 
-  if (Option.isNone(served.approvedAs)) return Effect.succeed(refusedByProvider);
+  if (Option.isNone(account)) return Effect.succeed(refusedByProvider);
 
-  return successOf(
-    complete,
-    served.signsUp
-      ? { status: "created", backupRecoveryCode: recoveryCode }
-      : { status: "approved" }
-  );
+  if (served.intent === "signup") {
+    return successOf(complete, { status: "created", backupRecoveryCode: recoveryCode });
+  }
+
+  if (served.intent === "reauthenticate" || account.value.hasRecoveryCode) {
+    return successOf(complete, { status: "approved" });
+  }
+
+  account.value.hasRecoveryCode = true;
+
+  return successOf(complete, { status: "disclosed", backupRecoveryCode: recoveryCode });
 };
 
 const deniedIdentity = "deny";
@@ -888,7 +896,7 @@ const providerHandlers = (served: Served): Handled<"appProviderAuthentication"> 
         })
       )
       .handle("start", ({ payload: { intent } }) => {
-        served.signsUp = intent === "signup";
+        served.intent = intent;
         served.sheetIdentity = Option.none();
 
         return successOf(start, { ticket: Redacted.make("t".repeat(bearerLength)) });
@@ -903,7 +911,7 @@ const providerHandlers = (served: Served): Handled<"appProviderAuthentication"> 
       )
       .handle("complete", () => completedAs(served, served.sheetIdentity))
       .handle("startApple", ({ payload: { intent } }) => {
-        served.signsUp = intent === "signup";
+        served.intent = intent;
 
         return successOf(startApple, { nonce: "n".repeat(bearerLength) });
       })
@@ -1012,7 +1020,7 @@ export const inProcessServer = Effect.fn(function* (
     pairingLifetime,
     approvedAs: Option.none(),
     isPairingOver: false,
-    signsUp: false,
+    intent: "login",
     sheetIdentity: Option.none(),
     pairings: 0,
   };

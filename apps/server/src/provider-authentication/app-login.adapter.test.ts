@@ -470,6 +470,31 @@ it.live(
     })
 );
 
+it.live("reauthenticating leaves a missing BackupRecoveryCode for the next ordinary login", () =>
+  Effect.gen(function* () {
+    const at = yield* providers();
+    const { alice } = appFixtureUsers;
+    yield* prepareFixtureUser(at.runtime, alice);
+    yield* linkFixtureProviders(at.runtime, alice);
+
+    const signIn = Effect.fn(function* (intent: "login" | "reauthenticate") {
+      const identity = { provider: "google", subject: alice.subject } as const;
+      const sheet = yield* returnedSheet(at, identity, { intent });
+      const body = { ...proofOf(sheet.value), returnProof: sheet.returnProof };
+
+      return [
+        yield* completion(yield* completeSheet(at, "google", body)),
+        yield* pairedUser(at, sheet.value),
+      ];
+    });
+
+    expect(yield* Effect.forEach(["reauthenticate", "login"] as const, signIn)).toStrictEqual([
+      [[200, { status: "approved" }], alice.userId],
+      [[200, { status: "disclosed", backupRecoveryCode: anyCode }], alice.userId],
+    ]);
+  })
+);
+
 it.live(
   "app start refuses browser carriers and invalid input, and browser routes refuse an app attempt",
   () =>

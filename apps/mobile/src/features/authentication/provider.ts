@@ -125,7 +125,7 @@ const refusedOrUncertain =
 
       const isLive = DateTime.isLessThan(yield* DateTime.now, expiresAt);
 
-      return yield* failure(intent === "login" && isLive ? "UnknownUser" : "ApprovalRefused");
+      return yield* failure(intent !== "signup" && isLive ? "UnknownUser" : "ApprovalRefused");
     });
 
 const refusedOrUnavailable =

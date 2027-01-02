@@ -130,7 +130,10 @@ export const StartProviderAuthentication = Schema.Union([
 
 export const StartAppProviderAuthentication = Schema.Union([
   StartProviderSignup,
-  Schema.Struct({ ...ProviderBrowserProof.fields, intent: Schema.Literal("login") }),
+  Schema.Struct({
+    ...ProviderBrowserProof.fields,
+    intent: Schema.Literals(["login", "reauthenticate"]),
+  }),
 ]);
 
 export type StartAppProviderAuthentication = typeof StartAppProviderAuthentication.Type;

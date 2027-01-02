@@ -446,11 +446,7 @@ const attemptWith = Effect.fnUntraced(function* (deps: Deps, { action, chosen, a
   const show = (step: LoginStep): Effect.Effect<void> =>
     attemptIn(userRegistry, { login: Option.some({ action, step }) });
 
-  const end = Effect.suspend(() =>
-    attemptIn(userRegistry, {
-      login: Option.filter(userRegistry.get(attemptAtom).login, (login) => login.action !== action),
-    })
-  );
+  const end = attemptIn(userRegistry, { login: Option.none() });
 
   const onSending = show(SendingAction.make({}));
   const { method } = chosen;

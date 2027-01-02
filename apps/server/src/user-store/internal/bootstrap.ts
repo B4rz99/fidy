@@ -177,6 +177,8 @@ const approveOwner = Effect.fn(function* (
   if (Option.isNone(owner)) return invalidProvider();
   const { created } = owner.value;
 
+  if (handoff.intent === "reauthenticate") return accepted();
+
   const credential = installBackupRecoveryCode({
     user: handoff.user_id,
     digest: recoveryDigest,

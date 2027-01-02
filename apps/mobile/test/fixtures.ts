@@ -230,4 +230,5 @@ export const accountOf = ({
   agent: servedAgent(),
   notices,
   consent: servedConsent(id === alice ? "alice" : "bob"),
+  hasRecoveryCode: true,
 });
