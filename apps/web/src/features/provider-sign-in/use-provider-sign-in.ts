@@ -143,7 +143,7 @@ export const useProviderSignIn = ({
   const dispatch = useAtomSet(owner.atom);
   const { attached, mounted } = useOwnerLifetime(owner, dispatch);
   const state = useSyncExternalStore(owner.subscribe, owner.state);
-  const [consentAccepted, setConsentAccepted] = useState(Option.none<string>());
+  const [consentAccepted, setConsentAccepted] = useState(() => Option.none<string>());
   const ready = ProviderSignInState.$is("Ready")(state);
 
   return {
