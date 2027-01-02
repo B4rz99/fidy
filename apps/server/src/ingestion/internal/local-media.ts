@@ -12,7 +12,7 @@ import { ConsentSubject } from "~/consent/declarations";
 import { allowanceConsumptionCount } from "~/quotas/quotas";
 import { preserveStoreAlarm, withStoreAdmission, withStoreCapacity } from "~/runtime/sqlite/sqlite";
 import { newId } from "~/secret-material/secret-material";
-import { noticeWasStaged } from "~/whatsapp/whatsapp";
+import { noticeWasStaged } from "~/notices/notices";
 import { type LocalIngestionRequest, NativeMedia } from "~/ingestion/ingestion-contract";
 import { claimIngestionCapacity, updateSharedCapacity } from "./email-capacity";
 import { PhotoAnswer, answerPhoto, hourlyPhotoLimit } from "./photo-notices";
@@ -193,7 +193,6 @@ const hold = Effect.fn(function* (
           message: input.message,
           sentAt: sentTime(input, current),
           answer: PhotoAnswer.HourSpent(),
-          storage,
         });
 
         return acknowledged();
@@ -297,7 +296,6 @@ export const admitLocalMedia = Effect.fn(function* ({
       message: input.message,
       sentAt,
       answer: PhotoAnswer.Exhausted({ resetsAt }),
-      storage,
     })
   );
 

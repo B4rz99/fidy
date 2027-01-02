@@ -25,7 +25,7 @@ import {
 } from "~/agent/model.pure";
 import { MemoryText } from "~/memory/model.pure";
 import { MarkNoticesSeenInput } from "~/notices/declarations";
-import { addressNoticesToldIn } from "~/whatsapp/notice-reading";
+import { addressNoticesToldIn } from "~/notices/notices";
 import {
   HostedInferenceError,
   type HostedInferenceFailureReason,
@@ -64,6 +64,7 @@ import {
 import { applyTool, changeContext, reviewedChange } from "./local-tool";
 import { createdBudgetCards, currentCards, latestCards, turnCards } from "./turn-cards";
 import type { HostedCard, ReviewCard } from "~/agent/cards.pure";
+import { needsHostedConfirmation } from "~/canonical-policy/operations";
 
 const FailureReason = Data.taggedEnum<HostedInferenceFailureReason>();
 
@@ -369,7 +370,7 @@ const finishEarly = Effect.fn(function* (
 });
 
 const needsConfirmation = (operation: string, catalog: HostedCatalog): boolean =>
-  catalog.find((op) => op.id === operation)?.policy.agentConfirmation === "required";
+  catalog.some(({ id, policy }) => id === operation && needsHostedConfirmation(policy));
 
 const repeatsIds = (calls: ReadonlyArray<HostedTextToolCall>): boolean =>
   new Set(calls.map((tool) => tool.id)).size !== calls.length;

@@ -80,7 +80,7 @@ export const RecurringPlansGroup = HttpApiGroup.make("recurringPlans")
         operationPolicy({
           access: userOwnedAgentScoped("write"),
           requiredTier: "free",
-          agentConfirmation: "required",
+          agentConfirmation: "hosted-only",
           kind: "mutation",
         })
       )

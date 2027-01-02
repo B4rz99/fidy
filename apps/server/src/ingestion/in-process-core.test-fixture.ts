@@ -1,3 +1,4 @@
+import { noticeTemplatesJson } from "~/test-support/notice-templates.test-fixture";
 import type { WorkflowStep, WorkflowStepConfig } from "cloudflare:workers";
 import { Clock, Effect, Option } from "effect";
 import { directoryName } from "~/directory/directory-contract";
@@ -209,20 +210,7 @@ const deployment = {
   HOSTED_AI_MODEL: "gpt-6-luna",
   CLOUDFLARE_ACCESS_ISSUER: "https://fixture.cloudflareaccess.com",
   CLOUDFLARE_ACCESS_AUDIENCE: "fixture-support",
-  NOTICE_TEMPLATES_JSON: JSON.stringify({
-    ProviderLinkReminder: {
-      name: "fidy_provider_link_reminder",
-      language: "es",
-      approval: "approved",
-      body: "Tu periodo de prueba de Fidy está por terminar. Entra a app.fidyapp.com y vincula Google o Microsoft para recuperar tu cuenta de Fidy si cambias o pierdes tu WhatsApp.",
-    },
-    GmailForwardingVerified: {
-      name: "fidy_gmail_forwarding_verified",
-      language: "es",
-      approval: "approved",
-      body: "Confirmé la verificación de Gmail. Ahora crea el filtro de tus bancos con el paso 2 de la guía: https://docs.fidyapp.com/correo/gmail",
-    },
-  }),
+  NOTICE_TEMPLATES_JSON: noticeTemplatesJson,
 };
 
 export const inProcessCore = (overrides: Readonly<Record<string, string>> = {}): InProcessCore => {

@@ -1,15 +1,16 @@
 import { Cron, Data, DateTime, Effect } from "effect";
 import type { IanaTimeZone } from "~/kernel/context.pure";
-import type { DeliveryWindow } from "~/kernel/time.pure";
-import type {
-  ConfirmationDay,
-  InsightDeliveryDecision,
-  ReminderCadence,
-  ReminderTiming,
-  WeeklyPeriods,
-  WeeklyTiming,
+import { decideDaytimeDeliveryWindow } from "~/kernel/time.pure";
+import {
+  type ConfirmationDay,
+  type InsightDeliveryDecision,
+  type InsightLifecycleState,
+  InvalidInsightTransition,
+  type ReminderCadence,
+  type ReminderTiming,
+  type WeeklyPeriods,
+  type WeeklyTiming,
 } from "./model.pure";
-import { type InsightLifecycleState, InvalidInsightTransition } from "./model.pure";
 
 const elapsedDayMs = 86_400_000;
 
@@ -132,10 +133,6 @@ export const latestReminderOccurrence = (
   );
 };
 
-const deliveryOpeningHour = 9;
-
-const deliveryClosingHour = 19;
-
 export const weeklyPeriods = (
   input: Readonly<{
     scheduledAt: DateTime.Utc;
@@ -218,51 +215,19 @@ export const decideInsightDelivery = (
     now: DateTime.Utc;
   }>
 ): InsightDeliveryDecision => {
-  if (input.now.epochMilliseconds >= input.expiresAt.epochMilliseconds) return Delivery.Expired();
+  const window = decideDaytimeDeliveryWindow({
+    now: input.now,
+    earliestAt: input.scheduledAt,
+    expiresAt: input.expiresAt,
+    timeZone: input.timeZone,
+  });
 
-  const earliest = DateTime.makeUnsafe(
-    Math.max(input.now.epochMilliseconds, input.scheduledAt.epochMilliseconds)
-  );
+  if (window.status === "expired") return Delivery.Expired();
 
-  const local = DateTime.setZoneNamedUnsafe(earliest, input.timeZone);
-  const hour = DateTime.getPart(local, "hour");
-  let eligible = local;
-
-  if (hour < deliveryOpeningHour) {
-    eligible = DateTime.setParts(local, {
-      hour: deliveryOpeningHour,
-      minute: 0,
-      second: 0,
-      millisecond: 0,
-    });
-  } else if (hour >= deliveryClosingHour) {
-    eligible = local.pipe(
-      DateTime.add({ days: 1 }),
-      DateTime.setParts({
-        hour: deliveryOpeningHour,
-        minute: 0,
-        second: 0,
-        millisecond: 0,
-      })
-    );
-  }
-
-  if (eligible.epochMilliseconds >= input.expiresAt.epochMilliseconds) return Delivery.Expired();
-
-  return eligible.epochMilliseconds > input.now.epochMilliseconds
-    ? Delivery.Deferred({ nextEligibleAt: DateTime.toUtc(eligible) })
+  return window.status === "deferred"
+    ? Delivery.Deferred({ nextEligibleAt: DateTime.makeUnsafe(window.until) })
     : Delivery.Ready();
 };
-
-export const deliveryWindowOf = (decision: InsightDeliveryDecision): DeliveryWindow =>
-  Delivery.$match(decision, {
-    Ready: (): DeliveryWindow => ({ status: "ready" }),
-    Deferred: ({ nextEligibleAt }): DeliveryWindow => ({
-      status: "deferred",
-      until: nextEligibleAt.epochMilliseconds,
-    }),
-    Expired: (): DeliveryWindow => ({ status: "expired" }),
-  });
 
 const allowedTargets: Readonly<
   Record<InsightLifecycleState, ReadonlyArray<InsightLifecycleState>>

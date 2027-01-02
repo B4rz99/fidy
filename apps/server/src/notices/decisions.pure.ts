@@ -10,6 +10,7 @@ import {
   NoticeMessage,
   type NoticeOutcome,
   type NoticeSchedule,
+  type TemplateNoticeKind,
   readableNoticeKinds,
 } from "./model.pure";
 
@@ -20,6 +21,10 @@ const weekMs = daysPerWeek * dayMs;
 const linkingLeadDays = 3;
 
 const linkingLeadMs = linkingLeadDays * dayMs;
+
+const oauthConnectionExpiryLeadMs = 3 * dayMs;
+
+const trialPeriodEndingLeadMs = dayMs;
 
 const firstRetryMs = 1000;
 
@@ -39,6 +44,10 @@ const welcomeText = TranscriptText.make(
 
 const connectedText = TranscriptText.make(
   "¡Listo! Este WhatsApp ya está conectado a tu cuenta de Fidy. Escríbeme tus gastos cuando quieras, por ejemplo: *almuerzo 25 mil*"
+);
+
+const supportedSendersChangedText = TranscriptText.make(
+  "Cambiaron los remitentes compatibles con el reenvío automático. Para seguir registrando tus gastos por correo, actualiza el filtro de Gmail con los remitentes actuales."
 );
 
 type Timing = Omit<NoticeSchedule, "naturalKey">;
@@ -66,13 +75,32 @@ const retained =
     retainUntil: stagedAt + retainMs,
   });
 
-const windowText = (text: TranscriptText, naturalKey: string): Policy => ({
-  message: NoticeMessage.Text({ text }),
+const announcement = (message: NoticeMessage, naturalKey: string): Policy => ({
+  message,
   naturalKey,
   timing: retained(dayMs, weekMs),
   daytime: false,
   cap: Option.none(),
   askedAt: Option.none(),
+});
+
+const windowText = (text: TranscriptText, naturalKey: string): Policy =>
+  announcement(NoticeMessage.Text({ text }), naturalKey);
+
+const expiryWarning = ({
+  template,
+  naturalKey,
+  leadMs,
+  expiresAt,
+}: Readonly<{
+  template: TemplateNoticeKind;
+  naturalKey: string;
+  leadMs: number;
+  expiresAt: number;
+}>): Policy => ({
+  ...announcement(NoticeMessage.Template({ template }), naturalKey),
+  timing: () => ({ notBefore: expiresAt - leadMs, expiresAt, retainUntil: expiresAt }),
+  daytime: true,
 });
 
 const policyOf = (notice: Notice): Policy =>
@@ -103,25 +131,37 @@ const policyOf = (notice: Notice): Policy =>
       cap: Option.some({ count: unsupportedSenderCap, withinMs: dayMs }),
     }),
     GmailForwardingVerified: ({ digest }) => ({
-      message: NoticeMessage.Template({ template: "GmailForwardingVerified" }),
-      naturalKey: digest,
+      ...announcement(NoticeMessage.Template({ template: "GmailForwardingVerified" }), digest),
       timing: retained(weekMs, weekMs),
-      daytime: false,
       cap: Option.some({ count: gmailVerificationCap, withinMs: dayMs }),
-      askedAt: Option.none(),
     }),
-    ProviderLinkReminder: ({ trialEndsAt }) => ({
-      message: NoticeMessage.Template({ template: "ProviderLinkReminder" }),
-      naturalKey: String(trialEndsAt),
-      timing: () => ({
-        notBefore: trialEndsAt - linkingLeadMs,
+    ProviderLinkReminder: ({ trialEndsAt }) =>
+      expiryWarning({
+        template: "ProviderLinkReminder",
+        naturalKey: String(trialEndsAt),
+        leadMs: linkingLeadMs,
         expiresAt: trialEndsAt,
-        retainUntil: trialEndsAt,
       }),
-      daytime: true,
-      cap: Option.none(),
-      askedAt: Option.none(),
+    SupportedSendersChanged: ({ revision }) => ({
+      ...windowText(supportedSendersChangedText, revision),
+      timing: retained(weekMs, weekMs),
     }),
+    OAuthConnectionExpiring: ({ connectionId, expiresAt }) =>
+      expiryWarning({
+        template: "OAuthConnectionExpiring",
+        naturalKey: connectionId,
+        leadMs: oauthConnectionExpiryLeadMs,
+        expiresAt,
+      }),
+    TrialPeriodEnding: ({ trialEndsAt }) =>
+      expiryWarning({
+        template: "TrialPeriodEnding",
+        naturalKey: String(trialEndsAt),
+        leadMs: trialPeriodEndingLeadMs,
+        expiresAt: trialEndsAt,
+      }),
+    CaptureNeedsReview: ({ item }) =>
+      announcement(NoticeMessage.Template({ template: "CaptureNeedsReview" }), item),
   });
 
 export const composeNoticeMessage = (notice: Notice): NoticeMessage => policyOf(notice).message;

@@ -85,18 +85,38 @@ const created = {
   next: [],
 };
 
-const batched = {
+const transactionId = "10000000-0000-4000-8000-000000000303";
+
+const recorded = {
   data: {
     results: [
       {
         callId: "10000000-0000-4000-8000-000000000302",
-        operation: "budgets.deleteBudget",
-        output: { data: budgetId, next: [] },
+        operation: "transactions.createTransaction",
+        output: {
+          data: {
+            id: transactionId,
+            money: { amount: "15000", currency: "COP" },
+            direction: "outflow",
+            categoryId,
+            occurredAt: instant,
+            createdAt: instant,
+            revision: 0,
+          },
+          next: [],
+        },
       },
     ],
   },
   next: [],
 };
+
+const corrected = {
+  data: { ...recorded.data.results[0]?.output.data, revision: 1 },
+  next: [],
+};
+
+const noticed = { data: [], next: [] };
 
 const refusalText = (tag: string, code: string): string =>
   `{"_tag":"${tag}","error":{"code":"${code}","message":"Refused"},"next":[]}`;
@@ -105,6 +125,8 @@ const catalog = [
   "categories_listCategories",
   "budgets_createBudget",
   "operations_executeAtomicBatch",
+  "transactions_updateTransaction",
+  "notices_listNotices",
   "budgets_deleteBudget",
 ];
 
@@ -379,11 +401,11 @@ const replying =
     );
 
 const confirming =
-  (reply: Reply): Program =>
+  (reply: Reply, keys = "\x1b"): Program =>
   (link) =>
     askClaude(link).pipe(
       Effect.tap(link.print("Confirmar la acción\r\n")),
-      Effect.tap(link.keys("\x1b")),
+      Effect.tap(link.keys(keys)),
       Effect.flatMap((offered) => runCalls(link, offered, [reply])),
       Effect.as(0)
     );
@@ -441,7 +463,11 @@ const journeying = (called: Array<string>): Program =>
     yield* link.keys("\x1b[A\r");
     yield* link.print("Allow the fidy MCP server\r\n");
     yield* link.keys("\r");
-    const replies = [listed, created, batched].map((value) => success(encodeJson(value)));
+
+    const replies = [listed, created, recorded, corrected, noticed].map((value) =>
+      success(encodeJson(value))
+    );
+
     called.push(...(yield* runCalls(link, yield* askClaude(link), replies)));
 
     return 0;
@@ -528,6 +554,12 @@ const refusedRuns: ReadonlyArray<Refused> = [
     { received: 1, resultsValid: true, formValid: false },
   ],
   [
+    "asks for a confirmation while it records and corrects",
+    "journey",
+    confirming(success(encodeJson(listed)), " \x1b[B\r"),
+    { formValid: false },
+  ],
+  [
     "cancels with another refusal",
     "cancel",
     confirming(unavailable),
@@ -595,12 +627,12 @@ describe.concurrent("native programs", () => {
         expect(summary).toEqual({
           host: "claude",
           mode: "journey",
-          expected: 3,
-          received: 3,
+          expected: 5,
+          received: 5,
           nativeFormAnswered: false,
           passed: true,
         });
-        expect(called).toEqual(prefixed.slice(0, 3));
+        expect(called).toEqual(prefixed.slice(0, 5));
         expect(yield* fs.readFileString(budget)).toBe(encodeJson({ id: budgetId }));
       })
     );

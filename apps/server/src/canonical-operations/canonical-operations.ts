@@ -10,7 +10,6 @@ import {
   readLocalReminder,
 } from "~/insights/insights";
 import { readLocalMemories } from "~/memory/memory";
-import { readLocalNotices } from "~/whatsapp/notice-reading";
 import type { UserId } from "~/identity/model.pure";
 import type { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
 import type { UserStoreBindings } from "~/directory/directory-contract";
@@ -45,13 +44,13 @@ import {
   notFoundRejection,
 } from "~/canonical-admission/canonical-admission-contract";
 import { requestFor } from "~/canonical-operations/internal/canonical-request";
-
 import { Effect, Option, Schema } from "effect";
-import { type CatalogOperation } from "~/canonical-catalog/declarations";
+import type { CatalogOperation } from "~/canonical-catalog/declarations";
 import { atomicBatchOperation } from "~/operations/declarations";
 import { operationCatalog } from "~/api";
 import { isHostedVisible } from "~/canonical-policy/operations";
 import { getCanonicalOperationInput } from "./operations";
+import { readLocalNotices } from "~/notices/notices";
 
 export { localReviewBinding as localOAuthReviewBinding } from "~/canonical-operations/internal/local-owners";
 
@@ -86,6 +85,7 @@ export const isLocalBatchRoute = (id: string): boolean =>
     "ingestion.abandonStatementSubmission",
     "ingestion.skipNeedsReviewItem",
     "ingestion.resolveNeedsReviewItem",
+    "onboarding.getOnboarding",
   ].includes(id);
 
 type ReadOwner =

@@ -13,6 +13,7 @@ import {
   beginProvider,
   directoryRows,
   identity,
+  maintenanceRows,
   post,
   providerCallback,
   providerStep,
@@ -395,13 +396,13 @@ describe("provider enrollment", () => {
     () =>
       Effect.gen(function* () {
         const runtime = yield* journey;
-        yield* directoryRows(
+        yield* maintenanceRows(
           runtime,
-          "CREATE TRIGGER lost BEFORE INSERT ON recovery_routes BEGIN SELECT RAISE(ABORT,'lost'); END"
+          "CREATE TRIGGER lost BEFORE INSERT ON lifetime_registry BEGIN SELECT RAISE(ABORT,'lost'); END"
         );
         const { proof, completed } = yield* signUpWith(runtime, "google", identity("subject-a"));
         const [user = ""] = yield* usersOf(runtime, "subject-a");
-        yield* directoryRows(runtime, "DROP TRIGGER lost");
+        yield* maintenanceRows(runtime, "DROP TRIGGER lost");
 
         const retried = yield* Effect.forEach(lostUserStoreWrites, (trigger) =>
           completeWithLostWrite(runtime, { user, proof, trigger })

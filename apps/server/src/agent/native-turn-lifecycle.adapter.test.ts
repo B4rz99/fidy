@@ -291,6 +291,33 @@ it.effect("gives the model the financial answers their owners publish", () =>
   })
 );
 
+it.effect("suggests each onboarding step's next operation to the hosted agent", () =>
+  Effect.gen(function* () {
+    const turns = yield* hostedTurns();
+    yield* turns.modelCalls([
+      query("onboarding__getOnboarding", { query: {} }),
+      query("transactions__createTransaction", {
+        payload: {
+          money: { amount: "25000", currency: "COP" },
+          direction: "outflow",
+          occurredAt: "2026-12-08T15:00:00.000Z",
+        },
+      }),
+      query("onboarding__getOnboarding", { query: {} }),
+    ]);
+    yield* turns.converse();
+    const received = yield* receivedResults(turns);
+
+    expect([received[0], received[2]]).toMatchObject([
+      {
+        data: { step: "first-expense" },
+        next: [{ tool: "transactions.createTransaction" }],
+      },
+      { data: { step: "email-capture" }, next: [{ tool: "ingestion.getEmailForwarding" }] },
+    ]);
+  })
+);
+
 it.effect("gives the model the account answers their owners publish and audits its PAT reads", () =>
   Effect.gen(function* () {
     const turns = yield* hostedTurns();

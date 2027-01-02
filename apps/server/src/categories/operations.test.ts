@@ -41,7 +41,7 @@ it.each([
   const [failure, code, message, recovery] = refusal;
 
   const suggested = (caller: SuggestedOperationCaller): ReadonlyArray<string> =>
-    toApiFailure({ failure, caller }).next.map(({ tool }) => tool);
+    toApiFailure({ failure, caller }).next.flatMap((next) => ("tool" in next ? [next.tool] : []));
 
   const { error } = toApiFailure({ failure, caller: browser });
 

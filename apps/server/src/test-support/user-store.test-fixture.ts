@@ -1,3 +1,4 @@
+import { noticeTemplatesJson } from "./notice-templates.test-fixture";
 import {
   Cache,
   type Cause,
@@ -292,23 +293,7 @@ const billingTrigger = {
   ],
 };
 
-const noticeTemplates = {
-  type: "text" as const,
-  value: JSON.stringify({
-    ProviderLinkReminder: {
-      name: "fidy_provider_link_reminder",
-      language: "es",
-      approval: "approved",
-      body: "Tu periodo de prueba de Fidy está por terminar. Entra a app.fidyapp.com y vincula Google o Microsoft para recuperar tu cuenta de Fidy si cambias o pierdes tu WhatsApp.",
-    },
-    GmailForwardingVerified: {
-      name: "fidy_gmail_forwarding_verified",
-      language: "es",
-      approval: "approved",
-      body: "Confirmé la verificación de Gmail. Ahora crea el filtro de tus bancos con el paso 2 de la guía: https://docs.fidyapp.com/correo/gmail",
-    },
-  }),
-};
+const noticeTemplates = { type: "text" as const, value: noticeTemplatesJson };
 
 const billingBindings = {
   NOTICE_TEMPLATES_JSON: noticeTemplates,
@@ -688,7 +673,7 @@ const fixtureWorkers = (mode: NativeFixture): FixtureWorkers => {
     billing: withBilling ? billingFeature : disabledFeature,
     oidc: withOidc ? enabledOidc : disabledFeature,
     coreModule: fixtureModules[mode] ?? "./test-support/settled-worker.test-fixture.ts",
-    ingressOptions: ["oauth", "connection"].includes(mode)
+    ingressOptions: ["oauth", "connection", "hosted"].includes(mode)
       ? { upstream: "https://api.fidyapp.com" }
       : {},
   };

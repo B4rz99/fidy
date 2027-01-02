@@ -6,7 +6,7 @@ import {
   type WebAuthSuccess,
 } from "@/transport/client";
 import { isUnanswered } from "@/transport/unanswered-request";
-import { type ProviderPairing, pairingProof } from "./provider-popup";
+import { type ProviderPairing, pairingProof } from "./pairing-proof";
 
 type Client = WebAuthClient["Service"];
 

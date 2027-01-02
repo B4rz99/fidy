@@ -202,6 +202,23 @@ describe("signing up", () => {
     })
   );
 
+  it.effect("shows the BackupRecoveryCode that a User without one receives at login", () =>
+    Effect.gen(function* () {
+      const { run, code, network } = yield* openLogin();
+      const disclosed = "ABCDE-FGHJK-LMNPQ-RSTUV-WXYZ2";
+
+      network.answerNext(
+        requestOf("google", "complete"),
+        answering(() => Response.json({ status: "disclosed", backupRecoveryCode: disclosed }))
+      );
+
+      const loggedIn = yield* run(continueWith("google"));
+
+      expect(loggedIn.authentication).toStrictEqual(recoveryCodeShown);
+      expect(yield* code).toStrictEqual(Option.some(disclosed));
+    })
+  );
+
   it.effect.each(googleAndApple)("may have happened when the answer of %s was lost", (provider) =>
     Effect.gen(function* () {
       const { run, network } = yield* openSignup();

@@ -19,14 +19,17 @@ const Created = Schema.Struct({ data: Schema.Struct({ id: Schema.String }) });
 
 const refused = { isError: true };
 
+const bodyOf = (response: Response): ReturnType<typeof native<unknown>> =>
+  native(() => response.json());
+
 it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
   test.effect("deletes a Budget only on a current, unused confirmation and charges the ask", () =>
     Effect.gen(function* () {
       const db = yield* connectedJourney(["write"]);
       const { answer, ask } = db;
 
-      const cap = (amount: string): JsonFields => ({
-        categoryId: category,
+      const cap = (amount: string, categoryId = category): JsonFields => ({
+        categoryId,
         cap: { amount, currency: "COP" },
         month: "2023-11",
       });
@@ -34,12 +37,14 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       const budget = (method: string, path: string, body: Schema.Json): Effect.Effect<Response> =>
         nativeBrowserWrite(db)(db.holder, { path, method, body });
 
-      const created = yield* budget("POST", "/budgets", cap("9"));
+      const create = Effect.fn(function* (body: JsonFields) {
+        const created = yield* budget("POST", "/budgets", body);
 
-      const { id } = (yield* Schema.decodeUnknownEffect(Created)(
-        yield* native(() => created.json())
-      )).data;
+        return (yield* Schema.decodeUnknownEffect(Created)(yield* bodyOf(created))).data.id;
+      });
 
+      const id = yield* create(cap("9"));
+      const other = yield* create(cap("9", "10000000-0000-4000-8000-000000000001"));
       const remove = tool("budgets.deleteBudget", { params: { id } });
 
       const run = (sql: string): Effect.Effect<ReadonlyArray<unknown>> =>
@@ -62,19 +67,19 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       const current = yield* ask(remove);
       expect(current.message).toContain("límite actual 12 pesos");
 
-      const change = tool("budgets.updateBudget", { params: { id }, payload: cap("1") });
+      const removeOther = tool("budgets.deleteBudget", { params: { id: other } });
 
-      expect(yield* answer(change, current.reference)).toMatchObject(refused);
-      yield* run("CREATE TABLE kept AS SELECT * FROM budgets");
+      expect(yield* answer(removeOther, current.reference)).toMatchObject(refused);
+      yield* run(`CREATE TABLE kept AS SELECT * FROM budgets WHERE id='${id}'`);
       yield* run("CREATE TABLE kept_plans AS SELECT * FROM budget_month_plan_records");
       expect(yield* answer(remove, current.reference)).toMatchObject({ isError: false });
-      expect(yield* run("SELECT id FROM budgets")).toEqual([]);
+      expect(yield* run("SELECT id FROM budgets")).toEqual([{ id: other }]);
       yield* refillBurst;
       yield* run("INSERT INTO budgets SELECT * FROM kept");
       yield* run("DELETE FROM budget_month_plan_records");
       yield* run("INSERT INTO budget_month_plan_records SELECT * FROM kept_plans");
       expect(yield* answer(remove, current.reference)).toMatchObject(refused);
-      expect(yield* run("SELECT id FROM budgets")).toEqual([{ id }]);
+      expect(yield* run(`SELECT id FROM budgets WHERE id='${id}'`)).toEqual([{ id }]);
       expect(yield* run("SELECT count(*) AS calls FROM commercial_allowance_consumptions")).toEqual(
         [{ calls: 3 }]
       );
@@ -88,7 +93,7 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
     })
   );
 
-  test.effect("skips a Review item only at the revision that the confirmation named", () =>
+  test.effect("skips a Review item without asking, only at its current revision", () =>
     Effect.gen(function* () {
       const db = yield* connectedJourney(["write"]);
       const { user } = db.holder;
@@ -116,9 +121,6 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
           payload: ReviewWire.Skip({ items: [{ id, revision }] }),
         });
 
-      const stale = yield* db.ask(skip(0));
-      expect(stale.message).toContain(id);
-
       const draft = {
         amount: "42",
         currency: "USD",
@@ -135,9 +137,8 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       });
 
       expect(saved.status).toBe(200);
-      expect(yield* db.answer(skip(1), stale.reference)).toMatchObject(refused);
-      const current = yield* db.ask(skip(1));
-      expect(yield* db.answer(skip(1), current.reference)).toMatchObject({
+      expect(yield* db.call(skip(0))).toMatchObject(refused);
+      expect(yield* db.call(skip(1))).toMatchObject({
         isError: false,
         structuredContent: { data: [{ item: { id, status: "skipped" }, revision: 2 }] },
       });

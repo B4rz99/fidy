@@ -131,7 +131,7 @@ const recordsOf = (store: FidyObject): Records => ({
   consents: store
     .rows("SELECT record_type FROM consent_history ORDER BY rowid")
     .map((row) => row["record_type"]),
-  notices: store.rows("SELECT kind FROM whatsapp_notices").map((row) => row["kind"]),
+  notices: store.rows("SELECT kind FROM notices").map((row) => row["kind"]),
   settlements: store
     .rows("SELECT protocol FROM whatsapp_connection_settlements")
     .map((row) => row["protocol"]),

@@ -11,17 +11,19 @@ const englishSentenceSegmenter = new Intl.Segmenter("en", {
 
 const maximumSuggestedOperationHintLength = 140;
 
-const SuggestedOperationHint = Schema.NonEmptyString.check(
+const EnglishSentence = Schema.NonEmptyString.check(
   Schema.isTrimmed(),
   Schema.isMaxLength(maximumSuggestedOperationHintLength),
-  Schema.makeFilter((hint) =>
-    /[.!?]$/u.test(hint) &&
-    !/[\r\n]/u.test(hint) &&
-    Array.from(englishSentenceSegmenter.segment(hint)).length === 1
+  Schema.makeFilter((sentence) =>
+    /[.!?]$/u.test(sentence) &&
+    !/[\r\n]/u.test(sentence) &&
+    Array.from(englishSentenceSegmenter.segment(sentence)).length === 1
       ? undefined
       : "Expected one English sentence ending in punctuation"
   )
-).annotate({
+);
+
+const SuggestedOperationHint = EnglishSentence.annotate({
   description:
     "One English sentence on why that call is worth making, no more than 140 characters. " +
     "Addressed to you, the calling agent, and not to the user — act on it rather than reading it out.",
@@ -61,6 +63,25 @@ const suggestedOperationMember = (
   });
 };
 
+const SuggestedDestinationReason = EnglishSentence.annotate({
+  description:
+    "One English sentence on why that destination is worth sending the user to, no more than " +
+    "140 characters. Addressed to you, the calling agent, and not to the user — act on it " +
+    "rather than reading it out.",
+});
+
+export const SuggestedDestination = Schema.Struct({
+  destination: Schema.URLFromString.annotate({
+    description:
+      "A public web destination on the Fidy app worth opening for the user, because the answer " +
+      "or the next step lives there rather than in any operation you can call. Send the user " +
+      "there; never open it on their behalf.",
+  }),
+  reason: SuggestedDestinationReason,
+}).annotate({ identifier: "SuggestedDestination" });
+
+export type SuggestedDestination = typeof SuggestedDestination.Type;
+
 export const SuggestedOperation = Schema.suspend(() => {
   const members = getBoundOperationCatalog()
     .operations.filter((operation) =>
@@ -79,13 +100,20 @@ export const SuggestedOperation = Schema.suspend(() => {
 
 export type SuggestedOperation = typeof SuggestedOperation.Type;
 
-export const NextOperations = Schema.Array(SuggestedOperation)
+export const NextStep = Schema.Union([SuggestedOperation, SuggestedDestination]).annotate({
+  identifier: "NextStep",
+});
+
+export type NextStep = typeof NextStep.Type;
+
+export const NextOperations = Schema.Array(NextStep)
   .check(Schema.isMaxLength(3))
   .annotate({
     description:
-      "Where to go next: up to three canonical operations worth calling after this one, best " +
-      "first. Empty when there is nothing worth suggesting, which is an answer rather than " +
-      "an omission. Each entry has passed the target-input and caller-authorization checkpoint.",
+      "Where to go next: up to three canonical operations worth calling after this one, or web " +
+      "destinations worth sending the user to, best first. Empty when there is nothing worth " +
+      "suggesting, which is an answer rather than an omission. Each operation entry has passed " +
+      "the target-input and caller-authorization checkpoint.",
   });
 
 export const isOperationResponse = (schema: Schema.Top): boolean =>

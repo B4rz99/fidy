@@ -47,6 +47,7 @@ import {
   type LocalMutationResult,
   canonicalRejectionStatus,
   canonicalRequestProtection,
+  upgradeDestinationNext,
   validationRejection,
 } from "~/canonical-admission/canonical-admission-contract";
 import {
@@ -54,11 +55,13 @@ import {
   exhausted,
   invalid,
   noAuthority,
+  paywallTierRefusal,
   rateLimited,
   scopeMissing,
 } from "./responses";
 import { catchRejection, rejectionResponse } from "./rejection";
 import { cryptoHash, validatedCanonicalInput } from "./request-input";
+import { unreadNoticesNext } from "~/notices/notices";
 
 export const admitLocalRequest = Effect.fn(function* ({
   user,
@@ -448,7 +451,15 @@ export const charge = Effect.fn(function* (call: Call) {
   if (
     Match.valueTags(meter, { Uncapped: () => false, Limited: ({ remaining }) => remaining === 0 })
   ) {
-    return Option.some(yield* reject(call, exhausted(current)));
+    return Option.some(
+      yield* reject(
+        call,
+        exhausted({
+          current,
+          next: yield* upgradeDestinationNext("quota_exhausted"),
+        })
+      )
+    );
   }
 
   const sql = yield* SqliteClient;
@@ -562,9 +573,20 @@ export const complete = Effect.fn(function* (
 ) {
   const { subject, operation, current } = call;
   const { retain } = outcome;
-  yield* validateOutput(operation, outcome.status, outcome.body);
+
+  const responseBody =
+    outcome.outcome === "success"
+      ? yield* unreadNoticesNext({
+          operation: operation.id,
+          user: subject.userId,
+          body: outcome.body,
+          caller: yield* CurrentCaller,
+        })
+      : outcome.body;
+
+  yield* validateOutput(operation, outcome.status, responseBody);
   yield* audit(call, outcome.outcome);
-  const body = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Json))(outcome.body);
+  const body = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Json))(responseBody);
 
   if (Option.isSome(invocation.digest)) {
     const sql = yield* SqliteClient;
@@ -710,13 +732,9 @@ const policyRefusal = Effect.fn(function* (call: Call) {
   return Option.some(
     yield* reject(
       call,
-      Response.json(
-        {
-          error: { code: "paywall_required", message: "This operation requires Pro access." },
-          next: [],
-        },
-        { status: 402 }
-      )
+      paywallTierRefusal({
+        next: yield* upgradeDestinationNext("paywall_required"),
+      })
     )
   );
 });

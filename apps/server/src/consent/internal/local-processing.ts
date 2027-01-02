@@ -25,7 +25,7 @@ import {
 } from "~/canonical-admission/canonical-admission";
 import { RequestBodyPolicy } from "~/http/http-contract";
 import { boundedJsonBody } from "~/http/http";
-import { type StoreAlarm, withStoreCapacity } from "~/runtime/sqlite/sqlite";
+import { withStoreCapacity } from "~/runtime/sqlite/sqlite";
 import { newId } from "~/secret-material/secret-material";
 import { provesCarrierOrigin, readBoundWebSessionProof } from "~/web-session/web-session";
 import { consentResponse } from "./browser";
@@ -293,17 +293,7 @@ const missingRoute = 404,
   wrongMethod = 405;
 
 export const localProcessingConsent = Effect.fn(
-  function* ({
-    request,
-    origin,
-    storage,
-    owns,
-  }: Readonly<{
-    request: Request;
-    origin: string;
-    storage: StoreAlarm;
-    owns: (id: string) => boolean;
-  }>) {
+  function* (request: Request, origin: string, owns: (id: string) => boolean) {
     const url = new URL(request.url);
     const transport = processingConsentTransport(url.pathname);
 
@@ -327,7 +317,7 @@ export const localProcessingConsent = Effect.fn(
       owns
     ).pipe(
       Effect.tap(() =>
-        transport.value.operation === "withdraw" ? armWithdrawalErasure(storage) : Effect.void
+        transport.value.operation === "withdraw" ? armWithdrawalErasure : Effect.void
       ),
       withStoreCapacity("required"),
       Effect.catchTag("RetiredConsentProof", () => Effect.succeed(noAuthority()))

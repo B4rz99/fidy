@@ -800,13 +800,19 @@ const abandonProjection = (user: LocalUser, readiness: string): void => {
 
 export const batchOperation = "operations.executeAtomicBatch";
 
+export type RefusalFacts = readonly [
+  code: string,
+  message: string,
+  ...next: ReadonlyArray<Schema.Json>,
+];
+
 const childRefusal = (
   failedCallIndex: number,
   operation: string,
-  [code, message]: readonly [code: string, message: string]
+  [code, message, ...next]: RefusalFacts
 ): Schema.Json => ({
   error: { code, message, failedCallIndex, operation, fields: [] },
-  next: [],
+  next,
 });
 
 const firstRule = 700;

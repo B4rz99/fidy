@@ -31,7 +31,7 @@ const pushedCommits = pushLines.flatMap((line) => {
 
   const args =
     remoteSha !== undefined && remoteSha !== ZERO_SHA
-      ? ["rev-list", `${remoteSha}..${localSha}`]
+      ? ["rev-list", `${remoteSha}..${localSha}`, "--not", "origin/trunk"]
       : ["rev-list", localSha, "--not", "--remotes"];
 
   return text(["git", ...args])

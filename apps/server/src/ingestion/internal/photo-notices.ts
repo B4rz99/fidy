@@ -12,7 +12,7 @@ import {
   formatWhatsAppLocalDate,
   formatWhatsAppMoney,
 } from "~/whatsapp/operations";
-import { stageNotice } from "~/whatsapp/whatsapp";
+import { stageNotice } from "~/notices/notices";
 import { echoedCounterparty } from "./counterparty-echo";
 
 export type PhotoAnswer = Data.TaggedEnum<{
@@ -64,13 +64,11 @@ export const answerPhoto = ({
   message,
   sentAt,
   answer,
-  storage,
 }: Readonly<{
   user: UserId;
   message: string;
   sentAt: number;
   answer: PhotoAnswer;
-  storage: DurableObjectStorage;
 }>): ReturnType<typeof stageNotice> =>
   stageNotice(
     user,
@@ -78,6 +76,5 @@ export const answerPhoto = ({
       message,
       askedAt: sentAt,
       text: TranscriptText.make(answerText(answer)),
-    }),
-    storage
+    })
   );

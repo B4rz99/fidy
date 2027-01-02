@@ -5,7 +5,8 @@ import { ErasureReference, ErasureRequest } from "~/erasure/model.pure";
 import { UserId } from "~/identity/model.pure";
 import { boundedJsonBody } from "~/http/http";
 import { RequestBodyPolicy } from "~/http/http-contract";
-import { type StoreAlarm, preserveStoreAlarm, withStoreCapacity } from "~/runtime/sqlite/sqlite";
+import { preserveStoreAlarm, withStoreCapacity } from "~/runtime/sqlite/sqlite";
+import { StoreAlarm } from "~/runtime/sqlite/sqlite-contract";
 import { newId } from "~/secret-material/secret-material";
 import type { WebSessionId } from "~/web-session/model.pure";
 import { provesCarrierOrigin, readBoundWebSessionProof } from "~/web-session/web-session";
@@ -50,10 +51,8 @@ const admitErasure = Effect.fnUntraced(function* ({
   }
 });
 
-export const eraseUnrenewedUser = Effect.fn(function* (
-  storage: StoreAlarm,
-  owns: (id: string) => boolean
-) {
+export const eraseUnrenewedUser = Effect.fn(function* (owns: (id: string) => boolean) {
+  const alarm = yield* StoreAlarm;
   const erasure = yield* findWithdrawalErasure;
 
   if (Option.isNone(erasure)) return { attempted: 0, failed: 0 };
@@ -63,13 +62,13 @@ export const eraseUnrenewedUser = Effect.fn(function* (
   const now = yield* Clock.currentTimeMillis;
 
   if (now < erasesAtMs) {
-    yield* preserveStoreAlarm(storage, erasesAtMs);
+    yield* alarm.preserve(erasesAtMs);
 
     return { attempted: 0, failed: 0 };
   }
 
   yield* admitErasure({ user, session: Option.none(), now });
-  yield* preserveStoreAlarm(storage, now);
+  yield* alarm.preserve(now);
 
   return { attempted: 1, failed: 0 };
 }, withStoreCapacity("required"));

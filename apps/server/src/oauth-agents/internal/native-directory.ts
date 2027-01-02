@@ -1,6 +1,5 @@
 import { forwardAccess } from "./native-access";
 import { forwardToken } from "./native-token";
-
 import type { UserStoreBindings } from "~/directory/directory-contract";
 import {
   BootstrapUnavailable,
@@ -10,6 +9,7 @@ import {
 import { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
 import { Clock, Effect, Option, Predicate, Schema } from "effect";
 import {
+  OAuthApproval,
   OAuthAuthorization,
   OAuthRegistration,
   OAuthSource,
@@ -20,12 +20,20 @@ import { newId } from "~/secret-material/secret-material";
 import {
   attemptLifetimeMs,
   invalidRequest,
+  oauthBodyPolicy,
   registerWithStore,
   registeredRedirect,
-  requestedScopes,
 } from "./bootstrap";
 import { oauthResponse } from "./response";
 import { discoveryResponse } from "./discovery";
+import { requestedScopes } from "~/oauth-agents/decisions.pure";
+import type { StoreCapacity } from "~/runtime/sqlite/sqlite-contract";
+import type * as Sql from "effect/sql/SqlClient";
+import { browserSessionBindingHeader } from "~/browser-transport/declarations";
+import { readBoundedRequestBody } from "~/http/http";
+import { sessionCookie, signedOutBinding } from "~/web-session/web-session";
+import { projectReview } from "./review";
+import { FrozenReview } from "./native-registration";
 
 const maximumBootstrapBytes = 16_384;
 
@@ -201,12 +209,112 @@ const flowForPath = (path: string): Flow =>
     ? "credentialed"
     : "bootstrap";
 
+const anonymousReviewRequest = (path: string, request: Request): boolean =>
+  path === oauthPaths.review &&
+  request.method === "GET" &&
+  (Option.isNone(sessionCookie(request)) ||
+    request.headers.get(browserSessionBindingHeader) === signedOutBinding);
+
+type ConnectProviderRoute = (
+  approval: OAuthApproval
+) => Effect.Effect<Response, never, SqliteClient | StoreCapacity | Sql.SqlClient>;
+
+const connectProviderApprovalRequest = Effect.fn(function* (
+  request: Request,
+  routeConnectProvider: ConnectProviderRoute
+) {
+  const bytes = yield* readBoundedRequestBody(request.clone(), oauthBodyPolicy).pipe(
+    Effect.tapError(Effect.logDebug),
+    Effect.option
+  );
+
+  if (Option.isNone(bytes)) return invalidRequest();
+
+  const body = Schema.decodeOption(Schema.fromJsonString(Schema.Unknown))(
+    new TextDecoder().decode(bytes.value)
+  );
+
+  if (Option.isNone(body)) return undefined;
+
+  const probed = Schema.decodeUnknownOption(
+    Schema.Struct({ provider: Schema.optionalKey(Schema.Unknown) })
+  )(body.value);
+
+  if (Option.isNone(probed) || probed.value.provider === undefined) return undefined;
+
+  const approval = Schema.decodeUnknownOption(OAuthApproval, { onExcessProperty: "error" })(
+    body.value
+  );
+
+  if (Option.isNone(approval)) return invalidRequest();
+
+  return yield* routeConnectProvider(approval.value);
+});
+
+const anonymousReview = Effect.fn(function* (request: Request, browserOrigin: string) {
+  if (request.headers.get("origin") !== browserOrigin) {
+    return oauthResponse({ body: { error: "forbidden_origin" }, status: 403 });
+  }
+
+  const query = new URL(request.url).searchParams;
+
+  if (new Set(query.keys()).size !== Array.from(query.keys()).length) {
+    return invalidRequest();
+  }
+
+  const reference = Schema.decodeUnknownOption(Schema.Struct({ requestId: Schema.String }), {
+    onExcessProperty: "error",
+  })(Object.fromEntries(query));
+
+  if (Option.isNone(reference)) return invalidRequest();
+  const sql = yield* SqliteClient;
+  const current = yield* Clock.currentTimeMillis;
+
+  const [row] =
+    yield* sql`SELECT r.request_json,c.metadata_json,r.expires_at_ms FROM oauth_review_requests r JOIN oauth_public_clients c ON c.id=r.client_id WHERE r.id=${reference.value.requestId} AND r.expires_at_ms>${current} AND r.completed=0 AND r.user_id IS NULL`;
+
+  if (row === undefined) return invalidRequest();
+  const review = yield* Schema.decodeUnknownEffect(FrozenReview)(row);
+  const scopes = requestedScopes(Option.fromUndefinedOr(review.request_json.scope));
+
+  if (Option.isNone(scopes)) return invalidRequest();
+
+  return yield* projectReview({
+    review,
+    requestId: reference.value.requestId,
+    scopes: scopes.value,
+    current,
+    visitor: "unknown",
+  });
+});
+
+const routeWebOAuth = Effect.fn(function* (
+  request: Request,
+  path: string,
+  input: Readonly<{
+    routeBrowser: () => Effect.Effect<Response>;
+    routeConnectProvider: ConnectProviderRoute;
+  }>
+) {
+  if (path === oauthPaths.connect && request.method === "POST") {
+    const providerApproval = yield* connectProviderApprovalRequest(
+      request,
+      input.routeConnectProvider
+    );
+
+    if (providerApproval !== undefined) return providerApproval;
+  }
+
+  return yield* input.routeBrowser();
+});
+
 export const nativePublicOAuth = Effect.fn(
   function* (input: {
     request: Request;
     browserOrigin: string;
     environment: UserStoreBindings;
     routeBrowser: () => Effect.Effect<Response>;
+    routeConnectProvider: ConnectProviderRoute;
   }) {
     const { request } = input,
       path = new URL(request.url).pathname;
@@ -247,8 +355,12 @@ export const nativePublicOAuth = Effect.fn(
             return yield* forwardToken(request, input.environment.USER_STORE);
           }
 
+          if (anonymousReviewRequest(path, request)) {
+            return yield* anonymousReview(request, input.browserOrigin);
+          }
+
           if (path.startsWith("/web/oauth/")) {
-            return yield* input.routeBrowser();
+            return yield* routeWebOAuth(request, path, input);
           }
 
           return discoveryResponse(path);

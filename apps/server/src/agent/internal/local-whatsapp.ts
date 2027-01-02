@@ -146,14 +146,13 @@ const otherDecisionOpen = Effect.gen(function* () {
 
 const observedWithdrawal = Effect.fn(function* (
   event: WhatsAppTurnAdmission,
-  env: HostedTextEnvironment,
-  storage: DurableObjectStorage
+  env: HostedTextEnvironment
 ) {
   if (!withdrawsConsent(event.text)) return Option.none<Response>();
 
   const withdrawal = yield* otherDecisionOpen.pipe(
     Effect.flatMap((open) => withdrawThroughWhatsApp(event, open)),
-    Effect.tap(() => armWithdrawalErasure(storage)),
+    Effect.tap(() => armWithdrawalErasure),
     withStoreCapacity("required")
   );
 
@@ -184,7 +183,7 @@ export const hostedText = Effect.fn(
       return channelReply(channelStatus.forbidden)({ status: "unauthenticated" });
     }
 
-    const withdrawal = yield* observedWithdrawal(event, env, storage);
+    const withdrawal = yield* observedWithdrawal(event, env);
 
     if (Option.isSome(withdrawal)) return withdrawal.value;
 

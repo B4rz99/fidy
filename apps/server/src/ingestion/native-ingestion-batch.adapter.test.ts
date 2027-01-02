@@ -86,9 +86,7 @@ it.live("enables email forwarding with its address in the answer and in one Noti
     const payer = create();
 
     const notices = (): ReadonlyArray<unknown> =>
-      user.rows(
-        "SELECT kind,json_extract(notice_json,'$.address') AS address FROM whatsapp_notices"
-      );
+      user.rows("SELECT kind,json_extract(notice_json,'$.address') AS address FROM notices");
 
     journey.directoryRows(
       "CREATE TRIGGER refuse_route BEFORE INSERT ON external_event_routes BEGIN SELECT RAISE(ABORT,'refused'); END"

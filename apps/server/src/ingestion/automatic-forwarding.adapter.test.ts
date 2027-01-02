@@ -2,7 +2,12 @@ import { it } from "@effect/vitest";
 import { Clock, Effect, Schema } from "effect";
 import { afterEach, expect, vi } from "vitest";
 import { newId } from "~/secret-material/secret-material";
-import { type DkimKey, generateDkimKey, signDkimWithTags } from "./dkim-signing.test-fixture";
+import {
+  type DkimKey,
+  generateDkimKey,
+  signDkimWithTags,
+} from "~/test-support/dkim-signing.test-fixture";
+import { requiredNoticeTemplatesJson } from "~/test-support/notice-templates.test-fixture";
 import {
   type InProcessUser,
   type Journey,
@@ -35,6 +40,27 @@ const Disclosed = Schema.Struct({
   data: Schema.Struct({ address: Schema.Struct({ address: Schema.String }) }),
 });
 
+const anyText: unknown = expect.any(String);
+
+const anyRevision: unknown = expect.stringMatching(/^senders-[0-9a-f]{8}$/u);
+
+const forwardingAction: unknown = expect.stringContaining("Reenviarlo a");
+
+const Setup = Schema.Struct({
+  data: Schema.Struct({
+    filter: Schema.Struct({ criteria: Schema.String, revision: Schema.String }),
+    steps: Schema.Array(Schema.Struct({ id: Schema.String, instruction: Schema.String })),
+    setupStatus: Schema.String,
+  }),
+});
+
+const setupOf = Effect.fn(function* (user: InProcessUser) {
+  const response = yield* user.app("/ingestion/email-forwarding");
+
+  return (yield* Schema.decodeUnknownEffect(Setup)(yield* Effect.tryPromise(() => response.json())))
+    .data;
+});
+
 const publish = Effect.fn(function* ({ provider }: Journey, name: string, key: DkimKey) {
   const body = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({
     name,
@@ -57,8 +83,11 @@ type Letter = Readonly<{
   body: string;
 }>;
 
-const start = Effect.fn(function* (sinceLastMessage = 0) {
-  const journey = startJourney();
+const start = Effect.fn(function* (
+  sinceLastMessage = 0,
+  overrides: Parameters<typeof startJourney>[0] = {}
+) {
+  const journey = startJourney(overrides);
   const user = yield* journey.join({ phone: true });
   openWindow({ user, instant: (yield* Clock.currentTimeMillis) - sinceLastMessage });
   const { trusted, foreign } = yield* keys;
@@ -135,7 +164,7 @@ const kept = (
   objects: buckets.email.objects.size,
   receipts: user.rows("SELECT id FROM forwarded_email_receipts").length,
   transactions: user.rows("SELECT id FROM transactions").length,
-  notices: user.rows("SELECT id FROM whatsapp_notices").length,
+  notices: user.rows("SELECT id FROM notices").length,
 });
 
 const nothing = { objects: 0, receipts: 0, transactions: 0, notices: 0 };
@@ -265,11 +294,37 @@ it.live("reads the HTML part of a multipart email and reviews one without a read
     expect(yield* send(yield* sign(compose({ type: "application/pdf", body: "%PDF-1.7" })))).toBe(
       204
     );
-    expect(user.rows("SELECT source_kind,reason FROM ingestion_review_items")).toEqual([
-      { source_kind: "email", reason: "unsupported-content" },
-    ]);
+
+    const [review, ...others] = user.rows(
+      "SELECT id,source_kind,reason FROM ingestion_review_items"
+    );
+
+    expect(review).toMatchObject({ source_kind: "email", reason: "unsupported-content" });
+    expect(others).toEqual([]);
+    expect(
+      user.rows("SELECT kind,json_extract(notice_json,'$.item') AS item FROM notices")
+    ).toEqual([{ kind: "CaptureNeedsReview", item: review?.["id"] }]);
     expect(user.rows("SELECT amount,counterparty FROM transactions")).toEqual(recorded);
-    expect(journey.messages()).toEqual([]);
+    expect(journey.messages()).toEqual(["template:fidy_capture_needs_review"]);
+  })
+);
+
+it.live("lists a Notice whose optional template is missing, and still sends the others", () =>
+  Effect.gen(function* () {
+    const { journey, user, compose, sign, verification, send } = yield* start(0, {
+      NOTICE_TEMPLATES_JSON: requiredNoticeTemplatesJson,
+    });
+
+    yield* send(yield* sign(compose({ type: "application/pdf", body: "%PDF-1.7" })));
+    yield* send(yield* verification(1));
+
+    expect(journey.messages()).toEqual([verifiedTemplate]);
+    expect(
+      user.rows("SELECT outcome,started_ms FROM notices WHERE kind='CaptureNeedsReview'")
+    ).toEqual([{ outcome: null, started_ms: null }]);
+
+    const listed = yield* user.app("/notices");
+    expect(yield* Effect.tryPromise(() => listed.text())).toContain("CaptureNeedsReview");
   })
 );
 
@@ -294,6 +349,33 @@ it.live("confirms five Gmail verifications a day, each once and with one templat
     vi.setSystemTime(now + dayMs);
     expect(yield* send(sixth)).toBe(204);
     expect(asked(journey, "gmail-confirmation")).toHaveLength(6);
+  })
+);
+
+it.live("moves the setup from not started to verified to its first automatic capture", () =>
+  Effect.gen(function* () {
+    const { user, compose, sign, verification, send } = yield* start();
+    const initial = yield* setupOf(user);
+
+    expect(initial).toEqual({
+      filter: {
+        criteria:
+          "from:(BBVA@bbvanet.com.co OR DAVIbankInforma@davibank.com OR noreply@rappicard.co)",
+        revision: anyRevision,
+      },
+      steps: [
+        { id: "add-forwarding-address", instruction: anyText },
+        { id: "await-verification", instruction: anyText },
+        { id: "create-filter", instruction: forwardingAction },
+      ],
+      setupStatus: "not-started",
+    });
+
+    expect(yield* send(yield* verification(1))).toBe(204);
+    expect(yield* setupOf(user)).toEqual({ ...initial, setupStatus: "verification-confirmed" });
+
+    expect(yield* send(yield* sign(compose()))).toBe(204);
+    expect(yield* setupOf(user)).toEqual({ ...initial, setupStatus: "first-automatic-capture" });
   })
 );
 

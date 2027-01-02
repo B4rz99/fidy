@@ -1,7 +1,6 @@
 import { CanonicalTelemetry, ValidationGate } from "~/public-http/declarations";
 import { HttpApi, type HttpApiGroup, OpenApi } from "effect/http-api";
 import { TokenAuthorization } from "~/authorization/declarations";
-
 import { bindOperationCatalog, makeOperationCatalog } from "~/canonical-catalog/declarations";
 import { BudgetsGroup } from "~/budgets/declarations";
 import { ConnectionsGroup } from "~/connections/declarations";
@@ -21,6 +20,7 @@ import { PATsGroup } from "~/tokens/declarations";
 import { QuotasGroup } from "~/quotas/declarations";
 import { RecoveryGroup } from "~/recovery/declarations";
 import { TransactionsGroup } from "~/transactions/declarations";
+import { OnboardingGroup } from "~/onboarding/declarations";
 
 const OrdinaryFidyApi = HttpApi.make("fidy")
   .add(IdentityGroup)
@@ -36,6 +36,7 @@ const OrdinaryFidyApi = HttpApi.make("fidy")
   .add(RecurringPlansGroup)
   .add(MemoryGroup)
   .add(NoticesGroup)
+  .add(OnboardingGroup)
   .add(SubscriptionGroup)
   .add(QuotasGroup)
   .add(PATsGroup)

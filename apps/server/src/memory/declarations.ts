@@ -31,14 +31,21 @@ export class MemoryCapacityExceededApi extends Schema.Error<
   }
 }
 
-const rememberPolicy = operationPolicy({
+const unconfirmedWritePolicy = operationPolicy({
   access: userOwnedAgentScoped("write"),
   requiredTier: "free",
   agentConfirmation: "not-required",
   kind: "mutation",
 });
 
-const destructiveWritePolicy = operationPolicy({
+const hostedConfirmedWritePolicy = operationPolicy({
+  access: userOwnedAgentScoped("write"),
+  requiredTier: "free",
+  agentConfirmation: "hosted-only",
+  kind: "mutation",
+});
+
+const confirmedWritePolicy = operationPolicy({
   access: userOwnedAgentScoped("write"),
   requiredTier: "free",
   agentConfirmation: "required",
@@ -66,7 +73,7 @@ export const MemoryGroup = HttpApiGroup.make("memory")
         OpenApi.Description,
         "Retain formatting-normalized free text the User explicitly chose as durable economic context. Warn the User not to include credentials or unnecessary sensitive information; never solicit those values."
       )
-      .annotateMerge(rememberPolicy)
+      .annotateMerge(unconfirmedWritePolicy)
   )
   .add(
     HttpApiEndpoint.put("revise", "/memories/:id", {
@@ -79,7 +86,7 @@ export const MemoryGroup = HttpApiGroup.make("memory")
         OpenApi.Description,
         "Replace one current Memory's formatting-normalized prose in place. The id and creation order remain stable; the complete resulting aggregate must fit Memory capacity."
       )
-      .annotateMerge(destructiveWritePolicy)
+      .annotateMerge(hostedConfirmedWritePolicy)
   )
   .add(
     HttpApiEndpoint.delete("forget", "/memories/:id", {
@@ -91,7 +98,7 @@ export const MemoryGroup = HttpApiGroup.make("memory")
         OpenApi.Description,
         "Physically remove one current Memory belonging to the caller. This operation cannot reveal whether an identifier belongs to another User."
       )
-      .annotateMerge(destructiveWritePolicy)
+      .annotateMerge(confirmedWritePolicy)
   )
   .add(
     HttpApiEndpoint.get("recall", "/memories", {

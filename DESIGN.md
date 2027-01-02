@@ -178,6 +178,13 @@ text; alerts and status badges use their paired semantic foreground and subtle
 background. Pair state colors with labels or meaningful icons. iPhone tab badges
 always draw white digits, so they use the dark green `#36531D` in both themes.
 
+The agent-plugin directory listing is an approved exception to the brand green:
+OpenAI's submission rules require the light brand color to hold at least 2:1
+contrast against white, which `#88CC20` does not reach, so the plugin manifest
+declares `#456821` as its light `brandColor`. The dark listing color remains the
+brand green. This exception is limited to the plugin manifest and does not
+change the product palette.
+
 | Role        | Treatment               | Meaning                      |
 | ----------- | ----------------------- | ---------------------------- |
 | Success     | Sage / semantic green   | Confirmed successful outcome |

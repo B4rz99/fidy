@@ -4,31 +4,11 @@ import {
   AccessAlternatives,
   AccessBack,
   AccessCode,
-  AccessConsent,
   AccessHeading,
   AccessInput,
   type AccessMethod,
   AccessNumber,
-  AccessProviders,
 } from "@/ui/components/access";
-
-const SignupReference = (): JSX.Element => {
-  const [accepted, setAccepted] = useState(false);
-
-  return (
-    <div data-access-principal="" data-access-signup="" className="mx-auto max-w-md p-6">
-      <h2 data-access-heading="">Crea tu cuenta</h2>
-      <div data-access-consent="">
-        <AccessConsent
-          accepted={accepted}
-          onAcceptedChange={setAccepted}
-          policyUrl="https://app.fidyapp.com/politica"
-        />
-      </div>
-      <AccessProviders disabled={!accepted} choose={() => undefined} />
-    </div>
-  );
-};
 
 export const AccessReference = ({ dark }: Readonly<{ dark: boolean }>): JSX.Element => {
   const [method, setMethod] = useState<AccessMethod>("email");
@@ -54,7 +34,6 @@ export const AccessReference = ({ dark }: Readonly<{ dark: boolean }>): JSX.Elem
         </AccessAction>
         <AccessAlternatives exclude={method} choose={setMethod} />
       </div>
-      <SignupReference />
     </section>
   );
 };

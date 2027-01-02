@@ -77,7 +77,7 @@ const userRows = (signup: Signup, user: string): Rows =>
   signup
     .user(user)
     .rows(
-      "SELECT (SELECT count(*) FROM users) AS users,(SELECT count(*) FROM consent_history) AS consents,(SELECT count(*) FROM whatsapp_notices WHERE kind='Welcome') AS welcomes"
+      "SELECT (SELECT count(*) FROM users) AS users,(SELECT count(*) FROM consent_history) AS consents,(SELECT count(*) FROM notices WHERE kind='Welcome') AS welcomes"
     );
 
 const noUser = [{ users: 0, consents: 0, welcomes: 0 }];
@@ -446,7 +446,7 @@ it.live("completes a tap once by redelivery after each write of the signup faile
       [
         lifetime,
         userFault({ user, event: "INSERT ON consent_history" }),
-        userFault({ user, event: "INSERT ON whatsapp_notices" }),
+        userFault({ user, event: "INSERT ON notices" }),
       ],
       Effect.fnUntraced(function* (fault) {
         expect(yield* during(signup, fault, signup.deliver(tap)), fault.event).toBe(503);
@@ -670,11 +670,7 @@ it.live("never sends a welcome again once its send started", () =>
     const signup = yield* openSignup();
     const { user } = yield* signup.signedUp;
     const store = signup.user(user);
-    yield* during(
-      signup,
-      userFault({ user, event: "UPDATE OF outcome ON whatsapp_notices" }),
-      store.alarm
-    );
+    yield* during(signup, userFault({ user, event: "UPDATE OF outcome ON notices" }), store.alarm);
     expect(yield* welcomesSent(signup)).toHaveLength(1);
 
     yield* signup.advance(hourMs);
@@ -682,7 +678,7 @@ it.live("never sends a welcome again once its send started", () =>
     yield* signup.advance(hourMs);
     yield* store.alarm;
     expect(yield* welcomesSent(signup)).toHaveLength(1);
-    expect(store.rows("SELECT outcome FROM whatsapp_notices WHERE kind='Welcome'")).toEqual([
+    expect(store.rows("SELECT outcome FROM notices WHERE kind='Welcome'")).toEqual([
       { outcome: "ambiguous" },
     ]);
   })
@@ -707,9 +703,9 @@ it.live.each([
     yield* signup.user(user).alarm;
 
     expect(yield* signup.sent).toHaveLength(1);
-    expect(
-      signup.user(user).rows("SELECT outcome FROM whatsapp_notices WHERE kind='Welcome'")
-    ).toEqual([{ outcome }]);
+    expect(signup.user(user).rows("SELECT outcome FROM notices WHERE kind='Welcome'")).toEqual([
+      { outcome },
+    ]);
   })
 );
 

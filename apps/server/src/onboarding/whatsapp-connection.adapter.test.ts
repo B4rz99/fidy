@@ -100,7 +100,7 @@ it.live("connects the WhatsApp that sent the code once its User confirms it on t
     expect(yield* say(caller, connectMessage(code))).toEqual(says(caller, invitation.text));
     expect(yield* accept(caller, { message: "wamid.acepto" })).toEqual(says(caller, confirmOnWeb));
     expect(yield* web.standing).toEqual(confirming);
-    expect(yield* web.records).toEqual(unconnected);
+    expect(yield* web.records).toEqual({ ...unconnected, notices: ["TrialPeriodEnding"] });
 
     const digest = Hex.encode(yield* digestBytes(new TextEncoder().encode(code)));
 
@@ -118,7 +118,7 @@ it.live("connects the WhatsApp that sent the code once its User confirms it on t
     expect(yield* web.records).toEqual({
       identities: [caller],
       consents: ["processing_grant", "whatsapp_grant"],
-      notices: ["WhatsAppConnected"],
+      notices: ["TrialPeriodEnding", "WhatsAppConnected"],
       settlements: [],
     });
     expect(yield* routes).toEqual([{ user: web.user, caller, established: 1 }]);
@@ -523,7 +523,7 @@ const byNewCode = ({ issue }: WebUser): WebUser["issue"] => issue;
 it.live.each([
   ["the identity", "a new code", "UPDATE ON users", byNewCode],
   ["the ConsentRecord", "the alarm", "INSERT ON consent_history", byAlarm],
-  ["the Notice", "the alarm", "INSERT ON whatsapp_notices", byAlarm],
+  ["the Notice", "the alarm", "INSERT ON notices", byAlarm],
   [
     "the settlement",
     "the alarm",

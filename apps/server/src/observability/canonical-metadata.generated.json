@@ -325,6 +325,11 @@
     "route": "/notices/seen"
   },
   {
+    "id": "onboarding.getOnboarding",
+    "method": "GET",
+    "route": "/onboarding"
+  },
+  {
     "id": "subscription.getUpgradeUrl",
     "method": "GET",
     "route": "/subscription/upgrade-url"

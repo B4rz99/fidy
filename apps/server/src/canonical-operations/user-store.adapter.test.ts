@@ -176,6 +176,35 @@ const refusals = [
   },
 ] as const;
 
+const OnboardingReply = Schema.Struct({
+  data: Schema.Struct({ step: Schema.String }),
+  next: Schema.Array(Schema.Struct({ tool: Schema.String })),
+});
+
+const readOnboarding = Effect.fn(function* (
+  db: Effect.Success<typeof setup>["db"],
+  shortId: string,
+  scopes: ReadonlyArray<string>
+) {
+  const token = `fin_${shortId}_${"p".repeat(43)}`;
+  yield* seedNativePAT({
+    db,
+    userId: db.subjects[0].user,
+    token,
+    scopes,
+    current: yield* Clock.currentTimeMillis,
+  });
+
+  const request = new Request("https://api.fidyapp.com/onboarding", {
+    headers: { authorization: `Bearer ${token}` },
+  });
+
+  const response = yield* native(() => db.send(request));
+  expect(response.status).toBe(200);
+
+  return yield* Schema.decodeUnknownEffect(OnboardingReply)(yield* native(() => response.json()));
+});
+
 const replaysForOneDay = Effect.fn(function* (
   { db, exec, agent }: Effect.Success<typeof setup>,
   owner: NativeSubject
@@ -314,6 +343,21 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       expect((yield* send(children)).status).toBe(401);
       yield* replaysForOneDay(harness, bob);
       expect(yield* exec(alice, domainState)).toEqual(committed);
+    })
+  );
+
+  test.effect("suggests the first expense only to a PAT that can record it", () =>
+    Effect.gen(function* () {
+      const { db } = yield* setup;
+
+      expect(yield* readOnboarding(db, "cccccccc", ["read", "write"])).toEqual({
+        data: { step: "first-expense" },
+        next: [{ tool: "transactions.createTransaction" }],
+      });
+      expect(yield* readOnboarding(db, "dddddddd", ["read"])).toEqual({
+        data: { step: "first-expense" },
+        next: [],
+      });
     })
   );
 });

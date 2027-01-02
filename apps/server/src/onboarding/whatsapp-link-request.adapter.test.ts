@@ -2,31 +2,21 @@ import { it } from "@effect/vitest";
 import { Effect } from "effect";
 import { expect } from "vitest";
 import { dayMs, hourMs } from "~/kernel/time.pure";
-import { type OfferJourney, openOfferJourney } from "./offer-journey.test-fixture";
+import {
+  type OfferJourney,
+  openOfferJourney,
+  subscribe,
+  trialDays,
+} from "./offer-journey.test-fixture";
 
 const reminder = ["fidy_provider_link_reminder"];
 
 const withdrawn = [{ outcome: "withdrawn" }];
 
-const trialDays = 7;
-
 const leadDays = 3;
 
 const remindedAt = ({ signedUpAt }: OfferJourney): number =>
   signedUpAt + (trialDays - leadDays) * dayMs;
-
-const subscribe = ({ user, userId, signedUpAt }: OfferJourney): void => {
-  user.rows("INSERT INTO subscriptions(id,user_id) VALUES('subscription',?)", userId);
-  user.rows(
-    "INSERT INTO payment_sources(id,subscription_id,method,wompi_environment,wompi_source_id) VALUES('source','subscription','card','sandbox',78001)"
-  );
-  user.rows(
-    "INSERT INTO billing_attempts(id,subscription_id,payment_source_id,paid_starts_at_ms,paid_ends_at_ms,wompi_environment) VALUES('paid','subscription','source',?,?,'sandbox')",
-    signedUpAt,
-    signedUpAt + trialDays * dayMs
-  );
-  user.rows("UPDATE subscriptions SET current_paid_attempt_id='paid'");
-};
 
 it.live.each([
   { opens: "at once by day", utcHour: 15, waitMs: 0 },
@@ -81,7 +71,7 @@ it.live.each([
 
     expect(yield* journey.templates).toEqual([]);
     expect(
-      journey.user.rows("SELECT outcome FROM whatsapp_notices WHERE kind='ProviderLinkReminder'")
+      journey.user.rows("SELECT outcome FROM notices WHERE kind='ProviderLinkReminder'")
     ).toEqual(notice);
   })
 );

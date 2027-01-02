@@ -4,18 +4,17 @@ import {
   getBoundOperationCatalog,
 } from "~/canonical-catalog/declarations";
 import { Function, type Option, Schema } from "effect";
-import { type CanonicalCapability, type CanonicalOperationId } from "./model.pure";
-import { type AccessTier } from "~/access-tier/model.pure";
+import type { CanonicalCapability, CanonicalOperationId } from "./model.pure";
+import type { AccessTier } from "~/access-tier/model.pure";
 import type { OperationId } from "~/api";
-
-import { type CanonicalInput } from "./declarations";
+import type { CanonicalInput } from "./declarations";
 import {
   OperationAccessCaller,
   OperationAccessDecision,
   type OperationPolicyValue,
 } from "~/canonical-policy/declarations";
 import { decideOperationPolicy, isHostedVisible } from "~/canonical-policy/operations";
-import { type PartialInput } from "~/partial-input/declarations";
+import type { PartialInput } from "~/partial-input/declarations";
 import {
   NextOperations,
   SuggestedOperation,
@@ -136,6 +135,35 @@ export const hostedConfirmationGuidance = (
 
 export const hostedToolDescription = (operation: CatalogOperation): string =>
   operation.description + hostedConfirmationGuidance(operation.policy.agentConfirmation);
+
+const operationTitle = (operation: CanonicalOperationId): string => {
+  const endpoint = operation.slice(operation.indexOf(".") + 1);
+  const words = endpoint.match(/[A-Z]+(?![a-z])|[A-Z][a-z0-9]*|[a-z0-9]+/g) ?? [endpoint];
+
+  return words
+    .map((word, index) =>
+      index === 0 && word.toUpperCase() !== word
+        ? word.charAt(0).toUpperCase() + word.slice(1)
+        : word
+    )
+    .join(" ");
+};
+
+type CanonicalToolAnnotations = Readonly<{
+  title: string;
+  readOnlyHint: boolean;
+  destructiveHint: boolean;
+  openWorldHint: boolean;
+}>;
+
+export const canonicalToolAnnotations = (
+  operation: CatalogOperation
+): CanonicalToolAnnotations => ({
+  title: operationTitle(operation.id),
+  readOnlyHint: operation.policy.kind === "query",
+  destructiveHint: operation.policy.kind === "mutation",
+  openWorldHint: false,
+});
 
 export const hostedOperationBindings = (
   catalog: OperationCatalog

@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-26
-- **Related:** [Connection requirements](https://github.com/B4rz99/fidy-ai/issues/303) and [Synchronization audit](https://github.com/B4rz99/fidy-ai/issues/2724)
+- **Related:** [Connection requirements](https://github.com/B4rz99/fidy/issues/303) and [Synchronization audit](https://github.com/B4rz99/fidy/issues/2724)
 
 One Connection can expose several Accounts sharing an institution authorization. A job requests one
 Synchronization page for one Account. Each claim creates a new attempt with temporary authority.
@@ -11,7 +11,7 @@ A worker can lose that authority while the institution is still processing its r
 ## Admission and progress
 
 - **SYNC-12** defaults to one admitted read at a time per Connection. Coalesce refresh triggers into one pending
-  refresh per Connection as required by [#309](https://github.com/B4rz99/fidy-ai/issues/309). Multiple Accounts may wait.
+  refresh per Connection as required by [#309](https://github.com/B4rz99/fidy/issues/309). Multiple Accounts may wait.
   Raise the limit only when the SupportedInstitution contract explicitly permits concurrent reads.
 - **SYNC-14** allows at most one pending or running job per Account.
 - **SYNC-15** requires dispatch across Connections and Users to respect the SupportedInstitution's

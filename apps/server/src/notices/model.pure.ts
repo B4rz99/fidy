@@ -4,7 +4,9 @@ import type { IanaTimeZone } from "~/kernel/context.pure";
 import { Money, type ReadonlyMoney } from "~/kernel/money.pure";
 import type { DeliveryWindow } from "~/kernel/time.pure";
 import { TranscriptText } from "~/agent/model.pure";
+import { NeedsReviewItemId } from "~/ingestion/model.pure";
 import { Sha256Digest } from "~/consent/model.pure";
+import { OAuthConnectionId } from "~/oauth-agents/model.pure";
 
 export const NoticeId = Schema.String.check(Schema.isUUID())
   .pipe(Schema.brand("NoticeId"))
@@ -49,6 +51,14 @@ export const Notice = Schema.TaggedUnion({
   UnsupportedSender: { digest: Sha256Digest, text: TranscriptText },
   GmailForwardingVerified: { digest: Sha256Digest },
   ProviderLinkReminder: { trialEndsAt: Schema.Int },
+  SupportedSendersChanged: { revision: Schema.NonEmptyString, criteria: Schema.NonEmptyString },
+  OAuthConnectionExpiring: {
+    connectionId: OAuthConnectionId,
+    expiresAt: Schema.Int,
+    reconnectPath: Schema.String,
+  },
+  TrialPeriodEnding: { trialEndsAt: Schema.Int },
+  CaptureNeedsReview: { item: NeedsReviewItemId },
 });
 
 type ForwardOutcome = typeof Notice.cases.ManualForwardOutcome.Type;
@@ -66,6 +76,14 @@ export const ReadableNotice = Schema.TaggedUnion({
   UnsupportedSender: {},
   GmailForwardingVerified: {},
   ProviderLinkReminder: {},
+  SupportedSendersChanged: Struct.pick(Notice.cases.SupportedSendersChanged.fields, ["criteria"]),
+  OAuthConnectionExpiring: Struct.pick(Notice.cases.OAuthConnectionExpiring.fields, [
+    "connectionId",
+    "expiresAt",
+    "reconnectPath",
+  ]),
+  TrialPeriodEnding: Struct.pick(Notice.cases.TrialPeriodEnding.fields, ["trialEndsAt"]),
+  CaptureNeedsReview: Struct.pick(Notice.cases.CaptureNeedsReview.fields, ["item"]),
 }).annotate({ identifier: "ReadableNotice" });
 
 export type ReadableNotice = typeof ReadableNotice.Type;
@@ -76,7 +94,11 @@ export const readableNoticeKinds = Struct.keys(
 
 export type TemplateNoticeKind = Extract<
   NoticeKind,
-  "GmailForwardingVerified" | "ProviderLinkReminder"
+  | "GmailForwardingVerified"
+  | "ProviderLinkReminder"
+  | "OAuthConnectionExpiring"
+  | "TrialPeriodEnding"
+  | "CaptureNeedsReview"
 >;
 
 export type NoticeMessage = Data.TaggedEnum<{

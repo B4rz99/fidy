@@ -2,7 +2,9 @@ import { expect, it } from "@effect/vitest";
 import { Option, Schema, Struct } from "effect";
 import { TranscriptText } from "~/agent/model.pure";
 import { Sha256Digest } from "~/consent/model.pure";
+import { NeedsReviewItemId } from "~/ingestion/model.pure";
 import { IanaTimeZone } from "~/kernel/context.pure";
+import { OAuthConnectionId } from "~/oauth-agents/model.pure";
 import {
   composeNoticeMessage,
   decideNotice,
@@ -262,6 +264,79 @@ it("settles a Notice with one of seven outcomes", () => {
   expect([...outcomes, "delivered", ""].filter(Schema.is(NoticeOutcome))).toEqual(outcomes);
 });
 
+const connectionId = OAuthConnectionId.make("10000000-0000-4000-8000-000000000901");
+
+const item = NeedsReviewItemId.make("10000000-0000-4000-8000-000000000902");
+
+const expiring = notices.OAuthConnectionExpiring.make({
+  connectionId,
+  expiresAt: now,
+  reconnectPath: "https://api.fidyapp.com/mcp",
+});
+
+const trialEnding = notices.TrialPeriodEnding.make({ trialEndsAt: now });
+
+const review = notices.CaptureNeedsReview.make({ item });
+
+const sendersChanged = notices.SupportedSendersChanged.make({
+  revision: "senders-1a2b3c4d",
+  criteria: "from:(BBVA@bbvanet.com.co)",
+});
+
+it("schedules each warning before its expiry and each announcement from its staging instant", () => {
+  const stagedAt = now - 10 * day;
+
+  expect(scheduleNotice({ notice: expiring, stagedAt })).toEqual({
+    naturalKey: connectionId,
+    notBefore: now - 3 * day,
+    expiresAt: now,
+    retainUntil: now,
+  });
+  expect(scheduleNotice({ notice: trialEnding, stagedAt })).toEqual({
+    naturalKey: "1800000000000",
+    notBefore: now - day,
+    expiresAt: now,
+    retainUntil: now,
+  });
+  expect(scheduleNotice({ notice: review, stagedAt })).toEqual({
+    naturalKey: item,
+    notBefore: stagedAt,
+    expiresAt: stagedAt + day,
+    retainUntil: stagedAt + 7 * day,
+  });
+  expect(scheduleNotice({ notice: sendersChanged, stagedAt })).toEqual({
+    naturalKey: "senders-1a2b3c4d",
+    notBefore: stagedAt,
+    expiresAt: stagedAt + 7 * day,
+    retainUntil: stagedAt + 7 * day,
+  });
+});
+
+it.each([
+  { notice: expiring, template: "OAuthConnectionExpiring", waits: true },
+  { notice: trialEnding, template: "TrialPeriodEnding", waits: true },
+  { notice: review, template: "CaptureNeedsReview", waits: false },
+] as const)("sends $template by template, waiting for daytime: $waits", (example) => {
+  const send = Send({ message: NoticeMessage.Template({ template: example.template }) });
+  const deferred = { status: "deferred", until: now + hour } as const;
+  const { notice } = example;
+
+  expect(decideNotice(facts({ notice, lastInboundAt: Option.none() }))).toStrictEqual(send);
+  expect(decideNotice(facts({ notice, window: deferred }))).toStrictEqual(
+    example.waits ? Defer({ until: now + hour }) : send
+  );
+});
+
+it("tells the User to update the Gmail filter when the supported senders change", () => {
+  expect(composeNoticeMessage(sendersChanged)).toStrictEqual(
+    NoticeMessage.Text({
+      text: TranscriptText.make(
+        "Cambiaron los remitentes compatibles con el reenvío automático. Para seguir registrando tus gastos por correo, actualiza el filtro de Gmail con los remitentes actuales."
+      ),
+    })
+  );
+});
+
 it.each<readonly [string, Notice, boolean]>([
   ["Welcome", welcome, true],
   ["ForwardingAddress", forwarding, true],
@@ -269,6 +344,10 @@ it.each<readonly [string, Notice, boolean]>([
   ["UnsupportedSender", unsupported, true],
   ["GmailForwardingVerified", gmail, true],
   ["ProviderLinkReminder", reminder, true],
+  ["SupportedSendersChanged", sendersChanged, true],
+  ["OAuthConnectionExpiring", expiring, true],
+  ["TrialPeriodEnding", trialEnding, true],
+  ["CaptureNeedsReview", review, true],
   ["WhatsAppConnected", connected, false],
   ["PhotoOutcome", photo(now), false],
   ["HourlyPhotosSpent", hourlyPhotos(now), false],

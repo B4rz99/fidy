@@ -69,6 +69,53 @@ export type DeliveryWindow =
   | Readonly<{ status: "deferred"; until: number }>
   | Readonly<{ status: "expired" }>;
 
+const deliveryOpeningHour = 9;
+
+const deliveryClosingHour = 19;
+
+export const decideDaytimeDeliveryWindow = (
+  input: Readonly<{
+    now: DateTime.Utc;
+    expiresAt: DateTime.Utc;
+    timeZone: IanaTimeZone;
+    earliestAt: DateTime.Utc;
+  }>
+): DeliveryWindow => {
+  if (input.now.epochMilliseconds >= input.expiresAt.epochMilliseconds) {
+    return { status: "expired" };
+  }
+
+  const earliest = DateTime.makeUnsafe(
+    Math.max(input.now.epochMilliseconds, input.earliestAt.epochMilliseconds)
+  );
+
+  const local = DateTime.setZoneNamedUnsafe(earliest, input.timeZone);
+  const hour = DateTime.getPart(local, "hour");
+  let eligible = local;
+
+  if (hour < deliveryOpeningHour) {
+    eligible = DateTime.setParts(local, {
+      hour: deliveryOpeningHour,
+      minute: 0,
+      second: 0,
+      millisecond: 0,
+    });
+  } else if (hour >= deliveryClosingHour) {
+    eligible = local.pipe(
+      DateTime.add({ days: 1 }),
+      DateTime.setParts({ hour: deliveryOpeningHour, minute: 0, second: 0, millisecond: 0 })
+    );
+  }
+
+  if (eligible.epochMilliseconds >= input.expiresAt.epochMilliseconds) {
+    return { status: "expired" };
+  }
+
+  return eligible.epochMilliseconds > input.now.epochMilliseconds
+    ? { status: "deferred", until: DateTime.toUtc(eligible).epochMilliseconds }
+    : { status: "ready" };
+};
+
 export const UtcTimestamp = Schema.String.annotate({ format: "date-time" })
   .check(Schema.isPattern(rfc3339), existingCalendarDate)
   .annotate({ identifier: "UtcTimestamp" })

@@ -37,33 +37,8 @@ export const AccessAction = ({
   ...props
 }: ComponentProps<typeof Button> &
   Readonly<{
-    kind: "primary" | "provider" | "alternative" | "icon" | "back" | "link" | "theme" | "outline";
+    kind: "primary" | "alternative" | "icon" | "back" | "link" | "theme" | "outline";
   }>): JSX.Element => <Button variant="ghost" data-access-action={kind} {...props} />;
-
-export const AccessConsent = ({
-  accepted,
-  onAcceptedChange,
-  policyUrl,
-}: Readonly<{
-  accepted: boolean;
-  onAcceptedChange: (accepted: boolean) => void;
-  policyUrl: string;
-}>): JSX.Element => (
-  <label data-access-consent-check="">
-    <input
-      type="checkbox"
-      checked={accepted}
-      onChange={(event) => onAcceptedChange(event.target.checked)}
-    />
-    <span>
-      Acepto el tratamiento de datos descrito en la{" "}
-      <a href={policyUrl} target="_blank" rel="noopener noreferrer">
-        Política de privacidad
-      </a>
-      .
-    </span>
-  </label>
-);
 
 export const AccessInput = (props: ComponentProps<typeof Input>): JSX.Element => (
   <Input data-access-input="" {...props} />
@@ -89,31 +64,6 @@ export const AccessHeading = (props: AccessHeadingProps): JSX.Element => (
     {props.children}
     {"method" in props ? <AccessMethodIcon method={props.method} /> : null}
   </h1>
-);
-
-const providers: ReadonlyArray<ProviderMethod> = ["apple", "google", "microsoft"];
-
-export const AccessProviders = ({
-  disabled,
-  choose,
-}: Readonly<{ disabled: boolean; choose: (provider: ProviderMethod) => void }>): JSX.Element => (
-  <div data-access-providers="">
-    <p>Continúa con</p>
-    <div>
-      {providers.map((provider) => (
-        <AccessAction
-          key={provider}
-          kind="provider"
-          aria-label={`Continuar con ${providerLabels[provider]}`}
-          title={providerLabels[provider]}
-          disabled={disabled}
-          onClick={() => choose(provider)}
-        >
-          <ProviderIcon provider={provider} />
-        </AccessAction>
-      ))}
-    </div>
-  </div>
 );
 
 const methodLabels: Readonly<Record<AccessMethod, string>> = {

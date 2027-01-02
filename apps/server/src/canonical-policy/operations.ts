@@ -123,3 +123,8 @@ export const completesHostedTurn = (policy: OperationPolicyValue): boolean => {
 
   return !isSessionOnlyAccess(policy.access);
 };
+
+export const needsHostedConfirmation = ({
+  agentConfirmation,
+}: Pick<OperationPolicyValue, "agentConfirmation">): boolean =>
+  agentConfirmation !== "not-required";

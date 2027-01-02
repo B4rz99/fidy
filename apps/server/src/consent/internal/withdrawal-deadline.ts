@@ -2,7 +2,7 @@ import { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
 import { Effect, Option, Schema } from "effect";
 import { withdrawalErasesAtMs } from "~/consent/decisions.pure";
 import { UserId } from "~/identity/model.pure";
-import { type StoreAlarm, preserveStoreAlarm } from "~/runtime/sqlite/sqlite";
+import { StoreAlarm } from "~/runtime/sqlite/sqlite-contract";
 import { openWithdrawals } from "./open-withdrawals";
 
 const OpenWithdrawal = Schema.Array(Schema.Struct({ user: UserId, countsFromMs: Schema.Int }));
@@ -22,10 +22,10 @@ export const findWithdrawalErasure = Effect.gen(function* () {
   }));
 });
 
-export const armWithdrawalErasure = Effect.fn(function* (storage: StoreAlarm) {
+export const armWithdrawalErasure = Effect.gen(function* () {
   const erasure = yield* findWithdrawalErasure;
 
   return Option.isSome(erasure)
-    ? yield* preserveStoreAlarm(storage, erasure.value.erasesAtMs)
+    ? yield* (yield* StoreAlarm).preserve(erasure.value.erasesAtMs)
     : false;
 });

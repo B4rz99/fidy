@@ -1,29 +1,34 @@
 import { proofPolicy } from "~/browser-login/browser-login-contract";
-import { Hex } from "effect/encoding";
 import { Clock, Data, Effect, Option, Schema } from "effect";
 import { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
 import { DisclosureSnapshot } from "~/consent/model.pure";
 import { matchesDisclosure, webSignupDisclosure } from "~/consent/operations";
-import { ProviderBrowserProof } from "~/provider-authentication/declarations";
 import { BrowserLoginPairingId } from "~/browser-login/model.pure";
 import { withStoreCapacity } from "~/runtime/sqlite/sqlite";
 import { registerWebUser } from "~/onboarding/onboarding";
 import { registerUserLifetime } from "./registration";
 import {
   FrozenBrowserHandoff,
+  RoutedBootstrapProof,
   bootstrapCancelUrl,
   bootstrapCompleteUrl,
   directoryName,
   handoffInspectUrl,
-  reserveRecoveryUrl,
 } from "~/directory/directory-contract";
 import { boundedJsonBody } from "~/http/http";
 import { digestVerifier, invalidProvider, unavailable } from "~/browser-login/browser-login";
-import { recoveryCodeDigest, sampleRecoveryCode } from "~/recovery/recovery";
+import {
+  installBackupRecoveryCode,
+  recoveryCodeDigest,
+  sampleRecoveryCode,
+} from "~/recovery/recovery";
+import {
+  ApprovalUnavailable,
+  ApproverRefused,
+  type OAuthApprover,
+} from "~/oauth-agents/oauth-agents-contract";
 
 const missingStatus = 404;
-
-const ImportProof = Schema.Struct({ ...ProviderBrowserProof.fields, id: Schema.String });
 
 const accepted = (): Response =>
   Response.json({ status: "approved" }, { headers: { "cache-control": "no-store" } });
@@ -83,7 +88,6 @@ const requireWrite = (
 type Recovery = Readonly<{
   code: ReturnType<typeof sampleRecoveryCode>;
   recoveryDigest: Uint8Array;
-  generation: number;
 }>;
 
 type Environment = Readonly<{
@@ -91,27 +95,28 @@ type Environment = Readonly<{
   MAINTENANCE: Pick<DurableObjectNamespace, "getByName">;
 }>;
 
+type EstablishableHandoff = Handoff & Readonly<{ disclosure: string; accepted_at_ms: number }>;
+
+const unestablishedFirstAttempt = (handoff: Handoff): boolean =>
+  handoff.creation_attempt === handoff.id && handoff.established === 0;
+
+const establishable = (
+  handoff: Handoff,
+  intent: "signup" | "oauth"
+): handoff is EstablishableHandoff =>
+  unestablishedFirstAttempt(handoff) &&
+  handoff.intent === intent &&
+  handoff.disclosure !== null &&
+  handoff.accepted_at_ms !== null;
+
 const establishUser = Effect.fn(function* (
   handoff: Handoff,
   now: number,
-  { recoveryDigest, generation }: Recovery
+  intent: "signup" | "oauth"
 ) {
   const sql = yield* SqliteClient;
 
-  const exact =
-    yield* sql`SELECT 1 FROM browser_handoffs WHERE id=${handoff.id} AND recovery_generation=${generation} AND recovery_generation>0`;
-
-  if (exact.length !== 1) return false;
-
-  if (
-    handoff.creation_attempt !== handoff.id ||
-    handoff.established !== 0 ||
-    handoff.intent !== "signup" ||
-    handoff.disclosure === null ||
-    handoff.accepted_at_ms === null
-  ) {
-    return false;
-  }
+  if (!establishable(handoff, intent)) return false;
 
   const disclosure = yield* Schema.decodeEffect(Schema.fromJsonString(DisclosureSnapshot))(
     handoff.disclosure
@@ -125,38 +130,69 @@ const establishUser = Effect.fn(function* (
   yield* requireWrite(
     yield* sql`INSERT INTO consent_history(id,user_id,record_type,occurred_at_ms,disclosure_json,disclosure_message_id,decision_message_id,decision_received_at_ms) VALUES(${handoff.id},${handoff.user_id},'processing_grant',${handoff.accepted_at_ms},${handoff.disclosure},${consentOrigin[handoff.carrier] + handoff.id},${consentOrigin[handoff.carrier] + handoff.id},${handoff.accepted_at_ms}) RETURNING 1`
   );
-  yield* requireWrite(
-    yield* sql`INSERT INTO backup_recovery_credentials(user_id,code_digest,created_at_ms,revision) VALUES(${handoff.user_id},${recoveryDigest},${now},1) RETURNING 1`
-  );
 
   return true;
 });
 
-const completionResult = (created: boolean, recovery: Recovery): object =>
-  created ? { status: "created", backupRecoveryCode: recovery.code } : { status: "approved" };
+const proveHandoffOwner = Effect.fnUntraced(function* (handoff: Handoff) {
+  const sql = yield* SqliteClient;
 
-const approveOwner = Effect.fn(function* (handoff: Handoff, now: number, recovery: Recovery) {
+  const [owner] =
+    yield* sql`SELECT 1 FROM provider_credentials c JOIN users u ON u.id=c.user_id WHERE c.user_id=${handoff.user_id} AND c.issuer=${handoff.issuer} AND c.subject=${handoff.subject} AND u.lifetime_registered=1`;
+
+  return owner !== undefined;
+});
+
+const establishHandoff = Effect.fn(function* (
+  handoff: Handoff,
+  now: number,
+  intent: "signup" | "oauth"
+) {
   const sql = yield* SqliteClient;
   const [user] = yield* sql`SELECT id FROM users`;
-  const create = user === undefined;
+  const created = user === undefined;
 
-  if (create) {
-    if (!(yield* establishUser(handoff, now, recovery))) return invalidProvider();
-  } else {
-    const [owner] =
-      yield* sql`SELECT 1 FROM provider_credentials c JOIN users u ON u.id=c.user_id WHERE c.user_id=${handoff.user_id} AND c.issuer=${handoff.issuer} AND c.subject=${handoff.subject} AND u.lifetime_registered=1`;
+  const established = created
+    ? yield* establishUser(handoff, now, intent)
+    : yield* proveHandoffOwner(handoff);
 
-    if (owner === undefined) return invalidProvider();
-  }
+  if (!established) return Option.none<Readonly<{ created: boolean }>>();
 
   yield* sql`UPDATE browser_handoffs SET state='invalidated' WHERE ordinal<${handoff.ordinal} AND state='ready'`;
   yield* requireWrite(
     yield* sql`UPDATE browser_handoffs SET outcome='committed',state='ready' WHERE id=${handoff.id} RETURNING 1`
   );
 
-  return Response.json(completionResult(create, recovery), {
-    headers: { "cache-control": "no-store" },
+  return Option.some({ created });
+});
+
+const approveOwner = Effect.fn(function* (
+  handoff: Handoff,
+  now: number,
+  { code, recoveryDigest }: Recovery
+) {
+  const sql = yield* SqliteClient;
+  const owner = yield* establishHandoff(handoff, now, "signup");
+
+  if (Option.isNone(owner)) return invalidProvider();
+  const { created } = owner.value;
+
+  const credential = installBackupRecoveryCode({
+    user: handoff.user_id,
+    digest: recoveryDigest,
+    createdAt: now,
   });
+
+  const installed = yield* sql.unsafe(credential.sql, credential.params);
+
+  if (created) yield* requireWrite(installed);
+
+  if (installed.length !== 1) return accepted();
+
+  return Response.json(
+    { status: created ? "created" : "disclosed", backupRecoveryCode: code },
+    { headers: { "cache-control": "no-store" } }
+  );
 });
 
 const activate = Effect.fn(function* (handoff: Handoff, digest: string, recovery: Recovery) {
@@ -181,47 +217,14 @@ const reserveAndActivate = Effect.fn(function* (
   digest: string,
   env: Environment
 ) {
-  const sql = yield* SqliteClient;
-
-  if (handoff.id === handoff.creation_attempt && handoff.established === 0) {
+  if (unestablishedFirstAttempt(handoff)) {
     yield* registerUserLifetime(env.MAINTENANCE, handoff.user_id);
   }
 
   const code = sampleRecoveryCode();
   const recoveryDigest = yield* Effect.tryPromise(() => recoveryCodeDigest(code));
-  let generation = 0;
 
-  if (handoff.id === handoff.creation_attempt && handoff.established === 0) {
-    const [candidate] =
-      yield* sql`UPDATE browser_handoffs SET recovery_generation=recovery_generation+1 WHERE id=${handoff.id} AND outcome='pending' RETURNING recovery_generation`;
-
-    if (candidate === undefined) {
-      const result = yield* checkHandoff(handoff, digest, yield* Clock.currentTimeMillis);
-
-      return result === "committed" ? accepted() : invalidProvider();
-    }
-
-    generation = yield* Schema.decodeUnknownEffect(Schema.Int)(candidate.recovery_generation);
-
-    const body = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({
-      attempt: handoff.id,
-      user: handoff.user_id,
-      digest: Hex.encode(recoveryDigest),
-      generation,
-    });
-
-    const registration = yield* Effect.tryPromise((signal) =>
-      env.DIRECTORY.getByName(directoryName).fetch(reserveRecoveryUrl, {
-        method: "POST",
-        body,
-        signal,
-      })
-    );
-
-    if (!registration.ok) return unavailable();
-  }
-
-  return yield* activate(handoff, digest, { code, recoveryDigest, generation }).pipe(
+  return yield* activate(handoff, digest, { code, recoveryDigest }).pipe(
     withStoreCapacity("growth")
   );
 });
@@ -244,36 +247,34 @@ const cancelHandoff = Effect.fn(function* (handoff: Handoff) {
   }).pipe(withStoreCapacity("required"));
 });
 
+const screenHandoff = Effect.fn(function* (handoff: Handoff, digest: string) {
+  const sql = yield* SqliteClient;
+
+  const erased = yield* sql`SELECT 1 FROM erasure_requests WHERE user_id=${handoff.user_id}`;
+
+  if (erased.length !== 0) return "invalid" as const;
+
+  yield* importHandoff(handoff);
+
+  return yield* checkHandoff(handoff, digest, yield* Clock.currentTimeMillis);
+});
+
 const completeVerified = Effect.fn(function* (
-  input: unknown,
+  input: typeof RoutedBootstrapProof.Type,
   handoff: Handoff,
   { request, env }: Readonly<{ request: Request; env: Environment }>
 ) {
-  const parsed = Schema.decodeUnknownOption(ImportProof)(input);
+  const digest = yield* digestVerifier(input.privateVerifier);
 
-  if (Option.isNone(parsed)) return invalidProvider();
-
-  const digest = yield* digestVerifier(parsed.value.privateVerifier);
-
-  const proofState = yield* Effect.gen(function* () {
-    const sql = yield* SqliteClient;
-
-    if (
-      (yield* sql`SELECT 1 FROM erasure_requests WHERE user_id=${handoff.user_id}`).length !== 0
-    ) {
-      return "invalid" as const;
-    }
-
-    yield* importHandoff(handoff);
-
-    return yield* checkHandoff(handoff, digest, yield* Clock.currentTimeMillis);
-  }).pipe(withStoreCapacity("required"));
+  const proofState = yield* screenHandoff(handoff, digest).pipe(withStoreCapacity("required"));
 
   if (proofState === "invalid") return invalidProvider();
 
   if (request.url !== bootstrapCompleteUrl) {
     return Response.json({ status: "verified" }, { headers: { "cache-control": "no-store" } });
   }
+
+  if (handoff.intent === "oauth") return invalidProvider();
 
   if (proofState === "committed") return accepted();
 
@@ -295,7 +296,7 @@ export const completeLocalBootstrap = Effect.fn(function* (
     policy: proofPolicy,
     schema: cancel
       ? Schema.Struct({ pairingId: BrowserLoginPairingId, id: Schema.String })
-      : ImportProof,
+      : RoutedBootstrapProof,
   });
 
   if (Option.isNone(proof)) return invalidProvider();
@@ -319,5 +320,105 @@ export const completeLocalBootstrap = Effect.fn(function* (
 
   if (cancel) return yield* cancelHandoff(handoff);
 
+  if (!Schema.is(RoutedBootstrapProof)(input)) return invalidProvider();
+
   return yield* completeVerified(input, handoff, { request, env });
 });
+
+const admitProviderOwner =
+  (handoff: Handoff): OAuthApprover["admit"] =>
+  (current) =>
+    Effect.gen(function* () {
+      const owner = yield* establishHandoff(handoff, current, "oauth");
+
+      if (Option.isNone(owner)) return yield* new ApproverRefused();
+    }).pipe(
+      Effect.catchTags({
+        BootstrapCommitUnavailable: () => Effect.fail(new ApprovalUnavailable()),
+        SchemaError: () => Effect.fail(new ApprovalUnavailable()),
+        SqlError: () => Effect.fail(new ApprovalUnavailable()),
+        UnknownError: () => Effect.fail(new ApprovalUnavailable()),
+      })
+    );
+
+const mismatchedApproval = ({
+  handoff,
+  pairing,
+  requestId,
+  owns,
+}: Readonly<{
+  handoff: Handoff;
+  pairing: Readonly<{ pairingId: string; privateVerifier: string }>;
+  requestId: string;
+  owns: (user: string) => boolean;
+}>): boolean =>
+  !owns(handoff.user_id) ||
+  handoff.pairing_id !== pairing.pairingId ||
+  handoff.intent !== "oauth" ||
+  handoff.review_request_id !== requestId;
+
+export const proveProviderApproval = Effect.fn(
+  function* ({
+    handoff: id,
+    pairing,
+    requestId,
+    env,
+    owns,
+  }: Readonly<{
+    handoff: string;
+    pairing: Readonly<{ pairingId: string; privateVerifier: string }>;
+    requestId: string;
+    env: Environment;
+    owns: (user: string) => boolean;
+  }>) {
+    const lookup = yield* Effect.tryPromise((signal) =>
+      env.DIRECTORY.getByName(directoryName).fetch(handoffInspectUrl, {
+        method: "POST",
+        body: id,
+        signal,
+      })
+    );
+
+    if (!lookup.ok) {
+      return yield* lookup.status === missingStatus
+        ? new ApproverRefused()
+        : new ApprovalUnavailable();
+    }
+
+    const handoff = yield* Schema.decodeUnknownEffect(FrozenBrowserHandoff)(
+      yield* Effect.tryPromise(() => lookup.json())
+    );
+
+    if (mismatchedApproval({ handoff, pairing, requestId, owns })) {
+      return yield* new ApproverRefused();
+    }
+
+    const digest = yield* digestVerifier(pairing.privateVerifier);
+
+    const proofState = yield* screenHandoff(handoff, digest);
+
+    if (proofState === "invalid") return yield* new ApproverRefused();
+
+    if (unestablishedFirstAttempt(handoff)) {
+      yield* registerUserLifetime(env.MAINTENANCE, handoff.user_id);
+    }
+
+    const sql = yield* SqliteClient;
+
+    const [user] = yield* sql`SELECT id FROM users`;
+
+    return {
+      user: handoff.user_id,
+      evidenceSession: "provider-verified",
+      creates: user === undefined,
+      admit: admitProviderOwner(handoff),
+    };
+  },
+  Effect.catchTags({
+    SchemaError: () => Effect.fail(new ApprovalUnavailable()),
+    SqlError: () => Effect.fail(new ApprovalUnavailable()),
+    UnknownError: () => Effect.fail(new ApprovalUnavailable()),
+    UserRegistrationUnavailable: () => Effect.fail(new ApprovalUnavailable()),
+    PlatformError: () => Effect.fail(new ApprovalUnavailable()),
+  })
+);

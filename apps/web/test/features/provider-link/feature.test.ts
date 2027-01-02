@@ -1,8 +1,7 @@
 import { Effect } from "effect";
 import { createElement } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { type ProviderPoll, pairingProof } from "@/browser/provider-popup";
-import { providerLinkInitialValues } from "@/features/provider-link/code";
+import { providerLinkInitialValue } from "@/features/provider-link/code";
 import { ProviderLinkPrompt } from "@/features/provider-link/feature";
 import {
   type Server,
@@ -54,13 +53,7 @@ const openPrompt = (standing: "missing" | "established" = "missing"): OpenedProm
     feature: createElement(ProviderLinkPrompt),
     server,
     content: "<h1>Tablero</h1>",
-    values: providerLinkInitialValues({
-      standing,
-      makePoll:
-        () =>
-        (status, { pairing: started }): ReturnType<ProviderPoll> =>
-          status({ payload: pairingProof(started) }),
-    }),
+    values: [providerLinkInitialValue(standing)],
   });
 
   return { server, page };
@@ -166,8 +159,8 @@ it("keeps focus on the unavailable provider while the User signs in, then offers
       expect(popup.closed()).toBe(false);
 
       press("Cancelar");
-      expect(find('[role="alert"]').textContent).toContain("Cancelaste la vinculación");
-      expect(find('[role="alert"]').textContent).toContain(
+      expect(find("[data-provider-feedback]").textContent).toContain("Cancelaste la vinculación");
+      expect(find("[data-provider-feedback]").textContent).toContain(
         "código de recuperación nuevo en Cuenta"
       );
       expect(document.activeElement).toBe(control(notNow));
@@ -210,6 +203,7 @@ it("links after the provider returns although the popup looks closed, and disclo
       });
 
       for (const listener of listeners) listener.onmessage({ data: "returned" });
+      yield* Effect.tryPromise(() => vi.advanceTimersByTimeAsync(1000));
 
       expect(yield* focusReaches('[role="note"]')).toContain(recoveryCode);
       expect(page.textContent).not.toContain("Cancelaste");
@@ -248,6 +242,20 @@ it.each([
     })
   )
 );
+
+it("is uncertain when the answer to a link cannot be read, because the account may be linked", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      installPopup();
+      const { server } = openPrompt();
+      answerLink(server, { status: 200, body: { status: "linked" } });
+      press("Vincular con Google");
+
+      const feedback = yield* shown(() => find("[data-provider-feedback]"));
+      expect(feedback.textContent).toContain("No pudimos confirmar la vinculación");
+      expect(feedback.getAttribute("role")).toBe("note");
+    })
+  ));
 
 it("tells a User whose account already has a ProviderCredential and retires the prompt", () =>
   Effect.runPromise(

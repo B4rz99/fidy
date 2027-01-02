@@ -2,7 +2,7 @@ import { type HostedCard, StoredCards } from "~/agent/cards.pure";
 import { currentWhatsAppInbound } from "./whatsapp-decision";
 import { HostedPauseNotice } from "~/insights/insights-contract";
 import { NoticeId } from "~/notices/model.pure";
-import { markLocalNoticesSeen } from "~/whatsapp/notice-reading";
+import { markLocalNoticesSeen } from "~/notices/notices";
 import { amendOnboardingAnswer } from "~/onboarding/onboarding";
 import { type LocalTurn, turnChannel } from "./local-turn";
 import { visibleChallenge } from "./local-challenge";

@@ -1,10 +1,10 @@
 import { DateTime, Duration } from "effect";
-import { type JSX } from "react";
+import { type JSX, type ReactNode } from "react";
 import {
+  OAuthConnectionLifetimeDays,
   type OAuthReview,
-  PATLifetimeDays,
   type PATScope,
-  patLifetimeDayOptions,
+  oauthConnectionLifetimeDayOptions,
 } from "@/transport/client";
 import { Button } from "@/ui/components/button";
 import { OAuthClient } from "@/ui/components/oauth-review";
@@ -18,10 +18,12 @@ type ReviewProps = Readonly<{
   cancelling: boolean;
   connecting: boolean;
   connect: () => void;
+  locked: boolean;
+  approval: ReactNode;
   scopes: ReadonlyArray<PATScope>;
-  days: PATLifetimeDays;
+  days: OAuthConnectionLifetimeDays;
   toggle: (scope: PATScope, checked: boolean) => void;
-  select: (days: PATLifetimeDays) => void;
+  select: (days: OAuthConnectionLifetimeDays) => void;
 }>;
 
 const PermissionChoices = (
@@ -54,20 +56,20 @@ const PermissionChoices = (
 
 const DurationChoices = (
   input: Readonly<{
-    days: PATLifetimeDays;
-    select: (days: PATLifetimeDays) => void;
+    days: OAuthConnectionLifetimeDays;
+    select: (days: OAuthConnectionLifetimeDays) => void;
     disabled: boolean;
   }>
 ): JSX.Element => (
   <fieldset className="oauth-duration" disabled={input.disabled}>
     <legend>Duración</legend>
-    {patLifetimeDayOptions.map((option) => (
+    {oauthConnectionLifetimeDayOptions.map((option) => (
       <Button
         aria-pressed={input.days === option}
         key={option}
         type="button"
         variant={input.days === option ? "default" : "outline"}
-        onClick={() => input.select(PATLifetimeDays.make(option))}
+        onClick={() => input.select(OAuthConnectionLifetimeDays.make(option))}
       >
         {option} días
       </Button>
@@ -75,7 +77,7 @@ const DurationChoices = (
   </fieldset>
 );
 
-const ReviewActions = ({
+const SignedInActions = ({
   scopes,
   connect,
   connecting,
@@ -99,37 +101,30 @@ const ReviewActions = ({
   </div>
 );
 
-export const OAuthReviewView = ({
-  review,
-  cancel,
-  cancelling,
-  connect,
-  connecting,
-  scopes,
-  days,
-  toggle,
-  select,
-}: ReviewProps): JSX.Element => {
-  const expiration = DateTime.addDuration(review.reviewedAt, Duration.days(days));
+export const OAuthReviewView = (input: ReviewProps): JSX.Element => {
+  const { review, connect, connecting, cancel, cancelling, locked, scopes, toggle } = input;
+  const expiration = DateTime.addDuration(review.reviewedAt, Duration.days(input.days));
+  const frozen = connecting || cancelling || locked;
 
   return (
     <div className="settings-columns">
       <div className="settings-main">
         <OAuthClient name={review.claimedClientName}>
           <PermissionChoices
-            disabled={connecting || cancelling}
+            disabled={frozen}
             permissions={review.permissions}
             scopes={new Set(scopes)}
             toggle={toggle}
           />
           {scopes.length === 0 ? <p role="alert">Selecciona al menos un permiso.</p> : null}
         </OAuthClient>
+        {input.approval}
       </div>
       <aside className="settings-panel oauth-panel" aria-label="Duración del acceso">
         <div className="oauth-panel-heading">
           <h2>Duración del acceso</h2>
         </div>
-        <DurationChoices days={days} select={select} disabled={connecting || cancelling} />
+        <DurationChoices days={input.days} select={input.select} disabled={frozen} />
         <p className="oauth-expiration">
           <span className="oauth-description">Vencimiento previsto</span>
           <time dateTime={DateTime.formatIso(expiration)}>{formatExpiration(expiration)}</time>
@@ -140,7 +135,9 @@ export const OAuthReviewView = ({
             {formatExpiration(review.requestExpiresAt)}
           </time>
         </p>
-        <ReviewActions {...{ scopes, connect, connecting, cancelling, cancel }} />
+        {review.visitor !== "unknown" && (
+          <SignedInActions {...{ scopes, connect, connecting, cancelling, cancel }} />
+        )}
       </aside>
     </div>
   );

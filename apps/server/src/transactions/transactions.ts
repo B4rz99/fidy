@@ -3,7 +3,6 @@ import { recurringDiscoveryIntervalMs } from "~/recurring/recurring-contract";
 import type { Category } from "~/categories/model.pure";
 import type { LocalMutationResult } from "~/canonical-admission/canonical-admission-contract";
 import { preserveStoreAlarm } from "~/runtime/sqlite/sqlite";
-
 import { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
 import {
   dashboardListStatement,
@@ -22,7 +21,7 @@ import {
   readTransactionSources,
   reconcileLocalTransactions,
 } from "~/transactions/internal/sqlite-corrections";
-import { type CatalogOperation } from "~/canonical-catalog/declarations";
+import type { CatalogOperation } from "~/canonical-catalog/declarations";
 import {
   canonicalAdmissionUnavailable,
   runLocalMutation,
@@ -31,7 +30,6 @@ import { rawPathId } from "~/http/http";
 import { captureLocalTransaction } from "~/transactions/internal/sqlite-capture";
 import { readLocalTransactionPage, readUserHistory } from "~/transactions/internal/sqlite-history";
 import { readLocalRequestTotals } from "~/transactions/internal/sqlite-aggregate";
-
 import type { UserId } from "~/identity/model.pure";
 import { type Cause, DateTime, Effect, Option, Schema } from "effect";
 import {

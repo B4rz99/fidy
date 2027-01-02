@@ -17,10 +17,8 @@ export const createWhatsAppUser = Effect.fn(function* (
   request: Request,
   {
     maintenance,
-    storage,
   }: Readonly<{
     maintenance: Pick<DurableObjectNamespace, "getByName">;
-    storage: DurableObjectStorage;
   }>,
   owns: (user: string) => boolean
 ) {
@@ -35,7 +33,7 @@ export const createWhatsAppUser = Effect.fn(function* (
   if (!(yield* isCurrentSignup(reservation))) return refused();
   yield* registerUserLifetime(maintenance, reservation.user);
 
-  return (yield* registerWhatsAppUser(reservation, storage)) === "created" ? created() : refused();
+  return (yield* registerWhatsAppUser(reservation)) === "created" ? created() : refused();
 });
 
 export const cancelSignup = Effect.fn(function* (

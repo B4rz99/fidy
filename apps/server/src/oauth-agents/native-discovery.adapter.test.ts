@@ -17,7 +17,7 @@ import {
   tool,
 } from "./connection.test-fixture";
 import { oauthResource } from "./declarations";
-import { discoveryCases, readDiscovery, sensitiveDiscovery } from "./discovery.test-fixture";
+import { discoveryCases, readDiscovery } from "./discovery.test-fixture";
 
 afterAll(closeSharedNativeRuntimes);
 
@@ -27,9 +27,11 @@ const Listing = Schema.Struct({
       tools: Schema.Array(
         Schema.Struct({
           name: Schema.String,
+          title: Schema.NonEmptyString,
           annotations: Schema.Struct({
             readOnlyHint: Schema.Boolean,
             destructiveHint: Schema.Boolean,
+            openWorldHint: Schema.Boolean,
           }),
           inputSchema: Schema.Unknown,
           outputSchema: Schema.optionalKey(Schema.Unknown),
@@ -42,12 +44,15 @@ const Listing = Schema.Struct({
 
 const listing = Schema.decodeUnknownEffect(Listing);
 
+const isQuery = (name: string): boolean => readDiscovery.includes(name);
+
 const hinted = (names: ReadonlyArray<string>): ReadonlyArray<object> =>
   names.toSorted().map((name) => ({
     name,
     annotations: {
-      readOnlyHint: readDiscovery.includes(name),
-      destructiveHint: sensitiveDiscovery.has(name),
+      readOnlyHint: isQuery(name),
+      destructiveHint: !isQuery(name),
+      openWorldHint: false,
     },
   }));
 

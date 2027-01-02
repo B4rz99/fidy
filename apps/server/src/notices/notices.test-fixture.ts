@@ -120,7 +120,7 @@ export const seedFixtureNotices = Effect.fn(function* (
 
     yield* native(() =>
       store.exec(
-        "INSERT INTO whatsapp_notices(id,user_id,kind,natural_key,notice_json,correlation,staged_ms,not_before_ms,expires_ms,retain_until_ms,outcome) VALUES(?,?,?,?,?,?,?,?,?,?,'unreachable')",
+        "INSERT INTO notices(id,user_id,kind,natural_key,notice_json,correlation,staged_ms,not_before_ms,expires_ms,retain_until_ms,outcome) VALUES(?,?,?,?,?,?,?,?,?,?,'unreachable')",
         id,
         userId,
         notice._tag,

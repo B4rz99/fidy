@@ -6,7 +6,6 @@ import {
   readLocalDigestReport,
 } from "~/insights/insights";
 import { prepareLocalMemory } from "~/memory/memory";
-import { prepareLocalNoticesSeen } from "~/whatsapp/notice-reading";
 import { prepareLocalConnection } from "~/connections/connections";
 import { OperationAccessCaller, userOwnedAgentCapability } from "~/canonical-policy/declarations";
 import { getBoundOperationCatalog } from "~/canonical-catalog/declarations";
@@ -81,6 +80,8 @@ import {
   prepareLocalRead,
   prepareLocalWrite,
 } from "~/canonical-admission/canonical-admission";
+import { markLocalNoticesSeen } from "~/notices/notices";
+import { readLocalOnboarding } from "~/onboarding/onboarding";
 
 type Context = { user: UserId; current: number; storage: DurableObjectStorage } & Partial<{
   hostedTurn: string;
@@ -348,6 +349,9 @@ const commitCorrections = Effect.fnUntraced(function* (plans: ReadonlyArray<Loca
 });
 
 export const localBatchOwners = new Map<string, Prepare>([
+  readOwner("onboarding.getOnboarding", ({ query }, { user }) =>
+    readLocalOnboarding(user, { emailCaptureDeclined: query.emailCapture === "declined" })
+  ),
   owner("insights.markInsightDelivered", ({ params, payload }, { user }) =>
     prepareLocalInsight({ id: params.id, target: "delivered", evidence: payload }, user)
   ),
@@ -370,7 +374,12 @@ export const localBatchOwners = new Map<string, Prepare>([
     prepareLocalMemory({ kind: "forget", id: params.id }, user, current)
   ),
   owner("notices.markNoticesSeen", ({ payload }, { user, current }) =>
-    Effect.succeed(prepareLocalNoticesSeen({ ids: payload.ids, user, current }))
+    Effect.succeed(
+      prepareLocalWrite({
+        targets: payload.ids.map((id) => `notice:${id}`),
+        commit: markLocalNoticesSeen({ ids: payload.ids, user, current }),
+      })
+    )
   ),
   owner("ingestion.enableEmailForwarding", (_input, { user, storage }) =>
     prepareLocalForwardingEnable(user, storage)

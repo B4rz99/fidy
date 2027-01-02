@@ -26,6 +26,8 @@ export const provesCarrierOrigin = ({
   !request.headers.has("authorization") &&
   request.headers.get("origin") === (sessionCarrier(request) === "app" ? null : browserOrigin);
 
+export const signedOutBinding = "none";
+
 export const readBoundWebSessionProof = (
   request: Request
 ): Promise<Option.Option<{ binding: WebSessionId; digest: Uint8Array }>> => {

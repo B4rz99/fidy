@@ -1,6 +1,7 @@
 import { Effect, Schema } from "effect";
 import type { Miniflare } from "miniflare";
 import { directoryName } from "~/directory/directory-contract";
+import { maintenanceName } from "~/maintenance/maintenance-contract";
 import { browser } from "~/test-support/browser-bootstrap.test-fixture";
 import { native } from "~/test-support/user-store.test-fixture";
 import type { ProviderBrowserProof, SheetProvider } from "./declarations";
@@ -39,6 +40,14 @@ export const directoryRows = Effect.fn(function* (
   );
 
   return yield* native(() => sql.exec(query, ...bindings));
+});
+
+export const maintenanceRows = Effect.fn(function* (runtime: Miniflare, query: string) {
+  const sql = yield* native(() =>
+    runtime.unsafeGetDurableObjectStorage("core", "Maintenance", { name: maintenanceName })
+  );
+
+  return yield* native(() => sql.exec(query));
 });
 
 export const userStoreRows = Effect.fn(function* (runtime: Miniflare, user: string, query: string) {

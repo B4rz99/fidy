@@ -133,6 +133,7 @@ const monitored = Effect.fnUntraced(function* (scenario: Scenario) {
   const maintenance = maintenances.getByName(maintenanceName);
 
   Object.assign(bindings, {
+    BROWSER_ORIGIN: "https://app.fidyapp.com",
     CF_VERSION_METADATA: { id: generation },
     SQLITE_STORE_CAPACITY_BYTES: "1000000000",
     RELEASE_GIT_SHA: "0123456789abcdef0123456789abcdef01234567",

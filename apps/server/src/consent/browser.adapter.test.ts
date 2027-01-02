@@ -8,7 +8,7 @@ import { afterAll, expect } from "vitest";
 import { handleLocalProcessingConsent } from "./consent-runtime";
 import type { DisclosureSnapshot } from "./declarations";
 import { webSignupDisclosure, whatsappSignupDisclosure } from "./operations";
-import { StoreCapacity } from "~/runtime/sqlite/sqlite-contract";
+import { StoreAlarm, StoreCapacity } from "~/runtime/sqlite/sqlite-contract";
 import { newId } from "~/secret-material/secret-material";
 import {
   type NativeSubject,
@@ -378,15 +378,15 @@ const decideInStore = Effect.fn(function* (
     band: "normal",
   } as const);
 
-  return yield* handleLocalProcessingConsent({
-    request: new Request(request, { signal: controller.signal }),
+  return yield* handleLocalProcessingConsent(
+    new Request(request, { signal: controller.signal }),
     origin,
-    storage: { getAlarm: () => Promise.resolve(null), setAlarm: () => Promise.resolve() },
-    owns: (id) => id === owner.user,
-  }).pipe(
+    (id) => id === owner.user
+  ).pipe(
     Effect.provideService(SqliteClient, client),
     Effect.provideService(SqlClient.SqlClient, client),
     Effect.provideService(StoreCapacity, { measure: capacity, observe: capacity }),
+    Effect.provideService(StoreAlarm, { preserve: () => Effect.succeed(true) }),
     Effect.map(({ status }) => status)
   );
 });

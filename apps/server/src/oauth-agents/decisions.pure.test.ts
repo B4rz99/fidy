@@ -1,9 +1,10 @@
 import { expect, it } from "@effect/vitest";
-import { Schema } from "effect";
+import { Option, Schema } from "effect";
 import {
   decideOAuthCredentialExpirations,
   isReviewedOAuthExpiration,
   oauthAuthorizationCodeExpiresAt,
+  requestedScopes,
 } from "./decisions.pure";
 
 const reviewedAt = 1_000_000;
@@ -39,6 +40,19 @@ it("lets a code live a minute, access ten minutes and refresh 30 days, within th
     accessExpiresAt: 6,
     refreshExpiresAt: 6,
   });
+});
+
+it.each([
+  ["no request", Option.none(), Option.some(["read", "write"])],
+  [
+    "each scope once",
+    Option.some("read dashboard write"),
+    Option.some(["read", "dashboard", "write"]),
+  ],
+  ["a repeated scope", Option.some("read read"), Option.none()],
+  ["an unknown scope", Option.some("read admin"), Option.none()],
+])("resolves the scopes of %s", (_, requested, scopes) => {
+  expect(requestedScopes(requested)).toEqual(scopes);
 });
 
 it.prop(

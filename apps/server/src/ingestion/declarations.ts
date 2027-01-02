@@ -71,6 +71,13 @@ const statementUpload = operationPolicy({
   kind: "mutation",
 });
 
+const hostedConfirmedWrite = operationPolicy({
+  access: userOwnedAgentScoped("write"),
+  requiredTier: "free",
+  agentConfirmation: "hosted-only",
+  kind: "mutation",
+});
+
 const confirmedWrite = operationPolicy({
   access: userOwnedAgentScoped("write"),
   requiredTier: "free",
@@ -169,7 +176,7 @@ export const IngestionGroup = HttpApiGroup.make("ingestion")
         OpenApi.Description,
         "Record a pending item of any source as a Transaction, autosave a draft, skip pending items, or restore skipped items using their observed revisions. Every item must remain unexpired. Bulk decisions are atomic; an uncertain outcome requires a reread."
       )
-      .annotateMerge(confirmedWrite)
+      .annotateMerge(hostedConfirmedWrite)
   )
   .add(
     HttpApiEndpoint.get("getReviewWorkspace", "/ingestion/review-workspace", {
@@ -199,7 +206,7 @@ export const IngestionGroup = HttpApiGroup.make("ingestion")
     })
       .annotate(
         OpenApi.Description,
-        "Read the enabled address, remaining Free units in the current America/Bogota month, deferred email count, and exact reset instant. Trial and Pro report an uncapped remaining allowance."
+        "The Automatic forwarding setup query. Read the enabled address, the exact Gmail filter criteria for the current supported senders with its revision, the ordered setup steps and the live setup status: not-started, verification-confirmed once Fidy has confirmed Gmail's forwarding verification, or first-automatic-capture once a DKIM-verified Automatic forwarding capture has been seen. Also reports remaining Free units in the current America/Bogota month, deferred email count, and exact reset instant. Trial and Pro report an uncapped remaining allowance. Requesting it counts as forwarding enabled."
       )
       .annotateMerge(read)
   )
@@ -255,7 +262,7 @@ export const IngestionGroup = HttpApiGroup.make("ingestion")
         OpenApi.Description,
         "Resolve one pending statement row using its captured ServiceMarket, locale, and time zone. Atomically create the Transaction and immutable statement-line SourceAttestation, then erase original row evidence."
       )
-      .annotateMerge(confirmedWrite)
+      .annotateMerge(hostedConfirmedWrite)
   )
   .add(
     HttpApiEndpoint.post("skipNeedsReviewItem", "/ingestion/needs-review/:id/skip", {
@@ -267,7 +274,7 @@ export const IngestionGroup = HttpApiGroup.make("ingestion")
         OpenApi.Description,
         "Explicitly skip one pending statement row, erase its evidence, and complete clarification when no rows remain."
       )
-      .annotateMerge(confirmedWrite)
+      .annotateMerge(hostedConfirmedWrite)
   )
   .add(
     HttpApiEndpoint.post("abandonStatementSubmission", "/ingestion/statements/:id/abandon", {

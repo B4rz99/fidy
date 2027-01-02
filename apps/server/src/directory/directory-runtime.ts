@@ -39,7 +39,6 @@ import {
   releaseSessionUrl,
   replaceIdentityUrl,
   reserveProviderLinkUrl,
-  reserveRecoveryUrl,
   rotateRecoveryRouteUrl,
   sessionRouteUrl,
   settleProviderLinkUrl,
@@ -68,32 +67,28 @@ import {
   directoryIdentityRequest,
   reconcileIdentityReplacements,
 } from "~/directory/internal/replacement";
-
 import { loginAllowanceUrl } from "~/email-authentication/email-authentication-contract";
 import { chargeLoginAttempt, directoryLoginEmail } from "~/directory/internal/login-email";
 import { directorySupport } from "~/directory/internal/support";
-
 import { recoveryRouteDecision } from "~/directory/internal/recovery-rotation";
-
 import { ingestionCapacityRequest } from "~/directory/internal/email-capacity";
 import { directoryDeadline, drainBootstrapExpiry } from "~/directory/internal/expiry";
 import { unavailable } from "~/browser-login/browser-login";
 import { channelApprovalEvidence } from "~/directory/internal/channel";
-
 import { externalEventRequest } from "~/directory/internal/external-events";
 import { whatsappCallerRequest } from "~/directory/internal/whatsapp";
-
 import { admitBootstrap } from "~/directory/internal/admission";
 import {
   cancelProviderHandoff,
   registerBrowserSession,
-  registerRecoveryCredential,
   releaseBrowserSession,
 } from "~/directory/internal/reservations";
-
-import { inspectHandoff, providerRequest } from "~/directory/internal/provider";
+import {
+  connectOAuthProviderApproval,
+  inspectHandoff,
+  providerRequest,
+} from "~/directory/internal/provider";
 import { reserveProviderLink, settleProviderLink } from "~/directory/internal/provider-link";
-
 import { ownsProviderAuthenticationPath } from "~/provider-authentication/provider-authentication";
 import type { ProviderConfiguration } from "~/provider-authentication/provider-authentication-contract";
 import { OutboundHttpLive } from "~/outbound-http/outbound-http-runtime";
@@ -120,10 +115,8 @@ import {
   type StoreReleaseEnvironment,
   storeReadinessUrl,
 } from "~/runtime/sqlite/sqlite-contract";
-
 import { DurableObject } from "cloudflare:workers";
 import { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
-
 import { handlePATDirectoryCommand, nativePATPairing } from "~/tokens/tokens";
 import { directoryHistory } from "~/directory/schema/directory-history";
 import { Clock, Context, Effect, Layer, Option, Schema } from "effect";
@@ -554,8 +547,6 @@ const internalRequest = Effect.fn(function* (request: Request, environment: Dire
       return yield* evidenceResponse(request);
     case registerSessionUrl:
       return yield* registerBrowserSession(request);
-    case reserveRecoveryUrl:
-      return yield* registerRecoveryCredential(request);
     case handoffCancelUrl:
       return yield* cancelProviderHandoff(
         yield* Effect.tryPromise(() => request.text()),
@@ -588,6 +579,7 @@ const directoryRequest = Effect.fn(function* (request: Request, environment: Dir
       browserOrigin: environment.BROWSER_ORIGIN,
       environment,
       routeBrowser: () => routeSessionRequest({ request, environment }),
+      routeConnectProvider: (approval) => connectOAuthProviderApproval(approval, environment),
     });
   }
 

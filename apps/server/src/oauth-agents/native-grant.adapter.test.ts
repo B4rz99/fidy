@@ -5,9 +5,15 @@ import { afterAll, expect } from "vitest";
 import { closeSharedNativeRuntimes } from "~/test-support/financial-user-store.test-fixture";
 import { inProcessPlatform } from "~/test-support/in-process-platform.test-fixture";
 import { native } from "~/test-support/user-store.test-fixture";
-import { connect, connectedJourney, issuedPair, listTools } from "./connection.test-fixture";
+import {
+  connect,
+  connectedJourney,
+  issuedPair,
+  listTools,
+  requesting,
+} from "./connection.test-fixture";
 import { discoveryCases } from "./discovery.test-fixture";
-import { nativeGrantWithScopes, protocolFor } from "./native-grant.test-fixture";
+import { nativeGrantWithScopes } from "~/test-support/native-grant.test-fixture";
 
 afterAll(closeSharedNativeRuntimes);
 
@@ -35,6 +41,7 @@ const handshake = Effect.gen(function* () {
   expect(yield* document(resourceDocument)).toMatchObject({
     resource: api + "/mcp",
     authorization_servers: [api],
+    scopes_supported: ["read", "write"],
   });
   expect(yield* document("/.well-known/oauth-authorization-server")).toMatchObject({
     issuer: api,
@@ -42,17 +49,20 @@ const handshake = Effect.gen(function* () {
     token_endpoint: api + "/oauth/token",
     registration_endpoint: api + "/oauth/register",
     code_challenge_methods_supported: ["S256"],
+    scopes_supported: ["read", "write", "dashboard"],
   });
   const refused = yield* native(() => get("/mcp"));
   expect(refused.status).toBe(401);
-  expect(refused.headers.get("www-authenticate")).toContain(`"${api}${resourceDocument}"`);
+  expect(refused.headers.get("www-authenticate")).toBe(
+    `Bearer resource_metadata="${api}${resourceDocument}", scope="read write"`
+  );
 
   const { credential } = yield* nativeGrantWithScopes(
     ["read"],
     Effect.succeed(() => Effect.succeed(runtime))
   );
 
-  const tools = yield* protocolFor(runtime)(credential.access_token, "tools/list");
+  const tools = yield* requesting(runtime)(credential.access_token, listTools);
   expect(tools.status).toBe(200);
 });
 

@@ -24,6 +24,7 @@ import { OutboundHttp } from "~/outbound-http/operations";
 import { settleObservedOriginal, trackOriginalPut } from "./original-writers";
 import { resumePrivateUpload, userPrivateObjectPrefix } from "~/private-objects/private-objects";
 import { preserveStoreAlarm, withStoreCapacity } from "~/runtime/sqlite/sqlite";
+import type { StoreAlarm } from "~/runtime/sqlite/sqlite-contract";
 import { newId } from "~/secret-material/secret-material";
 
 import {
@@ -69,7 +70,11 @@ type Origin = (
     refusal: Option.Option<CapacityRefusal>;
     storage: DurableObjectStorage;
   }>
-) => Effect.Effect<Option.Option<Response>, CanonicalAdmissionUnavailable, SqliteClient>;
+) => Effect.Effect<
+  Option.Option<Response>,
+  CanonicalAdmissionUnavailable,
+  SqliteClient | StoreAlarm
+>;
 
 const live = Effect.fn(function* (doc: Document, current: number) {
   const sql = yield* SqliteClient;

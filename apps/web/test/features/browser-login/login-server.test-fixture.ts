@@ -1,5 +1,5 @@
 import type { StartedBrowserLoginPairing } from "@fidy/server/client";
-import { DateTime, Effect, Option } from "effect";
+import { DateTime, Effect, Option, Schema } from "effect";
 import { vi } from "vitest";
 
 export const apiOrigin = "https://api.test.fidyapp.com";
@@ -109,6 +109,7 @@ export type Answers = Readonly<Record<string, ReadonlyArray<Answer>>>;
 
 export type LoginServer = Readonly<{
   requestedAt: (path: string) => ReadonlyArray<number>;
+  sentTo: (path: string) => Effect.Effect<ReadonlyArray<Schema.Json>>;
   network: typeof globalThis.fetch;
 }>;
 
@@ -118,10 +119,20 @@ const network = Object.assign(
 );
 
 export const installLoginServer = (answers: Answers): LoginServer => {
-  const requests: Array<Readonly<{ path: string; at: number }>> = [];
+  const requests: Array<Readonly<{ path: string; at: number; sent: Response }>> = [];
 
   const requestedAt = (path: string): ReadonlyArray<number> =>
     requests.flatMap((request) => (request.path === path ? [request.at] : []));
+
+  const sentTo = (path: string): Effect.Effect<ReadonlyArray<Schema.Json>> =>
+    Effect.forEach(
+      requests.filter((request) => request.path === path),
+      ({ sent }) =>
+        Effect.tryPromise(() => sent.text()).pipe(
+          Effect.flatMap(Schema.decodeEffect(Schema.fromJsonString(Schema.Json))),
+          Effect.orDie
+        )
+    );
 
   vi.useFakeTimers({ now: startedAt });
   vi.stubGlobal(
@@ -130,7 +141,7 @@ export const installLoginServer = (answers: Answers): LoginServer => {
       const { pathname: path } = new URL(new Request(input).url);
       const scripted = answers[path] ?? [];
       const answer = scripted[requestedAt(path).length] ?? scripted.at(-1);
-      requests.push({ path, at: elapsedSeconds() });
+      requests.push({ path, at: elapsedSeconds(), sent: new Response(init?.body) });
 
       return Effect.runPromise(
         answer ?? Effect.die(new Error(`Unexpected request to ${path}`)),
@@ -142,5 +153,5 @@ export const installLoginServer = (answers: Answers): LoginServer => {
     })
   );
 
-  return { requestedAt, network };
+  return { requestedAt, sentTo, network };
 };

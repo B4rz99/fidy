@@ -14,6 +14,7 @@ const facts = (overrides: Partial<NextDayFacts> = {}): NextDayFacts => ({
   now,
   due: now - hourMs,
   automaticForwarding: false,
+  whatsAppIdentity: true,
   unansweredSince: Option.none(),
   timeZone: IanaTimeZone.make("America/Bogota"),
   window: { status: "ready" },
@@ -81,4 +82,8 @@ it("looks for the delivery window from the latest of now, the due instant and th
     nextDayEarliest(facts({ due: now + hourMs, unansweredSince })),
     nextDayEarliest(facts({ due: now + dayMs, unansweredSince })),
   ]).toStrictEqual([now, now + hourMs, now + 23 * hourMs, now + dayMs]);
+});
+
+it("drops the offer when the User has no WhatsAppIdentity", () => {
+  expect(decideNextDay(facts({ whatsAppIdentity: false }))).toEqual(NextDayStep.Drop());
 });
