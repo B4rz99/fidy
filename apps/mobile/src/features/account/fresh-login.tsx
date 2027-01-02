@@ -5,16 +5,10 @@ import type { LoginMethod } from "@/features/authentication/contract";
 import { WhatsAppWaitingView } from "@/features/authentication/feature";
 import { AnnouncedOnIos } from "@/ui/announced-on-ios";
 import { Button } from "@/ui/button";
-import { NoticeView } from "@/ui/notice";
 import { Text } from "@/ui/text";
 import { spacing } from "@/ui/tokens";
 import { WaitingRow } from "@/ui/waiting-row";
-import {
-  type AccountState,
-  type AccountView,
-  type SensitiveAction,
-  userNotLoaded,
-} from "./contract";
+import type { AccountState, AccountView, SensitiveAction } from "./contract";
 import { Tick } from "./rows";
 import { Loading } from "./screen";
 
@@ -32,12 +26,6 @@ export type Shown = Readonly<{
   actions: FreshLoginActions;
 }>;
 
-export const LoginFailure = ({ view }: Pick<Shown, "view">): JSX.Element =>
-  Option.match(view.failure, {
-    onNone: () => <></>,
-    onSome: (failure) => <NoticeView {...failure} />,
-  });
-
 const buttonOf = {
   Erase: { kind: "destructive", testID: "erase" },
   Renew: { kind: "primary", testID: "renew" },
@@ -54,7 +42,7 @@ export const FreshLogin = ({
   const { kind, testID } = buttonOf[action];
 
   if (view.logins.length === 0) {
-    return <Loading part={user} title={userNotLoaded} onRetry={actions.onRetry} />;
+    return <Loading part={user} subject="tu cuenta" onRetry={actions.onRetry} />;
   }
 
   return (

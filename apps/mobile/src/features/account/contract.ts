@@ -36,7 +36,7 @@ export const Consent = Schema.Struct({
 
 export type Consent = typeof Consent.Type;
 
-const Loading = Schema.Literals(["Idle", "Loading", "Ready", "Failed"]);
+const Loading = Schema.Literals(["Idle", "Loading", "Ready", "Failed", "Retrying"]);
 
 const UserPart = Schema.Struct({ loading: Loading, value: Schema.OptionFromNullOr(AccountUser) });
 
@@ -128,8 +128,6 @@ export const AccountView = Schema.Struct({
 export type AccountView = typeof AccountView.Type;
 
 export const supportEmail = "obarboza@fidyapp.com";
-
-export const userNotLoaded = "No pudimos cargar tu cuenta";
 
 export const OpenAccountWindow = Schema.TaggedStruct("account-window", {
   window: Schema.OptionFromNullOr(AccountWindow),

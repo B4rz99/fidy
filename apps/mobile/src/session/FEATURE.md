@@ -61,8 +61,8 @@ everything that uses the bearer, and supplies it to transport through `BearerSou
   and changes nothing else. Once sent, the action cannot be interrupted. Biometrics never count as
   freshness.
 - An erasure deletes everything stored and sets `accountErasedAtom`, which outlives the registry until
-  the User acknowledges it. Without an answer the same request is sent once more, because the server
-  repeats its receipt to the WebSession that asked. Only a receipt counts as erased. Otherwise the new
+  the User acknowledges it. Without an answer, but not after a refusal, the same request is sent once more,
+  because the server repeats its receipt to the WebSession that asked. Only a receipt counts as erased. Otherwise the new
   bearer reads the Consent: an answer means that the erasure was not admitted, and a `401` or silence is
   `Unknown`, because a WebSession may end for another reason.
 - A fresh login that fails, other than by cancelling, asks the server about the stored WebSession, so a
@@ -76,7 +76,8 @@ everything that uses the bearer, and supplies it to transport through `BearerSou
   created a User still shows its recovery code, and then the login without a notice.
 - Retirement deletes the bearer and then replaces the Atom registry, so no session-bound state
   survives and nobody sees the new registry with the old bearer. A logout answered late retires only
-  the session it started from, a paused Fidy does not open while the User logs out, and a `401` that arrives while the User logs out does not say that
+  the session it started from, a paused Fidy does not open while the User logs out but asks again if the
+  logout fails, and a `401` that arrives while the User logs out does not say that
   the session ended.
 - `startedByLoginAtom` says that this run's session came from a login or signup, not from storage. It
   survives a pause and a renewal. The app lock offers unlock only then.

@@ -741,7 +741,12 @@ it.live("tells each WebSession its own User and logins before and after Consent 
       logins: { providers: [], whatsapp: { phoneNumber: "+573001234567" } },
     };
 
+    const reads = (): number =>
+      owner.exec("SELECT id FROM audit_entries WHERE record_type='identity_read'").toArray().length;
+
+    const readBefore = reads();
     expect(yield* userOf(headers)).toEqual(whatsappOnly);
+    expect(reads()).toBe(readBefore + 1);
     yield* withdrawAs(headers);
     expect(yield* userOf(headers)).toEqual(whatsappOnly);
     expect(yield* userOf(own.headers)).toEqual(whatsappOnly);

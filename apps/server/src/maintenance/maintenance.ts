@@ -131,7 +131,7 @@ export const maintenanceStoreHistory: StoreHistory = {
       id: "withdrawal-erasure-inspection",
       statements: [
         "UPDATE lifetime_registry SET recovery_seeded=0,observed_ms=unixepoch()*1000 WHERE retired=0 AND NOT EXISTS(SELECT 1 FROM user_recovery r WHERE r.user_id=lifetime_registry.user_id)",
-        "UPDATE user_recovery SET due_ms=min(due_ms,unixepoch()*1000)",
+        "UPDATE user_recovery SET due_ms=min(due_ms,unixepoch()*1000),uncertain=1",
       ],
     },
   ],

@@ -13,9 +13,9 @@ import { Text } from "@/ui/text";
 import { usePalette } from "@/ui/theme";
 import { spacing } from "@/ui/tokens";
 import { type AccountWindow, supportEmail } from "./contract";
-import { FreshLogin, LoginFailure, type Shown, WhileInWhatsApp } from "./fresh-login";
+import { FreshLogin, type Shown, WhileInWhatsApp } from "./fresh-login";
 import { Page } from "./rows";
-import { AcceptedText, Loading } from "./screen";
+import { AcceptedText, Loading, LoginFailure } from "./screen";
 
 const iconSize = 20;
 
@@ -127,7 +127,7 @@ const RenewWindow = ({ covered, onOpenWindow, ...shown }: PausedScreenProps): JS
       ) : (
         <Loading
           part={consent.loading === "Ready" ? { ...consent, loading: "Failed" } : consent}
-          title="No pudimos cargar tu autorización"
+          subject="tu autorización"
           onRetry={shown.actions.onRetry}
         />
       )}
@@ -155,6 +155,7 @@ export const PausedScreen = (props: PausedScreenProps): JSX.Element => {
           ),
         })}
         <LogoutFailedFeature />
+        {Option.contains(state.window, "renew") ? null : <LoginFailure view={view} />}
         <Bottom>
           <Button
             testID="renew"

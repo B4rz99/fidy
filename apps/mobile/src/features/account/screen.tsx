@@ -9,11 +9,13 @@ import {
 import { Button } from "@/ui/button";
 import { decorative } from "@/ui/decorative";
 import { FileIcon, LogoutIcon, MailIcon, ShieldIcon, UserIcon } from "@/ui/icon";
+import { NotRefreshed } from "@/ui/not-refreshed";
+import { NoticeView } from "@/ui/notice";
 import { Confirmation, Window } from "@/ui/popup";
 import { Retry } from "@/ui/retry";
 import { Text } from "@/ui/text";
 import { usePalette } from "@/ui/theme";
-import { rounded, spacing } from "@/ui/tokens";
+import { palettes, rounded, spacing } from "@/ui/tokens";
 import {
   type AccountState,
   type AccountView,
@@ -21,7 +23,6 @@ import {
   type Consent,
   type Part,
   supportEmail,
-  userNotLoaded,
 } from "./contract";
 import { ActionRow, Arrow, Box, Fact, Page, Row, Separator } from "./rows";
 
@@ -30,20 +31,45 @@ const portraitSize = 72;
 const portraitIconSize = 36;
 
 export const Loading = ({
-  part,
-  title,
+  part: { loading, value },
+  subject,
   onRetry,
-}: Readonly<{ part: Part<unknown>; title: string; onRetry: () => void }>): JSX.Element => {
+}: Readonly<{
+  part: Part<unknown>;
+  subject: "tu cuenta" | "tu autorización";
+  onRetry: () => void;
+}>): JSX.Element => {
   const palette = usePalette();
+  const label = `Cargando ${subject}`;
 
-  if (part.loading === "Failed") return <Retry title={title} onRetry={onRetry} />;
+  if (Option.isNone(value)) {
+    return loading === "Failed" ? (
+      <Retry title={`No pudimos cargar ${subject}`} onRetry={onRetry} />
+    ) : (
+      <ActivityIndicator color={palette.text} accessibilityLabel={label} />
+    );
+  }
 
-  return Option.isNone(part.value) ? (
-    <ActivityIndicator color={palette.text} accessibilityLabel="Cargando" />
+  return loading === "Failed" || loading === "Retrying" ? (
+    <NotRefreshed
+      refreshing={loading === "Retrying"}
+      loading={label}
+      title={`No pudimos actualizar ${subject}`}
+      onRetry={onRetry}
+    />
   ) : (
     <></>
   );
 };
+
+export const LoginFailure = ({ view }: Readonly<{ view: AccountView }>): JSX.Element =>
+  Option.match(view.failure, {
+    onNone: () => <></>,
+    onSome: (failure) => <NoticeView {...failure} />,
+  });
+
+const isAuthorized = ({ value }: Part<Consent>): boolean =>
+  Option.exists(value, ({ decisionReference }) => Option.isSome(decisionReference));
 
 const Person = ({ view }: Readonly<{ view: AccountView }>): JSX.Element => {
   const palette = usePalette();
@@ -61,7 +87,7 @@ const Person = ({ view }: Readonly<{ view: AccountView }>): JSX.Element => {
           alignItems: "center",
           justifyContent: "center",
           borderRadius: rounded.full,
-          backgroundColor: palette.bubble,
+          backgroundColor: palettes.light.bubble,
         }}
       >
         <UserIcon size={portraitIconSize} color={palette.onPastel} />
@@ -101,7 +127,7 @@ export type SettingsScreenProps = Readonly<{
 }>;
 
 export const SettingsScreen = ({
-  state: { user },
+  state: { user, consent },
   view,
   onBack,
   onRetry,
@@ -110,7 +136,7 @@ export const SettingsScreen = ({
 }: SettingsScreenProps): JSX.Element => (
   <Page id="settings" title="Ajustes" variant="screenTitle" onBack={onBack}>
     <LogoutFailedFeature />
-    <Loading part={user} title={userNotLoaded} onRetry={onRetry} />
+    <Loading part={user} subject="tu cuenta" onRetry={onRetry} />
     {Option.isSome(user.value) ? <Person view={view} /> : null}
     <Box>
       <ActionRow
@@ -130,7 +156,7 @@ export const SettingsScreen = ({
         busy={false}
         icon={ShieldIcon}
         title="Privacidad"
-        detail={Option.isSome(user.value) ? "Autorización vigente" : ""}
+        detail={isAuthorized(consent) ? "Autorización vigente" : ""}
         end={<Arrow />}
         onPress={onOpenPrivacy}
       />
@@ -178,7 +204,8 @@ export const AccountScreen = ({
 }: Pick<SettingsScreenProps, "state" | "view" | "onBack" | "onRetry"> &
   Readonly<{ onDelete: () => void }>): JSX.Element => (
   <Page id="tu-cuenta" title="Tu cuenta" variant="sectionTitle" onBack={onBack}>
-    <Loading part={user} title={userNotLoaded} onRetry={onRetry} />
+    <LoginFailure view={view} />
+    <Loading part={user} subject="tu cuenta" onRetry={onRetry} />
     {Option.isSome(user.value) ? (
       <>
         <Box>
@@ -313,7 +340,7 @@ const Authorization = ({
       icon={ShieldIcon}
       title="Autorización de datos"
       detail={Option.getOrElse(view.acceptedOn, () => "")}
-      end={<Valid />}
+      end={isAuthorized(consent) ? <Valid /> : null}
     />
     <Separator />
     {Option.exists(consent.value, ({ authorization }) => Option.isSome(authorization)) ? (
@@ -361,24 +388,26 @@ export const PrivacyScreen = (props: PrivacyScreenProps): JSX.Element => {
 
   return (
     <Page id="privacidad" title="Privacidad" variant="sectionTitle" onBack={onBack}>
-      <Loading part={state.consent} title="No pudimos cargar tu autorización" onRetry={onRetry} />
+      <Loading part={state.consent} subject="tu autorización" onRetry={onRetry} />
       {Option.isSome(state.consent.value) ? (
         <>
           <Authorization {...props} />
-          <View style={{ gap: spacing.sm }}>
-            <Text variant="body" tone="secondary">
-              Si la retiras, Fidy deja de registrar y de responderte. A los 30 días eliminamos tu
-              cuenta, a menos que vuelvas a autorizar.
-            </Text>
-            <Button
-              testID="withdraw"
-              kind="destructiveOutline"
-              label="Retirar autorización"
-              disabled={isWithdrawing}
-              aria-busy={isWithdrawing}
-              onPress={() => onOpenWindow(Option.some("withdraw"))}
-            />
-          </View>
+          {isAuthorized(state.consent) ? (
+            <View style={{ gap: spacing.sm }}>
+              <Text variant="body" tone="secondary">
+                Si la retiras, Fidy deja de registrar y de responderte. A los 30 días eliminamos tu
+                cuenta, a menos que vuelvas a autorizar.
+              </Text>
+              <Button
+                testID="withdraw"
+                kind="destructiveOutline"
+                label="Retirar autorización"
+                disabled={isWithdrawing}
+                aria-busy={isWithdrawing}
+                onPress={() => onOpenWindow(Option.some("withdraw"))}
+              />
+            </View>
+          ) : null}
         </>
       ) : null}
       <PrivacyWindow {...props} />

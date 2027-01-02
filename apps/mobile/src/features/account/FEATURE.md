@@ -6,9 +6,10 @@ What Ajustes shows about the User: Tu cuenta, Privacidad, Eliminar cuenta, and F
 the fresh login.
 
 - The User loads with Ajustes, Tu cuenta, Eliminar cuenta and the pause; the Consent and the notice
-  the User accepted load with Privacidad and the pause. Entering a screen reads its part again and keeps
-  the earlier value on screen meanwhile. A load that fails says so, keeps what it had, and `refresh`
-  tries again.
+  the User accepted load with Ajustes, Privacidad and the pause. Ajustes and Privacidad call the
+  authorization valid, and offer to withdraw it, only from a granted Consent. Entering a screen reads its
+  part again and keeps the earlier value on screen meanwhile. A load that fails says so, keeps what it
+  had, and `refresh` tries again; its part is `Retrying` until the answer.
 - `logins` lists every way this User can log in on this phone. Apple is left out on Android, through
   `SignsInWithApple`. A provider without an email and a WhatsApp login without a number have no
   `contact`. The screens offer one button for each login, and the model takes the chosen one.
@@ -22,9 +23,11 @@ the fresh login.
   Closing a provider's sheet shows no failure.
 - `failure` keeps the action, the method and the reason of the last attempt. `OtherUser` means that the
   login was of another User and nothing was sent. `Failed` means that the server did not do it.
-  `Unknown` means that the app could not find out, so nothing may say that the account is the same.
+  `Unknown` means that the app could not find out, so nothing may say that the account is the same. It
+  stays `Unknown` in later attempts until the server answers about the Consent.
 - Opening a window or changing screen clears the checkbox, the window and the failure, and cancels a
-  login that has not sent its action. Logging out, losing the session and unlocking after an absence do
+  login that has not sent its action. The window of a renewal stays open while the renewal is sent, and an
+  erasure that fails after the User went back says so on the screen behind. Logging out, losing the session and unlocking after an absence do
   the same.
 - After an erasure `erased` stays true, without a session, until the User acknowledges it.
 - A recording that was not sent before the pause waits in the phone and is sent after authorizing again.

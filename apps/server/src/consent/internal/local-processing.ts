@@ -170,10 +170,17 @@ const renew = Effect.fnUntraced(function* (
   );
 });
 
-const sessionUser = Effect.fnUntraced(function* (subject: WebSessionSubject) {
+const sessionUser = Effect.fnUntraced(function* (subject: WebSessionSubject, current: number) {
+  const sql = yield* SqliteClient;
   const user = yield* Schema.decodeEffect(UserId)(subject.userId);
   const { whatsapp, ...registration } = yield* readRegistration(user);
   const providers = yield* listProviderLogins(user);
+
+  const audited =
+    yield* sql`INSERT INTO audit_entries(id,user_id,session_id,record_type,occurred_at_ms)
+    VALUES(${newId()},${user},${subject.id},'identity_read',${current}) RETURNING id`;
+
+  if (audited.length !== 1) return yield* Effect.fail("identity_audit_unavailable" as const);
 
   return yield* Schema.encodeEffect(SessionUser)({
     ...registration,
@@ -229,7 +236,7 @@ const observeDecision = Effect.fnUntraced(function* (
     }
 
     case "user":
-      return ok(yield* sessionUser(subject));
+      return ok(yield* sessionUser(subject, current));
     case "status":
       return Option.match(yield* receipt(subject, current), { onNone: noAuthority, onSome: ok });
   }

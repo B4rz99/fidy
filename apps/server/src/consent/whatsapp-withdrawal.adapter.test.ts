@@ -235,6 +235,7 @@ it.live.each([
       occurredAtMs: Date.parse(withdrawnAt),
       erasesAtMs: Date.parse(deadline),
     });
+    expect(yield* user.scheduled).toEqual(Option.some(Date.parse(deadline)));
 
     yield* at(lastMoment);
     expect(yield* user.alarm).toEqual(Option.some(Date.parse(deadline)));

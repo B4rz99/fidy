@@ -320,6 +320,15 @@ const passWith = (deps: Deps, registry: Registry): Effect.Effect<boolean> =>
     return hasSession;
   }).pipe(Effect.catch(() => Effect.as(publishTo(deps, registry, notConfirmed), false)));
 
+const endCheckWithoutPrompt = (deps: Deps): Effect.Effect<void> =>
+  Effect.gen(function* () {
+    const isPrompting = Option.isSome(yield* FiberHandle.get(deps.prompt));
+
+    if (isPrompting || (yield* Ref.get(deps.owesPrompt))) return;
+
+    yield* publish(deps, { checkPending: false });
+  });
+
 const unlockWith = (deps: Deps): Effect.Effect<void> =>
   Effect.gen(function* () {
     const registry = yield* deps.owner.registry;
@@ -336,7 +345,11 @@ const unlockWith = (deps: Deps): Effect.Effect<void> =>
       purpose: "Unlock",
       onConfirmed: afterPassing(deps, registry, { attempt, step: passWith(deps, registry) }),
       onFailed: publishTo(deps, registry, notConfirmed),
-    }).pipe(Effect.ensuring(attempt.publish({ checkPending: false })));
+    }).pipe(
+      Effect.ensuring(
+        Effect.andThen(attempt.publish({ checkPending: false }), endCheckWithoutPrompt(deps))
+      )
+    );
   }).pipe(Effect.withSpan("AppLockModel.unlock"));
 
 const setProtectionWith = (deps: Deps): ((enabled: boolean) => Effect.Effect<void>) =>
@@ -386,7 +399,11 @@ const logoutWith = (deps: Deps): Effect.Effect<SessionState, SessionFailure> =>
     yield* publishTo(deps, registry, { notice: Option.none() });
 
     return yield* deps.owner.logout.pipe(
-      Effect.tapError(() => publishTo(deps, registry, { notice: Option.some("LogoutFailed") })),
+      Effect.tapError(() =>
+        publishTo(deps, registry, { notice: Option.some("LogoutFailed") }).pipe(
+          Effect.andThen(Option.isSome(registry.get(pausedAtom)) ? deps.owner.state : Effect.void)
+        )
+      ),
       Effect.tap(Effect.andThen(refreshWith(deps), deps.notices.returnToApp))
     );
   }).pipe(Effect.withSpan("AppLockModel.logout"));
@@ -502,7 +519,7 @@ export class AppLockModel extends Context.Service<
     };
 
     yield* deps.owner.registries.pipe(
-      Stream.runForEach(() => refreshWith(deps)),
+      Stream.runForEach(() => Effect.andThen(endCheckWithoutPrompt(deps), refreshWith(deps))),
       Effect.forkScoped
     );
 

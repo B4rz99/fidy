@@ -329,6 +329,7 @@ const joinUser = Effect.fn(function* (opened: Opened, subject: NativeSubject) {
     last,
     optIn,
     alarm: native(() => joined.store.runAlarm()).pipe(Effect.map(() => joined.store.storage.alarm)),
+    scheduled: Effect.sync(() => joined.store.storage.alarm),
     checkWork: checkWork(joined),
     withdraw: recordConsent(joined, "processing_withdrawal"),
     renew: recordConsent(joined, "processing_renewal"),

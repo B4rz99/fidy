@@ -1,7 +1,7 @@
 import { Option } from "effect";
 import { Atom } from "effect/reactivity";
 import { accountErasedAtom } from "@/session/owner";
-import type { AccountState } from "./contract";
+import type { AccountState, SensitiveAction } from "./contract";
 
 export type AccountRecord = Omit<AccountState, "erased">;
 
@@ -31,6 +31,8 @@ export const accountRecordAtom: Atom.Writable<AccountRecord, UpdateAccount> = At
     context.setSelf({ ...record, ...update(record) });
   }
 ).pipe(Atom.keepAlive);
+
+export const unansweredActionAtom = Atom.make(Option.none<SensitiveAction>()).pipe(Atom.keepAlive);
 
 export const accountAtom = Atom.make((get): AccountState => ({
   ...get(accountRecordAtom),

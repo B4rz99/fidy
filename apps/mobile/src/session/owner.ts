@@ -12,6 +12,7 @@ import {
   Match,
   Option,
   Predicate,
+  Result,
   Schema,
   type Scope,
   type Stream,
@@ -502,14 +503,21 @@ const makeWithdraw =
       const asked = bearer.value;
       const client = yield* clients(asked);
 
-      const withdrawn = client.withdraw({ payload: { confirm: true, decisionReference } }).pipe(
-        Effect.tapError((failure) =>
-          Effect.logWarning("The withdrawal was not confirmed", failureDiagnostic(failure))
-        ),
-        Effect.catch(() => readStanding({ clients, bearer: asked }))
-      );
+      const standingRead = yield* client
+        .withdraw({ payload: { confirm: true, decisionReference } })
+        .pipe(
+          Effect.tapError((failure) =>
+            Effect.logWarning("The withdrawal was not confirmed", failureDiagnostic(failure))
+          ),
+          Effect.catch(() => readStanding({ clients, bearer: asked })),
+          Effect.result
+        );
 
-      const isSettled = yield* applyStanding(standing, { session, asked }, withdrawn).pipe(
+      const isSettled = yield* applyStanding(
+        standing,
+        { session, asked },
+        Effect.fromResult(standingRead)
+      ).pipe(
         Effect.tapError((failure) =>
           Effect.logWarning(
             "Whether the Consent was withdrawn is unknown",
@@ -519,7 +527,12 @@ const makeWithdraw =
         Effect.mapError(() => ActionFailure.make({ reason: "Unknown" }))
       );
 
-      if (!isSettled) return yield* ActionFailure.make({ reason: "Failed" });
+      if (isSettled) return;
+
+      const isStillGranted =
+        Result.isSuccess(standingRead) && Option.isNone(pausedBy(standingRead.success));
+
+      return yield* ActionFailure.make({ reason: isStillGranted ? "Failed" : "Unknown" });
     }).pipe(Effect.uninterruptible, Effect.withSpan("WebSessionOwner.withdraw"));
 
 const makeState = (
@@ -573,7 +586,9 @@ const adoptWith = ({
   });
 
   const markStarted = Effect.flatMap(registry.current, (current) =>
-    registry.writeIfCurrent(current, startedByLoginAtom, true)
+    registry
+      .writeIfCurrent(current, startedByLoginAtom, true)
+      .pipe(Effect.andThen(registry.writeIfCurrent(current, accountErasedAtom, false)))
   );
 
   return (redeem) =>

@@ -1,9 +1,10 @@
 import type { ProcessingConsentRenewal } from "@fidy/server/client";
 import { Effect, Equal, Option } from "effect";
+import { HttpClientError } from "effect/http";
 import type { AtomRegistry } from "effect/reactivity";
 import { ActionFailure, SessionFailure } from "./contract";
 import type { BearerCustody } from "./custody";
-import type { PairingApprover, RefusalPolicy } from "./pairing";
+import { type PairingApprover, type RefusalPolicy, isUnanswered } from "./pairing";
 import type { StoredBearer } from "./secure-storage";
 import { type ConsentClients, consentRead, pausedBy, readStanding } from "./standing";
 import { failureDiagnostic } from "@/transport/diagnostics";
@@ -98,6 +99,9 @@ const withFreshBearer = (
     })
   );
 
+const wasNotAnswered = (failure: unknown): boolean =>
+  HttpClientError.isHttpClientError(failure) && isUnanswered(failure);
+
 const notErased = ({ clients }: Deps, { fresh }: Proven): Effect.Effect<never, ActionFailure> =>
   readStanding({ clients, bearer: fresh }).pipe(
     Effect.match({
@@ -145,7 +149,7 @@ export const sensitiveActions = (deps: Deps): SensitiveActions => ({
           .erase({ payload: { confirm: true } })
           .pipe(
             Effect.tapError(logged("The erasure was not confirmed")),
-            Effect.retry({ times: 1 })
+            Effect.retry({ times: 1, while: wasNotAnswered })
           )
       ).pipe(
         Effect.catch(() => notErased(deps, proven)),

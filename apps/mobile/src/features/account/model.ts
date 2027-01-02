@@ -33,6 +33,7 @@ import {
   type AccountState,
   type AccountUser,
   type AccountWindow,
+  type AttemptFailure,
   type Consent,
   type LoginStep,
   type Part,
@@ -46,6 +47,7 @@ import {
   accountAtom,
   accountRecordAtom,
   nothingAsked,
+  unansweredActionAtom,
 } from "./state";
 
 export { accountAtom, accountRecordAtom } from "./state";
@@ -121,13 +123,15 @@ const load = <A>({
   show,
 }: Readonly<{
   read: Effect.Effect<A, SessionFailure>;
-  show: (part: Partial<Part<A>>) => Effect.Effect<void>;
+  show: (update: (part: Part<A>) => Partial<Part<A>>) => Effect.Effect<void>;
 }>): Effect.Effect<void> =>
-  show({ loading: "Loading" }).pipe(
+  show(({ loading }) => ({
+    loading: loading === "Failed" || loading === "Retrying" ? "Retrying" : "Loading",
+  })).pipe(
     Effect.andThen(read),
     Effect.matchEffect({
-      onSuccess: (value) => show({ loading: "Ready", value: Option.some(value) }),
-      onFailure: () => show({ loading: "Failed" }),
+      onSuccess: (value) => show(() => ({ loading: "Ready", value: Option.some(value) })),
+      onFailure: () => show(() => ({ loading: "Failed" })),
     })
   );
 
@@ -136,7 +140,8 @@ const loadUser = (deps: Deps, registry: Registry): Effect.Effect<void> =>
     registry,
     load({
       read: readUser(deps),
-      show: (part) => write(deps, registry, ({ user }) => ({ user: { ...user, ...part } })),
+      show: (update) =>
+        write(deps, registry, ({ user }) => ({ user: { ...user, ...update(user) } })),
     })
   );
 
@@ -145,8 +150,8 @@ const loadConsent = (deps: Deps, registry: Registry): Effect.Effect<void> =>
     registry,
     load({
       read: readConsent(deps, registry),
-      show: (part) =>
-        write(deps, registry, ({ consent }) => ({ consent: { ...consent, ...part } })),
+      show: (update) =>
+        write(deps, registry, ({ consent }) => ({ consent: { ...consent, ...update(consent) } })),
     })
   );
 
@@ -155,6 +160,8 @@ const showsUser: ReadonlySet<AppRoute["_tag"]> = new Set([
   "tu-cuenta",
   "eliminar-cuenta",
 ]);
+
+const showsConsent: ReadonlySet<AppRoute["_tag"]> = new Set(["ajustes", "privacidad"]);
 
 const shownBy = (
   registry: Registry,
@@ -165,7 +172,7 @@ const shownBy = (
 
   return {
     user: isPaused || (isSignedIn && showsUser.has(route)),
-    consent: isPaused || (isSignedIn && route === "privacidad"),
+    consent: isPaused || (isSignedIn && showsConsent.has(route)),
   };
 };
 
@@ -212,6 +219,9 @@ const refreshWith = Effect.fn("AccountModel.refresh")(function* (deps: Deps) {
 const isSending = ({ login }: AccountRecord): boolean =>
   Option.exists(login, ({ step }) => Predicate.isTagged(step, "Sending"));
 
+const isRenewing = (record: AccountRecord): boolean =>
+  isSending(record) && Option.exists(record.login, ({ action }) => action === "Renew");
+
 const cancelWith = Effect.fn("AccountModel.cancel")(function* (deps: Deps) {
   const registry = yield* deps.owner.registry;
 
@@ -222,6 +232,10 @@ const openWindowWith = Effect.fn("AccountModel.openWindow")(function* (
   deps: Deps,
   window: Option.Option<AccountWindow>
 ) {
+  const registry = yield* deps.owner.registry;
+
+  if (isRenewing(registry.get(accountRecordAtom))) return;
+
   yield* cancelWith(deps);
   yield* change(deps, () => ({ ...nothingAsked, window }));
 });
@@ -278,6 +292,33 @@ type Attempt = Readonly<{
   act: (login: FreshLogin) => Effect.Effect<void, SessionFailure | ActionFailure>;
 }>;
 
+const settleUnanswered = Effect.fnUntraced(function* (
+  deps: Deps,
+  registry: Registry,
+  failed: AttemptFailure
+) {
+  const remember = (action: Option.Option<SensitiveAction>): Effect.Effect<void> =>
+    deps.owner.writeIfCurrent(registry, unansweredActionAtom, action);
+
+  if (failed.reason === "Unknown") {
+    yield* remember(Option.some(failed.action));
+
+    return failed;
+  }
+
+  if (!Option.contains(registry.get(unansweredActionAtom), failed.action)) return failed;
+
+  const isAnswered = yield* Effect.isSuccess(deps.owner.readConsent((client) => client.status()));
+
+  if (!isAnswered) return { ...failed, reason: "Unknown" as const };
+
+  yield* remember(Option.none());
+
+  if (Option.isSome(registry.get(pausedAtom))) yield* deps.owner.state;
+
+  return failed;
+});
+
 const attemptWith = Effect.fnUntraced(function* (
   deps: Deps,
   registry: Registry,
@@ -287,6 +328,10 @@ const attemptWith = Effect.fnUntraced(function* (
     write(deps, registry, () => ({ login: Option.some({ action, step }) }));
 
   const onSending = show(SendingAction.make({}));
+
+  const showFailure = (failure: AttemptFailure): Effect.Effect<void> =>
+    write(deps, registry, () => ({ failure: Option.some(failure) }));
+
   const { method } = chosen;
 
   const login: FreshLogin =
@@ -311,10 +356,11 @@ const attemptWith = Effect.fnUntraced(function* (
 
   const attempt = yield* act(login).pipe(
     Effect.catch(({ reason }) =>
-      write(deps, registry, () => ({
-        failure:
-          reason === "ApprovalCancelled" ? Option.none() : Option.some({ action, method, reason }),
-      }))
+      reason === "ApprovalCancelled"
+        ? Effect.void
+        : settleUnanswered(deps, registry, { action, method, reason }).pipe(
+            Effect.flatMap(showFailure)
+          )
     ),
     Effect.ensuring(write(deps, registry, () => ({ login: Option.none() }))),
     (running) => FiberHandle.run(deps.attempt, running)
