@@ -47,6 +47,7 @@ import {
   type LocalMutationResult,
   canonicalRejectionStatus,
   canonicalRequestProtection,
+  isCanonicalRejection,
   upgradeDestinationNext,
   validationRejection,
 } from "~/canonical-admission/canonical-admission-contract";
@@ -212,7 +213,7 @@ type Mutation<A, E> = Readonly<{
   storage: DurableObjectStorage;
   operation: CatalogOperation;
   owns: (user: string) => boolean;
-  input: Effect.Effect<Option.Option<A>, CanonicalRejection>;
+  input: Effect.Effect<Option.Option<A>, E | CanonicalRejection, SqliteClient>;
   work: (
     input: A,
     userId: UserId,
@@ -744,15 +745,16 @@ const sessionLookupFor = (operation: string): typeof boundSessionLookup =>
     ? boundSecuritySessionLookup
     : boundSessionLookup;
 
-const prepareMutation = Effect.fnUntraced(function* <A>(
-  input: Effect.Effect<Option.Option<A>, CanonicalRejection>,
+const prepareMutation = Effect.fnUntraced(function* <A, E>(
+  input: Effect.Effect<Option.Option<A>, E | CanonicalRejection, SqliteClient>,
   identity: Option.Option<Invocation>,
   keyValid: boolean
 ) {
   const evaluated = yield* input.pipe(
     Effect.map((value) => ({ kind: "input" as const, value })),
-    Effect.catchTag("CanonicalRejection", (rejection) =>
-      Effect.succeed({ kind: "refused" as const, rejection })
+    Effect.catchIf(
+      (error): error is CanonicalRejection => isCanonicalRejection(error),
+      (rejection) => Effect.succeed({ kind: "refused" as const, rejection })
     )
   );
 

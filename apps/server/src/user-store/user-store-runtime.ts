@@ -267,6 +267,7 @@ import { cancelSignup, createWhatsAppUser } from "~/user-store/internal/whatsapp
 import {
   cancelLocalSubscription,
   isLocalSubscriptionRead,
+  localCancellationReview,
   observeLocalSubscription,
   offerDueSourceCancellations,
   repairCancellationAlarm,
@@ -481,6 +482,14 @@ const answeredWithOutbound = <Failure, Requirements>(
     Effect.tapCause(Effect.logDebug),
     Effect.catchCause(() => Effect.succeed(canonicalAdmissionUnavailable()))
   );
+
+const cancellableSubscription = Effect.flatMap(
+  CurrentOAuthInvocation,
+  Option.match({
+    onNone: () => Effect.succeedSome(true),
+    onSome: ({ subject }) => Effect.as(localCancellationReview(subject.userId), Option.some(true)),
+  })
+);
 
 export class UserStore extends DurableObject<UserStoreEnvironment> {
   protected connectionAdapters(): ConnectionAdapters {
@@ -766,7 +775,7 @@ export class UserStore extends DurableObject<UserStoreEnvironment> {
       return Option.some(
         runLocalMutation({
           ...unit,
-          input: Effect.succeedSome(true),
+          input: cancellableSubscription,
           work: (_input, userId, current) =>
             cancelLocalSubscription({ userId, current, storage: unit.storage }),
         }).pipe(

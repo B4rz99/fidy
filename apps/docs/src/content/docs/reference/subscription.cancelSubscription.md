@@ -13,7 +13,7 @@ Permiso: **write**.
 
 Plan requerido: **free**. Tipo: **mutation**.
 
-Confirmación sensible: **hosted-only**.
+Confirmación sensible: **required**.
 
 ## Interfaces
 
