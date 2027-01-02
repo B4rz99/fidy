@@ -1,6 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import { SessionUser } from "@fidy/server/client";
 import { DateTime, Duration, Effect, Fiber, Option, Predicate, Redacted, Schema } from "effect";
+import { AppleSignIns } from "@/commands/apple-sign-in.fixture";
 import {
   type AppState,
   Continue,
@@ -10,6 +11,7 @@ import {
   RenewConsent,
   State,
 } from "@/commands/catalog";
+import { ProviderSheets } from "@/commands/provider-sheet.fixture";
 import {
   AcknowledgeErasure,
   HideWithdrawalFailure,
@@ -85,6 +87,15 @@ const erase = (as: string, method: LoginMethod = "google"): typeof EraseAccount.
 
 const renew = (as: string, method: LoginMethod = "google"): typeof RenewConsent.Type =>
   RenewConsent.make({ method, as });
+
+const renewAsScreen = Effect.fnUntraced(function* (as: string) {
+  const sheet = (yield* ProviderSheets).as(as);
+  const apple = (yield* AppleSignIns).as(as);
+
+  yield* AccountModel.use(({ renew: send }) =>
+    send({ method: "google", surfaces: { sheet, apple } })
+  );
+});
 
 const paused = { withdrawnAt: now };
 
@@ -1295,7 +1306,7 @@ describe("authorizing again", () => {
 
   it.effect("does not say that Fidy is still in pause while nobody answers", () =>
     Effect.gen(function* () {
-      const { run, network } = yield* openRenewal();
+      const { run, within, observed, network } = yield* openRenewal();
 
       network.answerAll(renewal, lostAnswer);
       network.answerAll(standing, noConnection);
@@ -1307,8 +1318,9 @@ describe("authorizing again", () => {
       expect(reasonIn(yield* run(renew("alice")))).toStrictEqual(Option.some("Unknown"));
 
       network.answerNormally();
+      yield* within(renewAsScreen("deny"));
 
-      expect((yield* run(renew("deny"))).session).toMatchObject(signedInAsAlice);
+      expect((yield* observed).session).toMatchObject(signedInAsAlice);
     })
   );
 
