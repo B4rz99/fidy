@@ -26,6 +26,8 @@ on:
       - "apps/server/src/ingestion/native-document.adapter.test.ts"
       - "apps/server/src/ingestion/native-photo.adapter.test.ts"
       - "apps/server/src/directory/bootstrap.adapter.test.ts"
+      - "apps/server/src/erasure/*.test.ts"
+      - "apps/server/src/test-support/erasure-purge.test-fixture.ts"
       - "apps/server/src/recovery/*.test.ts"
       - "apps/server/src/recovery/declarations.ts"
       - "apps/server/src/web-session/*.test.ts"
