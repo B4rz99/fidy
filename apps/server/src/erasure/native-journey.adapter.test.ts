@@ -1,6 +1,7 @@
 import { NodeFileSystem } from "@effect/platform-node";
 import { expect, it } from "@effect/vitest";
 import { Effect, Fiber } from "effect";
+import { erasureRegistryName } from "./erasure-contract";
 import { admitPurge, caseDriver } from "~/test-support/erasure-purge.test-fixture";
 import {
   alice,
@@ -78,6 +79,12 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })("in workerd", (it)
           .step()
           .pipe(Effect.repeat({ until: (state) => state === "ExternalPending", times: 12 }))
       ).toBe("ExternalPending");
+      const snapshot = "SELECT reference,state FROM erasure_cases ORDER BY reference";
+      const pending = yield* native(() => cases.storage.exec(snapshot));
+      expect(pending).toHaveLength(1);
+      yield* native(() =>
+        runtime.unsafeEvictDurableObject("core", "Erasure", { name: erasureRegistryName })
+      );
       yield* fixture("release-sample");
       yield* Fiber.join(published);
 
@@ -103,6 +110,12 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })("in workerd", (it)
           samples.put(removed, "late", { onlyIf: { etagMatches: placeholder.etag } })
         )
       ).toBeNull();
+      const resumed = yield* caseDriver(runtime);
+      expect(yield* resumed.step()).toBe("ExternalPending");
+      expect(yield* native(() => resumed.storage.exec(snapshot))).toStrictEqual(pending);
+      expect(yield* schema).toStrictEqual([]);
+      expect((yield* native(() => samples.list())).objects).toStrictEqual([]);
+      expect(yield* receivedStatus(history(runtime, bob))).toBe(200);
     })
   );
 });
