@@ -137,6 +137,24 @@ export const linkFixtureProviders = Effect.fn(function* (
   if (!registered.ok) return yield* Effect.die("The fixture User lifetime was not registered");
 });
 
+export const giveFixtureRecoveryCode = Effect.fn(function* (
+  runtime: Miniflare,
+  { userId }: FixtureUser
+) {
+  const owner = yield* native(() =>
+    runtime.unsafeGetDurableObjectStorage("core", "UserStore", { name: userId })
+  );
+
+  const now = yield* Clock.currentTimeMillis;
+  yield* native(() =>
+    owner.exec(
+      "INSERT INTO backup_recovery_credentials(user_id,code_digest,created_at_ms,revision) VALUES(?,randomblob(32),?,1)",
+      userId,
+      now
+    )
+  );
+});
+
 const StoredChallenge = Schema.Tuple([
   Schema.Struct({
     confirmation_number_challenge: Schema.fromJsonString(ConfirmationNumberChallenge),

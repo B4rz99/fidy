@@ -108,12 +108,10 @@ export const processEmail = Effect.fn(function* ({
   request,
   env,
   owns,
-  storage,
 }: Readonly<{
   request: Request;
   env: LocalIngestionEnvironment & OpenAiEnvironment;
   owns: (user: string) => boolean;
-  storage: DurableObjectStorage;
 }>) {
   const work = yield* Schema.decodeUnknownEffect(ForwardedEmailWork)(
     yield* Effect.tryPromise(() => request.json())
@@ -155,7 +153,7 @@ export const processEmail = Effect.fn(function* ({
     : yield* categorizeEmail(user, reading, inference);
 
   const committed = yield* withStoreCapacity("growth")(
-    settleEmail({ user, receipt, storage }, { reading, category, sample: sampleOf(email, reading) })
+    settleEmail({ user, receipt }, { reading, category, sample: sampleOf(email, reading) })
   );
 
   if (Option.isNone(committed)) return nothing();

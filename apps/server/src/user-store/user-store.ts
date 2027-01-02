@@ -38,6 +38,7 @@ import { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
 import { UserId } from "~/identity/model.pure";
 
 import type { BaselinedStoreHistory } from "~/runtime/sqlite/sqlite-contract";
+import { noticeSchema } from "~/notices/notices-contract";
 import baseline from "~/user-store/internal/store-baseline.generated.json";
 
 export { registerUserLifetime };
@@ -1600,52 +1601,71 @@ export const userStoreHistory: BaselinedStoreHistory = {
         "ALTER TABLE hosted_turns ADD COLUMN told_notices_json TEXT NOT NULL DEFAULT '[]'",
       ],
     },
+    {
+      version: 68,
+      id: "notices",
+      statements: noticeSchema(),
+    },
+    {
+      version: 69,
+      id: "forwarding-verification-standing",
+      statements: [
+        "ALTER TABLE forwarding_addresses ADD COLUMN verification_confirmed_at_ms INTEGER",
+      ],
+    },
+    {
+      version: 70,
+      id: "forwarding-announced-filter-revision",
+      statements: ["ALTER TABLE forwarding_addresses ADD COLUMN announced_filter_revision TEXT"],
+    },
+    {
+      version: 71,
+      id: "oauth-approval-generation",
+      statements: [
+        "ALTER TABLE oauth_connections ADD COLUMN code_generation INTEGER NOT NULL DEFAULT 0",
+      ],
+    },
   ],
 };
 
 type RecoveryFamily<E, R> = Effect.Effect<Readonly<{ attempted: number; failed: number }>, E, R>;
 
-export const recoverUserWork = <E, R>(
-  jobs:
-    | ReadonlyArray<RecoveryFamily<E, R>>
-    | {
-        families: ReadonlyArray<RecoveryFamily<E, R>>;
-        hosted: RecoveryFamily<E, R>;
-        timeoutMs: number;
-      }
-): Effect.Effect<
-  Readonly<{ failedFamilies: number; attempted: number; failedOffers: number }>,
-  never,
-  R
-> =>
-  Effect.forEach(
-    "hosted" in jobs
-      ? [
-          ...jobs.families.map((family) => family.pipe(Effect.timeout("45 seconds"))),
-          jobs.hosted.pipe(Effect.timeout(jobs.timeoutMs)),
-        ]
-      : jobs.map((family) => family.pipe(Effect.timeout("45 seconds"))),
+export const recoverUserWork = Effect.fnUntraced(function* <E, R>({
+  families,
+  notices,
+  hosted,
+  timeoutMs,
+}: Readonly<{
+  families: ReadonlyArray<RecoveryFamily<E, R>>;
+  notices: RecoveryFamily<E, R>;
+  hosted: RecoveryFamily<E, R>;
+  timeoutMs: number;
+}>) {
+  const settled = yield* Effect.forEach(
+    [
+      ...families.map((family) => family.pipe(Effect.timeout("45 seconds"))),
+      hosted.pipe(Effect.timeout(timeoutMs)),
+    ],
     (family) => Effect.exit(family),
-    {
-      concurrency: 4,
-    }
-  ).pipe(
-    Effect.map((results) => {
-      let failedFamilies = 0,
-        attempted = 0,
-        failedOffers = 0;
-
-      for (const result of results) {
-        if (Exit.isFailure(result)) failedFamilies++;
-        else {
-          attempted += result.value.attempted;
-          failedOffers += result.value.failed;
-        }
-      }
-
-      return { failedFamilies, attempted, failedOffers };
-    })
+    { concurrency: 4 }
   );
+
+  const delivered = yield* Effect.exit(notices.pipe(Effect.timeout("45 seconds")));
+
+  let failedFamilies = 0,
+    attempted = 0,
+    failedOffers = 0;
+
+  for (const result of [...settled, delivered]) {
+    if (Exit.isFailure(result)) failedFamilies++;
+    else {
+      attempted += result.value.attempted;
+      failedOffers += result.value.failed;
+    }
+  }
+
+  return { failedFamilies, attempted, failedOffers };
+});
 
 export const observeUserRegistration = Effect.fn(function* (
   maintenance: Pick<DurableObjectNamespace, "getByName">,

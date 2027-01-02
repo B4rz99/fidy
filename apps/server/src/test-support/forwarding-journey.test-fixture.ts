@@ -1,7 +1,7 @@
 import type { Miniflare } from "miniflare";
 import { Effect, Schema } from "effect";
 import { expect } from "vitest";
-import { native } from "~/test-support/user-store.test-fixture";
+import { native } from "./user-store.test-fixture";
 import type { DkimKey } from "./dkim-signing.test-fixture";
 
 const emailProviderControl = "https://email-provider.invalid";

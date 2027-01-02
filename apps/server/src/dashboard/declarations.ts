@@ -240,7 +240,7 @@ export const DashboardGroup = HttpApiGroup.make("dashboard")
         operationPolicy({
           access: userOwnedAgentScoped("dashboard"),
           requiredTier: "free",
-          agentConfirmation: "required",
+          agentConfirmation: "hosted-only",
           kind: "mutation",
         })
       )

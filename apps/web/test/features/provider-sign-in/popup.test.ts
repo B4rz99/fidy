@@ -1,11 +1,11 @@
-import { tryMountProviderReturn } from "@/app/provider-return";
 import {
   type ProviderEndpoints,
-  type ProviderPairing,
   awaitProviderVerification,
   closeProviderPopup,
   makeProviderPoller,
-} from "@/browser/provider-popup";
+} from "@/features/provider-sign-in/popup";
+import { ProviderReturnFeature } from "@/app/provider-return-page";
+import type { ProviderPairing } from "@/browser/pairing-proof";
 import { browserClientLayer } from "@/transport/browser-client-layer";
 import { it } from "@effect/vitest";
 import { StartedBrowserLoginPairing, WebAuthApi } from "@fidy/server/client";
@@ -13,6 +13,9 @@ import { Cause, Clock, Duration, Effect, Exit, Fiber, Layer, Queue, Schema } fro
 import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { HttpApiClient } from "effect/http-api";
 import { TestClock } from "effect/testing";
+import { createElement } from "react";
+import { flushSync } from "react-dom";
+import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, vi } from "vitest";
 
 type Answer = Effect.Effect<Response, HttpClientError.HttpClientError>;
@@ -153,9 +156,7 @@ const verifying = (
 ): ReturnType<typeof watchingWaits<void, "rejected">> => {
   network.answers = [...answers];
 
-  return watchingWaits(
-    awaitProviderVerification({ status, pairing: until, poll: makeProviderPoller() })
-  );
+  return watchingWaits(awaitProviderVerification({ status, pairing: until }));
 };
 
 beforeEach(() => {
@@ -204,11 +205,9 @@ it.effect("reads the status at once when the provider return page announces and 
     yield* waits("5 seconds");
     yield* TestClock.adjust("2 seconds");
 
-    expect(tryMountProviderReturn()).toBe(false);
+    const root = createRoot(document.body);
+    flushSync(() => root.render(createElement(ProviderReturnFeature)));
 
-    window.history.replaceState(null, "", "/auth/google-return");
-
-    expect(tryMountProviderReturn()).toBe(true);
     expect(events).toStrictEqual([`${channelName}: returned`, "window closed"]);
     expect(yield* verifiedAfter(fiber)).toStrictEqual([0, 2_000]);
   })

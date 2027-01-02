@@ -23,6 +23,8 @@ import {
 
 afterAll(closeSharedNativeRuntimes);
 
+const anyInstant: unknown = expect.any(String);
+
 const budget = {
   categoryId: category,
   cap: { amount: "91.75", currency: "COP" },
@@ -161,6 +163,36 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
     })
   );
 
+  test.effect("names the upgrade destination when MCP and PAT HTTP refuse a spent allowance", () =>
+    Effect.gen(function* () {
+      const db = yield* agents(inProcessUserPlatform);
+      yield* db.spend(50);
+
+      const refusal = {
+        error: {
+          code: "quota_exhausted",
+          allowance: "canonical_call",
+          resetsAt: anyInstant,
+        },
+        next: [
+          {
+            destination: "https://app.fidyapp.com/upgrade",
+            reason:
+              "Pro access removes this Free allowance; send the User to this destination to subscribe.",
+          },
+        ],
+      };
+
+      expect(yield* db.call(createBudget("mcp"))).toMatchObject({
+        isError: true,
+        structuredContent: refusal,
+      });
+      const direct = yield* db.http("/budgets", "http", budget);
+      expect(direct.status).toBe(429);
+      expect(yield* native(() => direct.json())).toMatchObject(refusal);
+    })
+  );
+
   test.effect("revokes the Connection and its subscription when two refreshes race", () =>
     Effect.gen(function* () {
       const db = yield* connectedJourney(["read"], nativeConnectionPlatform);
@@ -225,11 +257,11 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
       })
   );
 
-  test.effect("attests a resolved statement row only while its siblings stay as reviewed", () =>
+  test.effect("resolves a statement row without asking and attests it to its statement", () =>
     Effect.gen(function* () {
       const db = yield* connectedJourney(["read", "write"], nativeConnectionPlatform);
       const { user } = db.holder;
-      const [submission, item, sibling] = [newId(), newId(), newId()];
+      const [submission, item] = [newId(), newId()];
       const expiry = (yield* Clock.currentTimeMillis) + 600000;
 
       const insert = (
@@ -244,18 +276,17 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
         expiry
       );
       yield* insert(
-        "statement_submissions(id,user_id,idempotency_key,staging_id,submitted_at_ms,retention_expires_at_ms,status,processed_rows,processed_review_rows,clarification_state,clarification_expires_at_ms,source_format,parser_revision,service_market,locale,time_zone) VALUES(?1,?2,?1,?1,1,?3,'completed',2,2,'awaiting',?3,'csv','fixture','CO','es-CO','America/Bogota')",
+        "statement_submissions(id,user_id,idempotency_key,staging_id,submitted_at_ms,retention_expires_at_ms,status,processed_rows,processed_review_rows,clarification_state,clarification_expires_at_ms,source_format,parser_revision,service_market,locale,time_zone) VALUES(?1,?2,?1,?1,1,?3,'completed',1,1,'awaiting',?3,'csv','fixture','CO','es-CO','America/Bogota')",
         submission,
         user,
         expiry
       );
       yield* insert(
-        "ingestion_review_items(id,user_id,source_kind,statement_submission_id,record_number,reason,created_at_ms,evidence_expires_at_ms,service_market,locale,time_zone,source_format,parser_revision,extractor_revision,original_evidence,issues_json,evidence_state) SELECT value,?1,'statement',?2,key+1,'missing-required-fact',1,?3,'CO','es-CO','America/Bogota','csv','fixture','fixture','{\"rawRecord\":\"evidencia privada\"}','[]','retained' FROM json_each(json_array(?4,?5))",
+        "ingestion_review_items(id,user_id,source_kind,statement_submission_id,record_number,reason,created_at_ms,evidence_expires_at_ms,service_market,locale,time_zone,source_format,parser_revision,extractor_revision,original_evidence,issues_json,evidence_state) SELECT value,?1,'statement',?2,key+1,'missing-required-fact',1,?3,'CO','es-CO','America/Bogota','csv','fixture','fixture','{\"rawRecord\":\"evidencia privada\"}','[]','retained' FROM json_each(json_array(?4))",
         user,
         submission,
         expiry,
-        item,
-        sibling
+        item
       );
 
       const extraction = {
@@ -273,19 +304,7 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
         db.exec("SELECT statement_submission_id AS submission FROM source_attestations")
       );
 
-      const stale = yield* db.ask(resolve);
-      expect(stale.message).toContain(item);
-      expect(stale.message).not.toContain("evidencia privada");
-      yield* native(() =>
-        db.exec(
-          "UPDATE ingestion_review_items SET workspace_state='pending',workspace_revision=1,workspace_updated_at_ms=1,workspace_archive_row_ref=id WHERE id=?",
-          sibling
-        )
-      );
-      expect(yield* db.answer(resolve, stale.reference)).toMatchObject({ isError: true });
-      expect(yield* attested).toEqual([]);
-      const current = yield* db.ask(resolve);
-      expect(yield* db.answer(resolve, current.reference)).toMatchObject({ isError: false });
+      expect(yield* db.call(resolve)).toMatchObject({ isError: false });
       expect(yield* attested).toEqual([{ submission }]);
     })
   );

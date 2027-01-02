@@ -1,19 +1,19 @@
 import { authenticationEndedEvent } from "@/session/authentication-channel";
-import { Data, DateTime, Duration, Effect, Match, Option, Schema, Struct } from "effect";
+import { Cause, Data, DateTime, Duration, Effect, Match, Option, Schema, Struct } from "effect";
 import type { Atom } from "effect/reactivity";
 import {
+  type OAuthConnectionLifetimeDays,
+  OAuthInvalid,
   type OAuthReview,
   OAuthReviewChoice,
-  type PATLifetimeDays,
   type PATScope,
   type WebAuthClient,
-  defaultPATLifetimeDays,
 } from "@/transport/client";
 
 type Selection = Readonly<{
   review: OAuthReview;
   scopes: ReadonlyArray<PATScope>;
-  days: PATLifetimeDays;
+  days: OAuthConnectionLifetimeDays;
 }>;
 
 export type ReviewTaskState = Data.TaggedEnum<{
@@ -23,6 +23,7 @@ export type ReviewTaskState = Data.TaggedEnum<{
   Disposed: {};
   Loading: {};
   Unavailable: {};
+  Lapsed: {};
   Redirecting: {};
   Cancelled: {};
   Uncertain: {};
@@ -35,7 +36,7 @@ type ReviewingState = Data.TaggedEnum.Value<ReviewTaskState, "Reviewing">;
 
 export type ReviewTaskActions = Readonly<{
   toggle: (scope: PATScope, checked: boolean) => void;
-  select: (days: PATLifetimeDays) => void;
+  select: (days: OAuthConnectionLifetimeDays) => void;
   connect: () => void;
   cancel: () => void;
   readAgain: () => void;
@@ -45,7 +46,7 @@ type Decision = Data.TaggedEnum<{
   ReadAgain: Readonly<{
     requestId: OAuthReview["requestId"];
     completed: (review: OAuthReview) => void;
-    failed: () => void;
+    failed: (cause: Cause.Cause<unknown>) => void;
   }>;
   Connect: Readonly<{
     choice: OAuthReviewChoice;
@@ -87,18 +88,21 @@ const makeDecision = (client: WebAuthClient): Atom.AtomResultFn<Decision, void, 
             api.oauthReview.review({ query: { requestId } }).pipe(Effect.map(completed)),
           Connect: ({ choice, completed }) =>
             api.oauthReview
-              .connect({ payload: choice })
+              .connect({ payload: { choice } })
               .pipe(Effect.map(Struct.get("callback")), Effect.map(completed)),
           Cancel: ({ requestId, completed }) =>
             api.oauthReview
               .cancel({ payload: { requestId } })
               .pipe(Effect.andThen(Effect.sync(completed))),
         });
-      }).pipe(Effect.catchCause(() => Effect.sync(decision.failed))),
+      }).pipe(
+        Effect.tapCause(Effect.logDebug),
+        Effect.catchCause((cause) => Effect.sync(() => decision.failed(cause)))
+      ),
     { concurrent: false }
   );
 
-const choose = (selection: Selection): Option.Option<OAuthReviewChoice> =>
+export const choiceFromSelection = (selection: Selection): Option.Option<OAuthReviewChoice> =>
   Schema.decodeOption(Schema.toType(OAuthReviewChoice))({
     requestId: selection.review.requestId,
     scopes: selection.scopes,
@@ -133,7 +137,7 @@ const admit = (owner: Owner, admitted: ReviewTaskState): Admission => {
 const connect = (owner: Owner, rendered: ReviewTaskState, dispatch: Dispatch): void =>
   reviewing(owner, rendered).pipe(
     Option.flatMap((selection) =>
-      Option.map(choose(selection), (choice) => ({ selection, choice }))
+      Option.map(choiceFromSelection(selection), (choice) => ({ selection, choice }))
     ),
     Option.match({
       onNone: () => undefined,
@@ -159,6 +163,12 @@ const cancel = (owner: Owner, rendered: ReviewTaskState, dispatch: Dispatch): vo
   Option.match(reviewing(owner, rendered), {
     onNone: () => undefined,
     onSome: (selection) => {
+      if (selection.review.visitor === "unknown") {
+        publish(owner, ReviewTaskState.Cancelled());
+
+        return;
+      }
+
       const admitted = admit(owner, ReviewTaskState.Cancelling(selection));
 
       dispatch(
@@ -172,7 +182,11 @@ const cancel = (owner: Owner, rendered: ReviewTaskState, dispatch: Dispatch): vo
   });
 
 export const initialReviewSelection = (review: OAuthReview): ReviewingState =>
-  ReviewTaskState.Reviewing({ review, scopes: review.scopes, days: defaultPATLifetimeDays });
+  ReviewTaskState.Reviewing({
+    review,
+    scopes: review.scopes,
+    days: review.defaultLifetimeDays,
+  });
 
 const edit = (
   owner: Owner,
@@ -246,8 +260,41 @@ const readAgain = (owner: Owner, state: ReviewTaskState, dispatch: Dispatch): vo
 export type ReviewTask = Readonly<{
   atom: Atom.AtomResultFn<Decision, void, never>;
   mount: () => () => void;
+  redirected: (callback: string) => void;
+  lapsed: () => void;
+  reread: (dispatch: Dispatch) => void;
   actions: (state: ReviewTaskState, dispatch: Dispatch) => ReviewTaskActions;
 }>;
+
+const awaitingProvider = (owner: Owner): boolean =>
+  owner.active && ReviewTaskState.$is("Reviewing")(owner.current);
+
+const redirected = (owner: Owner, callback: string): void => {
+  if (!awaitingProvider(owner)) return;
+
+  try {
+    owner.navigate(callback);
+    publish(owner, ReviewTaskState.Redirecting());
+  } catch {
+    publish(owner, ReviewTaskState.Uncertain());
+  }
+};
+
+const lapsed = (owner: Owner): void => {
+  if (awaitingProvider(owner)) publish(owner, ReviewTaskState.Lapsed());
+};
+
+const reread = (owner: Owner, dispatch: Dispatch): void =>
+  dispatch(
+    Decision.ReadAgain({
+      requestId: owner.requestId,
+      completed: (review): void =>
+        edit(owner, owner.current, (selection) => ({ ...selection, review })),
+      failed: (cause): void => {
+        if (Option.exists(Cause.findErrorOption(cause), Schema.is(OAuthInvalid))) lapsed(owner);
+      },
+    })
+  );
 
 export const openReviewTask = ({
   client,
@@ -271,6 +318,9 @@ export const openReviewTask = ({
   return {
     atom: makeDecision(client),
     mount: () => mount(owner),
+    redirected: (callback): void => redirected(owner, callback),
+    lapsed: (): void => lapsed(owner),
+    reread: (dispatch): void => reread(owner, dispatch),
     actions: (state, dispatch) => ({
       toggle: (scope, checked): void =>
         edit(owner, state, (selection) => {

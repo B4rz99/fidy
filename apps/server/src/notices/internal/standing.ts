@@ -13,7 +13,7 @@ export const noticeWasStaged = Effect.fn(function* ({ user, kind, naturalKey }: 
   const sql = yield* SqliteClient;
 
   const staged =
-    yield* sql`SELECT 1 FROM whatsapp_notices WHERE user_id=${user} AND kind=${kind} AND natural_key=${naturalKey}`;
+    yield* sql`SELECT 1 FROM notices WHERE user_id=${user} AND kind=${kind} AND natural_key=${naturalKey}`;
 
   return staged.length > 0;
 });
@@ -26,7 +26,7 @@ export const forwardingAddressStanding = Effect.fn(function* (user: UserId) {
   const sql = yield* SqliteClient;
 
   const [row] = yield* Schema.decodeUnknownEffect(Schema.Array(ForwardingAddressRow))(
-    yield* sql`SELECT outcome FROM whatsapp_notices WHERE user_id=${user} AND kind='ForwardingAddress' ORDER BY staged_ms DESC,rowid DESC LIMIT 1`
+    yield* sql`SELECT outcome FROM notices WHERE user_id=${user} AND kind='ForwardingAddress' ORDER BY staged_ms DESC,rowid DESC LIMIT 1`
   );
 
   if (row?.outcome == null) {

@@ -67,7 +67,7 @@ const SentMessages = Schema.Array(
   })
 );
 
-const seenNotices = "SELECT id FROM whatsapp_notices WHERE seen_ms IS NOT NULL";
+const seenNotices = "SELECT id FROM notices WHERE seen_ms IS NOT NULL";
 
 const Rounds = Schema.Struct({ rounds: Schema.Int });
 
@@ -971,9 +971,7 @@ it.effect("keeps no message it could not answer", () =>
     withdraw(turns);
     expect(yield* status("Taxi 15 mil")).toBe(403);
     expect(waited(turns)).toStrictEqual([{ text: "Décima pregunta" }]);
-    expect(turns.exec("SELECT kind FROM whatsapp_notices")).toStrictEqual([
-      { kind: "DailyTurnsSpent" },
-    ]);
+    expect(turns.exec("SELECT kind FROM notices")).toStrictEqual([{ kind: "DailyTurnsSpent" }]);
   })
 );
 

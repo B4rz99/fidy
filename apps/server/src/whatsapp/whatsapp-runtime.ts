@@ -4,7 +4,4 @@ export { nativeDeliveryRequest, routeWhatsAppStatus } from "~/whatsapp/internal/
 
 export { refuseUnreadable as nativeUnreadableRefusal } from "~/whatsapp/internal/unreadable-refusal";
 
-export {
-  deliverNotices as deliverLocalNotices,
-  repairNoticeAlarm as repairLocalNoticeAlarm,
-} from "~/whatsapp/internal/notice-delivery";
+export { sendWhatsAppOnce, whatsappNoticeReach } from "~/whatsapp/internal/notice-channel";

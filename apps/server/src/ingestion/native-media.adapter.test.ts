@@ -185,7 +185,7 @@ it.live("reads at most 50 photos of one User an hour and says so once an hour", 
     );
 
     expect(yield* told).toBe(1);
-    user.rows("UPDATE whatsapp_notices SET staged_ms=staged_ms-?", hourMs);
+    user.rows("UPDATE notices SET staged_ms=staged_ms-?", hourMs);
     expect(yield* Effect.replicateEffect(sendPhoto(user), 2)).toEqual([200, 200]);
     expect(yield* told).toBe(2);
   })

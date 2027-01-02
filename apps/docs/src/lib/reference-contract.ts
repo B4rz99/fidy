@@ -25,7 +25,7 @@ export const ReferenceOperation = Schema.Struct({
       Schema.Struct({ evaluation: Schema.Literal("children") }),
     ]),
   }),
-  "x-fidy-agent-confirmation": Schema.Literals(["required", "not-required"]),
+  "x-fidy-agent-confirmation": Schema.Literals(["required", "hosted-only", "not-required"]),
   "x-fidy-operation-kind": Schema.Literals(["query", "mutation"]),
   "x-fidy-required-tier": Schema.Literals(["free", "pro"]),
 });

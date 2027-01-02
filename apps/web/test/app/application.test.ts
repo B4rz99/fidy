@@ -8,7 +8,6 @@ import { preloadWebRouteCode } from "@/app/entry-code";
 import { initialApplicationValues } from "@/app/initial-values";
 import { createWebRouter } from "@/app/routes";
 import { TransactionsPage } from "@/app/transactions-page";
-import { makeProviderPoller } from "@/browser/provider-popup";
 import { type BrowserAuthentication, SessionContext } from "@/session/session-context";
 import {
   consumeInitialTransactionConsent,
@@ -127,7 +126,6 @@ const openEntry = Effect.fnUntraced(function* (
               apiClient,
               webAuthClient,
               initial: { binding: uid(80), initial: bootstrap.initial, receivedAt: now - age },
-              makePoll: makeProviderPoller,
             }),
         }),
       })

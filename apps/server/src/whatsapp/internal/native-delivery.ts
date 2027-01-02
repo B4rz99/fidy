@@ -5,6 +5,7 @@ import {
   isRetainedDisclosure,
   reconcileLocalReminder,
 } from "~/insights/insights";
+import { recordNoticeReceived } from "~/notices/notices";
 import { Clock, Effect, Option, Schema } from "effect";
 import { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
 import { protectConsentStatement } from "~/consent/operations";
@@ -212,10 +213,8 @@ const markReceived = Effect.fnUntraced(function* ({
   operationId,
   evidence: { occurredAtMs },
 }: typeof DeliveredObservation.Type) {
-  const sql = yield* SqliteClient;
-
   if (family === "notice") {
-    yield* sql`UPDATE whatsapp_notices SET seen_ms=coalesce(seen_ms,${occurredAtMs}) WHERE id=${operationId} AND user_id=${userId}`;
+    yield* recordNoticeReceived({ user: userId, notice: operationId, receivedAt: occurredAtMs });
   }
 
   if (family === "hosted") yield* markToldNotices({ userId, turnId: operationId }, occurredAtMs);

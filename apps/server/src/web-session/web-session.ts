@@ -20,6 +20,8 @@ export {
 
 export { sessionCookie, sessionDigest };
 
+export const signedOutBinding = "none";
+
 export const readBoundWebSessionProof = (
   request: Request
 ): Promise<Option.Option<{ binding: WebSessionId; digest: Uint8Array }>> => {

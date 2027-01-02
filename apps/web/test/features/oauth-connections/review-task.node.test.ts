@@ -24,6 +24,11 @@ const encodedReview = {
   requestExpiresAt: "2026-10-15T12:10:00.000Z",
   reviewedAt: "2026-10-15T12:00:00.000Z",
   connectAvailable: true,
+  visitor: "signed-in-user",
+  consentRevision: "web-provider-2026-10-09",
+  consentText: "Autorizo el tratamiento de mis datos.",
+  consentPolicyUrl: "https://fidyapp.com/privacidad",
+  defaultLifetimeDays: 365,
 } as const;
 
 const review = Schema.decodeSync(OAuthReview)(encodedReview);

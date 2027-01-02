@@ -1,96 +1,130 @@
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
-import { useRouter } from "@tanstack/react-router";
-import { Effect, Option, Redacted } from "effect";
-import { Atom } from "effect/reactivity";
-import { type JSX, useState } from "react";
+import { Option, Redacted } from "effect";
+import { type JSX, type ReactNode, useState } from "react";
 import {
-  type LinkProvider,
-  type ProviderPoll,
-  closeProviderPopup,
-  openProviderPopup,
-} from "@/browser/provider-popup";
-import type { WebAuthClient } from "@/transport/client";
+  ProviderFeedback,
+  ProviderGate,
+  ProviderPurpose,
+  ProviderRecoveryCode,
+  ProviderResult,
+  type ProviderSignIn,
+  ProviderSignInState,
+  useProviderSignIn,
+} from "@/features/provider-sign-in/code";
+import type { BackupRecoveryCode } from "@/transport/client";
 import { ApplicationNotice } from "@/ui/components/application";
 import { focusWorkspaceHeading } from "@/ui/components/workspace-focus";
-import { type LinkOutcome, linkProvider } from "./link";
-import { type ProviderPolling, providerCredentialStanding, providerPolling } from "./state";
 import { useDesktopViewport } from "@/browser/desktop-viewport";
 import { readLinkOfferDismissed, rememberLinkOfferDismissed } from "@/browser/link-offer-dismissal";
-import { AlreadyLinked, LinkOffer, LinkOfferControl, RecoveryCodeDisclosure } from "./view";
+import { providerCredentialStanding } from "./state";
+import { AlreadyLinked, LinkOffer, LinkOfferControl, LinkWaitingFeedback } from "./view";
 
-type LinkViewState =
-  | Readonly<{ status: "idle" | "popupBlocked" }>
-  | Readonly<{ status: "waiting"; popup: Window }>
-  | LinkOutcome;
+const linkFeedback = (signIn: ProviderSignIn): ReactNode => {
+  if (ProviderSignInState.$is("Pending")(signIn.state)) {
+    return <LinkWaitingFeedback key="waiting" />;
+  }
 
-type LinkCommand = Readonly<{
-  provider: LinkProvider;
-  popup: Window;
-  poll: ProviderPoll;
-  onOutcome: (outcome: LinkOutcome) => void;
-}>;
+  if (ProviderSignInState.$is("Ready")(signIn.state) && Option.isSome(signIn.state.issue)) {
+    return <ProviderFeedback key={signIn.state.issue.value} signIn={signIn} purpose="Link" />;
+  }
 
-const reportOutcome =
-  (input: LinkCommand) =>
-  (outcome: LinkOutcome): Effect.Effect<void> =>
-    Effect.sync(() => input.onOutcome(outcome));
+  return null;
+};
 
-const createLinkCommand = (
-  webAuthClient: WebAuthClient
-): Atom.AtomResultFn<LinkCommand, void, never> =>
-  webAuthClient.runtime.fn<LinkCommand>()((input) =>
-    linkProvider(webAuthClient, input).pipe(Effect.flatMap(reportOutcome(input)))
+const disclosureContent = (
+  signIn: ProviderSignIn,
+  code: Redacted.Redacted<BackupRecoveryCode>,
+  established: () => void
+): ReactNode => {
+  const saved = (origin: Element): void => {
+    focusWorkspaceHeading(origin);
+    Redacted.wipeUnsafe(code);
+    established();
+  };
+
+  return (
+    <ApplicationNotice>
+      <ProviderRecoveryCode signIn={signIn} onSaved={saved} />
+    </ApplicationNotice>
   );
+};
 
-type LinkActions = Readonly<{
-  start: (provider: LinkProvider) => void;
-  cancel: () => void;
-  dismiss: (origin: Element) => void;
-}>;
+const alreadyLinkedContent = (signIn: ProviderSignIn): ReactNode => {
+  const acknowledged = (origin: Element): void => {
+    focusWorkspaceHeading(origin);
+    signIn.reset();
+  };
 
-const useLinkActions = ({
-  state,
-  setState,
-  run,
-  setStanding,
-  setDismissed,
-  polling,
+  return (
+    <ApplicationNotice>
+      <AlreadyLinked onAcknowledged={acknowledged} />
+    </ApplicationNotice>
+  );
+};
+
+const offerContent = (
+  signIn: ProviderSignIn,
+  desktop: boolean,
+  dismiss: (origin: Element) => void
+): ReactNode => {
+  const offer = {
+    waiting: ProviderSignInState.$is("Pending")(signIn.state),
+    feedback: linkFeedback(signIn),
+    onStart: signIn.choose,
+    onCancel: signIn.cancel,
+    onDismiss: dismiss,
+  };
+
+  return desktop ? (
+    <LinkOfferControl {...offer} />
+  ) : (
+    <ApplicationNotice>
+      <LinkOffer {...offer} />
+    </ApplicationNotice>
+  );
+};
+
+const linkContent = ({
+  signIn,
+  offered,
+  desktop,
+  dismiss,
+  established,
 }: Readonly<{
-  state: LinkViewState;
-  setState: (value: LinkViewState) => void;
-  run: (input: LinkCommand | typeof Atom.Interrupt) => void;
-  setStanding: (standing: "established" | "missing") => void;
-  setDismissed: (dismissed: boolean) => void;
-  polling: Option.Option<ProviderPolling>;
-}>): LinkActions => {
-  const start = (provider: LinkProvider): void => {
-    if (state.status === "waiting" || Option.isNone(polling)) return;
-    const popup = openProviderPopup();
+  signIn: ProviderSignIn;
+  offered: boolean;
+  desktop: boolean;
+  dismiss: (origin: Element) => void;
+  established: () => void;
+}>): ReactNode => {
+  const state = signIn.state;
 
-    if (Option.isNone(popup)) {
-      setState({ status: "popupBlocked" });
+  if (ProviderSignInState.$is("Disclosed")(state)) {
+    return disclosureContent(signIn, state.code, established);
+  }
 
-      return;
-    }
+  if (
+    ProviderSignInState.$is("Settled")(state) &&
+    ProviderResult.$is("AlreadyLinked")(state.result)
+  ) {
+    return alreadyLinkedContent(signIn);
+  }
 
-    setState({ status: "waiting", popup: popup.value });
-    run({
-      provider,
-      popup: popup.value,
-      poll: polling.value.makePoll(),
-      onOutcome: (outcome) => {
-        if (outcome.status === "linked") setStanding("established");
-        setState(outcome);
-      },
-    });
-  };
+  return offered ? offerContent(signIn, desktop, dismiss) : null;
+};
 
-  const cancel = (): void => {
-    if (state.status !== "waiting") return;
-    run(Atom.Interrupt);
-    closeProviderPopup(state.popup);
-    setState({ status: "cancelled" });
-  };
+export const ProviderLinkPrompt = (): JSX.Element => {
+  const standing = useAtomValue(providerCredentialStanding);
+  const setStanding = useAtomSet(providerCredentialStanding);
+  const [dismissed, setDismissed] = useState(readLinkOfferDismissed);
+  const desktop = useDesktopViewport();
+  const established = (): void => setStanding("established");
+
+  const { mounted, ...signIn } = useProviderSignIn({
+    purpose: Option.some(ProviderPurpose.Link()),
+    gate: ProviderGate.Open(),
+    onSettled: established,
+  });
 
   const dismiss = (origin: Element): void => {
     focusWorkspaceHeading(origin);
@@ -98,73 +132,14 @@ const useLinkActions = ({
     setDismissed(true);
   };
 
-  return { start, cancel, dismiss };
-};
+  const offered = standing === "missing" && !dismissed;
+  const content = linkContent({ signIn, offered, desktop, dismiss, established });
 
-export const ProviderLinkPrompt = (): JSX.Element => {
-  const router = useRouter();
-  const polling = useAtomValue(providerPolling);
-  const standing = useAtomValue(providerCredentialStanding);
-  const setStanding = useAtomSet(providerCredentialStanding);
-  const [dismissed, setDismissed] = useState(readLinkOfferDismissed);
-  const desktop = useDesktopViewport();
-  const [state, setState] = useState<LinkViewState>({ status: "idle" });
-  const [command] = useState(() => createLinkCommand(router.options.context.webAuthClient));
-  const run = useAtomSet(command);
-
-  const { start, cancel, dismiss } = useLinkActions({
-    state,
-    setState,
-    run,
-    setStanding,
-    setDismissed,
-    polling,
-  });
-
-  if (state.status === "disclosed") {
-    const saved = (origin: Element): void => {
-      focusWorkspaceHeading(origin);
-      Redacted.wipeUnsafe(state.code);
-      setStanding("established");
-      setState({ status: "idle" });
-    };
-
-    return (
-      <ApplicationNotice>
-        <RecoveryCodeDisclosure code={state.code} onSaved={saved} />
-      </ApplicationNotice>
-    );
-  }
-
-  if (state.status === "linked") {
-    const acknowledged = (origin: Element): void => {
-      focusWorkspaceHeading(origin);
-      setState({ status: "idle" });
-    };
-
-    return (
-      <ApplicationNotice>
-        <AlreadyLinked onAcknowledged={acknowledged} />
-      </ApplicationNotice>
-    );
-  }
-
-  if (standing !== "missing" || dismissed || Option.isNone(polling)) return <></>;
-
-  if (desktop) {
-    return (
-      <LinkOfferControl
-        status={state.status}
-        onStart={start}
-        onCancel={cancel}
-        onDismiss={dismiss}
-      />
-    );
-  }
+  if (content === null) return <></>;
 
   return (
-    <ApplicationNotice>
-      <LinkOffer status={state.status} onStart={start} onCancel={cancel} onDismiss={dismiss} />
-    </ApplicationNotice>
+    <div className="contents" ref={mounted}>
+      {content}
+    </div>
   );
 };

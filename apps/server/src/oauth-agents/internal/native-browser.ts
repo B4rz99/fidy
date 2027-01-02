@@ -1,31 +1,23 @@
 import { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
-import { Clock, DateTime, Effect, Option, Redacted, Schema } from "effect";
-import { Hex } from "effect/encoding";
-import { OAuthConnectionId } from "~/oauth-agents/model.pure";
+import { Clock, Effect, Option, Schema } from "effect";
 import { UserId } from "~/identity/model.pure";
-import {
-  isReviewedOAuthExpiration,
-  oauthAuthorizationCodeExpiresAt,
-} from "~/oauth-agents/decisions.pure";
-import { grantOAuthConsent } from "~/consent/operations";
-import { OAuthConnected, oauthIssuer, oauthPaths } from "~/oauth-agents/declarations";
-import { PATScopes } from "~/tokens/model.pure";
+import { requestedScopes } from "~/oauth-agents/decisions.pure";
+import { OAuthConnected, OAuthReviewChoice, oauthPaths } from "~/oauth-agents/declarations";
 import {
   boundSecuritySessionLookup,
   boundSessionLookup,
   readBoundWebSessionProof,
   resolveBoundCanonicalWebSession,
 } from "~/web-session/web-session";
-import { newId, newSecret, secretDigest } from "~/secret-material/secret-material";
 import { withStoreCapacity } from "~/runtime/sqlite/sqlite";
-import { BootstrapUnavailable } from "~/oauth-agents/oauth-agents-contract";
+import type { OAuthApprover, ProveProviderApproval } from "~/oauth-agents/oauth-agents-contract";
 import { projectReview, readReference } from "./review";
-import { grantStatement } from "./approval";
-import { invalidRequest, isResponse, requestedScopes } from "./bootstrap";
+import { approveOAuthReview, signedInApprover } from "./approval";
+import { decodePayload, invalidRequest } from "./bootstrap";
 import { oauthResponse } from "./response";
 import { type Directory, FrozenReview, register } from "./native-registration";
-
 import { admitUserOAuth } from "./native-admission";
+import { RoutedOAuthApproval, oauthProviderApprovalUrl } from "~/directory/directory-contract";
 
 type Proof = Awaited<ReturnType<typeof readBoundWebSessionProof>>;
 
@@ -75,83 +67,74 @@ type BrowserInput = {
   directory: Directory;
   owns: (id: string) => boolean;
   origin: string;
+  proveProvider: ProveProviderApproval;
 };
 
-const prepareBrowser = Effect.fn(function* (input: BrowserInput) {
-  if (input.request.headers.get("origin") !== input.origin) {
-    return oauthResponse({ body: { error: "forbidden_origin" }, status: 403 });
-  }
+type BrowserSession = Readonly<{ id: string; user_id: UserId }>;
 
-  const proof = yield* Effect.tryPromise(() => readBoundWebSessionProof(input.request));
+const approvalRefusals = {
+  ReviewNotApprovable: () => Effect.succeed(invalidRequest()),
+  ProcessingConsentInactive: () =>
+    Effect.succeed(oauthResponse({ body: { error: "consent_withdrawn" }, status: 400 })),
+  ApproverRefused: () => Effect.succeed(invalidRequest()),
+  ApprovalUnavailable: () =>
+    Effect.succeed(oauthResponse({ body: { error: "temporarily_unavailable" }, status: 503 })),
+} as const;
 
-  const session = yield* oauthSession({
-    proof,
-    owns: input.owns,
-    fresh: true,
-    requireConsent: true,
+const connectReview = Effect.fn(function* (
+  choice: OAuthReviewChoice,
+  approver: OAuthApprover,
+  directory: Directory
+) {
+  const connected = yield* approveOAuthReview({ choice, approver, directory });
+
+  return oauthResponse({
+    body: yield* Schema.encodeEffect(OAuthConnected)(connected),
+    status: 200,
+  });
+});
+
+const connectProviderApproval = Effect.fn(function* (input: BrowserInput) {
+  const approval = yield* decodePayload({
+    request: input.request,
+    schema: RoutedOAuthApproval,
+    onExcessProperty: "error",
   });
 
-  if (Option.isNone(session)) return denied();
+  const approver = yield* input.proveProvider({
+    handoff: approval.handoff,
+    pairing: approval.provider,
+    requestId: approval.choice.requestId,
+  });
 
-  if (!(yield* admitUserOAuth.pipe(withStoreCapacity("growth")))) {
-    return oauthResponse({ body: { error: "slow_down" }, status: 429 });
-  }
+  return yield* connectReview(approval.choice, approver, input.directory);
+}, Effect.catchTags(approvalRefusals));
 
-  const url = new URL(input.request.url),
-    query = url.searchParams;
+const connectSignedIn = Effect.fn(
+  function* (input: BrowserInput, session: BrowserSession) {
+    const { choice } = yield* decodePayload({
+      request: input.request,
+      schema: Schema.Struct({ choice: OAuthReviewChoice }),
+      onExcessProperty: "error",
+    });
 
-  if (new Set(query.keys()).size !== Array.from(query.keys()).length) return invalidRequest();
-  const choice = yield* readReference(input.request);
-  const user = session.value.user_id;
-
-  const frozen = yield* register(
-    input.directory,
-    { action: "bind", user, requestId: choice.requestId },
-    FrozenReview
-  );
-
-  if (Option.isNone(frozen)) return invalidRequest();
-  const { request_json: pending, metadata_json: client, expires_at_ms: deadline } = frozen.value;
-
-  const finish = register(
-    input.directory,
-    { action: "finish", user, requestId: choice.requestId },
-    Schema.Boolean
-  ).pipe(Effect.tapError(Effect.logDebug), Effect.ignore);
-
-  const scopes = requestedScopes(Option.fromUndefinedOr(pending.scope));
-
-  if (Option.isNone(scopes)) return invalidRequest();
-  const active = activeReview({ proof, owns: input.owns, user, deadline, choice, pending });
-
-  return {
-    url,
-    choice,
-    user,
-    session: session.value,
-    active,
-    finish,
-    scopes: scopes.value,
-    client,
-    pending,
-    deadline,
-  };
-});
+    return yield* connectReview(choice, signedInApprover(session), input.directory);
+  },
+  Effect.catchTags({ ...approvalRefusals, ApproverRefused: () => Effect.succeed(denied()) })
+);
 
 const activeReview = Effect.fn(function* ({
   proof,
   owns,
   user,
-  deadline,
-  choice,
-  pending,
+  requestId,
+  review,
 }: {
   proof: Proof;
   owns: BrowserInput["owns"];
   user: UserId;
-  deadline: number;
-  choice: Effect.Success<ReturnType<typeof readReference>>;
-  pending: (typeof FrozenReview.Type)["request_json"];
+  requestId: string;
+  review: typeof FrozenReview.Type;
 }) {
   const sql = yield* SqliteClient;
   const current = yield* Clock.currentTimeMillis;
@@ -163,185 +146,134 @@ const activeReview = Effect.fn(function* ({
     requireConsent: true,
   });
 
-  if (Option.isNone(live) || live.value.user_id !== user || deadline <= current) return false;
-  yield* sql`INSERT INTO oauth_review_requests(id,client_id,user_id,state,expires_at_ms) VALUES(${choice.requestId},${pending.client_id},${user},'pending',${deadline}) ON CONFLICT(id) DO NOTHING`;
+  if (Option.isNone(live) || live.value.user_id !== user || review.expires_at_ms <= current) {
+    return false;
+  }
+
+  yield* sql`INSERT INTO oauth_review_requests(id,client_id,user_id,state,expires_at_ms) VALUES(${requestId},${review.request_json.client_id},${user},'pending',${review.expires_at_ms}) ON CONFLICT(id) DO NOTHING`;
 
   return (
-    (yield* sql`SELECT 1 FROM oauth_review_requests WHERE id=${choice.requestId} AND user_id=${user} AND state='pending' AND expires_at_ms>${current}`)
+    (yield* sql`SELECT 1 FROM oauth_review_requests WHERE id=${requestId} AND user_id=${user} AND state='pending' AND expires_at_ms>${current}`)
       .length === 1
   );
 });
 
-type ReviewContext = Exclude<Effect.Success<ReturnType<typeof prepareBrowser>>, Response>;
+const anonymousReview = Effect.fn(function* (directory: Directory, requestId: string) {
+  const frozen = yield* register(directory, { action: "inspect", requestId }, FrozenReview);
 
-const inspectReview = Effect.fn(function* ({
-  url,
-  choice,
-  active,
-  finish,
-  pending,
-  client,
-  deadline,
-  scopes,
-}: ReviewContext) {
+  if (Option.isNone(frozen)) return invalidRequest();
+  const review = frozen.value;
+  const scopes = requestedScopes(Option.fromUndefinedOr(review.request_json.scope));
+
+  if (Option.isNone(scopes)) return invalidRequest();
+
+  return yield* projectReview({
+    review,
+    requestId,
+    scopes: scopes.value,
+    current: yield* Clock.currentTimeMillis,
+    visitor: "unknown",
+  }).pipe(withStoreCapacity("growth"));
+});
+
+const signedInReview = Effect.fn(function* ({
+  input,
+  cancelling,
+  proof,
+  requestId,
+  user,
+}: Readonly<{
+  input: BrowserInput;
+  cancelling: boolean;
+  proof: Proof;
+  requestId: string;
+  user: UserId;
+}>) {
+  const { directory, owns } = input;
+  const frozen = yield* register(directory, { action: "bind", user, requestId }, FrozenReview);
+
+  if (Option.isNone(frozen)) return invalidRequest();
+  const review = frozen.value;
+  const scopes = requestedScopes(Option.fromUndefinedOr(review.request_json.scope));
+
+  if (Option.isNone(scopes)) return invalidRequest();
   const sql = yield* SqliteClient;
 
-  return yield* Effect.gen(function* () {
-    if (!(yield* active)) return invalidRequest();
+  const finish = register(directory, { action: "finish", user, requestId }, Schema.Boolean).pipe(
+    Effect.tapError(Effect.logDebug),
+    Effect.ignore
+  );
 
-    if (url.pathname === oauthPaths.cancel) {
-      yield* sql`UPDATE oauth_review_requests SET state='cancelled' WHERE id=${choice.requestId}`;
+  return yield* Effect.gen(function* () {
+    if (!(yield* activeReview({ proof, owns, user, requestId, review }))) return invalidRequest();
+
+    if (cancelling) {
+      yield* sql`UPDATE oauth_review_requests SET state='cancelled' WHERE id=${requestId}`;
 
       return oauthResponse({ body: { cancelled: true }, status: 200 });
     }
 
     return yield* projectReview({
-      row: {
-        request_json: yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(pending),
-        metadata_json: yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(client),
-        expires_at_ms: DateTime.makeUnsafe(deadline),
-      },
-      requestId: choice.requestId,
-      scopes,
+      review,
+      requestId,
+      scopes: scopes.value,
       current: yield* Clock.currentTimeMillis,
+      visitor: "signed-in-user",
     });
   }).pipe(
     withStoreCapacity("growth"),
-    Effect.tap((response) =>
-      url.pathname === oauthPaths.cancel && response.ok ? finish : Effect.void
-    )
+    Effect.tap((response) => (cancelling && response.ok ? finish : Effect.void))
   );
 });
 
-type ApprovedChoice = Extract<ReviewContext["choice"], { scopes: unknown }>;
-
-const reserveGrant = Effect.fn(function* ({
-  directory,
-  user,
-  choice,
-  active,
-}: {
-  directory: Directory;
-  user: UserId;
-  choice: ApprovedChoice;
-  active: ReviewContext["active"];
-}) {
-  const current = yield* Clock.currentTimeMillis;
-  const expiresAt = DateTime.toEpochMillis(choice.expiresAt);
-
-  const reviewed = (time: number): boolean =>
-    isReviewedOAuthExpiration({
-      current: time,
-      reviewedAt: DateTime.toEpochMillis(choice.reviewedAt),
-      expiresAt,
-      lifetimeDays: choice.lifetimeDays,
-    });
-
-  if (!reviewed(current) || !(yield* active.pipe(withStoreCapacity("growth")))) {
-    return invalidRequest();
+const admitRequest = Effect.fn(function* (url: URL) {
+  if (!(yield* admitUserOAuth.pipe(withStoreCapacity("growth")))) {
+    return Option.some(oauthResponse({ body: { error: "slow_down" }, status: 429 }));
   }
 
-  const connectionId = OAuthConnectionId.make(newId()),
-    code = yield* newSecret;
+  const keys = Array.from(url.searchParams.keys());
 
-  const digest = yield* secretDigest({ purpose: "oauth-code", value: code });
-  const codeExpires = oauthAuthorizationCodeExpiresAt(current);
-
-  const route = yield* register(
-    directory,
-    {
-      action: "reserve",
-      user,
-      connection: connectionId,
-      operation: choice.requestId,
-      routes: [
-        { kind: "code", digest: Hex.encode(digest), record: connectionId, expires: codeExpires },
-      ],
-    },
-    Schema.Boolean
-  );
-
-  if (Option.isNone(route)) return yield* new BootstrapUnavailable({ cause: Option.none() });
-  const scopesJson = yield* Schema.encodeEffect(Schema.fromJsonString(PATScopes))(choice.scopes);
-
-  return { connectionId, code, digest, codeExpires, reviewed, expiresAt, scopesJson };
+  return new Set(keys).size === keys.length ? Option.none() : Option.some(invalidRequest());
 });
 
-const connectReview = Effect.fn(function* (
-  review: ReviewContext,
-  choice: ApprovedChoice,
-  directory: Directory
-) {
-  const { user, session, active, finish, pending, client } = review;
-  const reserved = yield* reserveGrant({ directory, user, choice, active });
+const handleBrowser = Effect.fn(function* (input: BrowserInput) {
+  const { request, owns } = input;
 
-  if (isResponse(reserved)) return reserved;
-  const { connectionId, code, digest, codeExpires, reviewed, expiresAt, scopesJson } = reserved;
-  const sql = yield* SqliteClient;
+  if (request.headers.get("origin") !== input.origin) {
+    return oauthResponse({ body: { error: "forbidden_origin" }, status: 403 });
+  }
 
-  return yield* Effect.gen(function* () {
-    const now = yield* Clock.currentTimeMillis;
+  const proof = yield* Effect.tryPromise(() => readBoundWebSessionProof(request));
+  const url = new URL(request.url);
+  const connecting = url.pathname === oauthPaths.connect;
+  const reviewing = request.method === "GET" && url.pathname === oauthPaths.review;
+  const session = yield* oauthSession({ proof, owns, fresh: true, requireConsent: !connecting });
 
-    if (!reviewed(now) || codeExpires <= now || !(yield* active)) return invalidRequest();
+  if (Option.isNone(session) && !reviewing) return denied();
+  const refusal = yield* admitRequest(url);
 
-    const add = grantStatement({
-      input: { current: now, session, pending, client, choice },
-      material: { connectionId, scopesJson, expiresAt, digest },
-    });
+  if (Option.isSome(refusal)) return refusal.value;
 
-    if ((yield* sql.unsafe(add.sql + " RETURNING id", add.params)).length !== 1) {
-      return invalidRequest();
-    }
+  if (Option.isNone(session)) {
+    return yield* anonymousReview(input.directory, (yield* readReference(request)).requestId);
+  }
 
-    const evidence = grantOAuthConsent({
-      id: newId(),
-      connectionId,
-      session,
-      current: now,
-      scopes: choice.scopes,
-      expiresAt,
-    });
+  if (connecting) return yield* connectSignedIn(input, session.value);
 
-    if ((yield* sql.unsafe(evidence.sql + " RETURNING id", evidence.params)).length !== 1) {
-      return yield* new BootstrapUnavailable({ cause: Option.none() });
-    }
-
-    yield* sql`UPDATE oauth_connections SET code_digest=${digest},code_challenge=${pending.code_challenge},code_expires_at_ms=${codeExpires} WHERE id=${connectionId}`;
-    yield* sql`UPDATE oauth_review_requests SET state='connected' WHERE id=${choice.requestId}`;
-    const callback = new URL(pending.redirect_uri);
-    callback.searchParams.set("code", Redacted.value(code));
-    callback.searchParams.set("iss", oauthIssuer);
-
-    if (pending.state !== undefined) callback.searchParams.set("state", pending.state);
-
-    return oauthResponse({
-      body: yield* Schema.encodeEffect(OAuthConnected)({ connectionId, callback: callback.href }),
-      status: 200,
-    });
-  }).pipe(
-    withStoreCapacity("growth"),
-    Effect.tap((response) => (response.ok ? finish : Effect.void))
-  );
+  return yield* signedInReview({
+    input,
+    cancelling: url.pathname === oauthPaths.cancel,
+    proof,
+    requestId: (yield* readReference(request)).requestId,
+    user: session.value.user_id,
+  });
 });
 
 export const nativeOAuthBrowser = Effect.fn(
-  function* (input: BrowserInput) {
-    const context = yield* prepareBrowser(input);
-
-    if (isResponse(context)) return context;
-
-    if (context.url.pathname === oauthPaths.review || context.url.pathname === oauthPaths.cancel) {
-      return yield* inspectReview(context);
-    }
-
-    const { choice, scopes } = context;
-
-    if (!("scopes" in choice) || !choice.scopes.every((scope) => scopes.includes(scope))) {
-      return invalidRequest();
-    }
-
-    return yield* connectReview(context, choice, input.directory);
-  },
+  (input: BrowserInput) =>
+    input.request.url === oauthProviderApprovalUrl
+      ? connectProviderApproval(input)
+      : handleBrowser(input),
   Effect.tapError(Effect.logDebug),
   Effect.catchTags({
     BootstrapInvalid: () => Effect.succeed(invalidRequest()),

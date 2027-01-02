@@ -5,7 +5,7 @@ import { FetchHttpClient } from "effect/http";
 import { HttpApiClient } from "effect/http-api";
 import { afterEach, expect, it, vi } from "vitest";
 import { settlePairing } from "@/browser/pairing-redemption";
-import { pairingProof, whenAdmitted } from "@/browser/provider-popup";
+import { pairingProof, whenAdmitted } from "@/browser/pairing-proof";
 import { readEmailVerificationCode } from "@/features/browser-login/email-code";
 import { browserClientLayer } from "@/transport/browser-client-layer";
 import {

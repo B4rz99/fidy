@@ -7,6 +7,10 @@ bun run test:ci-tools
 bun run --cwd apps/server test:cloudflare src/oauth-agents
 ```
 
+The pinned-host production journey for #2539 is `production-journey.ts`. Follow
+[Host matrix launch checks](../../docs/operations/host-matrix-checks.md), run it only against the
+operator-approved synthetic namespace, and never upload the `*-private.json` files.
+
 The local confirmation bridge uses `native-confirmation-hosts.ts`; it never runs Production OAuth.
 See the opt-in instructions in the owning confirmation test.
 

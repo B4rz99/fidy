@@ -308,7 +308,7 @@ const settlePhoto = Effect.fn(function* (
   });
 
   if (Option.isSome(photo.endpoint)) {
-    yield* answerPhoto({ ...photo, answer, storage });
+    yield* answerPhoto({ ...photo, answer });
   }
 
   yield* preserveStoreAlarm(storage, current);

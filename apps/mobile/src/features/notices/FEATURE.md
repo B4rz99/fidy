@@ -9,9 +9,10 @@
   "Nuevo" label until the list closes. They can be read again until the server's retention ends.
 - The server keeps one seen state for the app, WhatsApp and agents. What WhatsApp confirmed it delivered is not new here,
   and what is seen here before WhatsApp sends it is not sent there.
-- Six kinds are listed: `Welcome`, `ForwardingAddress`, `ManualForwardOutcome`, `UnsupportedSender`,
-  `GmailForwardingVerified` and `ProviderLinkReminder`. The others only answer a WhatsApp message.
-  Email that arrives by automatic forwarding produces none.
+- Ten kinds are listed: `Welcome`, `ForwardingAddress`, `ManualForwardOutcome`, `UnsupportedSender`,
+  `GmailForwardingVerified`, `ProviderLinkReminder`, `SupportedSendersChanged`, `OAuthConnectionExpiring`,
+  `TrialPeriodEnding` and `CaptureNeedsReview`. The others only concern WhatsApp itself.
+  Email that arrives by automatic forwarding produces one only when it needs review.
 - Notices are read when a WebSession starts, on every change of screen, on coming back to Fidy or
   unlocking it, after an answer of Asistente, and on refreshing Asistente. A read that fails keeps the
   Notices already shown, and the list says "No pudimos actualizar tus avisos.".

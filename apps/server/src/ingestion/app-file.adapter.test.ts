@@ -763,11 +763,11 @@ describe("a photo from the app", () => {
         body: { data: [{ counterparty: "Café Uno" }] },
       });
       expect(journey.buckets.statements.objects.size).toBe(1);
-      expect(user.rows("SELECT 1 FROM whatsapp_notices")).toEqual([]);
+      expect(user.rows("SELECT 1 FROM notices")).toEqual([]);
 
       yield* user.whatsApp({ type: "image", image: { id: "media_photo_receipt" } });
       yield* journey.settle;
-      expect(user.rows("SELECT kind FROM whatsapp_notices")).toEqual([{ kind: "PhotoOutcome" }]);
+      expect(user.rows("SELECT kind FROM notices")).toEqual([{ kind: "PhotoOutcome" }]);
     })
   );
 
@@ -988,14 +988,16 @@ const accessToken = Effect.fn(function* (journey: Journey, user: InProcessUser) 
     "callback",
     user.browser(oauthPaths.connect, {
       body: {
-        requestId,
-        scopes: ["read", "write"],
-        lifetimeDays: 7,
-        reviewedAt,
-        expiresAt: DateTime.makeUnsafe(reviewedAt).pipe(
-          DateTime.add({ days: 7 }),
-          DateTime.formatIso
-        ),
+        choice: {
+          requestId,
+          scopes: ["read", "write"],
+          lifetimeDays: 7,
+          reviewedAt,
+          expiresAt: DateTime.makeUnsafe(reviewedAt).pipe(
+            DateTime.add({ days: 7 }),
+            DateTime.formatIso
+          ),
+        },
       },
     })
   );

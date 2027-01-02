@@ -4,7 +4,7 @@ import { Deferred, Effect, Schema } from "effect";
 import type { Miniflare } from "miniflare";
 import { afterEach, expect, vi } from "vitest";
 import { webSignupDisclosure, webSignupOffer } from "~/consent/operations";
-import { ownerCheckUrl } from "~/maintenance/maintenance-contract";
+import { maintenanceName, ownerCheckUrl } from "~/maintenance/maintenance-contract";
 import { ProviderBrowserProof } from "~/provider-authentication/declarations";
 import { browser } from "~/test-support/browser-bootstrap.test-fixture";
 import {
@@ -18,7 +18,7 @@ import {
   bootstrapCompleteUrl,
   directoryName,
   handoffCancelUrl,
-  reserveRecoveryUrl,
+  handoffInspectUrl,
 } from "./directory-contract";
 
 const instant = 1_700_000_000_000;
@@ -76,6 +76,7 @@ type Answer = Effect.Effect<Reply>;
 
 type Fleet = Readonly<{
   directory: InProcessUser;
+  maintenance: InProcessUser;
   user: (id: string) => InProcessUser;
   send: (path: string, init: RequestInit) => Answer;
   post: (path: string, data: unknown) => Answer;
@@ -184,6 +185,7 @@ const openFleet = Effect.sync((): Fleet => {
 
   return {
     directory,
+    maintenance: owners.MAINTENANCE.getByName(maintenanceName),
     user,
     send,
     post,
@@ -374,10 +376,10 @@ it.effect("frees a subject for another signup only when its failed reservation i
     const fleet = yield* openFleet;
     const failed = yield* fleet.verified("ana");
     const competing = yield* fleet.verified("ana");
-    const reservation = interrupt(fleet.directory, "INSERT ON recovery_routes");
+    const registration = interrupt(fleet.maintenance, "INSERT ON lifetime_registry");
 
     expect((yield* fleet.complete(failed)).status).toBe(503);
-    reservation.repair();
+    registration.repair();
     const owner = yield* fleet.ownerOf(failed);
     const commit = interrupt(owner, "INSERT ON backup_recovery_credentials");
     expect((yield* fleet.complete(failed)).status).toBe(503);
@@ -413,23 +415,25 @@ it.effect("recovers the acknowledgement of a committed User through cancellation
 it.effect.each([
   {
     settlement: "forgets an interrupted signup",
-    event: "INSERT ON recovery_routes",
+    store: "maintenance" as const,
+    event: "INSERT ON lifetime_registry",
     remaining: [],
     kept: [{ users: 0, evidence: 0 }],
     next: created,
   },
   {
     settlement: "keeps the User whose signup reply was lost",
-    event: "UPDATE OF established ON provider_routes",
+    store: "directory" as const,
+    event: "INSERT ON recovery_routes",
     remaining: [{ subject: "ana", established: 1 }],
     kept: [{ users: 1, evidence: 1 }],
     next: { status: "approved" },
   },
-])("$settlement once its pairing expires", ({ event, remaining, kept, next }) =>
+])("$settlement once its pairing expires", ({ store, event, remaining, kept, next }) =>
   Effect.gen(function* () {
     const fleet = yield* openFleet;
     const signup = yield* fleet.verified("ana");
-    const interruption = interrupt(fleet.directory, event);
+    const interruption = interrupt(fleet[store], event);
     expect((yield* fleet.complete(signup)).status).toBe(503);
     interruption.repair();
     const owner = yield* fleet.ownerOf(signup);
@@ -459,10 +463,35 @@ it.effect.each([
   })
 );
 
+it.effect("lets a User whose signup lost its recovery route rotate the BackupRecoveryCode", () =>
+  Effect.gen(function* () {
+    const fleet = yield* openFleet;
+    const signup = yield* fleet.verified("ana");
+    const interruption = interrupt(fleet.directory, "INSERT ON recovery_routes");
+    expect((yield* fleet.complete(signup)).status).toBe(503);
+    interruption.repair();
+    expect((yield* fleet.complete(signup)).body).toEqual({ status: "approved" });
+
+    const { cookie } = yield* fleet.redeem(signup.proof);
+    const owner = yield* fleet.ownerOf(signup);
+    const [{ id: session }] = yield* sessionOf(rowsOf(owner, "SELECT id FROM web_sessions"));
+
+    expect(
+      yield* fleet.send("/recovery/backup-code/rotate", {
+        method: "POST",
+        headers: { cookie, origin, "fidy-session-binding": session },
+      })
+    ).toMatchObject({
+      status: 200,
+      body: { data: { status: "rotated", backupRecoveryCode: anyCode } },
+    });
+  })
+);
+
 it.effect.each([
   {
     outcome: "cancelled",
-    during: reserveRecoveryUrl,
+    during: handoffInspectUrl,
     completion: 400,
     retry: 400,
     users: 0,
@@ -551,7 +580,7 @@ it.effect("slows down early polls and locks only the pairing that saw five wrong
 
 const storageOf =
   (runtime: Miniflare) =>
-  (owner: "Directory" | "UserStore", name: string) =>
+  (owner: "Directory" | "Maintenance" | "UserStore", name: string) =>
   (sql: string, ...bindings: ReadonlyArray<string | number>): Effect.Effect<unknown> =>
     native(() => runtime.unsafeGetDurableObjectStorage("core", owner, { name })).pipe(
       Effect.flatMap((storage) => native(() => storage.exec(sql, ...bindings)))
@@ -575,11 +604,12 @@ const raceCancellation = Effect.fnUntraced(function* (runtime: Miniflare, subjec
     )
   );
 
-  yield* directory(
-    "CREATE TRIGGER interrupted BEFORE INSERT ON recovery_routes BEGIN SELECT RAISE(ABORT,'interrupted'); END"
+  const maintenance = storageOf(runtime)("Maintenance", maintenanceName);
+  yield* maintenance(
+    "CREATE TRIGGER interrupted BEFORE INSERT ON lifetime_registry BEGIN SELECT RAISE(ABORT,'interrupted'); END"
   );
   expect((yield* complete).status).toBe(503);
-  yield* directory("DROP TRIGGER interrupted");
+  yield* maintenance("DROP TRIGGER interrupted");
 
   const [{ outcome }] = yield* Effect.all([cancel, complete], { concurrency: 2 });
   const retry = yield* complete;

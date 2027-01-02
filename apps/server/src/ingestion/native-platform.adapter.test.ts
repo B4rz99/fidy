@@ -33,8 +33,12 @@ import {
   settledRows,
   workflowReaches,
 } from "~/test-support/user-store.test-fixture";
-import { generateDkimKey, signDkim } from "./dkim-signing.test-fixture";
-import { manualForward, providerRequests, publishKey } from "./forwarding-journey.test-fixture";
+import { generateDkimKey, signDkim } from "~/test-support/dkim-signing.test-fixture";
+import {
+  manualForward,
+  providerRequests,
+  publishKey,
+} from "~/test-support/forwarding-journey.test-fixture";
 import { type StatementCoordinatorActivity, localSampleReviewUrl } from "./ingestion-contract";
 import { type SampleReviewCommand, SampleReviewResult, StatementSubmissionId } from "./model.pure";
 

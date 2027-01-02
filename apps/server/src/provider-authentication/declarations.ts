@@ -3,6 +3,7 @@ import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/ht
 import { BrowserLoginPairingId, BrowserLoginPrivateVerifier } from "~/browser-login/model.pure";
 import { BackupRecoveryCode } from "~/recovery/model.pure";
 import { PolicyUrl } from "~/consent/model.pure";
+import { OAuthRequestId } from "~/oauth-agents/declarations";
 
 const maximumRevisionLength = 128;
 
@@ -15,10 +16,6 @@ const limitedStatus = 429;
 export const providerLinkStaleStatus = 403;
 
 export const providerLinkConflictStatus = 409;
-
-export const AuthenticationProvider = Schema.Literals(["google", "microsoft", "apple"]);
-
-export type AuthenticationProvider = typeof AuthenticationProvider.Type;
 
 export const SheetProvider = Schema.Literals(["google", "microsoft"]);
 
@@ -92,6 +89,8 @@ export const appProviderTicketParameter = "ticket";
 
 export const appProviderReturnParameter = "proof";
 
+export { AuthenticationProvider } from "~/identity/model.pure";
+
 export const ProviderBrowserProof = Schema.Struct({
   pairingId: BrowserLoginPairingId,
   privateVerifier: BrowserLoginPrivateVerifier,
@@ -111,6 +110,12 @@ const StartProviderSignup = Schema.Struct({
 
 export const StartProviderAuthentication = Schema.Union([
   StartProviderSignup,
+  Schema.Struct({
+    ...ProviderBrowserProof.fields,
+    intent: Schema.Literal("oauth"),
+    consentRevision: Schema.String.check(Schema.isMaxLength(maximumRevisionLength)),
+    requestId: OAuthRequestId,
+  }),
   Schema.Struct({
     ...ProviderBrowserProof.fields,
     intent: Schema.Literals(["login", "link"]),
@@ -165,7 +170,7 @@ export const StartedAppProviderAuthentication = Schema.Struct({
 
 export const ProviderCompletion = Schema.Union([
   Schema.Struct({
-    status: Schema.Literal("created"),
+    status: Schema.Literals(["created", "disclosed"]),
     backupRecoveryCode: Schema.RedactedFromValue(BackupRecoveryCode),
   }),
   Schema.Struct({ status: Schema.Literal("approved") }),

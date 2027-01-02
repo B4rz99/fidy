@@ -110,7 +110,7 @@ const startPayload = (
 const recoveryCodeOf = (
   completion: ProviderCompletion
 ): Option.Option<Redacted.Redacted<BackupRecoveryCode>> =>
-  completion.status === "created" ? Option.some(completion.backupRecoveryCode) : Option.none();
+  completion.status === "approved" ? Option.none() : Option.some(completion.backupRecoveryCode);
 
 const refusedOrUncertain = (cause: unknown): Effect.Effect<never, SessionFailure> =>
   isRefusal(cause) && cause.status === "invalid"

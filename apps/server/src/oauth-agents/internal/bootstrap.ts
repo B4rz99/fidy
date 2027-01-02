@@ -1,13 +1,12 @@
-import { type BootstrapUnavailable } from "~/oauth-agents/oauth-agents-contract";
+import type { BootstrapUnavailable } from "~/oauth-agents/oauth-agents-contract";
 import { Data, Effect, Option, Schema } from "effect";
 import { OAuthRegistration } from "~/oauth-agents/declarations";
-import { PATScopes } from "~/tokens/model.pure";
 import { RequestBodyPolicy } from "~/http/http-contract";
 import { readBoundedRequestBody } from "~/http/http";
 import { newId } from "~/secret-material/secret-material";
 import { oauthResponse as jsonResponse } from "./response";
 
-const policy = Schema.decodeSync(RequestBodyPolicy)({
+export const oauthBodyPolicy = Schema.decodeSync(RequestBodyPolicy)({
   maximumBytes: 16384,
   deadlineMilliseconds: 3000,
 });
@@ -40,7 +39,7 @@ export const decodePayload = <Payload extends Schema.ConstraintDecoder<unknown>>
       return yield* Effect.fail(undefined);
     }
 
-    const bytes = yield* readBoundedRequestBody(input.request, policy);
+    const bytes = yield* readBoundedRequestBody(input.request, oauthBodyPolicy);
 
     const text = yield* Effect.try({
       try: () => new TextDecoder("utf-8", { fatal: true }).decode(bytes),
@@ -116,15 +115,4 @@ export const registeredRedirect = ({
   callback.port = original.port;
 
   return callback.href === registered;
-};
-
-export const requestedScopes = (scope: Option.Option<string>): Option.Option<PATScopes> => {
-  const scopes = Option.match(scope, {
-    onNone: () => ["read"],
-    onSome: (value) => value.split(" "),
-  });
-
-  if (new Set(scopes).size !== scopes.length) return Option.none();
-
-  return Schema.decodeUnknownOption(PATScopes)(scopes);
 };

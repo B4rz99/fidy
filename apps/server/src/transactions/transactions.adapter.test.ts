@@ -8,6 +8,7 @@ import {
   type Fault,
   type Fields,
   type LocalUser,
+  type RefusalFacts,
   type Reply,
   type StoredRow,
   at,
@@ -1605,6 +1606,14 @@ const absent = ["not_found", "Transaction unavailable."] as const;
 
 const rejected = (message: string): readonly [string, string] => ["validation_failed", message];
 
+const rejectedRule = (message: string): RefusalFacts => [
+  ...rejected(message),
+  {
+    tool: "categories.listKeywordRules",
+    hint: "List keyword rules to choose one you can change.",
+  },
+];
+
 const sameTarget = rejected("Two children address the same retained target.");
 
 const sameCallId = rejected("Each child needs its own callId.");
@@ -1613,11 +1622,7 @@ const unreadableChild = rejected("Invalid canonical child input.");
 
 const ineligibleChild = rejected("Each child must identify one eligible mutation and its inputs.");
 
-type ChildRefusal = readonly [
-  children: ReadonlyArray<Child>,
-  index: number,
-  error: readonly [code: string, message: string],
-];
+type ChildRefusal = readonly [children: ReadonlyArray<Child>, index: number, error: RefusalFacts];
 
 const refusesBatches = (
   user: LocalUser,
@@ -1842,7 +1847,7 @@ it.live("refuses children that collide on a callId, record or keyword at the lat
       [[rules.update(rule, "te"), capture, rules.remove(rule)], 2, sameTarget],
       [[memories.revise(memory, "gasto"), capture, memories.forget(memory)], 2, sameTarget],
       [[capture, rules.create("Panadería"), rules.create("PANADERIA")], 2, sameTarget],
-      [[rules.remove(rule), capture, rules.create("CAFÉ")], 2, rejected(duplicate)],
+      [[rules.remove(rule), capture, rules.create("CAFÉ")], 2, rejectedRule(duplicate)],
     ]);
     yield* each([capture, memories.remember("otra")], (later) =>
       refuses(
@@ -1878,12 +1883,12 @@ it.live("counts the keyword rules a batch deletes and creates against capacity",
     const others = [transactions.capture(purchase), memories.remember("no queda")];
 
     yield* refusesBatches(user, [
-      [[...others, ...swap, rules.create("tres")], 5, rejected(full)],
-      [[...others, rules.create("uno"), rules.create("dos")], 3, rejected(full)],
+      [[...others, ...swap, rules.create("tres")], 5, rejectedRule(full)],
+      [[...others, rules.create("uno"), rules.create("dos")], 3, rejectedRule(full)],
     ]);
     yield* commits(user, ...swap);
     yield* refusesBatches(user, [
-      [[rules.create("tres"), rules.remove(transactionId(701))], 0, rejected(full)],
+      [[rules.create("tres"), rules.remove(transactionId(701))], 0, rejectedRule(full)],
     ]);
     yield* commits(user, rules.remove(transactionId(701)), rules.create("tres"));
     expect(user.rows("SELECT count(*) AS rules FROM keyword_rules")).toStrictEqual([

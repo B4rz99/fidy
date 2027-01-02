@@ -10,7 +10,7 @@ import { newId } from "~/secret-material/secret-material";
 import { portfolio } from "./in-process-core.test-fixture";
 import * as fc from "fast-check";
 import emailWorker from "~/workers/email-worker";
-import { manualForward } from "./forwarding-journey.test-fixture";
+import { manualForward } from "~/test-support/forwarding-journey.test-fixture";
 import { type InProcessUser, type Journey, startJourney } from "./in-process-user.test-fixture";
 import { workUrl } from "~/ingestion/internal/email-capture/hops";
 

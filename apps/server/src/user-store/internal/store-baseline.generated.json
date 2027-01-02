@@ -468,6 +468,34 @@
       "id": "readable-notices",
       "checksum": "e9d27c608cb9ec1ded165567d261ca99aec5df849161908c63f6b3c7349168b6",
       "layout": "9d12b52f187a31883ceb7a6a300904004f5c35ff0732edc9f57eeaeeb766e521"
+    },
+    {
+      "owner": "user",
+      "version": 68,
+      "id": "notices",
+      "checksum": "249fe8895f1dd379b76369d33d13da03f4c08b900070975d4abc7924efb389ea",
+      "layout": "8d1d1ddb0725eeb1353d64d0c05de2bd23eec171f24ee9e5ca1d5d5233ea5242"
+    },
+    {
+      "owner": "user",
+      "version": 69,
+      "id": "forwarding-verification-standing",
+      "checksum": "017c38795604cdd7eed7f3c2245e5129138f59adbd5b19adfacc02ee2563714a",
+      "layout": "e5111e07a7c136dcdc04c7ed9545c3fcbf6eafbe85508d5b48938af4be733744"
+    },
+    {
+      "owner": "user",
+      "version": 70,
+      "id": "forwarding-announced-filter-revision",
+      "checksum": "d4e2664ba72df0aec63d989da3a8b6897d8492ed918bba3d35adf6b15fa8a531",
+      "layout": "dffb3e88228d1f14b211c3c6eed4b004c042fe67dcfd4f5c410fb55edd6e1baa"
+    },
+    {
+      "owner": "user",
+      "version": 71,
+      "id": "oauth-approval-generation",
+      "checksum": "2f68bb5ff846a72747799934cf8893c7e567e2d8f2742f7cf9506a5e1c43dfc0",
+      "layout": "71194235b2ee03efdb8dc57382832f4b8eb29d97be10f92d35745d77780eaacf"
     }
   ],
   "statements": [
@@ -509,7 +537,7 @@
     "CREATE TABLE whatsapp_deliveries(user_id TEXT NOT NULL REFERENCES users(id),family TEXT NOT NULL,operation_id TEXT NOT NULL,\n    endpoint TEXT NOT NULL,correlation TEXT NOT NULL,portfolio TEXT NOT NULL,bsuid TEXT NOT NULL,sandbox_phone TEXT,original_deadline_ms INTEGER,\n    content_digest TEXT NOT NULL,route_ready INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL DEFAULT 'staged',started_ms INTEGER,provider_message_id TEXT,delivered_at_ms INTEGER,\n    PRIMARY KEY(user_id,family,operation_id),UNIQUE(endpoint,correlation)) STRICT",
     "CREATE TABLE whatsapp_delivery_status(user_id TEXT NOT NULL,family TEXT NOT NULL,operation_id TEXT NOT NULL,\n    provider_message_id TEXT NOT NULL,outcome TEXT NOT NULL,occurred_ms INTEGER NOT NULL,\n    FOREIGN KEY(user_id,family,operation_id) REFERENCES whatsapp_deliveries(user_id,family,operation_id),\n    PRIMARY KEY(user_id,family,operation_id,provider_message_id,outcome,occurred_ms)) STRICT",
     "CREATE TABLE forwarded_email_receipts(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),deferred_checked_at_ms INTEGER, capacity_slot INTEGER, capacity_generation INTEGER, capacity_claimed INTEGER NOT NULL DEFAULT 0, capacity_settled INTEGER NOT NULL DEFAULT 0, delivery_digest TEXT, object_key TEXT, byte_length INTEGER, received_at_ms INTEGER, expires_at_ms INTEGER, time_zone TEXT, state TEXT, outcome TEXT, outcome_transaction_id TEXT, outcome_review_id TEXT, dispatch_sent_at_ms INTEGER, stage_checked_at_ms INTEGER, forwarding_address_id TEXT, admission TEXT NOT NULL DEFAULT 'automatic' CHECK(admission IN('manual','automatic')), capture_fingerprint TEXT, cleanup_after_ms INTEGER NOT NULL DEFAULT 0) STRICT",
-    "CREATE TABLE forwarding_addresses(id TEXT PRIMARY KEY,user_id TEXT NOT NULL UNIQUE REFERENCES users(id),\n    local_part TEXT NOT NULL UNIQUE, issued_at_ms INTEGER NOT NULL, route_registered INTEGER NOT NULL DEFAULT 0 CHECK(route_registered IN (0,1))) STRICT",
+    "CREATE TABLE forwarding_addresses(id TEXT PRIMARY KEY,user_id TEXT NOT NULL UNIQUE REFERENCES users(id),\n    local_part TEXT NOT NULL UNIQUE, issued_at_ms INTEGER NOT NULL, route_registered INTEGER NOT NULL DEFAULT 0 CHECK(route_registered IN (0,1)), verification_confirmed_at_ms INTEGER, announced_filter_revision TEXT) STRICT",
     "CREATE TABLE recovery_rotations(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),prior_digest TEXT NOT NULL,next_digest TEXT NOT NULL,revision INTEGER NOT NULL,expires_at_ms INTEGER NOT NULL,state TEXT NOT NULL CHECK(state IN ('pending','committed','cancelled'))) STRICT",
     "CREATE TABLE verified_email_credentials(user_id TEXT PRIMARY KEY REFERENCES users(id),normalized_address TEXT NOT NULL UNIQUE,revision INTEGER NOT NULL,verified_at_ms INTEGER NOT NULL) STRICT",
     "CREATE TABLE email_replacements(user_id TEXT PRIMARY KEY REFERENCES users(id),work_id TEXT NOT NULL UNIQUE,session_id TEXT NOT NULL REFERENCES web_sessions(id),prior_key TEXT NOT NULL,revision INTEGER NOT NULL,candidate TEXT NOT NULL,created_at_ms INTEGER NOT NULL,expires_at_ms INTEGER NOT NULL,state TEXT NOT NULL CHECK(state IN ('awaiting_delivery','sending','awaiting_proof','rejected','ambiguous','proven')),public_code TEXT,proof_digest BLOB,wrong_attempts INTEGER NOT NULL DEFAULT 0) STRICT",
@@ -520,7 +548,7 @@
     "CREATE TABLE pat_review_events (id INTEGER PRIMARY KEY,session_id TEXT NOT NULL REFERENCES web_sessions(id),expires_at_ms INTEGER NOT NULL) STRICT",
     "CREATE TABLE oauth_user_admissions(expires_at_ms INTEGER NOT NULL) STRICT",
     "CREATE TABLE oauth_review_requests(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,client_id TEXT NOT NULL,state TEXT NOT NULL,expires_at_ms INTEGER NOT NULL) STRICT",
-    "CREATE TABLE oauth_connections (\n  id TEXT PRIMARY KEY NOT NULL,\n  request_id TEXT NOT NULL UNIQUE,\n  user_id TEXT NOT NULL REFERENCES users(id),\n  client_id TEXT NOT NULL,\n  claimed_client_name TEXT NOT NULL,\n  redirect_uri TEXT NOT NULL,\n  resource TEXT NOT NULL CHECK (resource = 'https://api.fidyapp.com/mcp'),\n  scopes_json TEXT NOT NULL,\n  approved_at_ms INTEGER NOT NULL,\n  expires_at_ms INTEGER NOT NULL CHECK (expires_at_ms > approved_at_ms),\n  revoked_at_ms INTEGER\n, refresh_allowed INTEGER NOT NULL DEFAULT 0 CHECK (refresh_allowed IN (0,1)), code_digest BLOB, code_challenge TEXT, code_expires_at_ms INTEGER, code_consumed_at_ms INTEGER CHECK((code_digest IS NULL AND code_challenge IS NULL AND code_expires_at_ms IS NULL AND code_consumed_at_ms IS NULL) OR (code_digest IS NOT NULL AND (length(code_digest) = 32) AND code_challenge IS NOT NULL AND code_expires_at_ms IS NOT NULL))) STRICT",
+    "CREATE TABLE oauth_connections (\n  id TEXT PRIMARY KEY NOT NULL,\n  request_id TEXT NOT NULL UNIQUE,\n  user_id TEXT NOT NULL REFERENCES users(id),\n  client_id TEXT NOT NULL,\n  claimed_client_name TEXT NOT NULL,\n  redirect_uri TEXT NOT NULL,\n  resource TEXT NOT NULL CHECK (resource = 'https://api.fidyapp.com/mcp'),\n  scopes_json TEXT NOT NULL,\n  approved_at_ms INTEGER NOT NULL,\n  expires_at_ms INTEGER NOT NULL CHECK (expires_at_ms > approved_at_ms),\n  revoked_at_ms INTEGER\n, refresh_allowed INTEGER NOT NULL DEFAULT 0 CHECK (refresh_allowed IN (0,1)), code_digest BLOB, code_challenge TEXT, code_expires_at_ms INTEGER, code_consumed_at_ms INTEGER CHECK((code_digest IS NULL AND code_challenge IS NULL AND code_expires_at_ms IS NULL AND code_consumed_at_ms IS NULL) OR (code_digest IS NOT NULL AND (length(code_digest) = 32) AND code_challenge IS NOT NULL AND code_expires_at_ms IS NOT NULL)), code_generation INTEGER NOT NULL DEFAULT 0) STRICT",
     "CREATE TABLE oauth_credentials (\n kind TEXT NOT NULL CHECK(kind IN ('access','refresh')),\n id TEXT NOT NULL,connection_id TEXT NOT NULL REFERENCES oauth_connections(id),\n user_id TEXT NOT NULL REFERENCES users(id),digest BLOB NOT NULL CHECK(length(digest)=32),issued_at_ms INTEGER NOT NULL,\n expires_at_ms INTEGER NOT NULL CHECK(expires_at_ms>issued_at_ms),consumed_at_ms INTEGER,\n scopes_json TEXT NOT NULL DEFAULT '[\"read\"]',\n access_id TEXT GENERATED ALWAYS AS(CASE WHEN kind='access' THEN id END) VIRTUAL UNIQUE,\n refresh_id TEXT GENERATED ALWAYS AS(CASE WHEN kind='refresh' THEN id END) VIRTUAL UNIQUE,\n replacement_refresh_id TEXT UNIQUE,\n refresh_event_id TEXT UNIQUE,\n refresh_event_row_ref TEXT UNIQUE,\n UNIQUE(user_id,connection_id,refresh_id),\n FOREIGN KEY(user_id,connection_id,replacement_refresh_id) REFERENCES oauth_credentials(user_id,connection_id,refresh_id),\n CHECK(replacement_refresh_id IS NULL OR (kind='refresh' AND user_id IS NOT NULL AND consumed_at_ms IS NOT NULL AND replacement_refresh_id<>id)),\n CHECK((refresh_event_id IS NULL AND refresh_event_row_ref IS NULL) OR (refresh_event_id IS NOT NULL AND refresh_event_row_ref IS NOT NULL AND replacement_refresh_id IS NOT NULL)),\n PRIMARY KEY(kind,id),UNIQUE(kind,digest),CHECK(kind='refresh' OR(user_id IS NOT NULL AND consumed_at_ms IS NULL))\n) STRICT",
     "CREATE TABLE oauth_operation_intents(reference TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),connection_id TEXT NOT NULL REFERENCES oauth_connections(id),operation TEXT NOT NULL,input_json TEXT NOT NULL,input_digest BLOB NOT NULL CHECK(length(input_digest)=32),binding_json TEXT NOT NULL,disclosure_revision TEXT NOT NULL,created_at_ms INTEGER NOT NULL,expires_at_ms INTEGER NOT NULL) STRICT",
     "CREATE TABLE login_email_window(singleton INTEGER PRIMARY KEY CHECK(singleton=1),reset_at_ms INTEGER NOT NULL,used INTEGER NOT NULL CHECK(used BETWEEN 1 AND 5)) STRICT",
@@ -597,7 +625,7 @@
     "CREATE TABLE hosted_whatsapp_waiting(user_id TEXT NOT NULL REFERENCES users(id),portfolio TEXT NOT NULL,message TEXT NOT NULL,bsuid TEXT NOT NULL,endpoint TEXT NOT NULL,occurred_ms INTEGER NOT NULL,kept_ms INTEGER NOT NULL,reply_to TEXT,sandbox_phone TEXT,text TEXT NOT NULL,turn_id TEXT REFERENCES hosted_turns(id) ON DELETE CASCADE, media_id TEXT,PRIMARY KEY(user_id,portfolio,message)) STRICT",
     "CREATE TABLE budgets (\n          id TEXT PRIMARY KEY NOT NULL,\n          user_id TEXT NOT NULL REFERENCES users(id),\n          category_id TEXT NOT NULL REFERENCES categories(id),\n          category_revision TEXT NOT NULL,\n          currency TEXT NOT NULL,cap TEXT NOT NULL,created_at_ms INTEGER NOT NULL,updated_at_ms INTEGER NOT NULL,\n          group_name TEXT NOT NULL,starts_month TEXT,\n          UNIQUE(user_id,id)\n        ) STRICT",
     "CREATE TABLE budget_month_plan_records (\n          kind TEXT NOT NULL CHECK(kind IN ('cap','plan','currency')),\n          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,\n          month TEXT NOT NULL,budget_id TEXT,cap TEXT,currency TEXT,\n          FOREIGN KEY(user_id,budget_id) REFERENCES budgets(user_id,id) ON DELETE CASCADE,\n          CHECK((kind='plan')=(budget_id IS NULL) AND (kind='cap')=(cap IS NOT NULL) AND (kind='currency')=(currency IS NOT NULL))\n        ) STRICT",
-    "CREATE TABLE whatsapp_notices(id TEXT PRIMARY KEY NOT NULL,user_id TEXT NOT NULL REFERENCES users(id),\n  kind TEXT NOT NULL CHECK(kind IN('Welcome','WhatsAppConnected','ForwardingAddress','ManualForwardOutcome','PhotoOutcome','DailyTurnsSpent','HourlyPhotosSpent','UnsupportedSender','GmailForwardingVerified','ProviderLinkReminder')),\n  natural_key TEXT NOT NULL,notice_json TEXT,correlation TEXT NOT NULL UNIQUE,staged_ms INTEGER NOT NULL,not_before_ms INTEGER NOT NULL,\n  expires_ms INTEGER NOT NULL,retain_until_ms INTEGER NOT NULL,due_ms INTEGER,attempts INTEGER NOT NULL DEFAULT 0,started_ms INTEGER,\n  outcome TEXT CHECK(outcome IN('accepted','rejected','ambiguous','window_closed','withdrawn','unreachable','expired')), seen_ms INTEGER,\n  UNIQUE(user_id,kind,natural_key),CHECK((outcome IS NULL)=(due_ms IS NOT NULL))) STRICT",
+    "CREATE TABLE notices(id TEXT PRIMARY KEY NOT NULL,user_id TEXT NOT NULL REFERENCES users(id),\n  kind TEXT NOT NULL,\n  natural_key TEXT NOT NULL,notice_json TEXT,correlation TEXT NOT NULL UNIQUE,staged_ms INTEGER NOT NULL,not_before_ms INTEGER NOT NULL,\n  expires_ms INTEGER NOT NULL,retain_until_ms INTEGER NOT NULL,due_ms INTEGER,attempts INTEGER NOT NULL DEFAULT 0,started_ms INTEGER,\n  outcome TEXT CHECK(outcome IN('accepted','rejected','ambiguous','window_closed','withdrawn','unreachable','expired')),seen_ms INTEGER,\n  UNIQUE(user_id,kind,natural_key),CHECK((outcome IS NULL)=(due_ms IS NOT NULL))) STRICT",
     "CREATE UNIQUE INDEX single_user ON users((1))",
     "CREATE VIEW reconciled_transactions AS SELECT COALESCE(reconciliation_row_ref,'member:'||id) AS rowid,user_id,id AS transaction_id,reconciliation_first_id AS first_transaction_id,reconciliation_second_id AS second_transaction_id FROM transactions WHERE reconciliation_first_id IS NOT NULL",
     "CREATE INDEX transaction_projection_leaf_recent ON transaction_projection_leaf\n  (user_id, occurred_at_ms DESC, created_at_ms DESC, id DESC)",
@@ -783,8 +811,9 @@
     "CREATE INDEX budgets_by_user ON budgets(user_id, currency, category_id)",
     "CREATE TRIGGER budget_capacity BEFORE INSERT ON budgets\nWHEN (SELECT COUNT(*) FROM budgets WHERE user_id = NEW.user_id) >= 128\nBEGIN SELECT RAISE(ABORT, 'budget_capacity_limit'); END",
     "CREATE TRIGGER first_budget_offer AFTER INSERT ON budgets BEGIN INSERT OR IGNORE INTO category_opportunities(user_id,kind,source,next_ms) VALUES(NEW.user_id,'budget-threshold',NEW.id,(SELECT NEW.created_at_ms FROM insight_contacts c WHERE c.user_id=NEW.user_id)); END",
-    "CREATE INDEX whatsapp_notice_due ON whatsapp_notices(due_ms) WHERE outcome IS NULL",
-    "CREATE INDEX whatsapp_notice_retention ON whatsapp_notices(retain_until_ms) WHERE outcome IS NOT NULL",
-    "CREATE INDEX whatsapp_notice_caps ON whatsapp_notices(user_id,kind,staged_ms)"
+    "CREATE INDEX notice_due ON notices(due_ms) WHERE outcome IS NULL",
+    "CREATE INDEX notice_retention ON notices(retain_until_ms) WHERE outcome IS NOT NULL",
+    "CREATE INDEX notice_caps ON notices(user_id,kind,staged_ms)",
+    "CREATE INDEX notice_unread_agent ON notices(user_id,not_before_ms,retain_until_ms) WHERE seen_ms IS NULL"
   ]
 }

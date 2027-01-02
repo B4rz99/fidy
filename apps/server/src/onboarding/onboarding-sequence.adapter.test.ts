@@ -38,7 +38,7 @@ const activate = Effect.fn(function* (journey: OfferJourney) {
 });
 
 const forwardingOutcome = ({ user }: OfferJourney): ReturnType<FidyObject["rows"]> =>
-  user.rows("SELECT outcome FROM whatsapp_notices WHERE kind='ForwardingAddress'");
+  user.rows("SELECT outcome FROM notices WHERE kind='ForwardingAddress'");
 
 const sharedNoticeSpend = ({ fidy }: OfferJourney): ReturnType<FidyObject["rows"]> =>
   fidy.directory.rows(
@@ -54,10 +54,8 @@ it.live("asks about email capture in the first Transaction's answer and never ag
     const prompt = yield* journey.control("/system-prompt");
     const instructions = yield* native(() => prompt.text());
 
-    expect(instructions).toContain("El host agrega una sola vez");
-    expect(instructions).toContain("resumen semanal");
-    expect(instructions).toContain("recordatorio diario");
-    expect(instructions).not.toContain("Fidy le pregunta una sola vez");
+    expect(instructions).toContain("Consulta onboarding.getOnboarding");
+    expect(instructions).toContain("No escribas esa pregunta");
 
     expect(yield* journey.answerTo("no")).toBe("Listo.");
     const second = yield* journey.answerTo("cena 40 mil", [expense("40000")]);
@@ -167,7 +165,7 @@ it.live("sends the daily reminder once a day later unless an Automatic forward a
     const { user, userId, signedUpAt } = journey;
     const { due } = yield* activate(journey);
     user.rows(
-      "INSERT INTO whatsapp_notices(id,user_id,kind,natural_key,correlation,staged_ms,not_before_ms,expires_ms,retain_until_ms,outcome) VALUES('gmail',?1,'GmailForwardingVerified','gmail','gmail',?2,?2,?3,?3,'accepted')",
+      "INSERT INTO notices(id,user_id,kind,natural_key,correlation,staged_ms,not_before_ms,expires_ms,retain_until_ms,outcome) VALUES('gmail',?1,'GmailForwardingVerified','gmail','gmail',?2,?2,?3,?3,'accepted')",
       userId,
       signedUpAt,
       signedUpAt + 7 * dayMs
@@ -234,6 +232,23 @@ it.live("holds both offers of a User who was activated on the web until they wri
     expect(yield* journey.templates).toEqual([]);
     yield* journey.workAt(signedUpAt + 2 * dayMs);
     expect(yield* journey.templates).toEqual(dailyReminder);
+  })
+);
+
+it.live("never sends the next-day offer to a User without a WhatsAppIdentity", () =>
+  Effect.gen(function* () {
+    const journey = yield* openOfferJourney(15);
+    const { due } = yield* activate(journey);
+    journey.user.rows(
+      "UPDATE users SET whatsapp_portfolio_id=NULL,whatsapp_bsuid=NULL,whatsapp_verified_at_ms=NULL"
+    );
+
+    yield* journey.workAt(due);
+    yield* journey.workAt(due + dayMs);
+    expect(yield* journey.templates).toEqual([]);
+    expect(journey.user.rows("SELECT next_offer FROM onboarding_progress")).toEqual([
+      { next_offer: "none" },
+    ]);
   })
 );
 

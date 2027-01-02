@@ -3,7 +3,7 @@ import { Clock, Effect, Option, Schema } from "effect";
 import { SignJWT, exportJWK, generateKeyPair } from "jose";
 import { afterEach, expect, vi } from "vitest";
 import { productionTopology } from "~/runtime/runtime-contract";
-import { manualForward } from "./forwarding-journey.test-fixture";
+import { manualForward } from "~/test-support/forwarding-journey.test-fixture";
 import { type InProcessUser, type Journey, startJourney } from "./in-process-user.test-fixture";
 import { SampleReviewResult } from "./model.pure";
 

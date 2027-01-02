@@ -128,7 +128,7 @@ const welcomes = Effect.fn(function* (runtime: Miniflare) {
 
   yield* settledRows(
     yield* userStoreOf(runtime)(route.user_id),
-    "SELECT 1 FROM whatsapp_notices WHERE kind='Welcome' AND outcome='accepted'"
+    "SELECT 1 FROM notices WHERE kind='Welcome' AND outcome='accepted'"
   );
 
   return (yield* sentWhatsAppMessages(runtime)).filter(({ body }) =>

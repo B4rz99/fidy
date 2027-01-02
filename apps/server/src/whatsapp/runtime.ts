@@ -19,11 +19,11 @@ import {
 } from "~/whatsapp/internal/kapso-client";
 import { OutboundHttp, makeKapsoOutboundHttp } from "~/outbound-http/operations";
 import {
+  type ApprovedNoticeTemplate,
   type HostedDeliveryCorrelationToken,
   type InsightTemplateSender,
   type InvalidWhatsAppPayload,
   type InvalidWhatsAppSignature,
-  type NoticeTemplateConfiguration,
   type NoticeTemplateSender,
   type UnreadableKind,
   type WeeklyQuestionSender,
@@ -259,7 +259,7 @@ type TemplateSendersService = Readonly<{
   insight: (configuration: unknown) => InsightTemplateSender;
   proactivity: (configuration: unknown) => ProactivityTemplateSender;
   weeklyQuestion: (configuration: unknown) => WeeklyQuestionSender;
-  notice: (configuration: NoticeTemplateConfiguration) => NoticeTemplateSender;
+  notice: (template: ApprovedNoticeTemplate) => NoticeTemplateSender;
 }>;
 
 export class TemplateSenders extends Context.Service<TemplateSenders, TemplateSendersService>()(
@@ -275,8 +275,8 @@ export class TemplateSenders extends Context.Service<TemplateSenders, TemplateSe
           buildProactivityTemplateSender({ configuration, outboundHttp }),
         weeklyQuestion: (configuration: unknown) =>
           buildWeeklyQuestionSender({ configuration, outboundHttp }),
-        notice: (configuration: NoticeTemplateConfiguration) =>
-          buildNoticeTemplateSender({ configuration, outboundHttp }),
+        notice: (template: ApprovedNoticeTemplate) =>
+          buildNoticeTemplateSender({ template, outboundHttp }),
       }))
     );
 

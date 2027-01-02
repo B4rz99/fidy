@@ -15,10 +15,6 @@
   padding: 8px 14px;
   margin-bottom: 8px;
 }
-.oauth-notice [data-slot="alert-description"] {
-  font-size: 13px;
-  line-height: 1.5;
-}
 .oauth-permissions {
   min-width: 0;
 }
@@ -146,7 +142,7 @@
   flex-direction: column;
   gap: 2px;
   margin: 14px 0;
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.7;
   color: var(--fidy-text-muted);
   overflow-wrap: anywhere;
@@ -166,7 +162,7 @@
   border-radius: 12px;
   background: var(--fidy-background-surface);
   padding: 16px;
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.7;
   max-height: 320px;
   overflow: auto;

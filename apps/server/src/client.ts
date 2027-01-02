@@ -54,6 +54,13 @@ export {
 export { HostedAgentSessionId, TranscriptText, TranscriptTurnId } from "~/agent/model.pure";
 
 export {
+  OAuthConnectionLifetimeDays,
+  oauthConnectionLifetimeDayOptions,
+} from "~/oauth-agents/model.pure";
+
+export {
+  OAuthConsentWithdrawn,
+  OAuthInvalid,
   OAuthConnectionId,
   OAuthConnectionList,
   OAuthConnectionListQuery,
@@ -223,7 +230,13 @@ export { RecurringDigestReport, RecurringDigestReportParams } from "~/insights/m
 
 export { PATActivity } from "~/tokens/declarations";
 
-export type { AuthenticationProvider } from "~/web-authentication/declarations";
+export {
+  AuthenticationProvider,
+  ProviderLinkConflict,
+  ProviderLinkStale,
+} from "~/web-authentication/declarations";
+
+export { StartProviderAuthentication } from "~/web-authentication/declarations";
 
 export { fidyWhatsAppUrl } from "~/web-authentication/declarations";
 

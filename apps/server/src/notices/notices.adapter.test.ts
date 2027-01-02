@@ -3,7 +3,7 @@ import { BigDecimal, Clock, DateTime, Effect, Option, Schema } from "effect";
 import { afterEach, expect, vi } from "vitest";
 import { TranscriptText } from "~/agent/model.pure";
 import { categoryIds } from "~/categories/model.pure";
-import { manualForward } from "~/ingestion/forwarding-journey.test-fixture";
+import { manualForward } from "~/test-support/forwarding-journey.test-fixture";
 import { kapsoWebhookSecret, portfolio } from "~/ingestion/in-process-core.test-fixture";
 import {
   type InProcessUser,
@@ -223,7 +223,7 @@ it.live.each([
     vi.setSystemTime(now + 7 * dayMs);
     expect(yield* listed(user)).toEqual([]);
     yield* journey.settle;
-    expect(user.rows("SELECT id FROM whatsapp_notices")).toEqual([]);
+    expect(user.rows("SELECT id FROM notices")).toEqual([]);
   })
 );
 
@@ -260,7 +260,7 @@ const oncePreparing = (
   const reserve = directory.fetch.bind(directory);
 
   const seeing = vi.spyOn(directory, "fetch").mockImplementation((...asked) => {
-    if (user.rows("SELECT id FROM whatsapp_notices WHERE attempts>0").length === 0) {
+    if (user.rows("SELECT id FROM notices WHERE attempts>0").length === 0) {
       return reserve(...asked);
     }
 
@@ -271,7 +271,7 @@ const oncePreparing = (
 };
 
 const outcomes = (user: InProcessUser): ReadonlyArray<unknown> =>
-  user.rows("SELECT outcome,seen_ms IS NOT NULL AS seen FROM whatsapp_notices");
+  user.rows("SELECT outcome,seen_ms IS NOT NULL AS seen FROM notices");
 
 it.live("does not send a Notice seen while WhatsApp prepares its send", () =>
   Effect.gen(function* () {
@@ -327,6 +327,17 @@ it.live("stops being new when WhatsApp confirms a delivery whose answer was lost
   })
 );
 
+it.live("never repeats a send that started, even when its Notice is then seen", () =>
+  Effect.gen(function* () {
+    const { journey, user, see } = yield* waitingToSend();
+    user.rows("UPDATE notices SET started_ms=staged_ms");
+    yield* see;
+    yield* journey.settle;
+    expect(journey.messages()).toEqual([]);
+    expect(outcomes(user)).toEqual([{ outcome: "ambiguous", seen: 1 }]);
+  })
+);
+
 it.live("lists an older unseen Notice before the seen ones that no longer fit", () =>
   Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
@@ -340,7 +351,7 @@ it.live("lists an older unseen Notice before the seen ones that no longer fit", 
     yield* Effect.forEach(Array.from({ length: maximumListedNotices + 1 }).keys(), (index) =>
       Effect.sync(() =>
         user.rows(
-          "INSERT INTO whatsapp_notices(id,user_id,kind,natural_key,notice_json,correlation,staged_ms,not_before_ms,expires_ms,retain_until_ms,outcome,seen_ms) VALUES(?,?,'Welcome',?,?,?,?,?,?,?,'accepted',?)",
+          "INSERT INTO notices(id,user_id,kind,natural_key,notice_json,correlation,staged_ms,not_before_ms,expires_ms,retain_until_ms,outcome,seen_ms) VALUES(?,?,'Welcome',?,?,?,?,?,?,?,'accepted',?)",
           index === 0 ? older : newId(),
           user.user,
           String(index),
@@ -420,7 +431,7 @@ it.live("lists the newest first and leaves out what only answers a WhatsApp mess
     const { journey, user, address, forward } = yield* start();
     yield* user.whatsApp({ type: "image", image: { id: "media_photo_receipt" } });
     yield* journey.settle;
-    expect(user.rows("SELECT kind FROM whatsapp_notices")).toEqual([{ kind: "PhotoOutcome" }]);
+    expect(user.rows("SELECT kind FROM notices")).toEqual([{ kind: "PhotoOutcome" }]);
 
     vi.setSystemTime(now + hourMs);
     yield* user.app("/ingestion/email-forwarding", { method: "POST" });
@@ -446,7 +457,7 @@ it.live("shows the linking reminder from its due day until the User links a prov
       trialEndsAt
     );
     user.rows(
-      "INSERT INTO whatsapp_notices(id,user_id,kind,natural_key,notice_json,correlation,staged_ms,not_before_ms,expires_ms,retain_until_ms,due_ms) VALUES(?,?,'ProviderLinkReminder','trial',?,'reminder',?,?,?,?,?)",
+      "INSERT INTO notices(id,user_id,kind,natural_key,notice_json,correlation,staged_ms,not_before_ms,expires_ms,retain_until_ms,due_ms) VALUES(?,?,'ProviderLinkReminder','trial',?,'reminder',?,?,?,?,?)",
       noticeId,
       user.user,
       yield* Schema.encodeEffect(Schema.fromJsonString(Notice))(

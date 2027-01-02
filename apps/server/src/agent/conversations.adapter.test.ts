@@ -972,9 +972,7 @@ it.effect("tells the Forwarding address when email is activated, and its Notice 
       `Tu dirección de reenvío es ${address}. Desde tu correo, reenvíale el correo de una compra reciente de tu banco y te aviso cuando la registre.`,
     ]);
     expect(
-      turns.exec(
-        "SELECT seen_ms IS NOT NULL AS seen FROM whatsapp_notices WHERE kind='ForwardingAddress'"
-      )
+      turns.exec("SELECT seen_ms IS NOT NULL AS seen FROM notices WHERE kind='ForwardingAddress'")
     ).toEqual([{ seen: 1 }]);
   })
 );
@@ -1739,7 +1737,7 @@ it.effect("tells in its own words the Notices it marks seen", () =>
 
     const { turns: told } = yield* read(turns, { id: lunch });
     expect(told.map(({ answer }) => answer)).toEqual([Option.some(says)]);
-    expect(turns.exec("SELECT id FROM whatsapp_notices WHERE seen_ms IS NOT NULL")).toEqual([
+    expect(turns.exec("SELECT id FROM notices WHERE seen_ms IS NOT NULL")).toEqual([
       { id: unseenNotice },
     ]);
   })
@@ -1765,7 +1763,7 @@ it.effect.each<{ title: string; asks: string; rest: ReadonlyArray<FixtureReply> 
 
     yield* Effect.exit(say(turns, lunch, asks));
 
-    expect(turns.exec("SELECT id FROM whatsapp_notices WHERE seen_ms IS NOT NULL")).toEqual([]);
+    expect(turns.exec("SELECT id FROM notices WHERE seen_ms IS NOT NULL")).toEqual([]);
   })
 );
 
@@ -1776,10 +1774,10 @@ it.effect("keeps a Notice unseen until the app has the answer that tells it", ()
     turns.modelReplies([[markSeen], { says: "Tienes un aviso." }]);
 
     const { turnId, receipt } = yield* turns.answer("¿Qué avisos tengo?");
-    expect(turns.exec("SELECT id FROM whatsapp_notices WHERE seen_ms IS NOT NULL")).toEqual([]);
+    expect(turns.exec("SELECT id FROM notices WHERE seen_ms IS NOT NULL")).toEqual([]);
 
     yield* turns.deliver(turnId, receipt);
-    expect(turns.exec("SELECT id FROM whatsapp_notices WHERE seen_ms IS NOT NULL")).toEqual([
+    expect(turns.exec("SELECT id FROM notices WHERE seen_ms IS NOT NULL")).toEqual([
       { id: unseenNotice },
     ]);
   })
@@ -1798,6 +1796,6 @@ it.effect("answers, and marks nothing, when Notices are marked inside a batch", 
     yield* say(turns, lunch, "¿Qué avisos tengo?");
 
     expect((yield* read(turns, { id: lunch })).turns).toHaveLength(1);
-    expect(turns.exec("SELECT id FROM whatsapp_notices WHERE seen_ms IS NOT NULL")).toEqual([]);
+    expect(turns.exec("SELECT id FROM notices WHERE seen_ms IS NOT NULL")).toEqual([]);
   })
 );

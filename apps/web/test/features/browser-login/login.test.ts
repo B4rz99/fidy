@@ -32,6 +32,7 @@ import {
   pollPath,
   refused,
   reply,
+  replyWith,
   silent,
   startedPairing,
   unavailable,
@@ -59,6 +60,13 @@ const live = (binding: Option.Option<string>): Answer =>
   reply({ binding: Option.getOrNull(binding) });
 
 const signedOut = live(Option.none());
+
+const disclosed = (revision: string): Answer =>
+  reply({
+    revision,
+    text: "Tratamiento de datos",
+    policy: { publicUrl: "https://fidyapp.com/privacidad" },
+  });
 
 const Authentication = (): ReturnType<typeof createElement> =>
   createElement("output", { id: "authentication" }, useSession().authentication);
@@ -129,6 +137,7 @@ const openLogin = Effect.fnUntraced(function* (
   const server = installLoginServer({
     "/web/session/binding": [signedOut],
     "/web/pairings": [reply(startedPairing())],
+    "/web/providers/disclosure": [disclosed("web-2026-01-01")],
     ...answers,
   });
 
@@ -355,7 +364,7 @@ it.live("redeems a new User's login only once the BackupRecoveryCode is saved", 
       code
     );
     expect(view.requestedAt(pollPath)).toEqual([]);
-    yield* view.click("Lo guardé");
+    yield* view.click("Ya lo guardé");
     yield* pass(60);
     expect(view.requestedAt(completionPath("microsoft"))).toEqual([0, 7]);
     expect(view.requestedAt(pollPath)).toEqual([20]);
@@ -378,16 +387,162 @@ it.live(
     })
 );
 
+it.live.each(["Correo verificado", "WhatsApp"])(
+  "starts the sign-in from a provider button on the %s screen",
+  (method) =>
+    Effect.gen(function* () {
+      const view = yield* openLogin({
+        "/web/providers/google/start": [reply({ authorizationUrl: "about:blank#provider" })],
+        "/web/providers/google/status": [reply({ status: "verified" })],
+        [completionPath("google")]: [providerApproved],
+        [pollPath]: [authenticated],
+      });
+
+      const frame = yield* attached("iframe");
+      const open = vi.spyOn(window, "open").mockReturnValue(frame.contentWindow);
+
+      yield* view.click(method);
+      yield* view.click("Continuar con Google");
+      expect(open).toHaveBeenCalledOnce();
+      expect(heading(view)).toBe("Entra a tu Fidy");
+      yield* pass(0);
+      expect(view.logins).toEqual(loggedInAt(0));
+    })
+);
+
 it.live("never repeats a provider completion whose response was lost", () =>
   Effect.gen(function* () {
     const view = yield* continueWith("google", [cutOff], { [pollPath]: [authenticated] });
 
     yield* pass(60);
-    expect(view.page.querySelector('[role="alert"]')?.textContent).toContain(
+    expect(view.page.querySelector("[data-provider-feedback]")?.textContent).toContain(
       "No pudimos confirmar el acceso"
     );
     expect(view.requestedAt(completionPath("google"))).toEqual([0]);
     expect(view.requestedAt(pollPath)).toEqual([]);
     expect(view.logins).toEqual([]);
+  })
+);
+
+const waitingProvider: Answers = {
+  "/web/providers/google/start": [reply({ authorizationUrl: "about:blank#provider" })],
+  "/web/providers/google/status": [reply({ status: "pending" })],
+};
+
+it.live("keeps the other methods on screen while a provider waits and lets the person cancel", () =>
+  Effect.gen(function* () {
+    const view = yield* continueWith("google", [], waitingProvider);
+    const google = view.page.querySelector('[aria-label="Continuar con Google"]');
+
+    expect(google?.getAttribute("aria-busy")).toBe("true");
+    expect(view.page.textContent).toContain("Esperando confirmación");
+    expect(view.page.textContent).toContain("Correo verificado");
+    yield* view.click("Cancelar");
+    expect(view.page.textContent).toContain("Acceso cancelado");
+    expect(google?.getAttribute("aria-busy")).toBeNull();
+  })
+);
+
+type Popup = ReturnType<typeof window.open>;
+
+const closedPopup = new Proxy(window, {
+  get: (_target, property): boolean | (() => void) => property === "closed" || ((): void => {}),
+});
+
+it.live.each([
+  {
+    when: "the browser blocks the popup",
+    popup: (): Popup => null,
+    verification: "verified",
+    title: "Ventana bloqueada",
+    role: "note",
+  },
+  {
+    when: "the person closes the popup",
+    popup: (): Popup => closedPopup,
+    verification: "verified",
+    title: "Acceso cancelado",
+    role: "note",
+  },
+  {
+    when: "the provider refuses",
+    popup: (frame: HTMLIFrameElement): Popup => frame.contentWindow,
+    verification: "rejected",
+    title: "No se completó el acceso",
+    role: "alert",
+  },
+  {
+    when: "the approved login cannot be redeemed",
+    popup: (frame: HTMLIFrameElement): Popup => frame.contentWindow,
+    verification: "verified",
+    title: "No pudimos confirmar el acceso",
+    role: "note",
+  },
+])("says $title when $when", ({ popup, verification, title, role }) =>
+  Effect.gen(function* () {
+    const view = yield* openLogin({
+      ...waitingProvider,
+      "/web/providers/google/status": [reply({ status: verification })],
+      [completionPath("google")]: [providerApproved],
+      [pollPath]: [unreadable],
+    });
+
+    vi.spyOn(window, "open").mockReturnValue(popup(yield* attached("iframe")));
+    yield* view.click("Continuar con Google");
+    yield* pass(0);
+
+    const feedback = view.page.querySelector("[data-provider-feedback]");
+    expect(feedback?.textContent).toContain(title);
+    expect(feedback?.getAttribute("role")).toBe(role);
+    expect(view.logins).toEqual([]);
+  })
+);
+
+type ConsentView = Readonly<{ accepted: string; blocked: boolean }>;
+
+it.live("signs up only with the Consent on screen, asking again when the policy changed", () =>
+  Effect.gen(function* () {
+    const code = "BCDFG-HJKMN-PQRST-VWXYZ-23456";
+
+    const view = yield* openLogin({
+      ...waitingProvider,
+      "/web/providers/disclosure": [disclosed("web-2025-12-01"), disclosed("web-2026-01-01")],
+      "/web/providers/google/start": [
+        replyWith(400)({ status: "invalid" }),
+        reply({ authorizationUrl: "about:blank#provider" }),
+      ],
+      "/web/providers/google/status": [reply({ status: "verified" })],
+      [completionPath("google")]: [reply({ status: "created", backupRecoveryCode: code })],
+    });
+
+    const frame = yield* attached("iframe");
+    vi.spyOn(window, "open").mockReturnValue(frame.contentWindow);
+    yield* view.click("Crea tu cuenta");
+
+    const consent = (): ConsentView => ({
+      accepted: view.page.querySelector('[role="checkbox"]')?.getAttribute("aria-checked") ?? "",
+      blocked: view.page.querySelector('[aria-label="Continuar con Google"]:disabled') !== null,
+    });
+
+    const accept = reactWork(() =>
+      view.page.querySelector<HTMLElement>('[role="checkbox"]')?.click()
+    );
+
+    expect(consent()).toEqual({ accepted: "false", blocked: true });
+    yield* accept;
+    expect(consent()).toEqual({ accepted: "true", blocked: false });
+    yield* view.click("Continuar con Google");
+    yield* pass(0);
+    expect(view.page.textContent).toContain("No se completó el acceso");
+    expect(consent()).toEqual({ accepted: "false", blocked: true });
+
+    yield* accept;
+    yield* view.click("Continuar con Google");
+    yield* pass(0);
+    expect(view.page.textContent).toContain(code);
+    expect(yield* view.sentTo("/web/providers/google/start")).toMatchObject([
+      { intent: "signup", consentRevision: "web-2025-12-01" },
+      { intent: "signup", consentRevision: "web-2026-01-01" },
+    ]);
   })
 );

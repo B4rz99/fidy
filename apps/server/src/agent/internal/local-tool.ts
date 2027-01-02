@@ -11,12 +11,14 @@ import {
   CanonicalAdmissionUnavailable,
   type CanonicalRejection,
   type CanonicalWireOutcome,
+  CurrentCaller,
   type LocalMutationPlan,
   type LocalReviewFacts,
   canonicalRejectionStatus,
   isCanonicalRejection,
 } from "~/canonical-admission/canonical-admission-contract";
 import type { CatalogOperation } from "~/canonical-catalog/declarations";
+import type { SuggestedOperationCaller } from "~/canonical-operations/operations";
 import { atomicBatchOperation } from "~/operations/declarations";
 import { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
 import { Clock, Data, Effect, Option, Schema } from "effect";
@@ -42,9 +44,12 @@ import {
   encodeLocalRejection,
   settleLocalPlan,
 } from "~/canonical-admission/canonical-admission";
-import { type LocalTurn, type ToolRound } from "./local-turn";
+import type { LocalTurn, ToolRound } from "./local-turn";
 import { appendEntry, entryIdentity, liveTurn } from "./local-turn-store";
 import { AgentUnavailable } from "~/agent/agent-contract";
+import { needsHostedConfirmation } from "~/canonical-policy/operations";
+import { unreadNoticesNext } from "~/notices/notices";
+import { OperationAccessCaller } from "~/canonical-policy/declarations";
 
 type Action = ToolRound &
   Partial<{
@@ -269,7 +274,7 @@ const refusedOutcome = Effect.fn(function* (
   rejection: CanonicalRejection
 ) {
   if (
-    operation.policy.agentConfirmation === "required" &&
+    needsHostedConfirmation(operation.policy) &&
     tool.operation !== atomicBatchOperation &&
     rejection.code !== "not_found"
   ) {
@@ -317,6 +322,11 @@ const admitTool = Effect.fn(function* (
   return { kind: "operation" as const, operation, now };
 });
 
+const hostedCaller: SuggestedOperationCaller = {
+  accessCaller: OperationAccessCaller.HostedAgentSession({ authorityRoot: "verified-whatsapp" }),
+  tier: "free",
+};
+
 const seenOnceAnswered = Outcome.Succeeded({
   output: { status: "pending, marked once the User receives your answer" },
 });
@@ -350,14 +360,26 @@ const executeOwner = Effect.fn(function* (
   const withheld = yield* approve(prepared.plan.value, tool, {
     action,
     now,
-    required: operation.policy.agentConfirmation === "required",
+    required: needsHostedConfirmation(operation.policy),
   });
 
   if (Option.isSome(withheld)) return failure(withheld.value);
 
-  const result = yield* settleLocalPlan(prepared.plan.value);
+  const result = yield* settleLocalPlan(prepared.plan.value).pipe(
+    Effect.provideService(CurrentCaller, hostedCaller)
+  );
 
-  return yield* decodedOutcome(result, operation);
+  const body =
+    result.outcome === "success"
+      ? yield* unreadNoticesNext({
+          operation: operation.id,
+          user: action.turn.user_id,
+          body: result.body,
+          caller: hostedCaller,
+        })
+      : result.body;
+
+  return yield* decodedOutcome({ ...result, body }, operation);
 });
 
 export const applyTool = Effect.fn(function* (tool: HostedTextToolCall, action: Action) {

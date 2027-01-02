@@ -337,5 +337,18 @@ export const directoryHistory: StoreHistory = {
         "CREATE VIEW unsettled_provider_handoffs AS SELECT a.id,CASE WHEN EXISTS(SELECT 1 FROM erasure_barriers e WHERE e.user_id=p.user_id) THEN a.erasure_check_ms ELSE max(a.erasure_check_ms,p.expires_at_ms) END AS due_ms FROM provider_attempts a JOIN browser_pairings p ON p.id=a.pairing_id WHERE a.state='bound' AND a.acknowledged=0",
       ],
     },
+    {
+      version: 24,
+      id: "oauth-review-provider-attempt",
+      statements: ["ALTER TABLE provider_attempts ADD COLUMN review_request_id TEXT"],
+    },
+    {
+      version: 25,
+      id: "oauth-approval-generation",
+      statements: [
+        "ALTER TABLE oauth_review_requests ADD COLUMN connection_id TEXT",
+        "ALTER TABLE oauth_review_requests ADD COLUMN code_generation INTEGER NOT NULL DEFAULT 0",
+      ],
+    },
   ],
 };

@@ -29,7 +29,7 @@ const bootstrapCodeModule = (id: string): boolean => {
 
   return (
     bootstrapModules.some((suffix) => path.endsWith(suffix)) ||
-    /\/apps\/web\/src\/(?:main\.tsx|app\/(?:mount|entry-code|agent-code|provider-return)\.tsx?|features\/(?!provider-link\/|whatsapp-connection\/)[^/]+\/code\.ts)$/u.test(
+    /\/apps\/web\/src\/(?:main\.tsx|app\/(?:mount|entry-code|agent-code)\.tsx?|features\/(?!provider-link\/|provider-sign-in\/|whatsapp-connection\/)[^/]+\/code\.ts)$/u.test(
       path
     )
   );

@@ -14,7 +14,7 @@ import { recurringDiscoveryIntervalMs } from "~/recurring/recurring-contract";
 import { preserveStoreAlarm } from "~/runtime/sqlite/sqlite";
 import type { CatalogOperation } from "~/canonical-catalog/declarations";
 import type { UserId } from "~/identity/model.pure";
-import type { ErrorCode } from "~/public-http/declarations";
+import type { ErrorCode, NextStep } from "~/public-http/declarations";
 
 export type Context = { user: UserId; current: number; storage: DurableObjectStorage } & Partial<{
   hostedTurn: string;
@@ -42,6 +42,7 @@ export type Refusal = {
   code: ErrorCode;
   message: string;
   outcome: CanonicalRejectionOutcome;
+  next: ReadonlyArray<NextStep>;
 };
 
 export class ChildRefused extends Data.TaggedError("ChildRefused")<Refusal> {}
@@ -53,6 +54,7 @@ export const childRejection = (failure: Refusal): CanonicalRejection =>
     code: failure.code,
     message: failure.message,
     outcome: failure.outcome,
+    next: failure.next,
   });
 
 const childFailure = (child: Child, rejection: CanonicalRejection): ChildRefused =>
@@ -65,6 +67,7 @@ const childFailure = (child: Child, rejection: CanonicalRejection): ChildRefused
       onSome: (message) => (message.length > 0 ? message : childRejectionMessage),
     }),
     outcome: rejection.audit.kind === "accepted" ? "validation_failed" : rejection.audit.outcome,
+    next: rejection.next,
   });
 
 type Planned = { child: Child; plan: LocalMutationPlan };
@@ -127,6 +130,7 @@ export const prepareChildren = Effect.fn(function* (
           code: "not_found",
           message: "The requested record is unavailable.",
           outcome: "not_found",
+          next: [],
         });
       }
 
@@ -137,6 +141,7 @@ export const prepareChildren = Effect.fn(function* (
           code: "validation_failed",
           message: "Two children address the same retained target.",
           outcome: "validation_failed",
+          next: [],
         });
       }
 

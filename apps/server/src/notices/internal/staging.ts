@@ -3,9 +3,9 @@ import { Clock, Effect, Schema } from "effect";
 import type { UserId } from "~/identity/model.pure";
 import { Notice, type NoticeAdmission } from "~/notices/model.pure";
 import { decideNoticeAdmission, scheduleNotice } from "~/notices/decisions.pure";
-import { preserveStoreAlarm } from "~/runtime/sqlite/sqlite";
+import { StoreAlarm } from "~/runtime/sqlite/sqlite-contract";
 import { newId } from "~/secret-material/secret-material";
-import { noticeWasStaged } from "./notice-standing";
+import { noticeWasStaged } from "./standing";
 
 const StagedTimes = Schema.Array(Schema.Struct({ staged_ms: Schema.Int }));
 
@@ -14,7 +14,7 @@ const admission = Effect.fn(function* (user: UserId, notice: Notice, now: number
   const { naturalKey } = scheduleNotice({ notice, stagedAt: now });
 
   const staged = yield* Schema.decodeUnknownEffect(StagedTimes)(
-    yield* sql`SELECT staged_ms FROM whatsapp_notices WHERE user_id=${user} AND kind=${notice._tag}`
+    yield* sql`SELECT staged_ms FROM notices WHERE user_id=${user} AND kind=${notice._tag}`
   );
 
   return decideNoticeAdmission({
@@ -25,15 +25,11 @@ const admission = Effect.fn(function* (user: UserId, notice: Notice, now: number
   });
 });
 
-export const admitNotice = Effect.fn(function* (user: UserId, notice: Notice) {
+export const previewNoticeAdmission = Effect.fn(function* (user: UserId, notice: Notice) {
   return yield* admission(user, notice, yield* Clock.currentTimeMillis);
 });
 
-export const stageNotice = Effect.fn(function* (
-  user: UserId,
-  notice: Notice,
-  storage: DurableObjectStorage
-) {
+export const stageNotice = Effect.fn(function* (user: UserId, notice: Notice) {
   const sql = yield* SqliteClient;
 
   return yield* sql.withTransaction(
@@ -47,12 +43,12 @@ export const stageNotice = Effect.fn(function* (
       const encoded = yield* Schema.encodeEffect(Schema.fromJsonString(Notice))(notice);
 
       const inserted =
-        yield* sql`INSERT INTO whatsapp_notices(id,user_id,kind,natural_key,notice_json,correlation,staged_ms,not_before_ms,expires_ms,retain_until_ms,due_ms)
+        yield* sql`INSERT INTO notices(id,user_id,kind,natural_key,notice_json,correlation,staged_ms,not_before_ms,expires_ms,retain_until_ms,due_ms)
         VALUES(${newId()},${user},${notice._tag},${schedule.naturalKey},${encoded},${newId()},${now},${schedule.notBefore},${schedule.expiresAt},${schedule.retainUntil},${due})
         ON CONFLICT DO NOTHING RETURNING 1`;
 
       if (inserted.length !== 1) return "repeated" satisfies NoticeAdmission;
-      yield* preserveStoreAlarm(storage, due);
+      yield* (yield* StoreAlarm).preserve(due);
 
       return "staged" satisfies NoticeAdmission;
     })

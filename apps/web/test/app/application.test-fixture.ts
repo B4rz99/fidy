@@ -1,11 +1,12 @@
 import { RegistryContext } from "@effect/atom-react";
 import { type AnyRouter, RouterProvider } from "@tanstack/react-router";
-import { type Cause, DateTime, Effect, Layer, Predicate, type Scope } from "effect";
+import { type Cause, DateTime, Effect, Layer, Option, Predicate, type Scope } from "effect";
 import { HttpClient, type HttpClientRequest, HttpClientResponse, UrlParams } from "effect/http";
 import type { AtomRegistry } from "effect/reactivity";
 import { type ReactNode, act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, vi } from "vitest";
+import { CurrentBindingContext } from "@/session/current-binding";
 import type { BrowserClientOptions } from "@/transport/browser-client-layer";
 import { type FidyClient, makeFidyClient } from "@/transport/client";
 import { signalChange } from "../support/transitions";
@@ -172,7 +173,11 @@ export const renderRouter = Effect.fnUntraced(function* ({
         createElement(
           RegistryContext.Provider,
           { value: registry },
-          createElement(RouterProvider, { router })
+          createElement(
+            CurrentBindingContext.Provider,
+            { value: Option.some({ read: Effect.succeed("none") }) },
+            createElement(RouterProvider, { router })
+          )
         )
       )
     )

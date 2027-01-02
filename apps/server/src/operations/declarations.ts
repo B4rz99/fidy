@@ -228,7 +228,7 @@ export const makeOperationsGroup = (ordinaryCatalog: OperationCatalog): Operatio
         operationPolicy({
           access: userOwnedAgentScopedChildren,
           requiredTier: "free",
-          agentConfirmation: "required",
+          agentConfirmation: "hosted-only",
           kind: "mutation",
         })
       )

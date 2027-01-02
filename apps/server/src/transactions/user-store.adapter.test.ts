@@ -88,7 +88,10 @@ const query = (parameters: Readonly<Record<string, string>>): Call => ({
 
 type Answer = Pick<Reply, "status" | "body">;
 
-const refused = (status: number, error: Facts): Answer => ({ status, body: { error, next: [] } });
+const refused = (status: number, error: Facts, ...next: ReadonlyArray<Schema.Json>): Answer => ({
+  status,
+  body: { error, next },
+});
 
 const invalid = (message: string): Answer =>
   refused(400, { code: "validation_failed", message, fields: [] });
@@ -444,12 +447,20 @@ proves("stops new calls at the Free allowance, not replays", function* ({ user, 
   const before = user.state("audit_entries");
 
   expect(answerOf(yield* agent.call(capture("over")))).toStrictEqual(
-    refused(429, {
-      code: "quota_exhausted",
-      message: "Your Free canonical-call allowance is exhausted.",
-      allowance: "canonical_call",
-      resetsAt: "2026-04-01T05:00:00.000Z",
-    })
+    refused(
+      429,
+      {
+        code: "quota_exhausted",
+        message: "Your Free canonical-call allowance is exhausted.",
+        allowance: "canonical_call",
+        resetsAt: "2026-04-01T05:00:00.000Z",
+      },
+      {
+        destination: "https://app.fidyapp.com/upgrade",
+        reason:
+          "Pro access removes this Free allowance; send the User to this destination to subscribe.",
+      }
+    )
   );
   expect(user.state("audit_entries")).toStrictEqual(before);
 

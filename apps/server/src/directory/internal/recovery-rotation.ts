@@ -102,10 +102,13 @@ export const recoveryRouteDecision = Effect.fn(function* (request: Request) {
     if (!canReserve(value, now)) return conflict();
 
     const [source] =
-      yield* sql`SELECT attempt_id FROM recovery_routes WHERE code_digest=${prior} AND user_id=${value.user_id} AND revision=${value.revision}`;
+      yield* sql`SELECT attempt_id FROM recovery_routes WHERE code_digest=${prior} AND user_id=${value.user_id} AND revision=${value.revision} UNION ALL SELECT NULL WHERE NOT EXISTS(SELECT 1 FROM recovery_routes WHERE user_id=${value.user_id} AND revision<=${value.revision})`;
 
     if (source === undefined) return conflict();
-    const reservation = yield* Schema.decodeUnknownEffect(Schema.String)(source.attempt_id);
+
+    const reservation = yield* Schema.decodeUnknownEffect(Schema.NullOr(Schema.String))(
+      source.attempt_id
+    );
 
     const assigned =
       yield* sql`INSERT INTO recovery_routes VALUES(${next},${value.user_id},${value.id},${value.revision + 1},1) ON CONFLICT DO NOTHING RETURNING 1`;

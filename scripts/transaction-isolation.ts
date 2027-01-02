@@ -52,7 +52,7 @@ const requirement = Schema.Struct({
   method: Schema.String,
   path: Schema.String,
   fields: Schema.Array(Schema.String),
-  confirmation: Schema.optionalKey(Schema.Boolean),
+  confirmation: Schema.optionalKey(Schema.Literals(["hosted-only", "required"])),
   cases: Schema.Array(controlCase),
 });
 
@@ -147,7 +147,7 @@ export const requirements: ReadonlyArray<Requirement> = [
     method: "PUT",
     path: "/:id",
     fields: ["params", "payload"],
-    confirmation: true,
+    confirmation: "hosted-only",
     cases: writeCases("update"),
   },
   {
@@ -156,7 +156,7 @@ export const requirements: ReadonlyArray<Requirement> = [
     method: "POST",
     path: "/corrections",
     fields: ["payload"],
-    confirmation: true,
+    confirmation: "hosted-only",
     cases: writeCases("bulk"),
   },
   {
@@ -165,7 +165,7 @@ export const requirements: ReadonlyArray<Requirement> = [
     method: "DELETE",
     path: "/:id",
     fields: ["params"],
-    confirmation: true,
+    confirmation: "required",
     cases: writeCases("delete"),
   },
   {
@@ -244,7 +244,7 @@ const contract = (rule: Requirement): typeof operation.Type => {
     policy: {
       access: access.make({ scope: capability.make({ capability: read ? "read" : "write" }) }),
       requiredTier: "free",
-      agentConfirmation: rule.confirmation === true ? "required" : "not-required",
+      agentConfirmation: rule.confirmation ?? "not-required",
       kind: read ? "query" : "mutation",
       webSessionCarriers: "browser-and-app",
     },

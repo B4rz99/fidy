@@ -8,8 +8,10 @@ import {
   type CanonicalOutcome,
   type LocalMutationPlan,
   type LocalReviewFacts,
+  upgradeDestinationNext,
   validationRejection,
 } from "~/canonical-admission/canonical-admission-contract";
+import { needsHostedConfirmation } from "~/canonical-policy/operations";
 import { admissionFailure } from "./rejection";
 import {
   type Audit,
@@ -77,7 +79,7 @@ const reviewPlans = Effect.fn(function* (
 
       if (
         Option.isNone(description) ||
-        (child.operation.policy.agentConfirmation === "required" && Option.isNone(facts))
+        (needsHostedConfirmation(child.operation.policy) && Option.isNone(facts))
       ) {
         return yield* new CanonicalAdmissionUnavailable({ cause: "unreviewed_hosted_child" });
       }
@@ -146,6 +148,7 @@ export const prepareHostedBatch = Effect.fn(function* (
         code: "paywall_required",
         message: "Your Subscription tier does not grant this operation.",
         outcome: "validation_failed",
+        next: yield* upgradeDestinationNext("paywall_required"),
       },
       audit
     );

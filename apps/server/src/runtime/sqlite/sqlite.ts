@@ -30,6 +30,7 @@ import {
 import { digestBytes } from "~/secret-material/secret-material";
 import {
   type BaselinedStoreHistory,
+  StoreAlarm,
   type StoreBaseline,
   StoreCapacity,
   type StoreCapacityEvidence,
@@ -473,6 +474,10 @@ export const withStoreCapacity =
       admission === "growth" ? Effect.andThen(admitGrowth, work) : work
     );
 
+export const storeAlarm = (storage: DurableObjectStorage): StoreAlarm["Service"] => ({
+  preserve: (instant) => preserveStoreAlarm(storage, instant),
+});
+
 export const sqliteStoreLayer = ({
   storage,
   owner,
@@ -481,16 +486,19 @@ export const sqliteStoreLayer = ({
   storage: DurableObjectStorage;
   owner: StoreHistory["owner"];
   ceilingBytes: string;
-}>): Layer.Layer<SqliteClient | Sql.SqlClient | StoreCapacity> =>
-  Layer.merge(
+}>): Layer.Layer<SqliteClient | Sql.SqlClient | StoreCapacity | StoreAlarm> =>
+  Layer.mergeAll(
     layer({ storage }),
-    Layer.succeed(StoreCapacity, makeCapacity(storage, owner, ceilingBytes))
+    Layer.succeed(StoreCapacity, makeCapacity(storage, owner, ceilingBytes)),
+    Layer.succeed(StoreAlarm, storeAlarm(storage))
   );
 
 export const createStoreRuntime = (
   input: Parameters<typeof sqliteStoreLayer>[0]
-): ManagedRuntime.ManagedRuntime<SqliteClient | Sql.SqlClient | StoreCapacity, never> =>
-  ManagedRuntime.make(sqliteStoreLayer(input));
+): ManagedRuntime.ManagedRuntime<
+  SqliteClient | Sql.SqlClient | StoreCapacity | StoreAlarm,
+  never
+> => ManagedRuntime.make(sqliteStoreLayer(input));
 
 export const storeReadiness = Effect.fn(function* ({
   history,

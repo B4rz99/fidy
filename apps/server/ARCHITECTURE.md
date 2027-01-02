@@ -138,33 +138,53 @@ ProviderCredential, the application session context reports it.
 Onboarding, WhatsApp connection and email-capture announcements are Notices from one closed set:
 the welcome, the WhatsApp connection, the Forwarding address, a Manual forward outcome, a photo
 outcome, the hour's photo limit, the end of the day's Turns, an unsupported-sender explanation, the
-Gmail forwarding verification and the trial-end linking reminder. The next-day onboarding offer, the weekly summary and the reminders are proactive
+Gmail forwarding verification, the trial-end linking
+reminder, the OAuthConnection-expiry warning, the TrialPeriod-ending warning, the
+supported-senders change and the capture that needs review. The next-day onboarding offer, the weekly summary and the reminders are proactive
 messages outside that set; Insights delivers them with their own Consent decision, caps and
 retries. The owner of the
-fact stages the Notice in the same SQLite transaction through the WhatsApp slice's `stageNotice`;
-staging is idempotent per User, kind and natural key and enforces the daily caps (three
-unsupported-sender explanations, five Gmail verifications, 64 photo outcomes). A WhatsApp photo
-is not kept once 50 photos of the User were accepted in the last hour or are still being read; the
-User is told at most once an hour. A WhatsApp message that
-finds no Turn left in the day, which starts at midnight in Bogotá, is not kept; the User is told once per day and limit.
-Six kinds can also be read through `notices.listNotices`, by the Fidy app and the User's agents: the
-welcome, the Forwarding address, a Manual forward outcome, the unsupported-sender explanation, the Gmail
-verification and the linking reminder. They keep their content until their retention ends, whatever WhatsApp
-did with them; the other kinds lose it once settled. Seen state is one per Notice: WhatsApp's delivery
-or read confirmation and `notices.markNoticesSeen` set it, never an accepted send alone, and a Notice marked before its send
-started is withdrawn from WhatsApp. The hosted agent's marks stay with its Turn: they apply when the User's
-channel confirms it received an answer in the model's own words, for WhatsApp also after the Turn ended, and never from a batch. The answer that activates email in the app marks the Forwarding address it tells the same way. The WhatsApp slice owns the Notice record and is the only one that
-reads or writes it; the Notices slice owns its schemas, operations and pure decisions. The User's alarm delivers due Notices
+fact stages the Notice in the same SQLite transaction through the notices slice's `stageNotice`,
+so the Notice rolls back with the fact it announces; staging arms the User's alarm through the
+StoreAlarm service rather than threading Durable Object storage.
+The notices slice owns Notice persistence, admission, the delivery state machine and the agent
+reading; core Notice operations derive every natural key, cap and per-kind staleness decision.
+Warnings are staged with their facts: the OAuthConnection-expiry warning when the connection is
+granted and the TrialPeriod-ending warning when the User registers, each with a future due instant,
+and the listing and delivery recheck the per-kind staleness decision against live facts.
+Staging is idempotent per User, kind
+and natural key and enforces the daily caps (three unsupported-sender explanations, five Gmail
+verifications, 64 photo outcomes). A WhatsApp photo is not kept once 50 photos of the User were
+accepted in the last hour or are still being read; the User is told at most once an hour. A WhatsApp
+message that finds no Turn left in the day, which starts at midnight in Bogotá, is not kept; the
+User is told once per day and limit. Agents and the Fidy app read through `notices.listNotices` every kind except the
+four that only concern WhatsApp itself: its connection, a photo outcome, the hour's photo limit and the
+end of the day's Turns. The readable kinds keep their content until their retention ends, whatever
+WhatsApp did with them; the other kinds lose it once settled. Seen state is one per Notice: WhatsApp's
+delivery or read confirmation and `notices.markNoticesSeen` set it, never an accepted send alone, and a
+Notice marked before its send started is withdrawn from WhatsApp. The hosted agent's marks stay with its
+Turn: they apply when the User's channel confirms it received an answer in the model's own words, for
+WhatsApp also after the Turn ended, and never from a batch. The answer that activates email in the app
+marks the Forwarding address it tells the same way. The User's alarm delivers due Notices
 before it offers a Turn answer; answers that mention a Notice do not depend on that order.
+WhatsApp is only a delivery channel for Notices: the notices slice drives the state machine and
+the channel answers `whatsappNoticeReach` and `sendWhatsAppOnce`, whose `beforeStart` runs inside
+the start transaction so a started send is never cancelled.
 Delivery waits for the User's established WhatsApp route in the Directory, charges the User's spend
 and then the shared spend, and keeps both charges when nothing is sent. It then records delivery
-evidence and starts the send in one transaction that rechecks Consent, erasure and the 24-hour window. A failure before the start is logged and retried until the
+evidence and starts the send in one transaction that rechecks Consent, erasure and the 24-hour
+window. A failure before the start is logged and retried until the
 Notice expires; a started send is never repeated, so ambiguous and rejected sends are final. Window
-text outside the 24-hour window, which a photo opens like any other WhatsApp message, is dropped and logged. The Gmail verification and the linking
-reminder use the approved templates of the single `NOTICE_TEMPLATES_JSON` configuration; the
-linking reminder waits for the last three days of the TrialPeriod and the delivery window, and is
-withdrawn when a ProviderCredential was linked or a paid Subscription is active, because payment is
-web-only and that User already saw the linking prompt. Signup replies to an unknown caller are not
+text outside the 24-hour window, which a photo opens like any other WhatsApp message, is dropped and logged. The Gmail verification, the linking
+reminder, the OAuthConnection-expiry warning, the TrialPeriod-ending warning and the capture that
+needs review use the approved templates of the single `NOTICE_TEMPLATES_JSON` configuration; the linking reminder waits for the
+last three days of the TrialPeriod and the delivery window, and is withdrawn when a
+ProviderCredential was linked or a paid Subscription is active, because payment is web-only and
+that User already saw the linking prompt. The OAuthConnection-expiry warning becomes due three days
+before expiration and is withdrawn when the connection was revoked or already expired; the
+TrialPeriod-ending warning becomes due the day before the TrialPeriod ends and is withdrawn when a
+paid Subscription is active. The listing holds at most fifty Notices that are
+due, within retention and still wanted, unseen ones first when they do not all fit; unread suggestions
+use an existence check rather than the listing. Signup replies to an unknown caller are not
 Notices; they answer that caller's message directly.
 A WhatsApp login confirmation is not a Notice either. The Directory decides an approval message and a
 tapped number before any onboarding admission, holds the request in `channel_confirmations`, and asks

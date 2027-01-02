@@ -18,6 +18,7 @@ import {
   makeFidyClient,
   makeWebAuthClient,
 } from "@/transport/client";
+import { CurrentBindingContext } from "@/session/current-binding";
 import { rendered, signalChange } from "../../support/transitions";
 
 export type Server = Readonly<{
@@ -128,7 +129,11 @@ export const openPage = ({
       createElement(
         RegistryContext.Provider,
         { value: registry },
-        createElement(RouterContextProvider, { router, children: feature })
+        createElement(
+          CurrentBindingContext.Provider,
+          { value: Option.some({ read: Effect.succeed("none") }) },
+          createElement(RouterContextProvider, { router, children: feature })
+        )
       )
     )
   );

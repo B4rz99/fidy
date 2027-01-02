@@ -69,6 +69,22 @@ const wordingOf = (notice: ReadableNotice, shown: Shown): Wording =>
       text: "Tu periodo de prueba está por terminar. Vincula Google o Microsoft en app.fidyapp.com para recuperar tu cuenta si cambias o pierdes tu WhatsApp.",
       action: Option.none(),
     }),
+    SupportedSendersChanged: (): Wording => ({
+      text: "Cambiaron los remitentes que reconozco. Para que los correos de tu banco se sigan registrando solos, actualiza tu filtro de Gmail.",
+      action: Option.some("GmailGuide"),
+    }),
+    OAuthConnectionExpiring: (): Wording => ({
+      text: "La conexión de uno de tus agentes con Fidy está por vencer. Para seguir usándolo, vuelve a conectarlo desde ese agente.",
+      action: Option.none(),
+    }),
+    TrialPeriodEnding: (): Wording => ({
+      text: "Tu periodo de prueba de Fidy termina en menos de un día.",
+      action: Option.none(),
+    }),
+    CaptureNeedsReview: (): Wording => ({
+      text: "Recibí un correo de tu banco, pero no pude registrarlo con certeza, así que lo dejé en Por revisar.",
+      action: Option.some("Review"),
+    }),
   });
 
 const timeText = (instant: DateTime.Utc, { user: { locale, timeZone } }: Shown): string =>

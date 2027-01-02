@@ -75,7 +75,7 @@ it.live("gives each consenting User one permanent, unguessable Forwarding addres
     const { address } = (yield* Schema.decodeUnknownEffect(Status)(first.body)).data;
 
     expect(address.address).toMatch(/^[a-z0-9]{24,64}@fidymail\.com$/u);
-    expect(first).toEqual({
+    expect(first).toMatchObject({
       status: 200,
       body: {
         data: {

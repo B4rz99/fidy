@@ -408,28 +408,32 @@ it.live.each(["google", "microsoft"] as const)(
     })
 );
 
-it.live("a provider-linked User signs in with both providers in the app's browser sheet", () =>
-  Effect.gen(function* () {
-    const at = yield* providers();
-    const { alice } = appFixtureUsers;
-    yield* prepareFixtureUser(at.runtime, alice);
-    yield* linkFixtureProviders(at.runtime, alice);
+const anyCode: unknown = expect.any(String);
 
-    const signIn = Effect.fn(function* (provider: SheetProvider) {
-      const sheet = yield* returnedSheet(at, { provider, subject: alice.subject }, login);
-      const body = { ...proofOf(sheet.value), returnProof: sheet.returnProof };
+it.live(
+  "a provider-linked User signs in with both providers in the app's browser sheet and receives the missing BackupRecoveryCode once",
+  () =>
+    Effect.gen(function* () {
+      const at = yield* providers();
+      const { alice } = appFixtureUsers;
+      yield* prepareFixtureUser(at.runtime, alice);
+      yield* linkFixtureProviders(at.runtime, alice);
 
-      return [
-        yield* completion(yield* completeSheet(at, provider, body)),
-        yield* pairedUser(at, sheet.value),
-      ];
-    });
+      const signIn = Effect.fn(function* (provider: SheetProvider) {
+        const sheet = yield* returnedSheet(at, { provider, subject: alice.subject }, login);
+        const body = { ...proofOf(sheet.value), returnProof: sheet.returnProof };
 
-    expect(yield* Effect.forEach(["google", "microsoft"] as const, signIn)).toStrictEqual([
-      [[200, { status: "approved" }], alice.userId],
-      [[200, { status: "approved" }], alice.userId],
-    ]);
-  })
+        return [
+          yield* completion(yield* completeSheet(at, provider, body)),
+          yield* pairedUser(at, sheet.value),
+        ];
+      });
+
+      expect(yield* Effect.forEach(["google", "microsoft"] as const, signIn)).toStrictEqual([
+        [[200, { status: "disclosed", backupRecoveryCode: anyCode }], alice.userId],
+        [[200, { status: "approved" }], alice.userId],
+      ]);
+    })
 );
 
 it.live(

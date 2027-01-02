@@ -76,7 +76,9 @@ const historyTools: ReadonlyArray<string> = [
 ];
 
 export const nextCursor = (page: HistoryPage): Option.Option<string> =>
-  Option.fromUndefinedOr(page.next.find(({ tool }) => historyTools.includes(tool))).pipe(
+  Option.fromUndefinedOr(
+    page.next.find((suggestion) => "tool" in suggestion && historyTools.includes(suggestion.tool))
+  ).pipe(
     Option.flatMap((suggestion) => ("args" in suggestion ? suggestion.args : Option.none())),
     Option.flatMap(continuation),
     Option.map(({ query }) => query.cursor)

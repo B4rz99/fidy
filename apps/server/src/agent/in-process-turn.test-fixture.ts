@@ -548,7 +548,7 @@ export const keepUnseenNotice = Effect.fn(function* ({ exec }: Readonly<{ exec: 
   );
 
   exec(
-    "INSERT INTO whatsapp_notices(id,user_id,kind,natural_key,notice_json,correlation,staged_ms,not_before_ms,expires_ms,retain_until_ms,outcome) VALUES(?,?,'UnsupportedSender','sender',?,'sender',?,?,?,?,'unreachable')",
+    "INSERT INTO notices(id,user_id,kind,natural_key,notice_json,correlation,staged_ms,not_before_ms,expires_ms,retain_until_ms,outcome) VALUES(?,?,'UnsupportedSender','sender',?,'sender',?,?,?,?,'unreachable')",
     unseenNotice,
     alice.user,
     notice,

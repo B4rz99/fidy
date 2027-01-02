@@ -140,14 +140,33 @@ export const NoticeTemplateConfiguration = Schema.Struct({
       "Confirmé la verificación de Gmail. Ahora crea el filtro de tus bancos con el paso 2 de la guía: https://docs.fidyapp.com/correo/gmail"
     ),
   }),
+  OAuthConnectionExpiring: Schema.Struct({
+    ...approvedTemplate,
+    body: Schema.Literal(
+      "La conexión de tu agente con Fidy está por vencer. Para reconectarlo, inicia una nueva conexión desde tu agente con https://api.fidyapp.com/mcp."
+    ),
+  }).pipe(Schema.optionalKey),
+  TrialPeriodEnding: Schema.Struct({
+    ...approvedTemplate,
+    body: Schema.Literal(
+      "Tu periodo de prueba de Fidy termina mañana. Para conservar Pro, suscríbete en https://app.fidyapp.com/upgrade."
+    ),
+  }).pipe(Schema.optionalKey),
+  CaptureNeedsReview: Schema.Struct({
+    ...approvedTemplate,
+    body: Schema.Literal(
+      "Recibí un correo de tu banco por reenvío automático, pero no pude registrarlo con certeza, así que lo dejé en Por revisar. Escríbeme «¿Qué tengo por revisar?» y lo completamos aquí."
+    ),
+  }).pipe(Schema.optionalKey),
 });
 
-export type NoticeTemplateConfiguration = typeof NoticeTemplateConfiguration.Type;
+export type ApprovedNoticeTemplate = NonNullable<
+  (typeof NoticeTemplateConfiguration.Type)[TemplateNoticeKind]
+>;
 
 export type NoticeTemplateSender = Readonly<{
   send: (
     input: Readonly<{
-      template: TemplateNoticeKind;
       recipient: WhatsAppBusinessScopedUserId;
       businessPhoneNumberId: WhatsAppBusinessPhoneNumberId;
       correlationToken: HostedDeliveryCorrelationToken;

@@ -350,3 +350,18 @@ export const openOfferJourney = Effect.fn(function* (
 
   return journey;
 });
+
+export const trialDays = 7;
+
+export const subscribe = ({ user, userId, signedUpAt }: OfferJourney): void => {
+  user.rows("INSERT INTO subscriptions(id,user_id) VALUES('subscription',?)", userId);
+  user.rows(
+    "INSERT INTO payment_sources(id,subscription_id,method,wompi_environment,wompi_source_id) VALUES('source','subscription','card','sandbox',78001)"
+  );
+  user.rows(
+    "INSERT INTO billing_attempts(id,subscription_id,payment_source_id,paid_starts_at_ms,paid_ends_at_ms,wompi_environment) VALUES('paid','subscription','source',?,?,'sandbox')",
+    signedUpAt,
+    signedUpAt + trialDays * dayMs
+  );
+  user.rows("UPDATE subscriptions SET current_paid_attempt_id='paid'");
+};
