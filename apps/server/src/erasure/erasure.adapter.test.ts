@@ -975,6 +975,10 @@ it.effect("resumes every phase whose acknowledgement was lost and purges only th
       );
       expect(yield* step(fleet)).toBe(earlier);
       repair(fleet.registry);
+      fleet.registry.evict();
+      fleet.user(alice).evict();
+      expect(stateOf(fleet)).toBe(earlier);
+      expect(scopeOf(fleet)).toStrictEqual(scope);
     });
 
     yield* lose("Sealing", "Draining");
@@ -987,7 +991,6 @@ it.effect("resumes every phase whose acknowledgement was lost and purges only th
     expect(exec(fleet.user(alice), "SELECT id FROM users")).toStrictEqual([{ id: alice.user }]);
     yield* lose("ExternalPending", "Erasing");
     expect(tables(fleet)).toStrictEqual([]);
-    fleet.user(alice).evict();
     expect(yield* purge(alice, scope)).toBe(204);
     expect(yield* step(fleet)).toBe("ExternalPending");
     expect(yield* purge(alice, scope)).toBe(409);
@@ -1497,6 +1500,11 @@ it.effect("names an unresolved custodian to a signed operator after thirty days"
     at(start + 31 * day);
     expect(yield* evidence(fleet, 5, ["Cloudflare", verified])).toBe(202);
     expect(yield* step(fleet)).toBe("ExternalPending");
+    const recorded = evidenceRows(fleet);
+    fleet.registry.evict();
+    expect(yield* evidence(fleet, 1, ["Kapso", unresolved])).toBe(202);
+    expect(yield* step(fleet)).toBe("ExternalPending");
+    expect(evidenceRows(fleet)).toStrictEqual(recorded);
     const command = { userId: alice.user, reference };
     const shown = yield* operatorRoute(fleet, "fixture-erasure", { action: "Receipt", ...command });
     expect(shown.status).toBe(200);
@@ -1524,6 +1532,27 @@ it.effect("names an unresolved custodian to a signed operator after thirty days"
     ).toBe(401);
   })
 );
+
+const retryIdentityRelease = Effect.fn(function* (fleet: Fleet) {
+  fault(
+    fleet.registry,
+    "BEFORE UPDATE OF identity_released ON erasure_cases BEGIN SELECT RAISE(ABORT,'lost')"
+  );
+  yield* step(fleet);
+  expect((yield* receiptOf(fleet)).completed).not.toContain("identity");
+  repair(fleet.registry);
+  fleet.registry.evict();
+  fleet.directory.evict();
+  yield* step(fleet);
+  const released = yield* receiptOf(fleet);
+  expect(released.completed).toContain("identity");
+  const finalEvidence = evidenceRows(fleet);
+  fleet.registry.evict();
+  expect(yield* step(fleet)).toBe("Complete");
+  expect(yield* receiptOf(fleet)).toStrictEqual(released);
+  expect(evidenceRows(fleet)).toStrictEqual(finalEvidence);
+  expect(tables(fleet)).toStrictEqual([]);
+});
 
 it.effect("completes an erasure, releases the identity and forgets the case after its term", () =>
   Effect.gen(function* () {
@@ -1569,6 +1598,16 @@ it.effect("completes an erasure, releases the identity and forgets the case afte
     yield* step(fleet);
     expect(yield* lookupStatus).toBe(200);
 
+    expect(yield* evidence(fleet, 90, ["Wompi", accepted])).toBe(202);
+    const pendingEvidence = evidenceRows(fleet);
+    fleet.registry.evict();
+    fleet.directory.evict();
+    expect(yield* evidence(fleet, 90, ["Wompi", accepted])).toBe(202);
+    expect(yield* step(fleet)).toBe("ExternalPending");
+    expect(evidenceRows(fleet)).toStrictEqual(pendingEvidence);
+    expect(yield* lookupStatus).toBe(200);
+    expect((yield* receiptOf(fleet)).completed).not.toContain("billing");
+
     yield* Effect.forEach(["Kapso", "Meta", "Resend", "Wompi"], (custodian, index) =>
       Effect.gen(function* () {
         expect(yield* evidence(fleet, 1 + index, [custodian, verified])).toBe(202);
@@ -1594,15 +1633,7 @@ it.effect("completes an erasure, releases the identity and forgets the case afte
     const complete = yield* receiptOf(fleet);
     expect([complete.state, complete.next]).toStrictEqual(["Complete", "none"]);
 
-    fault(
-      fleet.registry,
-      "BEFORE UPDATE OF identity_released ON erasure_cases BEGIN SELECT RAISE(ABORT,'lost')"
-    );
-    yield* step(fleet);
-    expect((yield* receiptOf(fleet)).completed).not.toContain("identity");
-    repair(fleet.registry);
-    yield* step(fleet);
-    expect((yield* receiptOf(fleet)).completed).toContain("identity");
+    yield* retryIdentityRelease(fleet);
     const again = yield* pairProvider(fleet, "signup");
     expect((yield* again.complete).status).toBe(200);
     const [signedUp] = exec(fleet.directory, "SELECT user_id FROM provider_routes");
