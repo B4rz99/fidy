@@ -79,6 +79,11 @@ const makeGate = Effect.gen(function* () {
       ...current,
       leftAt: Option.orElseSome(current.leftAt, () => now),
     })),
+    isAway: Effect.gen(function* () {
+      const { isProtected, leftAt } = yield* Ref.get(state);
+
+      return Option.isSome(leftAt) || (isProtected && !(yield* isPassed));
+    }),
     comeBack: Effect.gen(function* () {
       const now = yield* currentMoment;
 
@@ -167,6 +172,7 @@ export class BearerCustody extends Context.Service<
     readonly pass: Effect.Effect<boolean, SessionFailure>;
     readonly setProtection: (isProtected: boolean) => Effect.Effect<void, SessionFailure>;
     readonly leave: Effect.Effect<void>;
+    readonly isAway: Effect.Effect<boolean>;
     readonly comeBack: Effect.Effect<boolean>;
   }
 >()("@fidy/mobile/session/custody/BearerCustody") {
@@ -231,6 +237,7 @@ export class BearerCustody extends Context.Service<
           Effect.withSpan("BearerCustody.setProtection")
         ),
       leave: gate.leave.pipe(Effect.withSpan("BearerCustody.leave")),
+      isAway: gate.isAway.pipe(Effect.withSpan("BearerCustody.isAway")),
       comeBack: gate.comeBack.pipe(Effect.withSpan("BearerCustody.comeBack")),
     });
   });

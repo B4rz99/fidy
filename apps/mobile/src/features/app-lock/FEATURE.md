@@ -54,7 +54,7 @@ the lock. The only thing drawn over a screen is the cover.
   also reports the app as inactive behind a system sheet: the screen that opened the biometric
   prompt stays visible behind it, so does "Registrar" while the phone asks for the camera, and so does
   the login behind a provider's sheet until there is a User or a recovery code to show, and the screen
-  that asked for a login to delete the account or authorize again. If the User leaves Fidy while the prompt closes, Inicio may mount
+  that asked for a login to erase the account or authorize again. If the User leaves Fidy while the prompt closes, Inicio may mount
   under the cover. The privacy policy and account recovery open in the phone's browser. A provider's
   login sheet opens over Fidy, so on iOS the app switcher can show that sheet.
 - **Ajustes.** The profile button in Inicio opens it. The toggle appears only with biometrics

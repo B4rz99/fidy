@@ -50,6 +50,7 @@ tests and agents drive the app through the same commands in milliseconds:
 ```text
 bun run dev:app                 # local server with fixture Users alice and bob
 bun run fidy-app host           # one persistent runtime on a private Unix socket
+bun run fidy-app host --platform android  # the same without Sign in with Apple
 bun run fidy-app sensor match
 bun run fidy-app login --as alice
 bun run fidy-app offer accept
@@ -239,7 +240,7 @@ a detected payment and creating a plan in Recurrentes, asking Fidy and confirmin
 unlock, staying locked and unlocking through the real screens with Maestro; on a simulator the
 system sheet opens the local fixture provider. On iOS it resets the simulator's keychain and enrolls
 Face ID. On Android it sets the PIN `1111` and enrolls a fingerprint through the system settings,
-then removes both. The unlock part ends by withdrawing, authorizing again and deleting the account. A third argument runs one part, `session`, `ledger` or `unlock`; each part starts signed
+then removes both. The unlock part ends by withdrawing, authorizing again and erasing the account. A third argument runs one part, `session`, `ledger` or `unlock`; each part starts signed
 out, and CI runs them on three emulators at once. Simulators have no WhatsApp, so its button opens the browser; the flow returns to
 the app and approves the code on screen through the fixture server.
 

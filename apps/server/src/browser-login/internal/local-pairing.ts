@@ -304,7 +304,7 @@ export const localChannelRequest = Effect.fn(function* (
   return yield* Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
 
-    const isCaller = Effect.fnUntraced(function* (requirement: ConsentStandingRequirement) {
+    const callerHasConsent = Effect.fnUntraced(function* (requirement: ConsentStandingRequirement) {
       const standing = protectConsentStatement({
         statement: {
           sql: "SELECT 1 FROM users u WHERE u.id=? AND u.whatsapp_portfolio_id=? AND u.whatsapp_bsuid=? AND u.lifetime_registered=1 AND NOT EXISTS(SELECT 1 FROM erasure_requests)",
@@ -318,7 +318,7 @@ export const localChannelRequest = Effect.fn(function* (
     });
 
     if (
-      !(yield* isCaller("granted")) ||
+      !(yield* callerHasConsent("granted")) ||
       handoff.expires_at_ms <= now ||
       handoff.wrong_attempts >= maximumWrongProofs
     ) {
@@ -339,7 +339,9 @@ export const localChannelRequest = Effect.fn(function* (
     yield* sql`UPDATE browser_handoffs SET state='invalidated' WHERE state='ready' AND ordinal<${handoff.ordinal}`;
     yield* sql`INSERT INTO browser_handoffs(id,pairing_id,user_id,ordinal,verifier_digest,expires_at_ms,wrong_attempts,last_poll_ms,minimum_poll_seconds,outcome,state) VALUES(${handoff.id},${handoff.pairing_id},${handoff.user_id},${handoff.ordinal},${handoff.verifier_digest},${handoff.expires_at_ms},${handoff.wrong_attempts},${handoff.last_poll_ms},${handoff.minimum_poll_seconds},'committed','ready')`;
 
-    if (yield* isCaller("active")) yield* observeWhatsAppPhone(handoff.user_id, phoneNumber);
+    if (yield* callerHasConsent("active")) {
+      yield* observeWhatsAppPhone(handoff.user_id, phoneNumber);
+    }
 
     return new Response(null, { status: 204 });
   }).pipe(withStoreCapacity("growth"));

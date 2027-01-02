@@ -281,7 +281,7 @@ it.layer(
     })
   );
 
-  it.effect("pauses a withdrawn User, opens again when they authorize, and deletes them", () =>
+  it.effect("pauses a withdrawn User, opens again when they authorize, and erases them", () =>
     Effect.gen(function* () {
       const { run, signUp, bearer, statusOf, memory, network } = yield* openLogin();
       const id = userOf(yield* signUp("apple", "carol"));

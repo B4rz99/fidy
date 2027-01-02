@@ -16,6 +16,7 @@ import { decorative } from "@/ui/decorative";
 import { FaceIdIcon, FingerPrintIcon } from "@/ui/icon";
 import { NoticeView } from "@/ui/notice";
 import { takeReaderFocus } from "@/ui/reader-focus";
+import { Revealed } from "@/ui/revealing-scroll";
 import { Text } from "@/ui/text";
 import { usePalette } from "@/ui/theme";
 import { control, largestFontScale, rounded, spacing } from "@/ui/tokens";
@@ -69,11 +70,13 @@ const whileLoggingOut = ({ loggingOut }: AppLockState): Availability => ({
 });
 
 export const LogoutFailed = (): JSX.Element => (
-  <NoticeView
-    tone="error"
-    title="No pudimos cerrar sesión"
-    body="Revisa tu conexión e inténtalo de nuevo."
-  />
+  <Revealed>
+    <NoticeView
+      tone="error"
+      title="No pudimos cerrar sesión"
+      body="Revisa tu conexión e inténtalo de nuevo."
+    />
+  </Revealed>
 );
 
 const Notice = ({ state, retry }: Readonly<{ state: AppLockState; retry: string }>): JSX.Element =>

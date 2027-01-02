@@ -86,6 +86,9 @@ const withFreshBearer = (
         Effect.tapError(({ reason }) =>
           reason === "ApprovalCancelled" ? Effect.void : Effect.ignore(deps.settleStored)
         ),
+        Effect.mapError((failure) =>
+          failure.reason === "UnknownUser" ? ActionFailure.make({ reason: "OtherUser" }) : failure
+        ),
         restore
       );
 

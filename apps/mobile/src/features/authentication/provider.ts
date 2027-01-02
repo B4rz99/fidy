@@ -112,10 +112,21 @@ const recoveryCodeOf = (
 ): Option.Option<Redacted.Redacted<BackupRecoveryCode>> =>
   completion.status === "created" ? Option.some(completion.backupRecoveryCode) : Option.none();
 
-const refusedOrUncertain = (cause: unknown): Effect.Effect<never, SessionFailure> =>
-  isRefusal(cause) && cause.status === "invalid"
-    ? Effect.fail(failure("ApprovalRefused"))
-    : logged("Provider authentication did not complete", "ApprovalUncertain")(cause);
+const refusedOrUncertain =
+  ({ intent }: ProviderAttempt, { expiresAt }: StartedBrowserLoginPairing) =>
+  (cause: unknown): Effect.Effect<never, SessionFailure> =>
+    Effect.gen(function* () {
+      if (!isRefusal(cause) || cause.status !== "invalid") {
+        return yield* logged(
+          "Provider authentication did not complete",
+          "ApprovalUncertain"
+        )(cause);
+      }
+
+      const isLive = DateTime.isLessThan(yield* DateTime.now, expiresAt);
+
+      return yield* failure(intent === "login" && isLive ? "UnknownUser" : "ApprovalRefused");
+    });
 
 const refusedOrUnavailable =
   (message: string) =>
@@ -149,7 +160,7 @@ const approveWithApple = Effect.fn("approveWithApple")(function* (
 
   const completion = yield* client.appProviderAuthentication
     .completeApple({ payload: { ...proof, identityToken: Redacted.make(identityToken.value) } })
-    .pipe(whenAdmitted(pairing), Effect.catch(refusedOrUncertain));
+    .pipe(whenAdmitted(pairing), Effect.catch(refusedOrUncertain(attempt, pairing)));
 
   return recoveryCodeOf(completion);
 });
@@ -214,7 +225,7 @@ const approveWithSheet = Effect.fn("approveWithSheet")(function* (
 
   const completion = yield* client.appProviderAuthentication
     .complete({ params, payload: { ...proof, returnProof: returnProof.value } })
-    .pipe(whenAdmitted(pairing), Effect.catch(refusedOrUncertain));
+    .pipe(whenAdmitted(pairing), Effect.catch(refusedOrUncertain(attempt, pairing)));
 
   return recoveryCodeOf(completion);
 });

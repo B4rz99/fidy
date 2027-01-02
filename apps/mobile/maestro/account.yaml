@@ -1,5 +1,5 @@
 appId: ${APP_ID}
-name: Withdraw, authorize again and delete the account
+name: Withdraw, authorize again and erase the account
 ---
 - tapOn:
     id: "open-settings"

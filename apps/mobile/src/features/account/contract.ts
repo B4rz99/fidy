@@ -3,7 +3,7 @@ import {
   ProcessingAuthorization,
   SessionUser,
 } from "@fidy/server/client";
-import { type Option, Schema } from "effect";
+import { Option, Predicate, Schema } from "effect";
 import {
   LoginMethod,
   StartingWhatsApp,
@@ -90,6 +90,12 @@ export const AccountState = Schema.Struct({
 });
 
 export type AccountState = typeof AccountState.Type;
+
+export const isSending = ({ login }: Pick<AccountState, "login">): boolean =>
+  Option.exists(login, ({ step }) => Predicate.isTagged(step, "Sending"));
+
+export const isGranted = ({ value }: Pick<Part<Consent>, "value">): boolean =>
+  Option.exists(value, ({ decisionReference }) => Option.isSome(decisionReference));
 
 const OptionalText = Schema.OptionFromNullOr(Schema.String);
 

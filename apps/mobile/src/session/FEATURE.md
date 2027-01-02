@@ -7,12 +7,15 @@ everything that uses the bearer, and supplies it to transport through `BearerSou
 
 - Custody stores the bearer with whether unlock protects it. `usable` returns a protected bearer
   only after the User passed the check and while they have not been away for five minutes; transport and
-  the owner read that, and get none when secure storage cannot be read. `storedIgnoringGate` serves
-  two callers: logout, which must revoke the WebSession even when the app is locked, and the check
-  that refuses a second login. Both fail when secure storage cannot be read. `gate` never fails: it
+  the owner read that, and get none when secure storage cannot be read. Only logout
+  sends the bearer of `storedIgnoringGate`, because it must revoke the WebSession even when the app is
+  locked. The others only look at it: the check that refuses a second login, whether anything is still
+  stored when the server refuses a WebSession, and whether the stored bearer is still the one a late
+  answer was about. That last one does not fail when secure storage cannot be read; the rest do. `gate` never fails: it
   answers from memory and the clocks with the last protection read. A new bearer is never protected.
   The [app lock](../features/app-lock/FEATURE.md) tells custody when the User passes the check,
-  leaves Fidy and comes back.
+  leaves Fidy and comes back. `isAway` says whether the User cannot see Fidy: it is not in front, or
+  it is locked.
 
 - The stored session also holds an `outbox`: opaque entries a feature needs to send later. Custody
   gives it out under the same rule as `usable`, a new bearer starts it empty, and it is deleted with

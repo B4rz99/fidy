@@ -4,6 +4,7 @@ import { View } from "react-native";
 import type { LoginMethod } from "@/features/authentication/contract";
 import { WhatsAppWaitingView } from "@/features/authentication/feature";
 import { Button } from "@/ui/button";
+import { Revealed } from "@/ui/revealing-scroll";
 import { Text } from "@/ui/text";
 import { spacing } from "@/ui/tokens";
 import type { AccountState, AccountView, SensitiveAction } from "./contract";
@@ -32,11 +33,11 @@ const buttonOf = {
 export const FreshLogin = ({
   action,
   tick,
-  state: { user, ticked, login },
+  state: { user, ticked, login, withdrawal },
   view,
   actions,
 }: Shown & Readonly<{ action: SensitiveAction; tick: string }>): JSX.Element => {
-  const isBusy = Option.isSome(login);
+  const isBusy = Option.isSome(login) || withdrawal === "Sending";
   const { kind, testID } = buttonOf[action];
 
   if (view.logins.length === 0) {
@@ -53,10 +54,8 @@ export const FreshLogin = ({
 
   if (usable.length === 0) return proof;
 
-  return (
+  const buttons = (
     <View style={{ gap: spacing.sm }}>
-      <Tick label={tick} checked={ticked} disabled={isBusy} onChange={actions.onTick} />
-      {Option.isSome(view.progress) ? <Progress view={view} /> : proof}
       {usable.map((each) => (
         <Button
           key={each.method}
@@ -67,6 +66,14 @@ export const FreshLogin = ({
           onPress={() => actions.onLogin(action, each.method)}
         />
       ))}
+    </View>
+  );
+
+  return (
+    <View style={{ gap: spacing.sm }}>
+      <Tick label={tick} checked={ticked} disabled={isBusy} onChange={actions.onTick} />
+      {Option.isSome(view.progress) ? <Progress view={view} /> : proof}
+      {ticked ? <Revealed>{buttons}</Revealed> : buttons}
     </View>
   );
 };

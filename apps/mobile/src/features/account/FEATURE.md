@@ -5,34 +5,37 @@ What Ajustes shows about the User: Tu cuenta, Privacidad, Eliminar cuenta, and F
 `accountViewAtom`. The [session](../../session/FEATURE.md) owns `pausedAtom`, `accountErasedAtom` and
 the fresh login.
 
-- The User loads with Ajustes, Tu cuenta, Eliminar cuenta and the pause; the Consent and the notice
-  the User accepted load with Ajustes, Privacidad and the pause. Ajustes and Privacidad call the
+- The User loads with Ajustes, Tu cuenta, Eliminar cuenta and the pause; the Consent and the
+  disclosure the User accepted load with Ajustes, Privacidad and the pause. Ajustes and Privacidad call the
   authorization valid, and offer to withdraw it, only from a granted Consent. Entering a screen reads its
   part again and keeps the earlier value on screen meanwhile. A load that fails says so, keeps what it
   had, and `refresh` tries again; its part is `Retrying` until the answer.
 - `logins` lists every way this User logs in. Apple is not `usable` on Android, through
   `SignsInWithApple`: the account shows it, but no button offers it. With no usable login, the text says
   where to do it instead. A provider without an email and a WhatsApp login without a number have no
-  `contact`. The screens offer one button for each usable login, and the model takes the chosen one.
+  `contact`. The screens offer one button for each usable login, and the model takes the chosen one and
+  ignores a login that is not usable. `fidy-app host --platform android` runs without Apple.
 - Withdrawing needs its window. It keeps the WebSession and leaves Fidy in pause. When the answer is
   lost, the session reads the Consent again before `withdrawal` says `Failed`; `Unknown` means that
   nobody answered, and becomes `Failed` when a later read shows a granted Consent. Retrying reads the Consent first, because the decision may have changed.
 - Erasing the account and authorizing again need the checkbox and a login. Authorizing again also needs
-  its window and the notice the User read. The login is the one of the login screen, with intent
+  its window and the disclosure the User read. The login is the one of the login screen, with intent
   `login`, so it never creates a User.
 - `login` says which action is under way and its step. It can be cancelled until the step is `Sending`.
   Closing a provider's sheet shows no failure.
 - `failure` keeps the action, the method and the reason of the last attempt. `OtherUser` means that the
-  login was of another User and nothing was sent. `Failed` means that the server did not do it.
+  login was of another User, or of a provider account that no User has, and nothing was sent. `Failed` means that the server did not do it.
   `Unknown` means that the app could not find out, so nothing may say that the account is the same. It
   stays `Unknown` in later attempts until the server answers about the Consent.
 - Opening a window or changing screen clears the checkbox, the window and the failure, and cancels a
   login that has not sent its action. So do logging out, losing the session and unlocking after an
   absence. The window of a renewal stays open while the renewal is sent, and it does not open while an
   erasure is sent.
-- Ajustes, Tu cuenta, Eliminar cuenta and the pause show what is being sent and its failure, so a User
-  who went back still learns the result. A failure that arrives on another screen or behind the lock
-  waits until one of them shows it (`failureUnseenAtom`).
+- Ajustes, Tu cuenta, Privacidad, Eliminar cuenta and the pause show what is being sent and its failure,
+  so a User who went back still learns the result. `failureArrivedAtom` keeps where the failure found the
+  User: one that arrives on another screen, or behind the lock, waits until one of them shows it. One the
+  User already saw does not come back after the lock.
+- No login of a sensitive action starts while a withdrawal is sent.
 - After an erasure `erased` stays true, without a session, until the User acknowledges it or a new login starts.
 - A recording that was not sent before the pause waits in the phone and is sent after authorizing again.
 - Dates are in the User's words and in Bogotá time. Ajustes stops mentioning the trial once it is over;
@@ -47,10 +50,11 @@ the fresh login.
   one button for each.
 - **The login route** shows the pause or the end of an erasure instead of the login, so neither exists
   inside the tabs. Going back to it clears what Eliminar cuenta had asked.
+- Ticking the checkbox scrolls to the login buttons, which the accepted text can push out of view.
 - While a login goes through WhatsApp, the login's own "Confirma en WhatsApp" takes the whole screen. A
   provider's sheet opens over the buttons, which stay disabled until the action ends.
 - A withdrawal that was not saved shows a toast with "Reintentar", which stays after leaving Privacidad and
-  appears only on the focused screen. A failed load, erasure or renewal shows
+  appears only on the focused screen, also in Tu cuenta and Eliminar cuenta. A failed load, erasure or renewal shows
   a notice where the User asked for it.
 
 Commands: `open <tu-cuenta|privacidad|eliminar-cuenta>`, `account-window

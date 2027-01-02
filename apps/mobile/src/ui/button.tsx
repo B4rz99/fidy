@@ -115,7 +115,6 @@ export const Link = ({
   return (
     <Control
       {...props}
-      accessibilityState={{ disabled: props.disabled === true }}
       hitSlop={linkHitSlop}
       style={({ pressed }) => ({ justifyContent: "center", opacity: pressed ? pressedOpacity : 1 })}
     >

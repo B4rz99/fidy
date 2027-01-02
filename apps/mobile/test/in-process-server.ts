@@ -155,7 +155,7 @@ const ServedApi = HttpApi.make("fidy")
   );
 
 export type Account = {
-  readonly user: User;
+  user: User;
   readonly ledger: Ledger;
   readonly reviewsPerPage: number;
   reviews: ReadonlyArray<ServedReview>;

@@ -204,7 +204,7 @@ import { CommandReply, defaultSocket, sendCommand, serveHost } from "./host";
 import { sendRemoteCommand } from "./remote";
 
 const usage = `Usage:
-  fidy-app host [--socket <path>]
+  fidy-app host [--platform <ios|android>] [--socket <path>]
   fidy-app [--remote] login --as <alice|bob> [--socket <path>]
   fidy-app [--remote] state [--socket <path>]
   fidy-app [--remote] logout [--socket <path>]
@@ -369,12 +369,19 @@ const socket = Option.match(flagValue(args, "--socket"), {
   onSome: Effect.succeed,
 });
 
+const Platform = Schema.Literals(["ios", "android"]);
+
 const host = Effect.gen(function* () {
+  const platform = yield* Schema.decodeUnknownEffect(Platform)(
+    flagValue(args, "--platform").pipe(Option.getOrElse(() => "ios"))
+  );
+
   const path = yield* socket;
 
   yield* serveHost(path, {
     apiOrigin: yield* apiOrigin,
     fixtureOrigin: yield* fixtureOrigin,
+    signsInWithApple: platform === "ios",
   });
   yield* Console.error(`fidy-app host listening on ${path}`);
 

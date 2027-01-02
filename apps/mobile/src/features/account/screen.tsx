@@ -25,6 +25,7 @@ import {
   type AccountWindow,
   type Consent,
   type Part,
+  isGranted,
   supportEmail,
 } from "./contract";
 import { ActionRow, Arrow, Box, Fact, Page, Row, Separator } from "./rows";
@@ -101,9 +102,6 @@ export const Outcome = ({ view }: Readonly<{ view: AccountView }>): JSX.Element 
 
 const isStale = ({ loading }: Part<unknown>): boolean =>
   loading === "Failed" || loading === "Retrying";
-
-const isAuthorized = ({ value }: Part<Consent>): boolean =>
-  Option.exists(value, ({ decisionReference }) => Option.isSome(decisionReference));
 
 const Person = ({ view }: Readonly<{ view: AccountView }>): JSX.Element => {
   const palette = usePalette();
@@ -194,7 +192,7 @@ export const SettingsScreen = ({
         busy={false}
         icon={ShieldIcon}
         title="Privacidad"
-        detail={isAuthorized(consent) ? "Autorización vigente" : ""}
+        detail={isGranted(consent) ? "Autorización vigente" : ""}
         end={<Arrow />}
         onPress={onOpenPrivacy}
       />
@@ -378,7 +376,7 @@ const Authorization = ({
       icon={ShieldIcon}
       title="Autorización de datos"
       detail={Option.getOrElse(view.acceptedOn, () => "")}
-      end={isAuthorized(consent) ? <Valid /> : null}
+      end={isGranted(consent) ? <Valid /> : null}
     />
     <Separator />
     {Option.exists(consent.value, ({ authorization }) => Option.isSome(authorization)) ? (
@@ -430,8 +428,8 @@ export const PrivacyScreen = (props: PrivacyScreenProps): JSX.Element => {
       {Option.isSome(state.consent.value) ? (
         <>
           <Authorization {...props} />
-          <Progress view={view} />
-          {isAuthorized(state.consent) && !isBusy ? (
+          <Outcome view={view} />
+          {isGranted(state.consent) && !isBusy ? (
             <View style={{ gap: spacing.sm }}>
               <Text variant="body" tone="secondary">
                 Si la retiras, Fidy deja de registrar y de responderte. A los 30 días eliminamos tu

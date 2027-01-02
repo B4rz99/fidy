@@ -1,6 +1,6 @@
-import { Option, Predicate } from "effect";
+import { Option } from "effect";
 import type { JSX, ReactNode } from "react";
-import { Image, ScrollView, View } from "react-native";
+import { Image, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import mascot from "../../../assets/login/mascot.png";
 import { LogoutFailedFeature, LogoutFeature } from "@/features/app-lock/feature";
@@ -9,10 +9,11 @@ import { Button } from "@/ui/button";
 import { decorative } from "@/ui/decorative";
 import { DeleteIcon } from "@/ui/icon";
 import { ActionPopup, PopupBody } from "@/ui/popup";
+import { RevealingScroll } from "@/ui/revealing-scroll";
 import { Text } from "@/ui/text";
 import { usePalette } from "@/ui/theme";
 import { spacing } from "@/ui/tokens";
-import { type AccountState, type AccountWindow, supportEmail } from "./contract";
+import { type AccountWindow, isSending, supportEmail } from "./contract";
 import { FreshLogin, type Shown, WhileInWhatsApp } from "./fresh-login";
 import { Page } from "./rows";
 import { AcceptedText, Loading, LoginFailure, Outcome } from "./screen";
@@ -26,9 +27,6 @@ const lost = [
   "Tus conversaciones con Fidy",
   "Tu acceso en la app, la web y WhatsApp",
 ];
-
-const isSending = ({ login }: AccountState): boolean =>
-  Option.exists(login, ({ step }) => Predicate.isTagged(step, "Sending"));
 
 const Bottom = ({ children }: Readonly<{ children: ReactNode }>): JSX.Element => (
   <View style={{ marginTop: "auto", gap: spacing.sm }}>{children}</View>
@@ -77,7 +75,7 @@ const Standalone = ({
   const insets = useSafeAreaInsets();
 
   return (
-    <ScrollView
+    <RevealingScroll
       testID={id}
       style={{ flex: 1, backgroundColor: usePalette().canvas }}
       contentContainerStyle={{
@@ -91,7 +89,7 @@ const Standalone = ({
       <Image source={mascot} {...decorative} style={{ width: mascotSize, height: mascotSize }} />
       <EntryHeading title={title} />
       {children}
-    </ScrollView>
+    </RevealingScroll>
   );
 };
 

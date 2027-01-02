@@ -34,7 +34,9 @@ export const accountRecordAtom: Atom.Writable<AccountRecord, UpdateAccount> = At
 
 export const unansweredActionAtom = Atom.make(Option.none<SensitiveAction>()).pipe(Atom.keepAlive);
 
-export const failureUnseenAtom = Atom.make(false).pipe(Atom.keepAlive);
+export const failureArrivedAtom = Atom.make<"InView" | "WhileAway" | "Elsewhere">("InView").pipe(
+  Atom.keepAlive
+);
 
 export const accountAtom = Atom.make((get): AccountState => ({
   ...get(accountRecordAtom),
