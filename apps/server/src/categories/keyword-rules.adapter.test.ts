@@ -157,6 +157,75 @@ const earliest = "SELECT * FROM transactions ORDER BY rowid LIMIT 5";
 const auditEntries = "SELECT operation,outcome,record_type FROM audit_entries ORDER BY rowid";
 
 it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
+  test.effect("keeps the same normalized keyword private while both Users share Categories", () =>
+    Effect.gen(function* () {
+      const { db, alice, bob, as, teach, capture } = yield* journey;
+      const categories: Call = { ...list, path: "/categories" };
+      const shared = yield* as(alice)(categories);
+      expect(shared.status).toBe(200);
+      expect(shared.data).toHaveLength(16);
+      expect(yield* as(bob)(categories)).toEqual(shared);
+
+      const check = Effect.fnUntraced(function* (
+        subject: NativeSubject,
+        rules: ReadonlyArray<typeof Rule.Type>,
+        expected: string
+      ) {
+        expect(yield* as(subject)(list)).toEqual({
+          status: 200,
+          data: rules,
+          next: [],
+        });
+        expect(yield* capture(subject, "Pago CAFÉ Central")).toBe(expected);
+      });
+
+      const first = yield* teach("Café", categoryIds.mercado);
+      const created = yield* as(bob)(create("CAFE", categoryIds.restaurantes));
+      expect(created.status).toBe(201);
+      const second = yield* Schema.decodeUnknownEffect(Rule)(created.data);
+      expect(second).toMatchObject({ keyword: "cafe", categoryId: categoryIds.restaurantes });
+      yield* check(alice, [first], categoryIds.mercado);
+      yield* check(bob, [second], categoryIds.restaurantes);
+
+      const edited = yield* as(bob)(replace(second.id, "café", categoryIds.compras));
+      expect(edited.status).toBe(200);
+      const updated = yield* Schema.decodeUnknownEffect(Rule)(edited.data);
+      expect(updated).toMatchObject({
+        id: second.id,
+        keyword: "cafe",
+        categoryId: categoryIds.compras,
+      });
+      yield* check(alice, [first], categoryIds.mercado);
+      yield* check(bob, [updated], categoryIds.compras);
+
+      expect((yield* as(alice)(remove(first.id))).status).toBe(200);
+      yield* check(alice, [], categoryIds.otros);
+      yield* check(bob, [updated], categoryIds.compras);
+      expect((yield* as(bob)(remove(second.id))).status).toBe(200);
+      yield* check(bob, [], categoryIds.otros);
+
+      expect(yield* as(alice)(categories)).toEqual(shared);
+      expect(yield* as(bob)(categories)).toEqual(shared);
+
+      const history = (subject: NativeSubject): Effect.Effect<ReadonlyArray<unknown>> =>
+        native(() =>
+          db
+            .owner(subject.user)
+            .exec("SELECT category_id,category_revision FROM transactions ORDER BY rowid")
+        );
+
+      const { mercado, restaurantes, compras, otros } = categoryIds;
+
+      const retained = (id: string): Schema.Json => ({
+        category_id: id,
+        category_revision: "co-1",
+      });
+
+      expect(yield* history(alice)).toEqual([mercado, mercado, otros].map(retained));
+      expect(yield* history(bob)).toEqual([restaurantes, compras, compras, otros].map(retained));
+    })
+  );
+
   test.effect("applies a User's own rules to later captures and never rewrites earlier ones", () =>
     Effect.gen(function* () {
       const { alice, bob, rows, as, teach, capture } = yield* journey;

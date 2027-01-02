@@ -997,7 +997,7 @@
           },
           "type": "user-owned-agent-scoped"
         },
-        "agentConfirmation": "hosted-only",
+        "agentConfirmation": "required",
         "kind": "mutation",
         "requiredTier": "free",
         "webSessionCarriers": "browser-and-app"

@@ -24559,7 +24559,7 @@
           },
           "type": "user-owned-agent-scoped"
         },
-        "x-fidy-agent-confirmation": "hosted-only",
+        "x-fidy-agent-confirmation": "required",
         "x-fidy-operation-kind": "mutation",
         "x-fidy-required-tier": "free",
         "x-fidy-web-session-carriers": "browser-and-app"
