@@ -373,6 +373,28 @@ it.live(
     })
 );
 
+it.live("explains the withdrawal only while the authorization is known to be granted", () =>
+  Effect.gen(function* () {
+    const { backend, container } = yield* visit("signed-in", { path: "/settings/privacy" });
+    const explanation = "Si no vuelves a autorizar en 30 días, eliminamos tu cuenta.";
+    yield* reactRendered(() => expect(container.textContent).toContain(explanation));
+
+    backend.reply(consentRoute, unavailable);
+    yield* press("button", "Verificar autorización");
+    yield* reactRendered(() =>
+      expect(container.textContent).toContain("No pudimos verificar tu autorización")
+    );
+    expect(container.textContent).not.toContain(explanation);
+
+    backend.reply(consentRoute, consent(missing));
+    yield* press("button", "Verificar autorización");
+    yield* reactRendered(() =>
+      expect(container.textContent).toContain("No hay una autorización registrada para retirar.")
+    );
+    expect(container.textContent).not.toContain(explanation);
+  })
+);
+
 const websiteLink = { "Ir al sitio web de Fidy": "https://fidyapp.com/" };
 
 const missingPageLinks = (): Readonly<Record<string, string>> =>

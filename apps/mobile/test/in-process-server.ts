@@ -9,6 +9,7 @@ import {
   type ListedNotice,
   type PendingBrowserLoginPairing,
   ProviderRefusal,
+  type StartAppProviderAuthentication,
   StartedBrowserLoginPairing,
   type Transaction,
   TransactionId,
@@ -178,7 +179,7 @@ type Served = {
   readonly pairingLifetime: Duration.Input;
   approvedAs: Option.Option<string>;
   isPairingOver: boolean;
-  intent: "signup" | "login" | "reauthenticate";
+  intent: StartAppProviderAuthentication["intent"];
   sheetIdentity: Option.Option<string>;
   pairings: number;
 };

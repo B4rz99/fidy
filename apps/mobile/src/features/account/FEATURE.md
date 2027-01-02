@@ -19,8 +19,9 @@ the fresh login.
   lost, the session reads the Consent again before `withdrawal` says `Failed`; `Unknown` means that
   nobody answered, and becomes `Failed` when a later read shows a granted Consent. Retrying reads the Consent first, because the decision may have changed.
 - Erasing the account and authorizing again need the checkbox and a login. Authorizing again also needs
-  its window and the disclosure the User read. The login is the one of the login screen, with intent
-  `login`, so it never creates a User.
+  its window and the disclosure the User read. The login uses the providers and WhatsApp of the
+  login screen. A provider login sends the intent `reauthenticate`, so it never creates a User or issues
+  a BackupRecoveryCode.
 - `login` says which action is under way and its step. It can be cancelled until the step is `Sending`.
   Closing a provider's sheet shows no failure.
 - `failure` keeps the action, the method and the reason of the last attempt. `OtherUser` means that the

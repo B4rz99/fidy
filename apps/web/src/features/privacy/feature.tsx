@@ -135,26 +135,31 @@ const ConsentContent = ({
 
 const PrivacyExplanation = ({
   status,
-}: Readonly<{ status: CanonicalQueryState<ProcessingConsentStatus, unknown> }>): JSX.Element => (
-  <>
-    <div className="settings-section-heading">
-      <h2 className="settings-section-title">Autorización de tratamiento</h2>
-      {Predicate.isTagged(status, "Ready") &&
-      Option.isNone(status.refreshFailure) &&
-      status.value.status === "Granted" ? (
-        <output aria-label="Tu autorización está vigente.">
-          <Badge variant="success">Vigente</Badge>
-        </output>
+}: Readonly<{ status: CanonicalQueryState<ProcessingConsentStatus, unknown> }>): JSX.Element => {
+  const isGranted =
+    Predicate.isTagged(status, "Ready") &&
+    Option.isNone(status.refreshFailure) &&
+    status.value.status === "Granted";
+
+  return (
+    <>
+      <div className="settings-section-heading">
+        <h2 className="settings-section-title">Autorización de tratamiento</h2>
+        {isGranted ? (
+          <output aria-label="Tu autorización está vigente.">
+            <Badge variant="success">Vigente</Badge>
+          </output>
+        ) : null}
+      </div>
+      {isGranted ? (
+        <p className="settings-section-description">
+          Retirarla detiene nuevas solicitudes. Si no vuelves a autorizar en 30 días, eliminamos tu
+          cuenta.
+        </p>
       ) : null}
-    </div>
-    {Predicate.isTagged(status, "Ready") && status.value.status === "Granted" ? (
-      <p className="settings-section-description">
-        Retirarla detiene nuevas solicitudes. Si no vuelves a autorizar en 30 días, eliminamos tu
-        cuenta.
-      </p>
-    ) : null}
-  </>
-);
+    </>
+  );
+};
 
 const RightsContact = (): JSX.Element => (
   <section className="settings-section">

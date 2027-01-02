@@ -1,5 +1,6 @@
 import {
   AuthenticationProviderSchema,
+  type StartAppProviderAuthentication,
   StartedBrowserLoginPairing,
   type appProviderPaths,
 } from "@fidy/server/client";
@@ -116,7 +117,7 @@ export const RecoveryCode = Schema.TaggedStruct("RecoveryCode", { copy: CopyStat
 export const recoveryCodeShown = RecoveryCode.make({ copy: "Idle" });
 
 export type AttemptIntent =
-  | Readonly<{ intent: "login" | "reauthenticate" }>
+  | Readonly<{ intent: Exclude<StartAppProviderAuthentication["intent"], "signup"> }>
   | Readonly<{ intent: "signup"; consentRevision: string }>;
 
 export const AuthenticationState = Schema.Union([

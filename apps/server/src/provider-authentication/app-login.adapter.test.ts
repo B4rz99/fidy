@@ -444,6 +444,21 @@ it.live.each(["google", "microsoft"] as const)(
 
 const anyCode: unknown = expect.any(String);
 
+const signInAsAlice = Effect.fn(function* (
+  at: Client,
+  provider: SheetProvider,
+  intent: "login" | "reauthenticate"
+) {
+  const identity = { provider, subject: appFixtureUsers.alice.subject };
+  const sheet = yield* returnedSheet(at, identity, { intent });
+  const body = { ...proofOf(sheet.value), returnProof: sheet.returnProof };
+
+  return [
+    yield* completion(yield* completeSheet(at, provider, body)),
+    yield* pairedUser(at, sheet.value),
+  ];
+});
+
 it.live(
   "a provider-linked User signs in with both providers in the app's browser sheet and receives the missing BackupRecoveryCode once",
   () =>
@@ -453,17 +468,10 @@ it.live(
       yield* prepareFixtureUser(at.runtime, alice);
       yield* linkFixtureProviders(at.runtime, alice);
 
-      const signIn = Effect.fn(function* (provider: SheetProvider) {
-        const sheet = yield* returnedSheet(at, { provider, subject: alice.subject }, login);
-        const body = { ...proofOf(sheet.value), returnProof: sheet.returnProof };
-
-        return [
-          yield* completion(yield* completeSheet(at, provider, body)),
-          yield* pairedUser(at, sheet.value),
-        ];
-      });
-
-      expect(yield* Effect.forEach(["google", "microsoft"] as const, signIn)).toStrictEqual([
+      expect([
+        yield* signInAsAlice(at, "google", "login"),
+        yield* signInAsAlice(at, "microsoft", "login"),
+      ]).toStrictEqual([
         [[200, { status: "disclosed", backupRecoveryCode: anyCode }], alice.userId],
         [[200, { status: "approved" }], alice.userId],
       ]);
@@ -477,18 +485,10 @@ it.live("reauthenticating leaves a missing BackupRecoveryCode for the next ordin
     yield* prepareFixtureUser(at.runtime, alice);
     yield* linkFixtureProviders(at.runtime, alice);
 
-    const signIn = Effect.fn(function* (intent: "login" | "reauthenticate") {
-      const identity = { provider: "google", subject: alice.subject } as const;
-      const sheet = yield* returnedSheet(at, identity, { intent });
-      const body = { ...proofOf(sheet.value), returnProof: sheet.returnProof };
-
-      return [
-        yield* completion(yield* completeSheet(at, "google", body)),
-        yield* pairedUser(at, sheet.value),
-      ];
-    });
-
-    expect(yield* Effect.forEach(["reauthenticate", "login"] as const, signIn)).toStrictEqual([
+    expect([
+      yield* signInAsAlice(at, "google", "reauthenticate"),
+      yield* signInAsAlice(at, "google", "login"),
+    ]).toStrictEqual([
       [[200, { status: "approved" }], alice.userId],
       [[200, { status: "disclosed", backupRecoveryCode: anyCode }], alice.userId],
     ]);
