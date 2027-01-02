@@ -6,6 +6,7 @@ import {
   appFixtureNames,
   appFixtureUsers,
   fixtureLedgers,
+  giveFixtureRecoveryCode,
   linkFixtureProviders,
   numberAnswers,
   prepareFixtureUser,
@@ -158,7 +159,10 @@ const prepareUsers = (runtime: Miniflare): Effect.Effect<void> =>
   Effect.forEach(
     Object.values(appFixtureUsers),
     (user) =>
-      Effect.andThen(prepareFixtureUser(runtime, user), linkFixtureProviders(runtime, user)),
+      prepareFixtureUser(runtime, user).pipe(
+        Effect.andThen(linkFixtureProviders(runtime, user)),
+        Effect.andThen(giveFixtureRecoveryCode(runtime, user))
+      ),
     { discard: true }
   );
 
