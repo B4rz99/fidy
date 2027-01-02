@@ -52,24 +52,6 @@ const environment = {
       approval: "approved",
       body: GmailForwardingVerified.fields.body.literal,
     },
-    OAuthConnectionExpiring: {
-      name: "fidy_oauth_connection_expiring",
-      language: "es",
-      approval: "approved",
-      body: "La conexión de tu agente con Fidy está por vencer. Para reconectarlo, inicia una nueva conexión desde tu agente con https://api.fidyapp.com/mcp.",
-    },
-    TrialPeriodEnding: {
-      name: "fidy_trial_period_ending",
-      language: "es",
-      approval: "approved",
-      body: "Tu periodo de prueba de Fidy termina mañana. Para conservar Pro, suscríbete en https://app.fidyapp.com/upgrade.",
-    },
-    CaptureNeedsReview: {
-      name: "fidy_capture_needs_review",
-      language: "es",
-      approval: "approved",
-      body: "Recibí un correo de tu banco por reenvío automático, pero no pude registrarlo con certeza, así que lo dejé en Por revisar. Escríbeme «¿Qué tengo por revisar?» y lo completamos aquí.",
-    },
   }),
 };
 

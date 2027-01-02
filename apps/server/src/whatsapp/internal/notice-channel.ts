@@ -10,8 +10,9 @@ import {
   WhatsAppBusinessPortfolioId,
   WhatsAppBusinessScopedUserId,
 } from "~/identity/model.pure";
-import { NoticeMessage, type TemplateNoticeKind } from "~/notices/model.pure";
+import { NoticeMessage } from "~/notices/model.pure";
 import {
+  type ApprovedNoticeTemplate,
   type InsightTemplateUnavailable,
   NoticeTemplateConfiguration,
   type WhatsAppSendFailed,
@@ -80,10 +81,7 @@ export const whatsappNoticeReach = Effect.fn(function* (user: UserId) {
 
 type Body = Data.TaggedEnum<{
   Text: { readonly text: TranscriptText };
-  Template: {
-    readonly template: TemplateNoticeKind;
-    readonly configuration: NoticeTemplateConfiguration;
-  };
+  Template: { readonly template: ApprovedNoticeTemplate };
 }>;
 
 const Body = Data.taggedEnum<Body>();
@@ -95,7 +93,11 @@ const bodyOf = Effect.fn(function* (message: NoticeMessage, env: NoticeEnvironme
       Schema.decodeEffect(Schema.fromJsonString(NoticeTemplateConfiguration))(
         env.NOTICE_TEMPLATES_JSON
       ).pipe(
-        Effect.map((configuration) => Option.some(Body.Template({ template, configuration }))),
+        Effect.map((configuration) =>
+          Option.fromUndefinedOr(configuration[template]).pipe(
+            Option.map((approved) => Body.Template({ template: approved }))
+          )
+        ),
         Effect.tapError((cause) =>
           Effect.logWarning({
             component: "notice-channel",
@@ -111,7 +113,7 @@ const bodyOf = Effect.fn(function* (message: NoticeMessage, env: NoticeEnvironme
 const contentDigest = Effect.fn(function* (body: Body) {
   const content = Body.$match(body, {
     Text: ({ text }) => "text:" + text,
-    Template: ({ template, configuration }) => "template:" + configuration[template].name,
+    Template: ({ template }) => "template:" + template.name,
   });
 
   return Hex.encode(yield* digestBytes(new TextEncoder().encode(content)));
@@ -131,9 +133,8 @@ const send = Effect.fn(function* (input: NoticeSendOnceInput, body: Body) {
         confirmation: Option.none(),
         correlationToken: input.correlation,
       }),
-    Template: ({ template, configuration }) =>
-      templates.notice(configuration).send({
-        template,
+    Template: ({ template }) =>
+      templates.notice(template).send({
         recipient: input.contact.bsuid,
         businessPhoneNumberId: input.contact.endpoint,
         correlationToken: input.correlation,

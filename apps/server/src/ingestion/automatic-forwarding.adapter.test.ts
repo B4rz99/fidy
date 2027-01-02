@@ -7,6 +7,7 @@ import {
   generateDkimKey,
   signDkimWithTags,
 } from "~/test-support/dkim-signing.test-fixture";
+import { requiredNoticeTemplatesJson } from "~/test-support/notice-templates.test-fixture";
 import {
   type InProcessUser,
   type Journey,
@@ -82,8 +83,11 @@ type Letter = Readonly<{
   body: string;
 }>;
 
-const start = Effect.fn(function* (sinceLastMessage = 0) {
-  const journey = startJourney();
+const start = Effect.fn(function* (
+  sinceLastMessage = 0,
+  overrides: Parameters<typeof startJourney>[0] = {}
+) {
+  const journey = startJourney(overrides);
   const user = yield* journey.join({ phone: true });
   openWindow({ user, instant: (yield* Clock.currentTimeMillis) - sinceLastMessage });
   const { trusted, foreign } = yield* keys;
@@ -302,6 +306,25 @@ it.live("reads the HTML part of a multipart email and reviews one without a read
     ).toEqual([{ kind: "CaptureNeedsReview", item: review?.["id"] }]);
     expect(user.rows("SELECT amount,counterparty FROM transactions")).toEqual(recorded);
     expect(journey.messages()).toEqual(["template:fidy_capture_needs_review"]);
+  })
+);
+
+it.live("lists a Notice whose optional template is missing, and still sends the others", () =>
+  Effect.gen(function* () {
+    const { journey, user, compose, sign, verification, send } = yield* start(0, {
+      NOTICE_TEMPLATES_JSON: requiredNoticeTemplatesJson,
+    });
+
+    yield* send(yield* sign(compose({ type: "application/pdf", body: "%PDF-1.7" })));
+    yield* send(yield* verification(1));
+
+    expect(journey.messages()).toEqual([verifiedTemplate]);
+    expect(
+      user.rows("SELECT outcome,started_ms FROM notices WHERE kind='CaptureNeedsReview'")
+    ).toEqual([{ outcome: null, started_ms: null }]);
+
+    const listed = yield* user.app("/notices");
+    expect(yield* Effect.tryPromise(() => listed.text())).toContain("CaptureNeedsReview");
   })
 );
 

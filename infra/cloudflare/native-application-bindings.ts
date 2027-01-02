@@ -164,9 +164,12 @@ const developmentNoticeTemplates = Schema.encodeSync(
 )({
   ProviderLinkReminder: approved("fidy_provider_link_reminder", ProviderLinkReminder),
   GmailForwardingVerified: approved("fidy_gmail_forwarding_verified", GmailForwardingVerified),
-  OAuthConnectionExpiring: approved("fidy_oauth_connection_expiring", OAuthConnectionExpiring),
-  TrialPeriodEnding: approved("fidy_trial_period_ending", TrialPeriodEnding),
-  CaptureNeedsReview: approved("fidy_capture_needs_review", CaptureNeedsReview),
+  OAuthConnectionExpiring: approved(
+    "fidy_oauth_connection_expiring",
+    OAuthConnectionExpiring.schema
+  ),
+  TrialPeriodEnding: approved("fidy_trial_period_ending", TrialPeriodEnding.schema),
+  CaptureNeedsReview: approved("fidy_capture_needs_review", CaptureNeedsReview.schema),
 });
 
 export const operatingBindings = Effect.fn(function* (release: NativeRelease) {

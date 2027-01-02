@@ -1,4 +1,4 @@
-export const noticeTemplatesJson = JSON.stringify({
+const requiredTemplates = {
   ProviderLinkReminder: {
     name: "fidy_provider_link_reminder",
     language: "es",
@@ -11,6 +11,12 @@ export const noticeTemplatesJson = JSON.stringify({
     approval: "approved",
     body: "Confirmé la verificación de Gmail. Ahora crea el filtro de tus bancos con el paso 2 de la guía: https://docs.fidyapp.com/correo/gmail",
   },
+};
+
+export const requiredNoticeTemplatesJson = JSON.stringify(requiredTemplates);
+
+export const noticeTemplatesJson = JSON.stringify({
+  ...requiredTemplates,
   OAuthConnectionExpiring: {
     name: "fidy_oauth_connection_expiring",
     language: "es",
