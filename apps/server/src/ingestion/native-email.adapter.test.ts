@@ -561,7 +561,7 @@ it.live("defers an email over the Free cap until allowance exists", () =>
     expect(deferred).toMatchObject({ state: "queued", outcome: null, deferred_checked_at_ms: now });
     expect(chargesOf(mailbox)).toEqual([{ identity: charged?.["id"], units: 1 }]);
 
-    withdrawConsent(mailbox, now);
+    withdrawConsent(mailbox, now + 5 * dayMs);
     expect(yield* mailbox.receive("<p>Otro aviso</p>")).toBe(422);
     expect(receiptsOf(mailbox)).toHaveLength(2);
 

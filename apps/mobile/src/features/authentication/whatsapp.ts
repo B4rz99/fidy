@@ -1,6 +1,5 @@
 import { browserLoginPairingLifetime } from "@fidy/server/client";
-import { Context, DateTime, Duration, type Effect } from "effect";
-import type { NativeActionFailed } from "./contract";
+import { DateTime, Duration } from "effect";
 
 const twoDigits = (value: number): string => String(value).padStart(2, "0");
 
@@ -17,8 +16,3 @@ export const validityLeft = ({
 
   return `${twoDigits(minutes)}:${twoDigits(seconds)}`;
 };
-
-export class WhatsApp extends Context.Service<
-  WhatsApp,
-  { readonly open: (url: string) => Effect.Effect<void, NativeActionFailed> }
->()("@fidy/mobile/features/authentication/whatsapp") {}

@@ -210,6 +210,7 @@ export const CorrectionToastFeature = (): JSX.Element => {
           status === "Gone"
             ? Option.none()
             : Option.some({ testID: "retry-correction", onPress: retry }),
+        tone: "error",
         onHide: () => hideFailure(key),
       }))}
       hiddenFailures={corrections.sent.filter(({ status }) => status === "FailureHidden").length}

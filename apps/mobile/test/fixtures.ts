@@ -12,6 +12,7 @@ import {
 import { DateTime, Option, Schema } from "effect";
 import type { Account } from "./in-process-server";
 import { servedAgent } from "./served-conversations";
+import { servedConsent } from "./served-consent";
 import type { ServedBudget } from "./served-budgets";
 import type { ServedRecurring } from "./served-recurring";
 import type { ServedReview } from "./served-reviews";
@@ -228,4 +229,6 @@ export const accountOf = ({
   recurring,
   agent: servedAgent(),
   notices,
+  consent: servedConsent(id === alice ? "alice" : "bob"),
+  hasRecoveryCode: true,
 });

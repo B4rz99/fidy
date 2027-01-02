@@ -300,10 +300,14 @@ export { ManualForwardResult, NoticeId, ReadableNotice } from "~/notices/model.p
 
 export { Budget, BudgetStatusReport, defaultBudgetGroup } from "~/budgets/model.pure";
 
-export type {
-  ProcessingConsentStatus,
+export {
   ProcessingAuthorization,
-  PrivacyTransactionPage,
+  type ProcessingConsentRenewal,
+  type ProcessingConsentStatus,
+  GrantedProcessingConsent,
+  RevokedProcessingConsent,
+  SessionUser,
+  type PrivacyTransactionPage,
 } from "~/processing-consent/declarations";
 
 export {

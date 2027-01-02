@@ -8,18 +8,18 @@ to the server through the same public client declarations as the web and CLI. Re
 
 ## Ownership
 
-| Area             | Responsibility                                                                                                                                                                            |
-| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/app`        | Expo Router routes; composes features only                                                                                                                                                |
-| `src/features/*` | One vertical slice each: model, Atom state, screen, native adapters and `FEATURE.md`                                                                                                      |
-| `src/session`    | The app's WebSession owner, the bearer's custody and unlock gate, their secure-storage seam and its native adapter, and the API client signed-in features share                           |
-| `src/transport`  | Bearer HTTP policy beneath the `@fidy/server` clients: deadline, response bound, bearer                                                                                                   |
-| `src/commands`   | The command catalog plus the login, provider, Apple, WhatsApp, opened page, sensor and phone file fixtures, shared by tests, CLI and remote mode                                          |
-| `src/navigation` | The route table shared by Expo Router, the CLI and remote mode, and the `Navigator` service                                                                                               |
-| `src/bridge`     | The development-only remote bridge that runs catalog commands sent by `fidy-app --remote`                                                                                                 |
-| `src/native`     | Native composition only: runtime, entry, provider, bridge loader, host and polyfills; `intl-polyfills.ts` also rejoins the `GMT-05:00` that iOS splits, or Effect reads every zone as UTC |
-| `src/ui`         | The Fidy kit, tokens mirrored from `design/tokens.css`, and charts                                                                                                                        |
-| `cli`            | The `fidy-app` host process and its command-line client                                                                                                                                   |
+| Area             | Responsibility                                                                                                                                                                                                                               |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/app`        | Expo Router routes; composes features only                                                                                                                                                                                                   |
+| `src/features/*` | One vertical slice each: model, Atom state, screen, native adapters and `FEATURE.md`                                                                                                                                                         |
+| `src/session`    | The app's WebSession owner, including the pause, the withdrawal and the actions that need a fresh login, the bearer's custody and unlock gate, their secure-storage seam and its native adapter, and the API client signed-in features share |
+| `src/transport`  | Bearer HTTP policy beneath the `@fidy/server` clients: deadline, response bound, bearer                                                                                                                                                      |
+| `src/commands`   | The command catalog plus the login, provider, Apple, WhatsApp, opened page, sensor and phone file fixtures, shared by tests, CLI and remote mode                                                                                             |
+| `src/navigation` | The route table shared by Expo Router, the CLI and remote mode, and the `Navigator` service                                                                                                                                                  |
+| `src/bridge`     | The development-only remote bridge that runs catalog commands sent by `fidy-app --remote`                                                                                                                                                    |
+| `src/native`     | Native composition only: runtime, entry, provider, bridge loader, host and polyfills; `intl-polyfills.ts` also rejoins the `GMT-05:00` that iOS splits, or Effect reads every zone as UTC                                                    |
+| `src/ui`         | The Fidy kit, tokens mirrored from `design/tokens.css`, and charts                                                                                                                                                                           |
+| `cli`            | The `fidy-app` host process and its command-line client                                                                                                                                                                                      |
 
 Features import each other only through `feature.tsx` for screens, or `contract.ts` and `model.ts`
 for headless behavior. Session, transport and UI never import features, commands, the bridge or
@@ -50,6 +50,7 @@ tests and agents drive the app through the same commands in milliseconds:
 ```text
 bun run dev:app                 # local server with fixture Users alice and bob
 bun run fidy-app host           # one persistent runtime on a private Unix socket
+bun run fidy-app host --platform android  # the same without Sign in with Apple
 bun run fidy-app sensor match
 bun run fidy-app login --as alice
 bun run fidy-app offer accept
@@ -165,6 +166,20 @@ bun run fidy-app seed --as alice --notices full
 bun run fidy-app notices open
 bun run fidy-app follow-notice Review
 bun run fidy-app notices close
+bun run fidy-app open tu-cuenta
+bun run fidy-app open privacidad
+bun run fidy-app account-window withdraw
+bun run fidy-app withdraw-consent
+bun run fidy-app retry-withdrawal
+bun run fidy-app hide-withdrawal-failure
+bun run fidy-app write-to-fidy
+bun run fidy-app account-window renew
+bun run fidy-app account-tick on
+bun run fidy-app renew-consent google --as alice
+bun run fidy-app open eliminar-cuenta
+bun run fidy-app account-tick on
+bun run fidy-app erase-account google --as alice
+bun run fidy-app acknowledge-erasure
 bun run fidy-app logout
 bun run fidy-app recover
 bun run fidy-app intent signup
@@ -196,6 +211,9 @@ plays Apple, Google or Microsoft and approves as the named User (`new` signs up,
 `dismiss` closes the sheet). `continue whatsapp --as` sends the WhatsApp message and taps the matching
 number as `alice` or `bob`; `dismiss` leaves the app waiting with its code, and `cancel` returns to
 login. See the [authentication feature](src/features/authentication/FEATURE.md).
+`erase-account <method> --as` and `renew-consent <method> --as` run the same logins for a sensitive
+action, so `--as bob` plays a login with another account; see the
+[account feature](src/features/account/FEATURE.md).
 `sensor` enrolls the headless phone's biometrics and sets what the sensor answers; the unlock offer
 follows only a login made after it. `presence` moves the app to the background and back; see the
 [app lock](src/features/app-lock/FEATURE.md).
@@ -222,7 +240,7 @@ a detected payment and creating a plan in Recurrentes, asking Fidy and confirmin
 unlock, staying locked and unlocking through the real screens with Maestro; on a simulator the
 system sheet opens the local fixture provider. On iOS it resets the simulator's keychain and enrolls
 Face ID. On Android it sets the PIN `1111` and enrolls a fingerprint through the system settings,
-then removes both. A third argument runs one part, `session`, `ledger` or `unlock`; each part starts signed
+then removes both. The unlock part ends by withdrawing, authorizing again and erasing the account. A third argument runs one part, `session`, `ledger` or `unlock`; each part starts signed
 out, and CI runs them on three emulators at once. Simulators have no WhatsApp, so its button opens the browser; the flow returns to
 the app and approves the code on screen through the fixture server.
 
@@ -248,9 +266,10 @@ The app carries its WebSession as `Authorization: Bearer`. The bearer is returne
 `/app/pairings/redeem` and lives only in secure storage: never in an Atom, plain storage, logs,
 command arguments, URLs or caches. When the User turns on unlock, the app uses it only after the phone
 confirms the User, except to log out. Logout revokes the WebSession on the server, deletes the bearer
-and replaces the Atom registry so no session-bound state survives. Reading state reloads the User,
-so a `401` after server-side expiry, revocation, erasure or Consent withdrawal retires the session
-the same way. Recordings not yet saved are stored beside the bearer and
+and replaces the Atom registry so no session-bound state survives. After a
+`401` the app reads the Consent: server-side expiry, revocation or erasure retires the session the
+same way, and a withdrawal pauses Fidy and keeps the bearer. The bearer of a fresh login for a
+sensitive action stays in memory; only a renewal stores it, in place of the old one. Recordings not yet saved are stored beside the bearer and
 deleted with it. The app never holds a PAT or an OAuthConnection. The Directory records which carrier
 each WebSession was issued to, so an app WebSession is refused as a browser cookie and a browser
 WebSession as a bearer. Operations that declare the browser as their only WebSession carrier, such as

@@ -1,4 +1,13 @@
 import { Effect, Equal, Match, Option, Predicate, Schema } from "effect";
+import {
+  AccountCommand,
+  AccountState,
+  AccountView,
+  type OpenAccountWindow,
+  type TickAccount,
+} from "@/features/account/contract";
+import { AccountModel, type ChosenLogin } from "@/features/account/model";
+import { accountViewAtom } from "@/features/account/presentation";
 import { AppLockCommand, AppLockState } from "@/features/app-lock/contract";
 import { AppLockModel } from "@/features/app-lock/model";
 import {
@@ -29,10 +38,11 @@ import {
   AuthenticationCommand,
   AuthenticationState,
   type ChooseIntent,
+  LoginMethod,
   Provider,
+  WhatsApp,
 } from "@/features/authentication/contract";
 import { AuthenticationModel } from "@/features/authentication/model";
-import { WhatsApp } from "@/features/authentication/whatsapp";
 import {
   BudgetEditing,
   BudgetEditorView,
@@ -71,7 +81,11 @@ import {
   type SearchCurrency,
 } from "@/features/needs-review/contract";
 import { NeedsReviewModel } from "@/features/needs-review/model";
-import { QuickRecordCommand, QuickRecordState } from "@/features/quick-record/contract";
+import {
+  type HideFailure,
+  QuickRecordCommand,
+  QuickRecordState,
+} from "@/features/quick-record/contract";
 import { QuickRecordModel, todayAtom } from "@/features/quick-record/model";
 import {
   type AnswerDetected,
@@ -124,7 +138,7 @@ import { UploadModel } from "@/features/upload/model";
 import { Navigator } from "@/navigation/navigator";
 import { AppRoute } from "@/navigation/routes";
 import { type SessionFailure, SessionState } from "@/session/contract";
-import { WebSessionOwner } from "@/session/owner";
+import { WebSessionOwner, pausedAtom } from "@/session/owner";
 
 import { FixtureName, LoginApproval } from "./login-approval.fixture";
 import { AppleSignIns } from "./apple-sign-in.fixture";
@@ -132,7 +146,7 @@ import { Sensor, SensorAnswer } from "./biometrics.fixture";
 import { OpenedPage } from "./opened-page.fixture";
 import { PickAnswer, phoneAnswering } from "./phone-files.fixture";
 import { ProviderSheets } from "./provider-sheet.fixture";
-import { continueWithWhatsAppAs } from "./whatsapp.fixture";
+import { withWhatsAppOf } from "./whatsapp.fixture";
 
 export const Login = Schema.TaggedStruct("login", { as: FixtureName });
 
@@ -145,6 +159,16 @@ export const Open = Schema.TaggedStruct("open", { route: AppRoute });
 export const Continue = Schema.TaggedStruct("continue", { provider: Provider, as: FixtureName });
 
 export const ContinueWithWhatsApp = Schema.TaggedStruct("whatsapp", { as: FixtureName });
+
+export const EraseAccount = Schema.TaggedStruct("erase-account", {
+  method: LoginMethod,
+  as: FixtureName,
+});
+
+export const RenewConsent = Schema.TaggedStruct("renew-consent", {
+  method: LoginMethod,
+  as: FixtureName,
+});
 
 export const SensorAnswers = Schema.TaggedStruct("sensor", { answer: SensorAnswer });
 
@@ -176,6 +200,9 @@ export const AppCommand = Schema.Union([
   ...RecurringScreenCommand.members,
   ...AssistantCommand.members,
   ...NoticesCommand.members,
+  ...AccountCommand.members,
+  EraseAccount,
+  RenewConsent,
 ]);
 
 export type AppCommand = typeof AppCommand.Type;
@@ -212,6 +239,8 @@ export const AppState = Schema.Struct({
   assistantView: Schema.OptionFromNullOr(AssistantView),
   notices: NoticesState,
   noticesView: Schema.OptionFromNullOr(NoticesView),
+  account: AccountState,
+  accountView: AccountView,
   openedPage: Schema.OptionFromNullOr(Schema.String),
 });
 
@@ -237,6 +266,7 @@ export type AppServices =
   | RecurringModel
   | AssistantModel
   | NoticesModel
+  | AccountModel
   | AuthenticationModel;
 
 const settle = Effect.gen(function* () {
@@ -259,6 +289,7 @@ const settle = Effect.gen(function* () {
 
   yield* reviews.ensureLoaded;
   yield* (yield* NoticesModel).ensureLoaded;
+  yield* (yield* AccountModel).ensureLoaded;
 
   const registry = yield* (yield* WebSessionOwner).registry;
   const feed = yield* dashboard.feed;
@@ -302,11 +333,14 @@ const settle = Effect.gen(function* () {
     assistantView: registry.get(assistantViewAtom),
     notices: yield* (yield* NoticesModel).state,
     noticesView: registry.get(noticesViewAtom),
+    account: yield* (yield* AccountModel).state,
+    accountView: registry.get(accountViewAtom),
   };
 });
 
 const authenticationActions = Effect.gen(function* () {
   const authentication = yield* AuthenticationModel;
+  const account = yield* AccountModel;
   const dashboard = yield* DashboardModel;
   const whatsapp = yield* WhatsApp;
   const sheets = yield* ProviderSheets;
@@ -324,18 +358,51 @@ const authenticationActions = Effect.gen(function* () {
       ),
     whatsapp: ({
       as,
-    }: typeof ContinueWithWhatsApp.Type): Effect.Effect<
-      void,
-      never,
-      LoginApproval | AuthenticationModel | OpenedPage
-    > => Effect.andThen(continueWithWhatsAppAs(as), dashboard.reload),
-    cancel: (): Effect.Effect<void> => authentication.cancel,
+    }: typeof ContinueWithWhatsApp.Type): Effect.Effect<void, never, LoginApproval | OpenedPage> =>
+      Effect.andThen(withWhatsAppOf(as, authentication.continueWithWhatsApp), dashboard.reload),
+    cancel: (): Effect.Effect<void> => Effect.andThen(authentication.cancel, account.cancel),
     saved: (): Effect.Effect<void> => authentication.acknowledgeRecoveryCode,
     "retry-disclosure": (): Effect.Effect<void> => authentication.loadDisclosure,
-    "privacy-policy": (): Effect.Effect<void> => authentication.openPolicy,
+    "privacy-policy": (): Effect.Effect<void> =>
+      Effect.andThen(authentication.openPolicy, account.openPolicy),
     recover: (): Effect.Effect<void> => authentication.openRecovery,
     "copy-recovery-code": (): Effect.Effect<void> => authentication.copyRecoveryCode,
-    "reopen-whatsapp": (): Effect.Effect<void> => authentication.reopenWhatsApp(whatsapp),
+    "reopen-whatsapp": (): Effect.Effect<void> =>
+      Effect.andThen(authentication.reopenWhatsApp(whatsapp), account.reopenWhatsApp(whatsapp)),
+  };
+});
+
+type FreshLoginAs = Omit<typeof EraseAccount.Type, "_tag">;
+
+const accountActions = Effect.gen(function* () {
+  const account = yield* AccountModel;
+  const sheets = yield* ProviderSheets;
+  const apples = yield* AppleSignIns;
+
+  const loggingInAs = (
+    { method, as }: FreshLoginAs,
+    act: (login: ChosenLogin) => Effect.Effect<void>
+  ): Effect.Effect<void, never, LoginApproval | OpenedPage> =>
+    method === "whatsapp"
+      ? withWhatsAppOf(as, (whatsapp) => act({ method, whatsapp }))
+      : act({ method, surfaces: { sheet: sheets.as(as), apple: apples.as(as) } });
+
+  return {
+    "account-window": ({ window }: typeof OpenAccountWindow.Type): Effect.Effect<void> =>
+      account.openWindow(window),
+    "account-tick": ({ ticked }: typeof TickAccount.Type): Effect.Effect<void> =>
+      account.tick(ticked),
+    "withdraw-consent": (): Effect.Effect<void> => account.withdraw,
+    "retry-withdrawal": (): Effect.Effect<void> => account.retryWithdrawal,
+    "hide-withdrawal-failure": (): Effect.Effect<void> => account.hideWithdrawalFailure,
+    "erase-account": (
+      login: typeof EraseAccount.Type
+    ): Effect.Effect<void, never, LoginApproval | OpenedPage> => loggingInAs(login, account.erase),
+    "renew-consent": (
+      login: typeof RenewConsent.Type
+    ): Effect.Effect<void, never, LoginApproval | OpenedPage> => loggingInAs(login, account.renew),
+    "acknowledge-erasure": (): Effect.Effect<void> => account.acknowledgeErasure,
+    "write-to-fidy": (): Effect.Effect<void> => account.writeToFidy,
   };
 });
 
@@ -482,6 +549,7 @@ const enterRoute = Effect.fnUntraced(function* (route: AppRoute) {
   yield* (yield* RecurringModel).followRoute(route);
   yield* (yield* AssistantModel).followRoute(route);
   yield* (yield* NoticesModel).reread;
+  yield* (yield* AccountModel).followRoute;
 });
 
 const routeActions = {
@@ -505,8 +573,14 @@ const refreshRoute = Effect.fnUntraced(function* (route: AppRoute) {
   const recurring = yield* RecurringModel;
   const assistant = yield* AssistantModel;
   const notices = yield* NoticesModel;
+  const account = yield* AccountModel;
+
+  if (Option.isSome((yield* (yield* WebSessionOwner).registry).get(pausedAtom))) {
+    return yield* account.refresh;
+  }
 
   yield* Match.value(route).pipe(
+    Match.tag("ajustes", "tu-cuenta", "privacidad", "eliminar-cuenta", () => account.refresh),
     Match.tag("asistente", () => Effect.andThen(assistant.refresh, notices.refresh)),
     Match.tag("movimientos", () => Effect.andThen(transactions.refresh, reviews.refresh)),
     Match.tag("por-revisar", () => reviews.refresh),
@@ -528,6 +602,13 @@ const loadMoreAt = Effect.fnUntraced(function* (route: AppRoute) {
     ? (yield* TransactionsModel).loadMore
     : (yield* DashboardModel).loadMore;
 });
+
+const recordingActions = Effect.map(QuickRecordModel, (quickRecord) => ({
+  record: (): Effect.Effect<void> => quickRecord.record,
+  "retry-recording": (): Effect.Effect<void> => quickRecord.retry,
+  "hide-failure": ({ retryKey }: typeof HideFailure.Type): Effect.Effect<void> =>
+    quickRecord.hideFailure(retryKey),
+}));
 
 const enterReached = Effect.fnUntraced(function* (command: AppCommand, left: AppRoute) {
   const reached = yield* (yield* Navigator).current;
@@ -582,10 +663,9 @@ export const runCommand = Effect.fn("AppCommand.run")(function* (
       ...(yield* recurringActions),
       ...(yield* assistantActions),
       ...(yield* noticeActions),
+      ...(yield* accountActions),
       ...routeActions,
-      record: () => quickRecord.record,
-      "retry-recording": () => quickRecord.retry,
-      "hide-failure": ({ retryKey }) => quickRecord.hideFailure(retryKey),
+      ...(yield* recordingActions),
     })
   );
 

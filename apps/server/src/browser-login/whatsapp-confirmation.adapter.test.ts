@@ -161,6 +161,30 @@ it.live(
     })
 );
 
+it.live("keeps the WhatsApp number it knows from a login without one or after a withdrawal", () =>
+  Effect.gen(function* () {
+    const { runtime, objects, start, ask, tap, choose } = yield* setup;
+    const { sql } = objects.UserStore.getByName(alice.userId).storage;
+
+    const numberAfter = Effect.fn(function* (options: Options) {
+      const pairing = yield* start;
+      expect(yield* ask(alice.caller, pairing)).toBe(200);
+      const matching = yield* choose(pairing, true);
+      expect(yield* tap(alice.caller, matching, options)).toBe(200);
+
+      return sql.exec("SELECT whatsapp_phone AS phone FROM users").one();
+    });
+
+    expect(yield* numberAfter({ phone: "573001234567" })).toEqual({ phone: "+573001234567" });
+    expect(yield* numberAfter({ withheldPhone: true })).toEqual({ phone: "+573001234567" });
+    expect(yield* numberAfter({ phone: "573007654321" })).toEqual({ phone: "+573007654321" });
+
+    yield* statusOf(yield* chatWith(runtime, { caller: alice.caller, text: "No acepto" }));
+
+    expect(yield* numberAfter({ phone: "573009998877" })).toEqual({ phone: "+573007654321" });
+  })
+);
+
 it.live(
   "ends the Browser Login when another number is tapped and ignores the matching number afterwards",
   () =>

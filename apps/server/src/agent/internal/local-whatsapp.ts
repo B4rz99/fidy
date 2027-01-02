@@ -1,7 +1,11 @@
 import type { OpenAiEnvironment } from "~/ai/ai-contract";
 import { preflightRefusal, validateAdmission } from "./local-inference";
 import { observedReminderChoice, proactivityOfferOpen } from "~/insights/insights-runtime";
-import { withdrawThroughWhatsApp } from "~/consent/consent-runtime";
+import {
+  armWithdrawalErasure,
+  findWithdrawalErasure,
+  withdrawThroughWhatsApp,
+} from "~/consent/consent-runtime";
 import { withdrawsConsent } from "~/consent/decisions.pure";
 import { OutboundHttpLive } from "~/outbound-http/outbound-http-runtime";
 import { whatsAppDirectSender } from "~/whatsapp/runtime";
@@ -95,8 +99,17 @@ type HostedTextEnvironment = NativeReminderEnvironment &
   Readonly<{ BROWSER_ORIGIN: string; KAPSO_API_KEY: string }> &
   Partial<Readonly<{ WHATSAPP_SANDBOX_PHONE_NUMBER_ID: string }>>;
 
+const erasureDay = new Intl.DateTimeFormat("es-CO", {
+  day: "numeric",
+  month: "long",
+  timeZone: "America/Bogota",
+});
+
 const confirmWithdrawal = Effect.fn(
   function* (event: WhatsAppTurnAdmission, env: HostedTextEnvironment) {
+    const erasure = yield* findWithdrawalErasure;
+
+    if (Option.isNone(erasure)) return;
     const clients = yield* Layer.build(OutboundHttpLive);
 
     const send = whatsAppDirectSender({
@@ -112,7 +125,7 @@ const confirmWithdrawal = Effect.fn(
         sandboxPhone: event.sandboxPhone,
       },
       text: TranscriptText.make(
-        `Retiraste tu autorización. No trataré datos nuevos ni responderé por este chat. Tu cuenta y tus datos siguen guardados. Para autorizarme de nuevo o eliminar tu cuenta, entra a ${env.BROWSER_ORIGIN}/settings/privacy`
+        `Retiraste tu autorización. No trataré datos nuevos ni responderé por este chat. Si no vuelves a autorizar antes del ${erasureDay.format(erasure.value.erasesAtMs)}, eliminamos tu cuenta. Para autorizarme de nuevo o eliminarla ya, entra a ${new URL(env.BROWSER_ORIGIN).host}/settings/privacy`
       ),
       confirmation: Option.none(),
     });
@@ -139,6 +152,7 @@ const observedWithdrawal = Effect.fn(function* (
 
   const withdrawal = yield* otherDecisionOpen.pipe(
     Effect.flatMap((open) => withdrawThroughWhatsApp(event, open)),
+    Effect.tap(() => armWithdrawalErasure),
     withStoreCapacity("required")
   );
 

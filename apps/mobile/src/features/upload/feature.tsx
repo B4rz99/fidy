@@ -223,6 +223,7 @@ export const UploadToastFeature = (): JSX.Element => {
                   recoveries[outcome.reason] === "Reintentar"
                     ? Option.some({ testID: "retry-upload", onPress: () => retry(id) })
                     : Option.none(),
+                tone: "error",
                 onHide: () => hideFailure(id),
               })
             : Option.none()

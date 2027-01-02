@@ -155,6 +155,7 @@ export const AssistantToastFeature = (): JSX.Element => {
       title: "No pudimos copiar la dirección",
       body: Option.none(),
       retry: Option.none(),
+      tone: "error" as const,
       onHide: hideCopyFailure,
     },
     () => addressNotCopied
@@ -175,6 +176,7 @@ export const AssistantToastFeature = (): JSX.Element => {
           title: "No pudimos eliminar la conversación",
           body: Option.none(),
           retry: Option.some({ testID: "retry-forget", onPress: retryForget }),
+          tone: "error",
           onHide: hideForgetFailure,
         }))
       )}

@@ -214,7 +214,7 @@ describe("edge policy", () => {
           /web/hosted-turns/conversations /web/hosted-turns/conversation
           /web/hosted-turns/conversation/forget
           /web/consent /web/consent/authorization /web/consent/renew /web/consent/withdraw
-          /web/privacy/transactions /web/privacy/erasure
+          /web/privacy/transactions /web/privacy/erasure /web/user
           /web/connections/review /web/connections/begin
           /web/email/authentication/start /web/email/authentication/complete
           /oauth/register /oauth/authorize /oauth/token

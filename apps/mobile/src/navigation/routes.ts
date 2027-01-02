@@ -12,6 +12,12 @@ export const Asistente = Schema.TaggedStruct("asistente", {});
 
 export const Ajustes = Schema.TaggedStruct("ajustes", {});
 
+export const TuCuenta = Schema.TaggedStruct("tu-cuenta", {});
+
+export const Privacidad = Schema.TaggedStruct("privacidad", {});
+
+export const EliminarCuenta = Schema.TaggedStruct("eliminar-cuenta", {});
+
 export const Correccion = Schema.TaggedStruct("correccion", {});
 
 export const PorRevisar = Schema.TaggedStruct("por-revisar", {});
@@ -29,6 +35,9 @@ type TabRoute = typeof TabRoute.Type;
 export const AppRoute = Schema.Union([
   ...TabRoute.members,
   Ajustes,
+  TuCuenta,
+  Privacidad,
+  EliminarCuenta,
   Correccion,
   PorRevisar,
   Presupuesto,
@@ -99,7 +108,16 @@ type TabName = typeof TabName.Type;
 const tabOf = (name: TabName): Tab => tabs.find((tab) => tab.name === name) ?? tabs[0];
 
 export const isAboveTabs = Schema.is(
-  Schema.Union([Ajustes, Correccion, PorRevisar, Presupuesto, Recurrente])
+  Schema.Union([
+    Ajustes,
+    TuCuenta,
+    Privacidad,
+    EliminarCuenta,
+    Correccion,
+    PorRevisar,
+    Presupuesto,
+    Recurrente,
+  ])
 );
 
 const isRecurrentes = Schema.is(Recurrentes);
@@ -110,28 +128,35 @@ export const routeHref = (route: AppRoute): string => {
   return isAboveTabs(route) ? `/${route._tag}` : tabOf(route._tag).pathname;
 };
 
-const tabRoutes: Readonly<Record<TabName, TabRoute>> = {
+const tabRoutes = {
   inicio: Inicio.make({}),
   movimientos: Movimientos.make({}),
   registrar: Registrar.make({}),
   presupuestos: Presupuestos.make({}),
   asistente: Asistente.make({}),
-};
+} as const satisfies Readonly<Record<TabName, TabRoute>>;
 
 export const RouteName = Schema.Literals([
   ...TabName.literals,
   "ajustes",
+  "tu-cuenta",
+  "privacidad",
+  "eliminar-cuenta",
   "por-revisar",
   "recurrentes",
 ]);
 
-export const routeNamed = (name: typeof RouteName.Type): AppRoute => {
-  if (name === "ajustes") return Ajustes.make({});
-
-  if (name === "recurrentes") return Recurrentes.make({});
-
-  return name === "por-revisar" ? PorRevisar.make({}) : tabRoutes[name];
+const namedRoutes: Readonly<Record<typeof RouteName.Type, AppRoute>> = {
+  ...tabRoutes,
+  ajustes: Ajustes.make({}),
+  "tu-cuenta": TuCuenta.make({}),
+  privacidad: Privacidad.make({}),
+  "eliminar-cuenta": EliminarCuenta.make({}),
+  "por-revisar": PorRevisar.make({}),
+  recurrentes: Recurrentes.make({}),
 };
+
+export const routeNamed = (name: typeof RouteName.Type): AppRoute => namedRoutes[name];
 
 export const routeAt = (pathname: string): Option.Option<AppRoute> =>
   Option.map(

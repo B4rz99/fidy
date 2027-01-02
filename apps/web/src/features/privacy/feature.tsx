@@ -17,7 +17,7 @@ import { WorkspaceHeader } from "@/ui/components/workspace-layout";
 import { ConsentStatusPreviewContext } from "./fixture-context";
 import { RefreshButton } from "@/ui/components/refresh-button";
 import { Badge } from "@/ui/components/badge";
-import { formatPrivacyTime } from "./presentation";
+import { formatErasureDate, formatPrivacyTime } from "./presentation";
 import { AuthorizationCopy } from "./authorization-copy";
 import { ConsentRenewal } from "./renewal";
 
@@ -79,7 +79,7 @@ const WithdrawalChoice = ({
 const ConsentReceipt = ({
   value,
 }: Readonly<{ value: Extract<ProcessingConsentStatus, { status: "Revoked" }> }>): JSX.Element => (
-  <section aria-label="Constancia de retiro" className="flex flex-col gap-2">
+  <section aria-label="Constancia de retiro" className="mt-4 mb-6 flex flex-col gap-2">
     <h2 className="text-xl font-semibold">Autorización retirada</h2>
     <p className="break-words">Referencia: {value.withdrawal.reference}</p>
     <p className="break-words">
@@ -88,7 +88,10 @@ const ConsentReceipt = ({
         {formatPrivacyTime(value.withdrawal.occurredAtMs)}
       </time>
     </p>
-    <p>La eliminación de datos requiere una solicitud separada.</p>
+    <p>
+      Si no vuelves a autorizar antes del {formatErasureDate(value.withdrawal.erasesAtMs)},
+      eliminamos tu cuenta.
+    </p>
   </section>
 );
 
@@ -132,23 +135,31 @@ const ConsentContent = ({
 
 const PrivacyExplanation = ({
   status,
-}: Readonly<{ status: CanonicalQueryState<ProcessingConsentStatus, unknown> }>): JSX.Element => (
-  <>
-    <div className="settings-section-heading">
-      <h2 className="settings-section-title">Autorización de tratamiento</h2>
-      {Predicate.isTagged(status, "Ready") &&
-      Option.isNone(status.refreshFailure) &&
-      status.value.status === "Granted" ? (
-        <output aria-label="Tu autorización está vigente.">
-          <Badge variant="success">Vigente</Badge>
-        </output>
+}: Readonly<{ status: CanonicalQueryState<ProcessingConsentStatus, unknown> }>): JSX.Element => {
+  const isGranted =
+    Predicate.isTagged(status, "Ready") &&
+    Option.isNone(status.refreshFailure) &&
+    status.value.status === "Granted";
+
+  return (
+    <>
+      <div className="settings-section-heading">
+        <h2 className="settings-section-title">Autorización de tratamiento</h2>
+        {isGranted ? (
+          <output aria-label="Tu autorización está vigente.">
+            <Badge variant="success">Vigente</Badge>
+          </output>
+        ) : null}
+      </div>
+      {isGranted ? (
+        <p className="settings-section-description">
+          Retirarla detiene nuevas solicitudes. Si no vuelves a autorizar en 30 días, eliminamos tu
+          cuenta.
+        </p>
       ) : null}
-    </div>
-    <p className="settings-section-description">
-      Retirarla detiene nuevas solicitudes; no elimina tus datos ni cancela tu suscripción.
-    </p>
-  </>
-);
+    </>
+  );
+};
 
 const RightsContact = (): JSX.Element => (
   <section className="settings-section">

@@ -263,8 +263,11 @@ watchdog target discover pending cases after User-local data is gone.
 After handoff, that case owns cross-owner deletion progress; User-local state retains the admission
 fence and owner drain facts until purging. These are not two independent completion authorities.
 
-1. A freshly authorized ErasureRequest commits the User-local admission fence and durable handoff
-   intent together. New User work, credential activation and bootstrap completion refuse under
+1. An ErasureRequest commits the User-local admission fence and durable handoff intent together. It
+   has two sources: a freshly authorized User, or, since 2027-01-01 (#2568), the User store's own
+   alarm when a withdrawal is still open after 30 days. The alarm rechecks the withdrawal in the same
+   transaction and names no WebSession. The 30 days are a product decision, not a period set by law;
+   a withdrawal made before the rule counts from the day the rule reaches its store. New User work, credential activation and bootstrap completion refuse under
    that fence; already-issued external work follows existing settlement rules. A Wompi
    payment-source request holds the drain only while it can still be running: until it ends, or
    until one minute after its enrollment deadline when an interruption lost its end. Nothing local

@@ -31,6 +31,8 @@ const sessionLifetimeMs = 7_776_000_000;
 
 const Owned = Schema.Struct({ session_id: Schema.String, user_id: Schema.String });
 
+const Granted = Schema.Struct({ decisionReference: Schema.String });
+
 const Issued = Schema.Struct({ code: Schema.String, expiresAt: Schema.Int });
 
 type Session = Readonly<{ id: string; cookie: string }>;
@@ -41,6 +43,7 @@ type SessionCalls = Readonly<{
   issue: Effect.Effect<Answer>;
   standing: Effect.Effect<unknown>;
   decide: (decision: "confirm" | "reject" | "withdraw") => Effect.Effect<Answer>;
+  withdrawConsent: Effect.Effect<Answer, Schema.SchemaError>;
 }>;
 
 type Records = Readonly<
@@ -87,28 +90,39 @@ const messages = Effect.fn(function* (fidy: Fidy) {
 });
 
 const sessionCalls = (fidy: Fidy, session: Session): SessionCalls => {
-  const post = (path: string, body: unknown): Effect.Effect<Answer> =>
+  const call = (
+    path: string,
+    init: Parameters<Fidy["runtime"]["dispatchFetch"]>[1]
+  ): Effect.Effect<Answer> =>
     native(() =>
       fidy.runtime
         .dispatchFetch(`https://${productionTopology.ingress.hostname}${path}`, {
-          method: "POST",
+          ...init,
           headers: {
             origin: "https://app.fidyapp.com",
             "content-type": "application/json",
             "Fidy-Session-Binding": session.id,
             cookie: session.cookie,
           },
-          body: JSON.stringify(body),
         })
         .then((response) =>
           response.json().then((value: unknown) => ({ status: response.status, body: value }))
         )
     );
 
+  const post = (path: string, body: unknown): Effect.Effect<Answer> =>
+    call(path, { method: "POST", body: JSON.stringify(body) });
+
   return {
     issue: post("/web/whatsapp/connection", {}),
     standing: Effect.map(post("/web/whatsapp/connection/standing", {}), ({ body }) => body),
     decide: (decision) => post("/web/whatsapp/connection/decision", { decision }),
+    withdrawConsent: Effect.gen(function* () {
+      const { body } = yield* call("/web/consent", { method: "GET" });
+      const { decisionReference } = yield* Schema.decodeUnknownEffect(Granted)(body);
+
+      return yield* post("/web/consent/withdraw", { confirm: true, decisionReference });
+    }),
   };
 };
 

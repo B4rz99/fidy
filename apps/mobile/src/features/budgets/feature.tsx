@@ -252,6 +252,7 @@ export const BudgetToastFeature = (): JSX.Element => {
         title: failureTitle(failed),
         body: Option.none(),
         retry: Option.some({ testID: "retry-budget", onPress: retry }),
+        tone: "error",
         onHide: () => hideFailure(failed.key),
       }))}
       hiddenFailures={editing.sent.filter(({ status }) => status === "FailureHidden").length}

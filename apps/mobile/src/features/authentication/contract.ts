@@ -1,5 +1,6 @@
 import {
   AuthenticationProviderSchema,
+  type StartAppProviderAuthentication,
   StartedBrowserLoginPairing,
   type appProviderPaths,
 } from "@fidy/server/client";
@@ -12,6 +13,18 @@ export type Provider = typeof Provider.Type;
 export const LoginMethod = Schema.Union([Provider, Schema.Literal("whatsapp")]);
 
 export type LoginMethod = typeof LoginMethod.Type;
+
+export const methodName: Readonly<Record<LoginMethod, string>> = {
+  apple: "Apple",
+  google: "Google",
+  microsoft: "Microsoft",
+  whatsapp: "WhatsApp",
+};
+
+export const SignsInWithApple = Context.Reference<boolean>(
+  "@fidy/mobile/features/authentication/contract/SignsInWithApple",
+  { defaultValue: () => true }
+);
 
 export type SheetProvider = keyof typeof appProviderPaths;
 
@@ -104,7 +117,7 @@ export const RecoveryCode = Schema.TaggedStruct("RecoveryCode", { copy: CopyStat
 export const recoveryCodeShown = RecoveryCode.make({ copy: "Idle" });
 
 export type AttemptIntent =
-  | Readonly<{ intent: "login" }>
+  | Readonly<{ intent: Exclude<StartAppProviderAuthentication["intent"], "signup"> }>
   | Readonly<{ intent: "signup"; consentRevision: string }>;
 
 export const AuthenticationState = Schema.Union([
@@ -163,6 +176,11 @@ export class ExternalPage extends Context.Service<
   ExternalPage,
   { readonly open: (url: string) => Effect.Effect<void, NativeActionFailed> }
 >()("@fidy/mobile/features/authentication/contract/ExternalPage") {}
+
+export class WhatsApp extends Context.Service<
+  WhatsApp,
+  { readonly open: (url: string) => Effect.Effect<void, NativeActionFailed> }
+>()("@fidy/mobile/features/authentication/contract/WhatsApp") {}
 
 export class Clipboard extends Context.Service<
   Clipboard,

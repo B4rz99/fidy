@@ -10,7 +10,7 @@ Init ==
   /\ pending = TRUE /\ owners = 0 /\ privateData = TRUE /\ neighbour = TRUE
   /\ horizon = FALSE /\ expired = 0
 Request(proof) ==
-  /\ phase = 0 /\ proof = "fresh"
+  /\ phase = 0 /\ proof \in {"fresh","lapsed"}
   /\ phase' = 1 /\ authority' = proof /\ cases' = cases + 1
   /\ UNCHANGED <<late, pending, owners, privateData, neighbour, horizon, expired>>
 Upload ==
@@ -43,13 +43,13 @@ Forget ==
   /\ phase = 6 /\ expired = 3 /\ phase' = 7
   /\ UNCHANGED <<late, authority, cases, pending, owners, privateData, neighbour, horizon, expired>>
 Next ==
-  \/ \E proof \in {"fresh","stale","foreign"} : Request(proof)
+  \/ \E proof \in {"fresh","lapsed","stale","foreign","renewed"} : Request(proof)
   \/ Upload \/ Drain \/ Advance \/ Deadline \/ Expire \/ Forget
   \/ \E n \in 0..5 : Seal(n)
   \/ \E t \in {"subject","other"}, ack \in BOOLEAN : Purge(t,ack)
   \/ UNCHANGED vars
 Fenced == ~late
-Bound == cases <= 1 /\ (phase > 0 => authority = "fresh")
+Bound == cases <= 1 /\ (phase > 0 => authority \in {"fresh","lapsed"})
 Sealed == phase >= 2 => ~pending /\ owners = 5
 Isolated == neighbour /\ (phase >= 3 => ~privateData)
 Protected == (expired > 0 => phase >= 6 /\ horizon) /\ (phase = 7 => expired = 3)

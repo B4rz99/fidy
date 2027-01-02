@@ -3,6 +3,7 @@ import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/ht
 import { BrowserLoginPairingId, BrowserLoginPrivateVerifier } from "~/browser-login/model.pure";
 import { BackupRecoveryCode } from "~/recovery/model.pure";
 import { PolicyUrl } from "~/consent/model.pure";
+import { AuthenticationProvider } from "~/identity/model.pure";
 import { OAuthRequestId } from "~/oauth-agents/declarations";
 
 const maximumRevisionLength = 128;
@@ -16,6 +17,11 @@ const limitedStatus = 429;
 export const providerLinkStaleStatus = 403;
 
 export const providerLinkConflictStatus = 409;
+
+export const ProviderLogin = Schema.Struct({
+  provider: AuthenticationProvider,
+  contactEmail: Schema.NullOr(Schema.String),
+});
 
 export const SheetProvider = Schema.Literals(["google", "microsoft"]);
 
@@ -124,7 +130,10 @@ export const StartProviderAuthentication = Schema.Union([
 
 export const StartAppProviderAuthentication = Schema.Union([
   StartProviderSignup,
-  Schema.Struct({ ...ProviderBrowserProof.fields, intent: Schema.Literal("login") }),
+  Schema.Struct({
+    ...ProviderBrowserProof.fields,
+    intent: Schema.Literals(["login", "reauthenticate"]),
+  }),
 ]);
 
 export type StartAppProviderAuthentication = typeof StartAppProviderAuthentication.Type;

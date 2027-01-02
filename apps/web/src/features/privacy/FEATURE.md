@@ -1,8 +1,9 @@
 # Privacy and processing Consent
 
 `/settings/privacy` lets a User inspect their saved authorization, withdraw processing Consent and
-reach data-rights controls independently of ordinary product access. Withdrawal does not erase data,
-cancel a Subscription or separately revoke credentials. Exact work durably admitted before withdrawal
+reach data-rights controls independently of ordinary product access. Withdrawal does not cancel a
+Subscription or separately revoke credentials. The server erases a User who has not authorized again
+30 days after withdrawing and returns that instant as `withdrawal.erasesAtMs`. Exact work durably admitted before withdrawal
 may finish within its original lifetime; new protected work requires current Consent.
 
 ## Capability map
@@ -11,12 +12,12 @@ may finish within its original lifetime; new protected work requires current Con
 | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------- |
 | Read current Granted, Missing or Revoked standing                                                | `feature.tsx`; server `processing-consent` declaration and native Consent operations | Local Worker/D1; live Granted and Revoked reads                                                    |
 | Explicit withdrawal, durable receipt and idempotent retry                                        | Confirmation checkbox and command in `feature.tsx`; private Core/User coordinator    | Built browser → public Ingress → Core/local D1; live withdrawal and identical receipt after reload |
-| Explicitly renew the saved disclosure after withdrawal                                           | `renewal.tsx`; fresh cookie-only `POST /web/consent/renew`                           | Built browser → public Ingress → Core/local D1; live renewal pending deployment                    |
+| Explicitly renew the saved disclosure after withdrawal                                           | `renewal.tsx`; fresh WebSession `POST /web/consent/renew`                            | Built browser → public Ingress → Core/local D1; live renewal pending deployment                    |
 | Recover an uncertain withdrawal without automatic mutation replay                                | Explicit status reread resets confirmation                                           | Built-browser failure/retry check                                                                  |
 | Inspect the exact saved disclosure, reference and acceptance instant, including after withdrawal | `authorization-copy.tsx`; `GET /web/consent/authorization`                           | Local UUID and provider-signup references; live provider-signup copy read passed after deployment  |
 | Browse saved effective Transactions after withdrawal without commercial access                   | Existing Transactions workspace; fresh cookie-only privacy transport                 | Built browser/Core/local D1; 101-record continuation and retry; live empty-account read passed     |
 | Reach rights contact and policy without an authorized session                                    | `RightsContact` in `feature.tsx`                                                     | Built-browser refused-session/mobile check; public production routes return 200                    |
-| Refuse foreign, expired, revoked, malformed or bearer-only authority                             | Consent public/Core boundaries                                                       | Local negative and race/rollback tests; anonymous live reads return 401/no-store                   |
+| Refuse foreign, expired, revoked, malformed, PAT or OAuth authority                              | Consent public/Core boundaries                                                       | Local negative and race/rollback tests; anonymous live reads return 401/no-store                   |
 
 The browser derives its contract from `apps/server/src/processing-consent/declarations.ts`.
 `apps/server/src/consent` owns native proof checks, evidence and withdrawal; public Ingress has

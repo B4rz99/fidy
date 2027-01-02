@@ -2,7 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { Effect, Option, Redacted } from "effect";
 import type { JSX } from "react";
 import { run } from "@/native/app-runtime";
-import { AppleSignIn, type Intent, type Provider, ProviderSheet } from "./contract";
+import { AppleSignIn, type Intent, type Provider, ProviderSheet, WhatsApp } from "./contract";
 import {
   AuthenticationModel,
   authenticationViewAtom,
@@ -10,7 +10,8 @@ import {
   recoveryCodeAtom,
 } from "./model";
 import { type AuthenticationActions, AuthenticationScreen } from "./screen";
-import { WhatsApp } from "./whatsapp";
+
+export { WhatsAppWaitingView } from "./screen";
 
 const withModel = <A,>(
   use: (model: AuthenticationModel["Service"]) => Effect.Effect<A>

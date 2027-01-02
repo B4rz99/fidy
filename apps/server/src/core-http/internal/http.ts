@@ -33,7 +33,7 @@ import { handleNativeErasureOperator } from "~/erasure/erasure-runtime";
 
 import { captureTraceHeaders } from "~/runtime/telemetry/telemetry";
 
-import { processingConsentTransport } from "~/processing-consent/runtime";
+import { appConsentPath, processingConsentTransport } from "~/processing-consent/runtime";
 
 import { connectionBrowserTransport } from "~/connections/runtime";
 
@@ -533,6 +533,8 @@ const nativeSessionWrite = (path: string, nativePrivacy: boolean): boolean =>
   );
 
 const appSessionPath = (request: Request, path: string): boolean => {
+  if (appConsentPath(path)) return Option.isSome(sessionBearer(request));
+
   if (request.method === "POST") {
     return (
       path === appLoginPaths.logout ||

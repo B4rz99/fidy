@@ -611,17 +611,22 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
         expect(yield* connectStatus(runtime, proof, choice)).toBe(200);
 
         const login = loginOnlyBrowser(runtime);
-        const first = yield* login.verified(subject);
-        const second = yield* login.verified(subject);
+        const older = yield* login.verified(subject);
+        const newer = yield* login.verified(subject);
 
-        const completed = yield* Effect.forEach(
-          [first, second],
-          ({ proof: pairing }) => login.post("/web/providers/google/complete", pairing),
+        const [olderReply, newerReply] = yield* Effect.all(
+          [
+            login.post("/web/providers/google/complete", older.proof),
+            login.post("/web/providers/google/complete", newer.proof),
+          ],
           { concurrency: 2 }
         );
 
-        expect(completed.map(({ status }) => status)).toEqual([200, 200]);
-        const completions = yield* Effect.forEach(completed, readCompletion);
+        expect([200, 400]).toContain(olderReply.status);
+        expect(newerReply.status).toBe(200);
+
+        const accepted = [olderReply, newerReply].filter(({ status }) => status === 200);
+        const completions = yield* Effect.forEach(accepted, readCompletion);
 
         const codes = completions.flatMap((completion) =>
           "backupRecoveryCode" in completion ? [completion.backupRecoveryCode] : []
@@ -631,6 +636,10 @@ it.layer(NodeFileSystem.layer, { excludeTestServices: true })((test) => {
         const [backupRecoveryCode] = codes;
 
         if (backupRecoveryCode === undefined) return yield* Effect.die("Missing disclosure");
+
+        const redeemed = yield* login.post("/web/pairings/redeem", newer.proof);
+        expect(redeemed.status).toBe(200);
+        yield* drain(redeemed);
 
         const pairing = yield* login.post("/web/pairings", {});
 

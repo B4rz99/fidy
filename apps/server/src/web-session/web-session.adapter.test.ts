@@ -2,6 +2,8 @@ import { it } from "@effect/vitest";
 import { Clock, DateTime, Effect, Option, Schema } from "effect";
 import { expect } from "vitest";
 import { categoryIds } from "~/categories/model.pure";
+import { whatsappSignupDisclosure } from "~/consent/operations";
+import type { ProcessingConsentRenewal } from "~/processing-consent/declarations";
 import { browserOrigins } from "~/runtime/runtime-contract";
 import { inProcessPlatform } from "~/test-support/in-process-platform.test-fixture";
 import { native } from "~/test-support/user-store.test-fixture";
@@ -9,6 +11,7 @@ import {
   appBearerAs,
   appFixtureUsers,
   fixtureGrantId,
+  linkFixtureProviders,
   prepareFixtureUser,
 } from "./app-login.test-fixture";
 import { type Call, browserSessionAs, sendAs } from "./browser-session.test-fixture";
@@ -38,6 +41,7 @@ const setup = Effect.gen(function* () {
   yield* prepareFixtureUser(runtime, alice);
   yield* prepareFixtureUser(runtime, bob);
   const owner = objects.UserStore.getByName(alice.userId).storage.sql;
+  const neighbour = objects.UserStore.getByName(bob.userId).storage.sql;
   const now = yield* Clock.currentTimeMillis;
 
   const call = Effect.fn(function* (path: string, init: Call) {
@@ -92,7 +96,7 @@ const setup = Effect.gen(function* () {
         .n
     );
 
-  return { owner, now, call, status, session, app, age, sessionOf, audits };
+  return { runtime, owner, neighbour, now, call, status, session, app, age, sessionOf, audits };
 });
 
 const tokenOf = (cookie: string): string => cookie.slice("__Host-fidy_session=".length);
@@ -350,7 +354,7 @@ const cookieRoutes: ReadonlyArray<Call> = [
   { method: "POST", body: "/web/session/logout-everywhere" },
   { method: "GET", body: "/web/subscription/payment-enrollments/availability" },
   { method: "POST", body: "/web/subscription/payment-enrollments/prepare" },
-  { method: "POST", body: "/web/privacy/erasure" },
+  { method: "POST", body: "/web/privacy/transactions" },
 ];
 
 const hostedRoutes = [
@@ -517,6 +521,250 @@ it.live("refuses an app bearer the PATPairing operations and the PAT list", () =
     const { pairingId, privateDeviceCode } = pairing;
     const claim = { method: "POST", body: { pairingId, privateDeviceCode } };
     expect(yield* status("/pat-pairings/claim", claim)).toBe(202);
+  })
+);
+
+const Revoked = Schema.fromJsonString(
+  Schema.Struct({
+    status: Schema.Literal("Revoked"),
+    withdrawal: Schema.Struct({ reference: Schema.String }),
+  })
+);
+
+const withdrawing = { confirm: true, decisionReference: fixtureGrantId };
+
+const renewing = (withdrawalReference: string): typeof ProcessingConsentRenewal.Encoded => ({
+  confirm: true,
+  withdrawalReference,
+  authorizationReference: fixtureGrantId,
+  disclosureSha256: whatsappSignupDisclosure().contentSha256,
+});
+
+const consentJourney = Effect.gen(function* () {
+  const context = yield* setup;
+  const { runtime, owner, now, call, status } = context;
+
+  const withdrawAs = Effect.fn(function* (headers: Headers) {
+    const answer = yield* call("/web/consent/withdraw", {
+      method: "POST",
+      headers,
+      body: withdrawing,
+    });
+
+    return (yield* Schema.decodeEffect(Revoked)(answer.body)).withdrawal.reference;
+  });
+
+  const renewAs = Effect.fn(function* (headers: Headers, reference: string) {
+    return yield* status("/web/consent/renew", {
+      method: "POST",
+      headers,
+      body: renewing(reference),
+    });
+  });
+
+  const eraseAs = Effect.fn(function* (headers: Headers) {
+    return yield* status("/web/privacy/erasure", {
+      method: "POST",
+      headers,
+      body: { confirm: true },
+    });
+  });
+
+  const decisions = (): ReadonlyArray<unknown> =>
+    owner.exec("SELECT record_type FROM consent_history ORDER BY rowid").toArray();
+
+  const foreignBearer = Effect.map(appBearerAs(runtime, bob), (token) => ({
+    authorization: `Bearer ${token}`,
+  }));
+
+  const stale = Effect.fn(function* (token: string) {
+    yield* context.age(token, now + monthMs, now + monthMs);
+  });
+
+  return { ...context, withdrawAs, renewAs, eraseAs, decisions, foreignBearer, stale };
+});
+
+it.live("keeps the privacy controls of an app bearer after it withdraws Consent", () =>
+  Effect.gen(function* () {
+    const { call, status, app, withdrawAs, renewAs, foreignBearer } = yield* consentJourney;
+    const { headers } = yield* app;
+    const foreign = yield* foreignBearer;
+    expect((yield* call("/web/consent", { headers })).body).toContain('"status":"Granted"');
+    const reference = yield* withdrawAs(headers);
+    const standing = yield* call("/web/consent", { headers });
+    expect((yield* Schema.decodeEffect(Revoked)(standing.body)).withdrawal.reference).toBe(
+      reference
+    );
+    expect((yield* call("/web/consent/authorization", { headers })).body).toContain(fixtureGrantId);
+    expect(yield* status("/user", { headers })).toBe(401);
+    expect(yield* status("/categories", { headers })).toBe(401);
+    expect((yield* call("/web/consent", { headers: foreign })).body).toContain(
+      '"status":"Granted"'
+    );
+    expect(yield* status("/categories", { headers: foreign })).toBe(200);
+    expect(yield* renewAs(foreign, reference)).toBe(403);
+    expect(yield* status("/categories", { headers })).toBe(401);
+    expect(yield* renewAs(headers, reference)).toBe(200);
+    expect(yield* status("/categories", { headers })).toBe(200);
+  })
+);
+
+it.live("renews Consent after a new app login when the withdrawing bearer is no longer fresh", () =>
+  Effect.gen(function* () {
+    const { runtime, call, status, app, withdrawAs, renewAs, stale, decisions } =
+      yield* consentJourney;
+
+    const { token, headers } = yield* app;
+    yield* stale(token);
+    const reference = yield* withdrawAs(headers);
+    const withdrawn = decisions();
+    expect(yield* renewAs(headers, reference)).toBe(401);
+    expect(decisions()).toEqual(withdrawn);
+    expect((yield* call("/web/consent", { headers })).status).toBe(200);
+    const fresh = { authorization: `Bearer ${yield* appBearerAs(runtime, alice)}` };
+    expect(yield* renewAs(fresh, reference)).toBe(200);
+    expect(yield* status("/app/session/logout", { method: "POST", headers })).toBe(204);
+    expect(yield* status("/web/consent", { headers })).toBe(401);
+  })
+);
+
+it.live("erases only the User of a fresh app bearer, which then opens nothing", () =>
+  Effect.gen(function* () {
+    const { runtime, owner, status, app, withdrawAs, eraseAs, foreignBearer, stale } =
+      yield* consentJourney;
+
+    const { token, headers } = yield* app;
+    const foreign = yield* foreignBearer;
+    yield* withdrawAs(headers);
+    yield* stale(token);
+    expect(yield* eraseAs(headers)).toBe(401);
+    expect(yield* status("/web/consent", { headers })).toBe(200);
+    expect(owner.exec("SELECT id FROM erasure_requests").toArray()).toEqual([]);
+    const fresh = { authorization: `Bearer ${yield* appBearerAs(runtime, alice)}` };
+    expect(yield* eraseAs(fresh)).toBe(202);
+    expect(yield* status("/web/consent", { headers: fresh })).toBe(401);
+    expect(yield* status("/web/user", { headers: fresh })).toBe(401);
+    expect(yield* status("/web/user", { headers: foreign })).toBe(200);
+    expect(yield* status("/categories", { headers: foreign })).toBe(200);
+  })
+);
+
+const privacyRoutes: ReadonlyArray<readonly [method: string, path: string, body: unknown]> = [
+  ["GET", "/web/consent", undefined],
+  ["GET", "/web/consent/authorization", undefined],
+  ["GET", "/web/user", undefined],
+  ["POST", "/web/consent/withdraw", withdrawing],
+  ["POST", "/web/consent/renew", renewing(fixtureGrantId)],
+  ["POST", "/web/privacy/erasure", { confirm: true }],
+];
+
+const IssuedPAT = Schema.fromJsonString(
+  Schema.Struct({ data: Schema.Struct({ bearer: Schema.String }) })
+);
+
+it.live("refuses a PAT and every mix of carriers on the privacy controls", () =>
+  Effect.gen(function* () {
+    const { now, call, status, session, app, owner, decisions } = yield* consentJourney;
+    const own = yield* session(alice);
+    const { headers } = yield* app;
+
+    const issued = yield* call("/pats", {
+      method: "POST",
+      headers: own.headers,
+      body: {
+        requestId: "70000000-0000-4000-8000-000000000041",
+        grant: {
+          recipientLabel: "CLI",
+          scopes: ["read", "write"],
+          lifetimeDays: 7,
+          reviewExpiresAt: DateTime.formatIso(DateTime.makeUnsafe(now + 604_800_000)),
+        },
+      },
+    });
+
+    const pat = (yield* Schema.decodeEffect(IssuedPAT)(issued.body)).data.bearer;
+    const before = decisions();
+
+    const answers = Effect.fn(function* (sent: Headers) {
+      owner.exec("DELETE FROM canonical_request_buckets");
+
+      return yield* Effect.forEach(privacyRoutes, ([method, path, body]) =>
+        status(path, { method, headers: sent, body })
+      ).pipe(Effect.map((statuses) => [...new Set(statuses)]));
+    });
+
+    expect(yield* status("/user", { headers: { authorization: `Bearer ${pat}` } })).toBe(200);
+    expect(yield* answers({ authorization: `Bearer ${pat}` })).toEqual([401]);
+    expect(yield* answers({ authorization: `Bearer ${pat}`, origin })).toEqual([401]);
+    expect(yield* answers({ ...headers, origin })).toEqual([401]);
+    expect(yield* answers({ ...headers, cookie: own.cookie })).toEqual([403]);
+    expect(yield* answers({ ...own.headers, ...headers })).toEqual([403]);
+    expect(yield* answers({ authorization: `Bearer ${tokenOf(own.cookie)}` })).toEqual([401]);
+    expect(yield* answers({ cookie: own.cookie, "Fidy-Session-Binding": own.binding })).toEqual([
+      403,
+    ]);
+    expect(decisions()).toEqual(before);
+    expect(owner.exec("SELECT id FROM erasure_requests").toArray()).toEqual([]);
+  })
+);
+
+it.live("tells each WebSession its own User and logins before and after Consent withdrawal", () =>
+  Effect.gen(function* () {
+    const { runtime, owner, neighbour, call, session, app, withdrawAs, foreignBearer } =
+      yield* consentJourney;
+
+    yield* linkFixtureProviders(runtime, bob);
+    neighbour.exec(
+      "UPDATE provider_credentials SET contact_email='bob@example.com' WHERE issuer='https://accounts.google.com'"
+    );
+    const { headers } = yield* app;
+    const own = yield* session(alice);
+
+    const userOf = Effect.fn(function* (sent: Headers) {
+      const answer = yield* call("/web/user", { headers: sent });
+      expect(answer.status).toBe(200);
+
+      return yield* Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown))(answer.body);
+    });
+
+    const [times] = owner
+      .exec("SELECT created_at_ms AS created,trial_ends_at_ms AS ends FROM users")
+      .toArray();
+
+    const instantOf = (value: unknown): string =>
+      DateTime.formatIso(DateTime.makeUnsafe(Number(value)));
+
+    const whatsappOnly = {
+      id: alice.userId,
+      createdAt: instantOf(times?.["created"]),
+      trialEndsAt: instantOf(times?.["ends"]),
+      logins: { providers: [], whatsapp: { phoneNumber: "+573001234567" } },
+    };
+
+    const reads = (): number =>
+      owner.exec("SELECT id FROM audit_entries WHERE record_type='identity_read'").toArray().length;
+
+    const readBefore = reads();
+    expect(yield* userOf(headers)).toEqual(whatsappOnly);
+    expect(reads()).toBe(readBefore + 1);
+    yield* withdrawAs(headers);
+    expect(yield* userOf(headers)).toEqual(whatsappOnly);
+    expect(yield* userOf(own.headers)).toEqual(whatsappOnly);
+
+    const foreign = yield* foreignBearer;
+    const before = yield* userOf(foreign);
+    expect(before).toMatchObject({
+      id: bob.userId,
+      logins: {
+        providers: [
+          { provider: "apple", contactEmail: null },
+          { provider: "google", contactEmail: "bob@example.com" },
+          { provider: "microsoft", contactEmail: null },
+        ],
+      },
+    });
+    yield* withdrawAs(foreign);
+    expect(yield* userOf(foreign)).toEqual(before);
   })
 );
 

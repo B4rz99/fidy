@@ -1,8 +1,7 @@
 import { Effect, Layer, Redacted } from "effect";
 import { setStringAsync } from "expo-clipboard";
 import { Linking } from "react-native";
-import { Clipboard, ExternalPage, NativeActionFailed } from "./contract";
-import { WhatsApp } from "./whatsapp";
+import { Clipboard, ExternalPage, NativeActionFailed, WhatsApp } from "./contract";
 
 const failed = (): NativeActionFailed => NativeActionFailed.make({});
 

@@ -124,7 +124,7 @@ type Opened = Readonly<{
   queued: Array<ProactivityDeliveryWork>;
 }>;
 
-type Store = Pick<InProcessObject<never>, "fetch" | "storage">;
+type Store = Pick<InProcessObject<never>, "fetch" | "runAlarm" | "storage">;
 
 type Row = Readonly<Record<string, SqlStorageValue>>;
 
@@ -328,6 +328,8 @@ const joinUser = Effect.fn(function* (opened: Opened, subject: NativeSubject) {
     sent,
     last,
     optIn,
+    alarm: native(() => joined.store.runAlarm()).pipe(Effect.map(() => joined.store.storage.alarm)),
+    scheduled: Effect.sync(() => joined.store.storage.alarm),
     checkWork: checkWork(joined),
     withdraw: recordConsent(joined, "processing_withdrawal"),
     renew: recordConsent(joined, "processing_renewal"),

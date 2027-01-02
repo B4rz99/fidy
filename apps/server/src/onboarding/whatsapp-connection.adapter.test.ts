@@ -124,7 +124,7 @@ it.live("connects the WhatsApp that sent the code once its User confirms it on t
     expect(yield* routes).toEqual([{ user: web.user, caller, established: 1 }]);
     expect(
       web.store.rows(
-        "SELECT trial_started_at_ms,trial_ends_at_ms,whatsapp_portfolio_id,whatsapp_endpoint,whatsapp_verified_at_ms FROM users"
+        "SELECT trial_started_at_ms,trial_ends_at_ms,whatsapp_portfolio_id,whatsapp_endpoint,whatsapp_phone,whatsapp_verified_at_ms FROM users"
       )
     ).toEqual([
       {
@@ -132,6 +132,7 @@ it.live("connects the WhatsApp that sent the code once its User confirms it on t
         trial_ends_at_ms: signedUpAt + trialMs,
         whatsapp_portfolio_id: "123456789012345",
         whatsapp_endpoint: "123456789012345",
+        whatsapp_phone: "+573001234567",
         whatsapp_verified_at_ms: acceptedAt,
       },
     ]);
@@ -274,6 +275,41 @@ it.live("refuses an acceptance whose code was withdrawn while the Directory was 
     expect(yield* say(other, connectMessage(code))).toEqual(says(other, codeRefused));
     expect(yield* web.standing).toEqual({ status: "expired" });
     expect(yield* web.records).toEqual(unconnected);
+  })
+);
+
+it.live("stores nothing of a WhatsApp accepted after its User withdrew the Consent", () =>
+  Effect.gen(function* () {
+    const { webUser, say, accept, routes } = yield* openConnectionJourney();
+    const web = yield* webUser;
+    const { code } = yield* web.issued;
+
+    expect(yield* web.withdrawConsent).toMatchObject({ status: 200 });
+    yield* say(caller, connectMessage(code));
+
+    expect(yield* accept(caller)).toEqual(says(caller, codeRefused));
+    expect(web.store.rows("SELECT phone,phone_suffix FROM whatsapp_connections")).toEqual([
+      { phone: null, phone_suffix: null },
+    ]);
+    expect(yield* web.records).toMatchObject({ identities: [null], settlements: [] });
+    expect(yield* routes).toEqual([]);
+  })
+);
+
+it.live("connects nothing when its User withdraws the Consent before confirming", () =>
+  Effect.gen(function* () {
+    const { webUser, accepted, routes } = yield* openConnectionJourney();
+    const web = yield* webUser;
+    yield* accepted(web, caller);
+    yield* web.withdrawConsent;
+
+    expect(yield* web.decide("confirm")).toEqual({ status: 409, body: { status: "expired" } });
+    expect(yield* web.records).toEqual({
+      ...unconnected,
+      consents: ["processing_grant", "processing_withdrawal"],
+    });
+    expect(web.store.rows("SELECT whatsapp_phone FROM users")).toEqual([{ whatsapp_phone: null }]);
+    expect(yield* routes).toEqual([]);
   })
 );
 
@@ -580,6 +616,7 @@ it.live("detaches the identity when another User took it before the route was es
     yield* web.store.alarm;
 
     expect(yield* web.records).toMatchObject({ identities: [null], settlements: [] });
+    expect(web.store.rows("SELECT whatsapp_phone FROM users")).toEqual([{ whatsapp_phone: null }]);
     expect(yield* web.standing).toEqual({ status: "expired" });
     expect(yield* journey.routes).toEqual([{ user: holder, caller, established: 0 }]);
   })

@@ -1,5 +1,6 @@
 import type { Budget } from "@fidy/server/client";
 import { Effect, Match, Option, Struct } from "effect";
+import type { SessionFailure } from "@/session/contract";
 import {
   type LedgerClient,
   type SessionOf,
@@ -15,7 +16,7 @@ type WriteFailure = Effect.Error<
   ReturnType<Budgets["createBudget"] | Budgets["updateBudget"] | Budgets["deleteBudget"]>
 >;
 
-export type SendFailure = WriteFailure | BearerMissing;
+export type SendFailure = WriteFailure | BearerMissing | SessionFailure;
 
 export const isRefusal = ({ _tag }: SendFailure): boolean =>
   _tag === "NotFound" || _tag === "ValidationFailed";

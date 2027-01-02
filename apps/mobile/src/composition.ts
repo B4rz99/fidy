@@ -1,6 +1,7 @@
 import { Layer } from "effect";
 import type { HttpClient } from "effect/http";
 import type { Biometrics, OfferAnswer } from "@/features/app-lock/contract";
+import { AccountModel } from "@/features/account/model";
 import { AppLockModel } from "@/features/app-lock/model";
 import { AssistantModel } from "@/features/assistant/model";
 import type { Clipboard, ExternalPage } from "@/features/authentication/contract";
@@ -20,6 +21,7 @@ import type { SecureStorage } from "@/session/secure-storage";
 import { BearerTransport } from "@/transport/http";
 
 export type AppCore =
+  | AccountModel
   | AuthenticationModel
   | DashboardModel
   | QuickRecordModel
@@ -46,7 +48,9 @@ export const appCore: Layer.Layer<
   | Clipboard
   | Biometrics
   | OfferAnswer
-> = Layer.merge(AuthenticationModel.layer, AppLockModel.layer).pipe(
+> = AppLockModel.layer.pipe(
+  Layer.provideMerge(AccountModel.layer),
+  Layer.provideMerge(AuthenticationModel.layer),
   Layer.provideMerge(AssistantModel.layer),
   Layer.provideMerge(NoticesModel.layer),
   Layer.provideMerge(RecurringModel.layer),

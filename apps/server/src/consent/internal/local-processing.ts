@@ -1,12 +1,15 @@
 import { SqliteClient } from "@effect/sql-sqlite-do/SqliteClient";
 import { Clock, Data, Effect, Option, Result, Schema } from "effect";
 import { DisclosureSnapshot } from "~/consent/model.pure";
+import { readRegistration } from "~/identity/identity";
 import { UserId } from "~/identity/model.pure";
+import { listProviderLogins } from "~/provider-authentication/provider-authentication";
 import {
   ProcessingAuthorization,
   ProcessingConsentRenewal,
   ProcessingConsentRenewalReceipt,
   ProcessingConsentWithdrawal,
+  SessionUser,
 } from "~/processing-consent/declarations";
 import {
   decodeProcessingConsentStatusRead,
@@ -24,8 +27,9 @@ import { RequestBodyPolicy } from "~/http/http-contract";
 import { boundedJsonBody } from "~/http/http";
 import { withStoreCapacity } from "~/runtime/sqlite/sqlite";
 import { newId } from "~/secret-material/secret-material";
-import { readBoundWebSessionProof } from "~/web-session/web-session";
+import { provesCarrierOrigin, readBoundWebSessionProof } from "~/web-session/web-session";
 import { consentResponse } from "./browser";
+import { armWithdrawalErasure } from "./withdrawal-deadline";
 
 const ok = (body: unknown): Response =>
   Response.json(body, { headers: { "cache-control": "no-store" } });
@@ -57,7 +61,8 @@ const receipt = Effect.fnUntraced(function* (subject: WebSessionSubject, current
 const granted = Effect.fnUntraced(function* (user: string) {
   const sql = yield* SqliteClient;
 
-  const rows = yield* sql`SELECT id AS reference,occurred_at_ms AS acceptedAtMs,
+  const rows = yield* sql`SELECT id AS reference,
+    (SELECT max(occurred_at_ms) FROM consent_history WHERE user_id=${user} AND record_type IN ('processing_grant','processing_renewal')) AS acceptedAtMs,
     CASE WHEN length(disclosure_json)<=${maximumAuthorizationTextLength} THEN disclosure_json END AS disclosure
     FROM consent_history WHERE user_id=${user} AND record_type='processing_grant' LIMIT 2`;
 
@@ -165,15 +170,36 @@ const renew = Effect.fnUntraced(function* (
   );
 });
 
+const sessionUser = Effect.fnUntraced(function* (subject: WebSessionSubject, current: number) {
+  const sql = yield* SqliteClient;
+  const user = yield* Schema.decodeEffect(UserId)(subject.userId);
+  const { whatsapp, ...registration } = yield* readRegistration(user);
+  const providers = yield* listProviderLogins(user);
+
+  const audited =
+    yield* sql`INSERT INTO audit_entries(id,user_id,session_id,record_type,occurred_at_ms)
+    VALUES(${newId()},${user},${subject.id},'identity_read',${current}) RETURNING id`;
+
+  if (audited.length !== 1) return yield* Effect.fail("identity_audit_unavailable" as const);
+
+  return yield* Schema.encodeEffect(SessionUser)({
+    ...registration,
+    logins: { providers, whatsapp },
+  });
+});
+
 type Decision =
-  | { action: "status" | "authorization" }
+  | { action: "status" | "authorization" | "user" }
   | { action: "withdraw"; body: typeof ProcessingConsentWithdrawal.Type }
   | { action: "renew"; body: typeof ProcessingConsentRenewal.Type };
 
 const readDecision = Effect.fnUntraced(function* (request: Request, action: string) {
   if (request.signal.aborted) return yield* Effect.fail("consent_request_aborted" as const);
 
-  if (action === "status" || action === "authorization") return Option.some<Decision>({ action });
+  if (action === "status" || action === "authorization" || action === "user") {
+    return Option.some<Decision>({ action });
+  }
+
   const raw = yield* boundedJsonBody({ request, policy: bodyPolicy, schema: Schema.Unknown });
   const strict = { onExcessProperty: "error" } as const;
 
@@ -209,6 +235,8 @@ const observeDecision = Effect.fnUntraced(function* (
       );
     }
 
+    case "user":
+      return ok(yield* sessionUser(subject, current));
     case "status":
       return Option.match(yield* receipt(subject, current), { onNone: noAuthority, onSome: ok });
   }
@@ -273,9 +301,7 @@ export const localProcessingConsent = Effect.fn(
 
     if (request.method !== transport.value.method) return consentResponse(wrongMethod);
 
-    if (request.headers.get("origin") !== origin || request.headers.has("authorization")) {
-      return consentResponse(forbidden);
-    }
+    if (!provesCarrierOrigin({ request, browserOrigin: origin })) return consentResponse(forbidden);
 
     if (url.search !== "") return consentResponse(badInput);
     const proof = yield* Effect.tryPromise(() => readBoundWebSessionProof(request));
@@ -290,6 +316,9 @@ export const localProcessingConsent = Effect.fn(
       { ...proof.value, signal: request.signal },
       owns
     ).pipe(
+      Effect.tap(() =>
+        transport.value.operation === "withdraw" ? armWithdrawalErasure : Effect.void
+      ),
       withStoreCapacity("required"),
       Effect.catchTag("RetiredConsentProof", () => Effect.succeed(noAuthority()))
     );

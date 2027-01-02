@@ -1625,6 +1625,18 @@ export const userStoreHistory: BaselinedStoreHistory = {
         "ALTER TABLE oauth_connections ADD COLUMN code_generation INTEGER NOT NULL DEFAULT 0",
       ],
     },
+    {
+      version: 72,
+      id: "account-privacy",
+      statements: [
+        "ALTER TABLE users ADD COLUMN whatsapp_phone TEXT",
+        "ALTER TABLE whatsapp_connections ADD COLUMN phone TEXT",
+        "ALTER TABLE consent_history ADD COLUMN erasure_from_ms INTEGER",
+        "DROP TRIGGER credential_consent_immutable",
+        "UPDATE consent_history SET erasure_from_ms=unixepoch()*1000 WHERE record_type='processing_withdrawal'",
+        "CREATE TRIGGER credential_consent_immutable BEFORE UPDATE ON consent_history BEGIN SELECT RAISE(ABORT,'consent_immutable'); END",
+      ],
+    },
   ],
 };
 

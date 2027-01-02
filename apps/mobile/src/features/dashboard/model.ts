@@ -24,6 +24,7 @@ import {
 } from "@/features/transactions/contract";
 import { Ajustes, Movimientos } from "@/navigation/routes";
 import { Navigator } from "@/navigation/navigator";
+import type { SessionFailure } from "@/session/contract";
 import {
   type LedgerClient,
   allHistory,
@@ -36,6 +37,7 @@ import {
   WebSessionOwner,
   isUnauthenticatedError,
   isUserUnavailable,
+  opensFidy,
   sessionAtom,
   signedIn,
 } from "@/session/owner";
@@ -181,7 +183,7 @@ type Deps = Readonly<{ owner: WebSessionOwner["Service"]; client: LedgerClient }
 
 const retire =
   ({ owner }: Deps, registry: AtomRegistry.AtomRegistry) =>
-  (): Effect.Effect<void> =>
+  (): Effect.Effect<void, SessionFailure> =>
     Effect.asVoid(owner.endIfCurrent(registry));
 
 const loadSummary = (deps: Deps, period: DashboardPeriod): Effect.Effect<void> =>
@@ -441,7 +443,7 @@ export class DashboardModel extends Context.Service<
     const openMovimientos = Effect.fnUntraced(function* (filters: HistoryFilters) {
       const registry = yield* owner.registry;
 
-      if (Predicate.isTagged(registry.get(sessionAtom), "SignedOut")) return;
+      if (!opensFidy(registry.get(sessionAtom))) return;
 
       yield* owner.writeIfCurrent(registry, historyFiltersAtom, filters);
       yield* navigator.open(Movimientos.make({}));

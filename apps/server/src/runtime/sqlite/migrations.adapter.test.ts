@@ -19,6 +19,14 @@ const measured = Effect.runSync(
   )
 );
 
+const ErasureStarts = Schema.Array(
+  Schema.Struct({
+    id: Schema.String,
+    occurred_at_ms: Schema.Int,
+    erasure_from_ms: Schema.NullOr(Schema.Int),
+  })
+);
+
 const Measurement = Schema.Struct({ peakBytes: Schema.Int, transactions: Schema.Int });
 
 class Probes extends Context.Service<Probes, Miniflare>()(
@@ -183,6 +191,32 @@ it.layer(probes, { excludeTestServices: true })((test) => {
         release: "release-1",
         terminal: 0,
       });
+    })
+  );
+
+  test.effect("counts a withdrawal kept from before the 30 days from its migration", () =>
+    Effect.gen(function* () {
+      const runtime = yield* Probes;
+      yield* activate("withdrawn", "unaccounted");
+      yield* send("withdrawn", "seed-consent");
+      yield* native(() =>
+        runtime.unsafeEvictDurableObject("migrations", "MigrationProbe", { name: "withdrawn" })
+      );
+      yield* activate("withdrawn", "current");
+      const before = Math.floor((yield* Clock.currentTimeMillis) / 1000) * 1000;
+
+      const kept = yield* send("withdrawn", "erasure-starts").pipe(
+        Effect.flatMap(Schema.decodeEffect(Schema.fromJsonString(ErasureStarts))),
+        Effect.orDie
+      );
+
+      const migratedAt = kept[1]?.erasure_from_ms ?? 0;
+      expect(kept).toEqual([
+        { id: "grant", occurred_at_ms: 1000, erasure_from_ms: null },
+        { id: "withdrawal", occurred_at_ms: 2000, erasure_from_ms: migratedAt },
+      ]);
+      expect(migratedAt).toBeGreaterThanOrEqual(before);
+      expect(migratedAt).toBeLessThanOrEqual(yield* Clock.currentTimeMillis);
     })
   );
 

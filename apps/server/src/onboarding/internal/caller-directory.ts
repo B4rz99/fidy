@@ -433,6 +433,7 @@ const getReservation = Effect.fn(function* (
     yield* Schema.decodeEffect(SignupReservation)({
       user: row.user_id,
       caller: { ...inbound.caller, endpoint: row.endpoint },
+      phoneNumber: Option.getOrNull(inbound.phoneNumber),
       consent: {
         exchange: row.id,
         disclosure: row.disclosure_json,
@@ -638,6 +639,7 @@ const offerConnection = Effect.fn(function* (
     user: step.user,
     code: step.code,
     caller: inbound.caller,
+    phoneNumber: inbound.phoneNumber,
     phoneSuffix: inbound.phoneSuffix.value,
     consent,
   });

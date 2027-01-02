@@ -22,3 +22,7 @@ export const processingConsentTransport = (
 
   return Option.none();
 };
+
+export const appConsentPath = (path: string): boolean =>
+  path !== ProcessingConsentGroup.endpoints.transactions.path &&
+  Option.isSome(processingConsentTransport(path));

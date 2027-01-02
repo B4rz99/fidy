@@ -54,7 +54,7 @@ export const dayLabel = ({
 export const fullDayLabel = (day: Day): string =>
   formatted(day, { weekday: "long", day: "numeric", month: "long", year: "numeric" });
 
-const longDay = (day: Day): string =>
+export const longDay = (day: Day): string =>
   formatted(day, { day: "numeric", month: "long", year: "numeric" });
 
 const monthsInYear = 12;

@@ -260,6 +260,7 @@ const retryPinnedSignup = Effect.fn(function* (
   const body = yield* Schema.encodeEffect(Schema.fromJsonString(SignupReservation))({
     user: route.user,
     caller: { portfolio: exchange.portfolio, bsuid: exchange.bsuid, endpoint: exchange.endpoint },
+    phoneNumber: Option.none(),
     consent: {
       exchange: route.attempt,
       disclosure: exchange.disclosure_json,

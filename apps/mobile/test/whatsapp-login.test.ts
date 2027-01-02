@@ -17,6 +17,7 @@ import {
   CodeRefused,
   Unavailable,
   WaitingForWhatsApp,
+  WhatsApp,
   choosingLogin,
 } from "@/features/authentication/contract";
 import {
@@ -24,7 +25,7 @@ import {
   authenticationAtom,
   codeValidityAtom,
 } from "@/features/authentication/model";
-import { WhatsApp, validityLeft } from "@/features/authentication/whatsapp";
+import { validityLeft } from "@/features/authentication/whatsapp";
 import { signedOut } from "@/session/contract";
 import { alice, bob, now } from "./fixtures";
 import { origins } from "./in-process-server";

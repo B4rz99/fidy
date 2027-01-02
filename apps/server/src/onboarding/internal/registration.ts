@@ -50,7 +50,7 @@ export const isSignupRecorded = Effect.fn(function* (reservation: typeof SignupR
 
 const createUser = Effect.fn(function* (reservation: typeof SignupReservation.Type) {
   const sql = yield* SqliteClient;
-  const { user, caller, consent } = reservation;
+  const { user, caller, phoneNumber, consent } = reservation;
 
   if (yield* isSignupRecorded(reservation)) return "created" as const;
 
@@ -63,7 +63,7 @@ const createUser = Effect.fn(function* (reservation: typeof SignupReservation.Ty
   const registered = yield* registerUser({
     user,
     now,
-    whatsapp: Option.some({ ...caller, verifiedAt: consent.receivedAt }),
+    whatsapp: Option.some({ ...caller, phone: phoneNumber, verifiedAt: consent.receivedAt }),
   });
 
   if (Option.isNone(registered)) return yield* new RegistrationRefused();

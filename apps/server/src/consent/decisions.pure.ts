@@ -66,6 +66,13 @@ export const withdrawsConsent = (text: string): boolean =>
 
 export const pendingConsentLifetime = Duration.days(1);
 
+const withdrawalErasureDays = 30;
+
+const withdrawalErasureDelayMs = Duration.toMillis(Duration.days(withdrawalErasureDays));
+
+export const withdrawalErasesAtMs = (countsFromMs: number): number =>
+  countsFromMs + withdrawalErasureDelayMs;
+
 type DecisionPoint = Readonly<{ endpoint: WhatsAppBusinessPhoneNumberId; at: number }>;
 
 export const followsDisclosure = ({

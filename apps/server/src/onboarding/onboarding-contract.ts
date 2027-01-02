@@ -12,7 +12,7 @@ import type { WhatsAppInboundContent } from "~/whatsapp/declarations";
 import type { StoreCapacity } from "~/runtime/sqlite/sqlite-contract";
 import { PhoneSuffix, WhatsAppConnectionSetback } from "./declarations";
 import { PendingConsentExchangeId, Sha256Digest } from "~/consent/model.pure";
-import { UserId, WhatsAppAddress } from "~/identity/model.pure";
+import { E164PhoneNumber, UserId, WhatsAppAddress } from "~/identity/model.pure";
 import { CallerRefusal } from "./model.pure";
 import { WhatsAppProviderMessageId } from "~/provider-evidence/model.pure";
 
@@ -77,6 +77,7 @@ export const CallerInbound = Schema.Struct({
   message: WhatsAppProviderMessageId,
   replyTo: Schema.OptionFromNullOr(WhatsAppProviderMessageId),
   content: CallerInboundContent,
+  phoneNumber: Schema.OptionFromNullOr(E164PhoneNumber),
   phoneSuffix: Schema.OptionFromNullOr(PhoneSuffix),
   occurredAt: Schema.Int,
   receivedAt: Schema.Int,
@@ -142,6 +143,7 @@ export const ConsentEvidence = Schema.Struct({
 export const SignupReservation = Schema.Struct({
   user: UserId,
   caller: WhatsAppAddress,
+  phoneNumber: Schema.OptionFromNullOr(E164PhoneNumber),
   consent: ConsentEvidence,
 });
 
@@ -154,6 +156,7 @@ export const WhatsAppConnectionOffer = Schema.Struct({
   user: UserId,
   code: Sha256Digest,
   caller: WhatsAppAddress,
+  phoneNumber: Schema.OptionFromNullOr(E164PhoneNumber),
   phoneSuffix: PhoneSuffix,
   consent: ConsentEvidence,
 });

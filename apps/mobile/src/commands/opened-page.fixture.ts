@@ -1,6 +1,5 @@
 import { Context, Effect, Layer, Option, Ref } from "effect";
-import { ExternalPage } from "@/features/authentication/contract";
-import { WhatsApp } from "@/features/authentication/whatsapp";
+import { ExternalPage, WhatsApp } from "@/features/authentication/contract";
 
 export class OpenedPage extends Context.Service<
   OpenedPage,

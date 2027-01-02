@@ -1,26 +1,20 @@
 import { Match, Option, Predicate } from "effect";
 import { type JSX, useState } from "react";
-import {
-  ActivityIndicator,
-  Image,
-  Platform,
-  View,
-  type ViewProps,
-  useWindowDimensions,
-} from "react-native";
+import { ActivityIndicator, Image, Platform, View, useWindowDimensions } from "react-native";
 import Svg, { Path } from "react-native-svg";
 import googleIcon from "../../../assets/login/google.png";
 import microsoftIcon from "../../../assets/login/microsoft.png";
 import { AnnouncedOnIos } from "@/ui/announced-on-ios";
 import { Footer, Heading, Mascot, Screen, screenPadding } from "@/ui/brand-screen";
 import { Button, Link } from "@/ui/button";
+import { CheckMark, checkMarkRadius } from "@/ui/check-mark";
 import { Control } from "@/ui/control";
 import { decorative } from "@/ui/decorative";
-import { TickIcon } from "@/ui/icon";
 import { type NoticeCopy, NoticeView } from "@/ui/notice";
 import { Amount, Text } from "@/ui/text";
 import { usePalette } from "@/ui/theme";
 import { control, largestFontScale, rounded, spacing, typography } from "@/ui/tokens";
+import { WaitingRow } from "@/ui/waiting-row";
 import {
   type AuthenticationNotice,
   type AuthenticationState,
@@ -33,15 +27,10 @@ import {
   type SheetProvider,
   type WaitingForWhatsApp,
   loginChoice,
+  methodName,
 } from "./contract";
 
 const iconSize = 20;
-
-const checkboxSize = 24;
-
-const checkboxRadius = 6;
-
-const checkboxBorder = 1.5;
 
 const codeLetterSpacing = 1;
 
@@ -50,13 +39,6 @@ const widestValidityEms = 10.43;
 const codeGroupsPerLine = 3;
 
 const confirmationNumberSize = { fontSize: 56, lineHeight: 62 } as const;
-
-const methodName: Readonly<Record<LoginMethod, string>> = {
-  apple: "Apple",
-  google: "Google",
-  microsoft: "Microsoft",
-  whatsapp: "WhatsApp",
-};
 
 const providerIcon: Readonly<Record<SheetProvider, number>> = {
   google: googleIcon,
@@ -223,16 +205,6 @@ const noticeCopy = (notice: AuthenticationNotice, intent: Intent): NoticeCopy =>
     })
   );
 
-const checkboxFill = (
-  palette: ReturnType<typeof usePalette>,
-  accepted: boolean,
-  pressed: boolean
-): string => {
-  if (accepted) return pressed ? palette.primaryPressed : palette.primary;
-
-  return pressed ? palette.secondaryPressed : palette.surface;
-};
-
 const Consent = ({
   accepted,
   actions,
@@ -257,19 +229,9 @@ const Consent = ({
         accessibilityState={{ checked: accepted }}
         onPress={() => actions.onConsent(!accepted)}
         hitSlop={spacing.sm + spacing.xs}
-        style={({ pressed }) => ({
-          width: checkboxSize,
-          height: checkboxSize,
-          marginTop: spacing.xs / 2,
-          borderRadius: checkboxRadius,
-          borderWidth: checkboxBorder,
-          alignItems: "center",
-          justifyContent: "center",
-          borderColor: accepted ? palette.primaryBorder : palette.borderControl,
-          backgroundColor: checkboxFill(palette, accepted, pressed),
-        })}
+        style={() => ({ marginTop: spacing.xs / 2, borderRadius: checkMarkRadius })}
       >
-        {accepted ? <TickIcon size={iconSize} color={palette.onPrimary} /> : null}
+        {({ pressed }) => <CheckMark checked={accepted} pressed={pressed} disabled={false} />}
       </Control>
       <Text variant="body" tone="primary" style={{ flex: 1 }}>
         Acepto el tratamiento de datos descrito en la{" "}
@@ -408,27 +370,6 @@ const ChoosingView = ({
   );
 };
 
-const WaitingRow = ({
-  children,
-  style,
-  ...props
-}: Readonly<ViewProps & { children: string }>): JSX.Element => {
-  const palette = usePalette();
-
-  return (
-    <View
-      {...props}
-      accessibilityRole="progressbar"
-      style={[{ flexDirection: "row", alignItems: "center", gap: spacing.md }, style]}
-    >
-      <ActivityIndicator color={palette.text} />
-      <Text variant="body" tone="primary" style={{ flexShrink: 1 }}>
-        {children}
-      </Text>
-    </View>
-  );
-};
-
 const WaitingView = ({
   provider,
   intent,
@@ -488,12 +429,12 @@ const Validity = ({ remaining }: Readonly<{ remaining: string }>): JSX.Element =
 type ApprovalCode = Pick<WaitingForWhatsApp, "publicCode" | "confirmationNumber"> &
   Readonly<{ validity: Option.Option<string> }>;
 
-const WhatsAppWaitingView = ({
+export const WhatsAppWaitingView = ({
   code,
   actions,
 }: Readonly<{
   code: Option.Option<ApprovalCode>;
-  actions: AuthenticationActions;
+  actions: Pick<AuthenticationActions, "onReopenWhatsApp" | "onCancel">;
 }>): JSX.Element => (
   <Screen id="whatsapp">
     <Mascot />

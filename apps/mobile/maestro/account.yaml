@@ -1,0 +1,89 @@
+appId: ${APP_ID}
+name: Withdraw, authorize again and erase the account
+---
+- tapOn:
+    id: "open-settings"
+- extendedWaitUntil:
+    visible: ".*Autorización vigente"
+    timeout: 30000
+- takeScreenshot: 60-settings
+- tapOn:
+    id: "open-privacy"
+- extendedWaitUntil:
+    visible: ".*La diste el .*"
+    timeout: 30000
+- takeScreenshot: 61-privacy
+- tapOn:
+    id: "withdraw"
+- assertVisible: "¿Retirar tu autorización?"
+- takeScreenshot: 62-withdraw
+- tapOn:
+    id: "confirm"
+- extendedWaitUntil:
+    visible: "Fidy está en pausa"
+    timeout: 30000
+- takeScreenshot: 63-paused
+- tapOn:
+    id: "renew"
+- extendedWaitUntil:
+    visible:
+      id: "accepted-text"
+    timeout: 30000
+- scrollUntilVisible:
+    element:
+      id: "renew-google"
+    direction: DOWN
+- tapOn:
+    id: "tick"
+- takeScreenshot: 64-renew
+- tapOn:
+    id: "renew-google"
+- extendedWaitUntil:
+    visible: "Continuar como alice"
+    timeout: 30000
+- tapOn: "Continuar como alice"
+- extendedWaitUntil:
+    visible:
+      id: "inicio"
+    timeout: 30000
+- tapOn:
+    id: "open-settings"
+- tapOn:
+    id: "open-account"
+- extendedWaitUntil:
+    visible:
+      id: "open-erasure"
+    timeout: 30000
+- takeScreenshot: 65-account
+- tapOn:
+    id: "open-erasure"
+- assertVisible: "Se borra todo y no se puede recuperar"
+- tapOn:
+    id: "tick"
+- takeScreenshot: 66-erase
+- tapOn:
+    id: "erase-google"
+- extendedWaitUntil:
+    visible: "Continuar como bob"
+    timeout: 30000
+- tapOn: "Continuar como bob"
+- extendedWaitUntil:
+    visible: "Esa no es tu cuenta de Fidy"
+    timeout: 30000
+- takeScreenshot: 67-other-user
+- tapOn:
+    id: "erase-google"
+- extendedWaitUntil:
+    visible: "Continuar como alice"
+    timeout: 30000
+- tapOn: "Continuar como alice"
+- extendedWaitUntil:
+    visible: "Tu cuenta se está eliminando"
+    timeout: 30000
+- takeScreenshot: 68-erased
+- tapOn:
+    id: "acknowledge"
+- extendedWaitUntil:
+    visible:
+      id: "login"
+    timeout: 30000

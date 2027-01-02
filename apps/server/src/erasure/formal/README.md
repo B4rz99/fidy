@@ -12,6 +12,9 @@ marker expiry. The case count and authority are trace history. Lost
 acknowledgements can leave an already empty store in phase 2. A repeated
 purge can then confirm the same deletion. Stuttering represents retries
 without durable progress. No time bound on settlement is assumed.
+The authority is either a fresh User proof or a lapsed withdrawal: one still open 30 days after its
+instant. A stale or foreign proof and a renewed withdrawal admit nothing. The 30-day comparison and
+the race with a renewal are checked by the WhatsApp withdrawal adapter tests in the Consent slice.
 
 | ID       | Check                    | Implementation boundary                                                                                                                    |
 | -------- | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------ |

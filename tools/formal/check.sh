@@ -409,8 +409,8 @@ verify 12 'Invariant Witness is violated'
 
 model=Erasure
 cp "$model.tla" original
-verify 0 '(^| )18 distinct states found, 0 states left on queue'
-sed 's/proof = "fresh"/TRUE/' original > "$model.tla"
+verify 0 '(^| )34 distinct states found, 0 states left on queue'
+sed 's/proof .*in {"fresh","lapsed"}$/TRUE/' original > "$model.tla"
 verify 12 'Invariant Bound is violated'
 sed '/^Request(proof)/,/^Upload ==/s/phase = 0/phase <= 1/' original > "$model.tla"
 verify 12 'Invariant Bound is violated'

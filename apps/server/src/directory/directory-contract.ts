@@ -4,6 +4,7 @@ import { PATId } from "~/tokens/model.pure";
 import { BrowserLoginPairingId, BrowserLoginPrivateVerifier } from "~/browser-login/model.pure";
 import { Data, Schema } from "effect";
 import {
+  E164PhoneNumber,
   UserId,
   WhatsAppBusinessPortfolioId,
   WhatsAppBusinessScopedUserId,
@@ -64,7 +65,7 @@ export const FrozenBrowserHandoff = Schema.Struct({
   established: Schema.Int,
   disclosure: Schema.NullOr(Schema.String),
   accepted_at_ms: Schema.NullOr(Schema.Int),
-  intent: Schema.Literals(["signup", "login", "oauth"]),
+  intent: Schema.Literals(["signup", "login", "reauthenticate", "oauth"]),
   review_request_id: Schema.NullOr(Schema.String),
   carrier: WebSessionCarrier,
 });
@@ -103,6 +104,11 @@ export const localCallerUrl = "https://user.invalid/browser/channel-caller";
 export const ChannelCallerCheck = Schema.Struct({
   portfolio: WhatsAppBusinessPortfolioId,
   bsuid: WhatsAppBusinessScopedUserId,
+});
+
+export const ChannelApprovalRequest = Schema.Struct({
+  id: Schema.String,
+  phoneNumber: Schema.OptionFromNullOr(E164PhoneNumber),
 });
 
 export const FrozenChannelApproval = Schema.Struct({

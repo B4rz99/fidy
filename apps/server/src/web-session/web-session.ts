@@ -4,7 +4,7 @@ import { Option, Schema } from "effect";
 import { WebSessionId } from "./model.pure";
 import { type BoundWebSessionLookup } from "./web-session-contract";
 import { sessionDigestLookup } from "~/web-session/internal/authentication";
-import { sessionCookie, sessionDigest } from "~/web-session/internal/credentials";
+import { sessionCarrier, sessionCookie, sessionDigest } from "~/web-session/internal/credentials";
 
 export { decodeSessionLookup as resolveBoundCanonicalWebSession } from "~/web-session/internal/authentication";
 
@@ -13,12 +13,18 @@ export { findBoundSession as findBoundWebSession } from "~/web-session/internal/
 export {
   hasBrowserCarrier,
   sessionBearer,
-  sessionCarrier,
   sessionCookieHeader,
   sessionSetCookie,
 } from "~/web-session/internal/credentials";
 
-export { sessionCookie, sessionDigest };
+export { sessionCarrier, sessionCookie, sessionDigest };
+
+export const provesCarrierOrigin = ({
+  request,
+  browserOrigin,
+}: Readonly<{ request: Request; browserOrigin: string }>): boolean =>
+  !request.headers.has("authorization") &&
+  request.headers.get("origin") === (sessionCarrier(request) === "app" ? null : browserOrigin);
 
 export const signedOutBinding = "none";
 

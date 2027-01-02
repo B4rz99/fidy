@@ -8,8 +8,12 @@ import { LoginApproval } from "@/commands/login-approval.fixture";
 import { OpenedPage } from "@/commands/opened-page.fixture";
 import { ProviderSheets } from "@/commands/provider-sheet.fixture";
 import { type Biometrics, OfferAnswer } from "@/features/app-lock/contract";
-import { Clipboard, type ExternalPage } from "@/features/authentication/contract";
-import type { WhatsApp } from "@/features/authentication/whatsapp";
+import {
+  Clipboard,
+  type ExternalPage,
+  SignsInWithApple,
+  type WhatsApp,
+} from "@/features/authentication/contract";
 import { Navigator } from "@/navigation/navigator";
 import { ApiOrigin } from "@/session/owner";
 import { SecureStorage } from "@/session/secure-storage";
@@ -19,7 +23,11 @@ export const nativeHttpClient: Layer.Layer<HttpClient.HttpClient> = fetchHttpCli
   ownNativeFetch(globalThis.fetch)
 );
 
-export type HeadlessConfig = Readonly<{ apiOrigin: string; fixtureOrigin: string }>;
+export type HeadlessConfig = Readonly<{
+  apiOrigin: string;
+  fixtureOrigin: string;
+  signsInWithApple: boolean;
+}>;
 
 export type Phone = SecureStorage | Sensor | Biometrics | OfferAnswer;
 
@@ -45,6 +53,7 @@ export type HeadlessApp =
 export const headlessAppOn = ({
   apiOrigin,
   fixtureOrigin,
+  signsInWithApple,
   phone,
 }: HeadlessConfig & Readonly<{ phone: Layer.Layer<Phone> }>): Layer.Layer<HeadlessApp> =>
   appCore.pipe(
@@ -56,7 +65,8 @@ export const headlessAppOn = ({
     Layer.provideMerge(Clipboard.memory),
     Layer.provideMerge(phone),
     Layer.provideMerge(nativeHttpClient),
-    Layer.provide(Layer.succeed(ApiOrigin, apiOrigin))
+    Layer.provide(Layer.succeed(ApiOrigin, apiOrigin)),
+    Layer.provide(Layer.succeed(SignsInWithApple, signsInWithApple))
   );
 
 export const headlessApp = (config: HeadlessConfig): Layer.Layer<HeadlessApp> =>

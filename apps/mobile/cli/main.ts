@@ -28,11 +28,13 @@ import {
   type AppCommand,
   Continue,
   ContinueWithWhatsApp,
+  EraseAccount,
   Login,
   Logout,
   Open,
   PickAndUpload,
   RecoveryCodeSaved,
+  RenewConsent,
   SensorAnswers,
   State,
 } from "@/commands/catalog";
@@ -46,6 +48,16 @@ import {
   type PickAnswer,
   PickFile,
 } from "@/commands/phone-files.fixture";
+import {
+  AccountWindow,
+  AcknowledgeErasure,
+  HideWithdrawalFailure,
+  OpenAccountWindow,
+  RetryWithdrawal,
+  TickAccount,
+  WithdrawConsent,
+  WriteToFidy,
+} from "@/features/account/contract";
 import {
   AnswerOffer,
   ChangePresence,
@@ -192,7 +204,7 @@ import { CommandReply, defaultSocket, sendCommand, serveHost } from "./host";
 import { sendRemoteCommand } from "./remote";
 
 const usage = `Usage:
-  fidy-app host [--socket <path>]
+  fidy-app host [--platform <ios|android>] [--socket <path>]
   fidy-app [--remote] login --as <alice|bob> [--socket <path>]
   fidy-app [--remote] state [--socket <path>]
   fidy-app [--remote] logout [--socket <path>]
@@ -207,8 +219,8 @@ const usage = `Usage:
   fidy-app [--remote] recover
   fidy-app [--remote] copy-recovery-code
   fidy-app [--remote] saved
-  fidy-app [--remote] open <inicio|movimientos|registrar|presupuestos|asistente|ajustes|por-revisar|
-    recurrentes>
+  fidy-app [--remote] open <inicio|movimientos|registrar|presupuestos|asistente|ajustes|tu-cuenta|
+    privacidad|eliminar-cuenta|por-revisar|recurrentes>
   fidy-app [--remote] period <this-week|this-month|last-week|last-month|last-7-days|last-30-days>
   fidy-app [--remote] focus <Currency> <CategoryId>
   fidy-app [--remote] category <CategoryId>
@@ -306,6 +318,15 @@ const usage = `Usage:
   fidy-app [--remote] hide-copy-failure
   fidy-app [--remote] notices <open|close>
   fidy-app [--remote] follow-notice <Review|GmailGuide|SupportedBanks>
+  fidy-app [--remote] account-window <authorization|withdraw|renew|close>
+  fidy-app [--remote] account-tick <on|off>
+  fidy-app [--remote] withdraw-consent
+  fidy-app [--remote] retry-withdrawal
+  fidy-app [--remote] hide-withdrawal-failure
+  fidy-app [--remote] erase-account <apple|google|microsoft|whatsapp> --as <alice|bob|dismiss|deny>
+  fidy-app [--remote] renew-consent <apple|google|microsoft|whatsapp> --as <alice|bob|dismiss|deny>
+  fidy-app [--remote] acknowledge-erasure
+  fidy-app [--remote] write-to-fidy
   fidy-app [--remote] unlock
   fidy-app [--remote] offer <accept|decline>
   fidy-app [--remote] protection <on|off>
@@ -348,12 +369,19 @@ const socket = Option.match(flagValue(args, "--socket"), {
   onSome: Effect.succeed,
 });
 
+const Platform = Schema.Literals(["ios", "android"]);
+
 const host = Effect.gen(function* () {
+  const platform = yield* Schema.decodeUnknownEffect(Platform)(
+    flagValue(args, "--platform").pipe(Option.getOrElse(() => "ios"))
+  );
+
   const path = yield* socket;
 
   yield* serveHost(path, {
     apiOrigin: yield* apiOrigin,
     fixtureOrigin: yield* fixtureOrigin,
+    signsInWithApple: platform === "ios",
   });
   yield* Console.error(`fidy-app host listening on ${path}`);
 
@@ -987,6 +1015,43 @@ const recurringParsers: ReadonlyArray<readonly [string, CommandParser]> = [
 ];
 
 recurringParsers.forEach(([name, parse]) => commandParsers.set(name, parse));
+
+const loggingInWith =
+  (command: typeof EraseAccount | typeof RenewConsent): CommandParser =>
+  (input) =>
+    Option.map(
+      Option.all({
+        method: argument(LoginMethod, input[1]),
+        as: Option.flatMap(flagValue(input, "--as"), Schema.decodeUnknownOption(FixtureName)),
+      }),
+      (login) => command.make(login)
+    );
+
+const accountParsers: ReadonlyArray<readonly [string, CommandParser]> = [
+  [
+    "account-window",
+    ([, value]): Option.Option<AppCommand> =>
+      Option.map(unless(value, { none: "close", schema: AccountWindow }), (window) =>
+        OpenAccountWindow.make({ window })
+      ),
+  ],
+  [
+    "account-tick",
+    ([, value]): Option.Option<AppCommand> =>
+      Option.map(argument(Toggle, value), (toggle) =>
+        TickAccount.make({ ticked: toggle === "on" })
+      ),
+  ],
+  ["withdraw-consent", always(WithdrawConsent.make({}))],
+  ["retry-withdrawal", always(RetryWithdrawal.make({}))],
+  ["hide-withdrawal-failure", always(HideWithdrawalFailure.make({}))],
+  ["erase-account", loggingInWith(EraseAccount)],
+  ["renew-consent", loggingInWith(RenewConsent)],
+  ["acknowledge-erasure", always(AcknowledgeErasure.make({}))],
+  ["write-to-fidy", always(WriteToFidy.make({}))],
+];
+
+accountParsers.forEach(([name, parse]) => commandParsers.set(name, parse));
 
 const parseCommand = (input: ReadonlyArray<string>): Option.Option<AppCommand> =>
   Option.fromUndefinedOr(commandParsers.get(input[0] ?? "")).pipe(

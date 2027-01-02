@@ -16,11 +16,11 @@ import {
 import { HttpApiClient } from "effect/http-api";
 import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
 import type { SessionFailure } from "@/session/contract";
-import type { AppLoginClient, RefusalPolicy } from "@/session/pairing";
+import type { AppLoginClient, PairingApprover, RefusalPolicy } from "@/session/pairing";
 import {
   ApiOrigin,
-  type PairingApprover,
   WebSessionOwner,
+  opensFidy,
   sessionAtom,
   sessionEndedAtom,
 } from "@/session/owner";
@@ -52,13 +52,14 @@ import {
   Uncertain,
   Waiting,
   WaitingForWhatsApp,
+  type WhatsApp,
   choosingLogin,
   loginChoice,
   recoveryCodeShown,
   webRecoveryUrl,
 } from "./contract";
 import { approveWithProvider } from "./provider";
-import { type WhatsApp, validityLeft } from "./whatsapp";
+import { validityLeft } from "./whatsapp";
 
 export const authenticationAtom = Atom.make<AuthenticationState>(choosingLogin).pipe(
   Atom.keepAlive
@@ -82,24 +83,32 @@ export const authenticationViewAtom = Atom.make((get): AuthenticationState => {
 
 export const signedInAtom = Atom.make(
   (get): boolean =>
-    !Predicate.isTagged(get(sessionAtom), "SignedOut") &&
-    !Predicate.isTagged(get(authenticationAtom), "RecoveryCode")
+    opensFidy(get(sessionAtom)) && !Predicate.isTagged(get(authenticationAtom), "RecoveryCode")
 );
 
 const currentInstantAtom = Atom.make(
   Stream.fromEffectSchedule(DateTime.now, Schedule.fixed("1 second"))
 );
 
-export const codeValidityAtom = Atom.make((get): Option.Option<string> => {
-  const state = get(authenticationAtom);
-
-  return Predicate.isTagged(state, "WaitingForWhatsApp")
-    ? get(currentInstantAtom).pipe(
+export const codeValidityOf = (
+  waitingAtom: Atom.Atom<Option.Option<WaitingForWhatsApp>>
+): Atom.Atom<Option.Option<string>> =>
+  Atom.make((get) =>
+    Option.flatMap(get(waitingAtom), ({ expiresAt }) =>
+      get(currentInstantAtom).pipe(
         AsyncResult.value,
-        Option.map((now) => validityLeft({ expiresAt: state.expiresAt, now }))
+        Option.map((now) => validityLeft({ expiresAt, now }))
       )
-    : Option.none();
-});
+    )
+  );
+
+export const codeValidityAtom = codeValidityOf(
+  Atom.make((get) =>
+    Option.some(get(authenticationAtom)).pipe(
+      Option.filter((state) => Predicate.isTagged(state, "WaitingForWhatsApp"))
+    )
+  )
+);
 
 const unavailableNotice: Option.Option<AuthenticationNotice> = Option.some(Unavailable.make({}));
 
@@ -111,6 +120,7 @@ const providerNotices = (provider: Provider): Notices => ({
   ApprovalCancelled: Option.some(Cancelled.make({})),
   ApprovalUncertain: Option.some(Uncertain.make({ provider })),
   ApprovalRefused: refusedNotice,
+  UnknownUser: refusedNotice,
   PairingRefused: refusedNotice,
   RefusedAfterLostAnswer: unavailableNotice,
   AlreadySignedIn: Option.none(),
@@ -128,6 +138,7 @@ const whatsAppNotices: Notices = {
   ApprovalCancelled: Option.none(),
   ApprovalUncertain: unavailableNotice,
   ApprovalRefused: codeRefusedNotice,
+  UnknownUser: codeRefusedNotice,
   PairingRefused: codeRefusedNotice,
   RefusedAfterLostAnswer: codeRefusedNotice,
   AlreadySignedIn: Option.none(),
@@ -377,11 +388,45 @@ const continueWithProvider = (
     }
   });
 
-const openWhatsApp = (
-  whatsapp: WhatsApp["Service"],
-  { publicCode }: Pick<WaitingForWhatsApp, "publicCode">
-): Effect.Effect<void> =>
+export const openWhatsApp = ({
+  whatsapp,
+  publicCode,
+}: Readonly<{
+  whatsapp: WhatsApp["Service"];
+  publicCode: WaitingForWhatsApp["publicCode"];
+}>): Effect.Effect<void> =>
   whatsapp.open(browserLoginApprovalUrl(publicCode)).pipe(Effect.catch(logOpenFailure("WhatsApp")));
+
+export const whatsAppApprover =
+  ({
+    whatsapp,
+    show,
+  }: Readonly<{
+    whatsapp: WhatsApp["Service"];
+    show: (waiting: WaitingForWhatsApp) => Effect.Effect<void>;
+  }>): PairingApprover =>
+  ({ publicCode, confirmationNumber, expiresAt }) =>
+    Effect.andThen(
+      show(WaitingForWhatsApp.make({ publicCode, confirmationNumber, expiresAt })),
+      openWhatsApp({ whatsapp, publicCode })
+    );
+
+const approveLoginWith =
+  ({ owner, client, apiOrigin }: Dependencies) =>
+  (provider: Provider, surfaces: ProviderSurfaces): PairingApprover =>
+  (pairing) =>
+    Effect.flatMap(owner.registry, (registry) =>
+      approveWithProvider(
+        {
+          client,
+          apiOrigin,
+          surfaces: reportedSurfaces(owner, registry, surfaces),
+          provider,
+          intent: "reauthenticate",
+        },
+        pairing
+      )
+    ).pipe(Effect.asVoid, Effect.withSpan("AuthenticationModel.approveLogin"));
 
 const continueWithWhatsAppWith = (
   owner: Owner,
@@ -392,19 +437,11 @@ const continueWithWhatsAppWith = (
 
     if (!Predicate.isTagged(current, "Choosing") || current.intent !== "login") return;
 
-    const approverWith =
-      ({ replace }: SignInView): PairingApprover =>
-      ({ publicCode, confirmationNumber, expiresAt }) =>
-        Effect.andThen(
-          replace(WaitingForWhatsApp.make({ publicCode, confirmationNumber, expiresAt })),
-          openWhatsApp(whatsapp, { publicCode })
-        );
-
     yield* startSignIn(owner, attempts, {
       attempt: { intent: "login" },
       notices: whatsAppNotices,
       waiting: StartingWhatsApp.make({}),
-      approverWith,
+      approverWith: ({ replace }) => whatsAppApprover({ whatsapp, show: replace }),
       onRefusal: "askAgain",
     });
   });
@@ -415,7 +452,9 @@ const reopenWhatsAppWith =
     Effect.gen(function* () {
       const state = (yield* owner.registry).get(authenticationAtom);
 
-      if (Predicate.isTagged(state, "WaitingForWhatsApp")) yield* openWhatsApp(whatsapp, state);
+      if (Predicate.isTagged(state, "WaitingForWhatsApp")) {
+        yield* openWhatsApp({ whatsapp, publicCode: state.publicCode });
+      }
     }).pipe(Effect.withSpan("AuthenticationModel.reopenWhatsApp"));
 
 const chooseIntentWith = (dependencies: Dependencies): ((intent: Intent) => Effect.Effect<void>) =>
@@ -499,6 +538,7 @@ export class AuthenticationModel extends Context.Service<
     readonly acceptConsent: (accepted: boolean) => Effect.Effect<void>;
     readonly loadDisclosure: Effect.Effect<void>;
     readonly continueWith: (provider: Provider, surfaces: ProviderSurfaces) => Effect.Effect<void>;
+    readonly approveLogin: (provider: Provider, surfaces: ProviderSurfaces) => PairingApprover;
     readonly continueWithWhatsApp: (whatsapp: WhatsApp["Service"]) => Effect.Effect<void>;
     readonly reopenWhatsApp: (whatsapp: WhatsApp["Service"]) => Effect.Effect<void>;
     readonly cancel: Effect.Effect<void>;
@@ -541,6 +581,7 @@ export class AuthenticationModel extends Context.Service<
         ).pipe(Effect.withSpan("AuthenticationModel.acceptConsent")),
       loadDisclosure: loadDisclosureWith(dependencies),
       continueWith: continueWithProvider(dependencies, attempts),
+      approveLogin: approveLoginWith(dependencies),
       continueWithWhatsApp: continueWithWhatsAppWith(owner, attempts),
       reopenWhatsApp: reopenWhatsAppWith(owner),
       cancel: FiberHandle.clear(attempts).pipe(Effect.withSpan("AuthenticationModel.cancel")),

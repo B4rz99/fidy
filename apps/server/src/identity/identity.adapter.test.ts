@@ -344,7 +344,8 @@ it.live.each([
   ({ store, trigger, loss, switched, laterClaim, remaining }) =>
     Effect.gen(function* () {
       const setup = yield* changeSetup;
-      const { change, bsuid, routes, directory } = setup;
+      const { change, bsuid, routes, directory, owner } = setup;
+      owner.exec("UPDATE users SET whatsapp_phone='+573001234567'");
       setup[store].exec(`CREATE TRIGGER lost ${trigger} BEGIN SELECT RAISE(${loss}); END`);
       expect(yield* change(next, "test-kapso-secret")).toBe(503);
       expect(yield* bsuid).toBe(switched);
@@ -359,6 +360,9 @@ it.live.each([
       expect(yield* change(next, "test-kapso-secret")).toBe(200);
       expect(yield* change(next, "test-kapso-secret")).toBe(200);
       expect(yield* bsuid).toBe(next);
+      expect(owner.exec("SELECT whatsapp_phone AS phone FROM users").one()).toEqual({
+        phone: null,
+      });
       expect(routes()).toEqual(remaining);
     })
 );

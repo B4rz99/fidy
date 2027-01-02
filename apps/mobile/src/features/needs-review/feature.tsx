@@ -145,6 +145,7 @@ export const ReviewToastFeature = (): JSX.Element => {
           failed.status === "Gone" || !canSend(failed)
             ? Option.none()
             : Option.some({ testID: "retry-review", onPress: retry }),
+        tone: "error",
         onHide: () => hideFailure(failed.review.id),
       }))}
       hiddenFailures={sent.filter(({ status }) => status === "FailureHidden").length}

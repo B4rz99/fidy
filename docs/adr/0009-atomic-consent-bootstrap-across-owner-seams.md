@@ -72,7 +72,9 @@ session or credential made a call. The confirmation is best effort and is not se
 A bare «no» or «rechazo» stays an ordinary message, because either can answer something else. So does an
 unquoted refusal while a sensitive confirmation or a proactivity offer awaits an answer, and a refusal
 that quotes any message except an accepted disclosure. A refusal older than the latest acceptance or
-renewal does not withdraw. Renewal is available only on the web.
+renewal does not withdraw. Renewal is available on the web and in
+the Fidy app, never in WhatsApp. A withdrawal by any route that is not renewed within 30 days erases
+the User ([ADR 0041](0041-per-user-durable-object-storage-direction.md)).
 
 Original queued work can finish only with its exact unexpired admitted
 identity and the owner's remaining guards. Category-specific authority and physical erasure

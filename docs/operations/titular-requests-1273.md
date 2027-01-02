@@ -142,11 +142,12 @@ raw capture material, suppressed original members and unrelated owners. Keep a b
 until its separately scoped result exists. Correction is a separate owner operation, never a side
 effect of access or a case-register command.
 
-For withdrawal, have the proven User use `/settings/privacy`. Its same-User public/Core/coordinator
+For withdrawal, have the proven User use `/settings/privacy` or Privacidad in the Fidy app. Its same-User public/Core/coordinator
 path rechecks live authority and commits Consent evidence and Audit atomically. Record only the
 verified durable receipt reference with `RecordWithdrawal`. Operator-assisted intake cannot bypass
 this proof. Withdrawal, individual access revocation, Subscription cancellation and physical erasure
-are distinct. The product owner confirmed on 2026-10-14, with legal approval reported, that
+are distinct. Tell the User that the account is erased if they do not authorize again within 30 days,
+and the date: see [automatic erasure](processing-withdrawal-1273.md#automatic-erasure-after-30-days). The product owner confirmed on 2026-10-14, with legal approval reported, that
 specific work already durably queued or admitted before withdrawal may finish. No new
 consent-dependent work is admitted after withdrawal commits, including new scheduled occurrences.
 Only the exact same-User unfinished item retains its original bounded authority and expiry;

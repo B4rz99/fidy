@@ -218,6 +218,7 @@ export const admitWhatsAppCaller = Effect.fn(
       message: event.messageEvidence.providerMessageId,
       replyTo: event.replyToMessageId,
       content: inboundContent(event.content),
+      phoneNumber: event.caller.phoneNumber,
       phoneSuffix: phoneSuffix(inbound),
       occurredAt: DateTime.toEpochMillis(event.occurredAt),
       receivedAt: inbound.receivedAtMs,
