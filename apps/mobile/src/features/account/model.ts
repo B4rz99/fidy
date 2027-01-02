@@ -26,6 +26,7 @@ import {
   isUserUnavailable,
   pausedAtom,
   signedIn,
+  userRegistryAtom,
 } from "@/session/owner";
 import { type SharedRun, sharingRuns } from "@/session/shared-run";
 import { failureDiagnostic } from "@/transport/diagnostics";
@@ -40,21 +41,22 @@ import {
   type Part,
   SendingAction,
   type SensitiveAction,
+  isBusy,
   isGranted,
   isSending,
   supportEmail,
 } from "./contract";
 import {
   type AccountRecord,
+  type Attempt,
   type UpdateAccount,
   accountAtom,
   accountRecordAtom,
-  failureArrivedAtom,
+  attemptAtom,
   nothingAsked,
-  unansweredActionAtom,
 } from "./state";
 
-export { accountAtom, accountRecordAtom } from "./state";
+export { accountAtom } from "./state";
 
 export type ChosenLogin =
   | Readonly<{ method: Provider; surfaces: ProviderSurfaces }>
@@ -79,6 +81,9 @@ const write = ({ owner }: Deps, registry: Registry, update: UpdateAccount): Effe
 
 const change = (deps: Deps, update: UpdateAccount): Effect.Effect<void> =>
   Effect.flatMap(deps.owner.registry, (registry) => write(deps, registry, update));
+
+const attemptIn = (user: Registry, change: Partial<Attempt>): Effect.Effect<void> =>
+  Effect.sync(() => user.set(attemptAtom, change));
 
 const loginsOf = (
   { logins: { providers, whatsapp } }: SessionUser,
@@ -243,15 +248,55 @@ const refreshWith = Effect.fn("AccountModel.refresh")(function* (deps: Deps) {
   yield* loadShown(deps, () => true);
 });
 
-const keepsWindow = (record: AccountRecord, asked: Option.Option<AccountWindow>): boolean =>
-  isSending(record) &&
+const isPausedIn = (registry: Registry): boolean => Option.isSome(registry.get(pausedAtom));
+
+const keepsWindow = (state: AccountState, asked: Option.Option<AccountWindow>): boolean =>
+  isSending(state) &&
   (Option.contains(asked, "renew") ||
-    Option.exists(record.login, ({ action }) => action === "Renew"));
+    Option.exists(state.login, ({ action }) => action === "Renew"));
 
 const cancelWith = Effect.fn("AccountModel.cancel")(function* (deps: Deps) {
   const registry = yield* deps.owner.registry;
 
-  if (!isSending(registry.get(accountRecordAtom))) yield* FiberHandle.clear(deps.attempt);
+  if (!isSending(registry.get(accountAtom))) yield* FiberHandle.clear(deps.attempt);
+});
+
+const isOutcomeInView = Effect.fnUntraced(function* (
+  { custody, navigator }: Deps,
+  registry: Registry
+) {
+  const { window } = registry.get(accountRecordAtom);
+  const isPaused = isPausedIn(registry);
+
+  const isBehindWindow =
+    Option.contains(window, "authorization") || Option.contains(window, "withdraw");
+
+  const isAway = yield* custody.isAway;
+  const route = (yield* navigator.current)._tag;
+
+  return (
+    !isAway && !isBehindWindow && (isPaused || showsUser.has(route) || showsConsent.has(route))
+  );
+});
+
+const lookWith = Effect.fn("AccountModel.look")(function* (deps: Deps) {
+  const registry = yield* deps.owner.registry;
+  const user = registry.get(userRegistryAtom);
+
+  if (yield* isOutcomeInView(deps, registry)) yield* attemptIn(user, { isSeen: true });
+});
+
+const showWindow = Effect.fnUntraced(function* (deps: Deps, window: Option.Option<AccountWindow>) {
+  const user = (yield* deps.owner.registry).get(userRegistryAtom);
+
+  yield* cancelWith(deps);
+  yield* change(deps, () => ({ ...nothingAsked, window }));
+
+  if (user.get(attemptAtom).isSeen) {
+    yield* attemptIn(user, { failure: Option.none(), isSeen: false });
+  }
+
+  yield* lookWith(deps);
 });
 
 const openWindowWith = Effect.fn("AccountModel.openWindow")(function* (
@@ -260,59 +305,17 @@ const openWindowWith = Effect.fn("AccountModel.openWindow")(function* (
 ) {
   const registry = yield* deps.owner.registry;
 
-  if (keepsWindow(registry.get(accountRecordAtom), window)) return;
-
-  yield* cancelWith(deps);
-  yield* change(deps, () => ({ ...nothingAsked, window }));
+  if (!keepsWindow(registry.get(accountAtom), window)) yield* showWindow(deps, window);
 });
 
-const showsFailure = Effect.fnUntraced(function* ({ navigator }: Deps, registry: Registry) {
-  const route = (yield* navigator.current)._tag;
+const leaveWith = (deps: Deps): Effect.Effect<void> =>
+  showWindow(deps, Option.none()).pipe(Effect.withSpan("AccountModel.leave"));
 
-  return Option.isSome(registry.get(pausedAtom)) || showsUser.has(route) || showsConsent.has(route);
-});
-
-const forget = Effect.fnUntraced(function* (deps: Deps, keepsFailure: boolean) {
-  const registry = yield* deps.owner.registry;
-
-  yield* cancelWith(deps);
-  yield* write(deps, registry, ({ failure }) => ({
-    ...nothingAsked,
-    failure: keepsFailure ? failure : Option.none(),
-  }));
-});
-
-const leaveWith = Effect.fn("AccountModel.leave")(function* (deps: Deps) {
-  const registry = yield* deps.owner.registry;
-
-  yield* forget(deps, registry.get(failureArrivedAtom) === "Elsewhere");
-});
-
-const followRouteWith = Effect.fn("AccountModel.followRoute")(function* (deps: Deps) {
-  const registry = yield* deps.owner.registry;
-
-  yield* leaveWith(deps);
-
-  if ((yield* isCurrent(deps, registry)) && (yield* showsFailure(deps, registry))) {
-    yield* deps.owner.writeIfCurrent(registry, failureArrivedAtom, "InView");
-  }
-
-  yield* loadShown(deps, () => true);
-});
-
-const returnToAppWith = Effect.fn("AccountModel.returnToApp")(function* (deps: Deps) {
-  const registry = yield* deps.owner.registry;
-
-  const isUnseen = registry.get(failureArrivedAtom) !== "InView";
-  const isPaused = Option.isSome(registry.get(pausedAtom));
-
-  yield* forget(deps, isUnseen);
-  yield* deps.owner.writeIfCurrent(
-    registry,
-    failureArrivedAtom,
-    isUnseen && !isPaused ? "Elsewhere" : "InView"
+const followRouteWith = (deps: Deps): Effect.Effect<void> =>
+  leaveWith(deps).pipe(
+    Effect.andThen(loadShown(deps, () => true)),
+    Effect.withSpan("AccountModel.followRoute")
   );
-});
 
 const sendWithdrawal = Effect.fnUntraced(function* (deps: Deps, registry: Registry) {
   const reference = Option.flatMap(
@@ -335,9 +338,9 @@ const sendWithdrawal = Effect.fnUntraced(function* (deps: Deps, registry: Regist
 
 const withdrawWith = Effect.fn("AccountModel.withdraw")(function* (deps: Deps) {
   const registry = yield* deps.owner.registry;
-  const { window, withdrawal } = registry.get(accountRecordAtom);
+  const state = registry.get(accountAtom);
 
-  if (!Option.contains(window, "withdraw") || withdrawal === "Sending") return;
+  if (!Option.contains(state.window, "withdraw") || isBusy(state)) return;
 
   yield* write(deps, registry, () => ({ ...nothingAsked, withdrawal: "Sending" }));
   yield* sendWithdrawal(deps, registry);
@@ -349,13 +352,17 @@ const retryWithdrawalWith = Effect.fn("AccountModel.retryWithdrawal")(function* 
 
   if (withdrawal !== "Failed" && withdrawal !== "Unknown") return;
 
+  yield* cancelWith(deps);
+
+  if (!(yield* isCurrent(deps, registry)) || isBusy(registry.get(accountAtom))) return;
+
   yield* write(deps, registry, () => ({ withdrawal: "Sending" }));
   yield* loadConsent(deps, registry);
 
   if (yield* isCurrent(deps, registry)) yield* sendWithdrawal(deps, registry);
 });
 
-type Attempt = Readonly<{
+type Asked = Readonly<{
   action: SensitiveAction;
   chosen: ChosenLogin;
   act: (login: FreshLogin) => Effect.Effect<void, SessionFailure | ActionFailure>;
@@ -363,21 +370,20 @@ type Attempt = Readonly<{
 
 const settleUnanswered = Effect.fnUntraced(function* (
   deps: Deps,
-  registry: Registry,
+  user: Registry,
   failed: AttemptFailure
 ) {
-  const remember = (action: Option.Option<SensitiveAction>): Effect.Effect<void> =>
-    deps.owner.writeIfCurrent(registry, unansweredActionAtom, action);
-
   if (failed.reason === "Unknown") {
-    yield* remember(Option.some(failed.action));
+    yield* attemptIn(user, { unanswered: Option.some(failed.action) });
 
     return failed;
   }
 
+  const current = yield* deps.owner.registry;
+
   if (
-    !(yield* isCurrent(deps, registry)) ||
-    !Option.contains(registry.get(unansweredActionAtom), failed.action)
+    current.get(userRegistryAtom) !== user ||
+    !Option.contains(user.get(attemptAtom).unanswered, failed.action)
   ) {
     return failed;
   }
@@ -386,38 +392,42 @@ const settleUnanswered = Effect.fnUntraced(function* (
 
   if (!isAnswered) return { ...failed, reason: "Unknown" as const };
 
-  yield* remember(Option.none());
+  yield* attemptIn(user, { unanswered: Option.none() });
 
-  if ((yield* isCurrent(deps, registry)) && Option.isSome(registry.get(pausedAtom))) {
-    yield* deps.owner.state;
-  }
+  if (isPausedIn(yield* deps.owner.registry)) yield* deps.owner.state;
 
   return failed;
 });
 
-const attemptWith = Effect.fnUntraced(function* (
+const tellFailure = Effect.fnUntraced(function* (
   deps: Deps,
-  registry: Registry,
-  { action, chosen, act }: Attempt
+  user: Registry,
+  failed: AttemptFailure
 ) {
+  const failure = yield* settleUnanswered(deps, user, failed);
+  const registry = yield* deps.owner.registry;
+
+  if (failure.action === "Renew" && !isPausedIn(registry)) return;
+
+  yield* attemptIn(user, {
+    failure: Option.some(failure),
+    isSeen: yield* isOutcomeInView(deps, registry),
+  });
+});
+
+const attemptWith = Effect.fnUntraced(function* (deps: Deps, { action, chosen, act }: Asked) {
+  const user = (yield* deps.owner.registry).get(userRegistryAtom);
+
   const show = (step: LoginStep): Effect.Effect<void> =>
-    write(deps, registry, () => ({ login: Option.some({ action, step }) }));
+    attemptIn(user, { login: Option.some({ action, step }) });
+
+  const end = Effect.suspend(() =>
+    attemptIn(user, {
+      login: Option.filter(user.get(attemptAtom).login, (login) => login.action !== action),
+    })
+  );
 
   const onSending = show(SendingAction.make({}));
-
-  const showFailure = Effect.fnUntraced(function* (failure: AttemptFailure) {
-    if (!(yield* isCurrent(deps, registry))) return;
-
-    const shownHere = (yield* deps.custody.isAway) ? "WhileAway" : "InView";
-
-    yield* deps.owner.writeIfCurrent(
-      registry,
-      failureArrivedAtom,
-      (yield* showsFailure(deps, registry)) ? shownHere : "Elsewhere"
-    );
-    yield* write(deps, registry, () => ({ failure: Option.some(failure) }));
-  });
-
   const { method } = chosen;
 
   const login: FreshLogin =
@@ -433,7 +443,7 @@ const attemptWith = Effect.fnUntraced(function* (
           onSending,
         };
 
-  yield* write(deps, registry, () => ({ failure: Option.none() }));
+  yield* attemptIn(user, { failure: Option.none(), isSeen: false });
   yield* show(
     method === "whatsapp"
       ? StartingWhatsApp.make({})
@@ -444,11 +454,9 @@ const attemptWith = Effect.fnUntraced(function* (
     Effect.catch(({ reason }) =>
       reason === "ApprovalCancelled"
         ? Effect.void
-        : settleUnanswered(deps, registry, { action, method, reason }).pipe(
-            Effect.flatMap(showFailure)
-          )
+        : tellFailure(deps, user, { action, method, reason })
     ),
-    Effect.ensuring(write(deps, registry, () => ({ login: Option.none() }))),
+    Effect.ensuring(end),
     (running) => FiberHandle.run(deps.attempt, running)
   );
 
@@ -456,40 +464,39 @@ const attemptWith = Effect.fnUntraced(function* (
 });
 
 const canAct = (
-  { user, ticked, login, window, withdrawal }: AccountRecord,
+  state: AccountState,
   { action, method }: Readonly<{ action: SensitiveAction; method: ChosenLogin["method"] }>
 ): boolean =>
-  ticked &&
-  Option.isNone(login) &&
-  withdrawal !== "Sending" &&
-  Option.exists(user.value, ({ logins }) =>
+  state.ticked &&
+  !isBusy(state) &&
+  Option.exists(state.user.value, ({ logins }) =>
     logins.some((each) => each.usable && each.method === method)
   ) &&
-  (action === "Renew" ? Option.contains(window, "renew") : Option.isNone(window));
+  (action === "Renew" ? Option.contains(state.window, "renew") : Option.isNone(state.window));
 
 const eraseWith = Effect.fn("AccountModel.erase")(function* (deps: Deps, chosen: ChosenLogin) {
   const registry = yield* deps.owner.registry;
 
-  if (!canAct(registry.get(accountRecordAtom), { action: "Erase", method: chosen.method })) return;
+  if (!canAct(registry.get(accountAtom), { action: "Erase", method: chosen.method })) return;
 
-  yield* attemptWith(deps, registry, { action: "Erase", chosen, act: deps.owner.erase });
+  yield* attemptWith(deps, { action: "Erase", chosen, act: deps.owner.erase });
 });
 
 const renewWith = Effect.fn("AccountModel.renew")(function* (deps: Deps, chosen: ChosenLogin) {
   const registry = yield* deps.owner.registry;
-  const record = registry.get(accountRecordAtom);
+  const state = registry.get(accountAtom);
   const paused = registry.get(pausedAtom);
-  const read = Option.flatMap(record.consent.value, ({ authorization }) => authorization);
+  const read = Option.flatMap(state.consent.value, ({ authorization }) => authorization);
 
   if (
-    !canAct(record, { action: "Renew", method: chosen.method }) ||
+    !canAct(state, { action: "Renew", method: chosen.method }) ||
     Option.isNone(paused) ||
     Option.isNone(read)
   ) {
     return;
   }
 
-  yield* attemptWith(deps, registry, {
+  yield* attemptWith(deps, {
     action: "Renew",
     chosen,
     act: (login) =>
@@ -505,7 +512,7 @@ const reopenWhatsAppWith = Effect.fn("AccountModel.reopenWhatsApp")(function* (
   deps: Deps,
   whatsapp: WhatsApp["Service"]
 ) {
-  const { login } = (yield* deps.owner.registry).get(accountRecordAtom);
+  const { login } = (yield* deps.owner.registry).get(accountAtom);
 
   if (Option.isSome(login) && Predicate.isTagged(login.value.step, "WaitingForWhatsApp")) {
     yield* openWhatsApp({ whatsapp, publicCode: login.value.step.publicCode });
@@ -528,14 +535,27 @@ const openPolicyWith = Effect.fn("AccountModel.openPolicy")(function* (deps: Dep
   if (Option.isSome(read)) yield* openPage(deps, read.value.disclosure.policy.publicUrl);
 });
 
+const forgetRenewal = (user: Registry): Effect.Effect<void> =>
+  Effect.suspend(() => {
+    const { login, failure } = user.get(attemptAtom);
+
+    return attemptIn(user, {
+      login: Option.filter(login, ({ action }) => action !== "Renew"),
+      failure: Option.filter(failure, ({ action }) => action !== "Renew"),
+    });
+  });
+
 const followSessionWith = Effect.fnUntraced(function* (deps: Deps) {
   const registry = yield* deps.owner.registry;
   const isSignedIn = Option.isSome(signedIn(registry));
+  const user = registry.get(userRegistryAtom);
 
   yield* Effect.all([cancelWith(deps), isSignedIn ? Effect.void : ensureLoadedWith(deps)], {
     concurrency: 2,
     discard: true,
   });
+
+  if (isSignedIn) yield* forgetRenewal(user);
 });
 
 export class AccountModel extends Context.Service<
@@ -587,7 +607,7 @@ export class AccountModel extends Context.Service<
       ensureLoaded: ensureLoadedWith(deps),
       refresh: refreshWith(deps),
       followRoute: followRouteWith(deps),
-      returnToApp: returnToAppWith(deps),
+      returnToApp: lookWith(deps),
       leave: leaveWith(deps),
       openWindow: (window) => openWindowWith(deps, window),
       tick: (ticked) => change(deps, () => ({ ticked })).pipe(Effect.withSpan("AccountModel.tick")),

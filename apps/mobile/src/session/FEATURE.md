@@ -58,6 +58,9 @@ everything that uses the bearer, and supplies it to transport through `BearerSou
   account and sensitive routes use the bearer, under the same unlock gate. Reading state while paused
   reads the Consent again, and a renewal made on the web signs the User in. A login of a withdrawn User
   ends in `Paused`.
+- `userRegistryAtom` holds a second registry that passes from one Atom registry to the next when a pause
+  starts or ends, and is new after a logout, an ended session or an erasure. It keeps only what a pause of the same
+  User must not lose, which is the sensitive action under way; never financial data or a bearer.
 - Erasing the account and renewing the Consent need a fresh login (`fresh-login.ts`). It pairs as a login
   does and keeps the new bearer only in memory. It reads `GET /web/user` with both bearers and acts only
   when they are the same User. Until the action is sent, cancelling or failing revokes the new WebSession

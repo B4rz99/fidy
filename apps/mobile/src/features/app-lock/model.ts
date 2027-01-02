@@ -12,7 +12,7 @@ import {
   Stream,
 } from "effect";
 import { Atom, type AtomRegistry } from "effect/reactivity";
-import { AccountModel, accountRecordAtom } from "@/features/account/model";
+import { AccountModel, accountAtom } from "@/features/account/model";
 import {
   authenticationAtom,
   providerSheetOpenAtom,
@@ -118,8 +118,7 @@ const coveredAtom = Atom.make((get): boolean => {
   }
 
   const showsUser =
-    (Predicate.isTagged(get(sessionAtom), "SignedIn") &&
-      Option.isNone(get(accountRecordAtom).login)) ||
+    (Predicate.isTagged(get(sessionAtom), "SignedIn") && Option.isNone(get(accountAtom).login)) ||
     Predicate.isTagged(get(authenticationAtom), "RecoveryCode");
 
   return sheet === "None" || showsUser;
@@ -307,11 +306,11 @@ const passWith = (deps: Deps, registry: Registry): Effect.Effect<boolean> =>
     yield* deps.recurring.followRoute(Inicio.make({}));
     yield* deps.reviews.followRoute(Inicio.make({}));
     yield* deps.uploads.openWindow(Option.none());
-    yield* deps.account.returnToApp;
     yield* publishTo(deps, registry, {});
     yield* deps.quickRecord.resume;
     yield* deps.uploads.resume;
     yield* deps.navigator.observe(Inicio.make({}));
+    yield* deps.account.leave;
 
     if (!hasSession) yield* deps.owner.endIfCurrent(registry);
 
@@ -434,6 +433,7 @@ const comeBackWith = (deps: Deps): Effect.Effect<void> =>
 
     if (Option.isSome(yield* read(deps, pausedAtom))) yield* deps.owner.state;
 
+    yield* deps.account.returnToApp;
     yield* deps.reviews.reread;
     yield* deps.notices.returnToApp;
     yield* deps.budgets.followMonth;

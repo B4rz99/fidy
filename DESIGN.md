@@ -340,7 +340,7 @@ after "Reintentar", it goes back and the error stays without "Reintentar". Chang
 stays open until it is saved, and says so when it fails. Skipping an item can be undone
 for four seconds, and so can confirming, dismissing, marking, unmarking, or stopping a recurring payment.
 
-In Inicio, Movimientos, Presupuestos, Recurrentes, Asistente, Ajustes, Privacidad, "Registrar" and "Por revisar", toasts appear below the
+In Inicio, Movimientos, Presupuestos, Recurrentes, Asistente, Ajustes, Tu cuenta, Privacidad, Eliminar cuenta, "Registrar" and "Por revisar", toasts appear below the
 header so its controls stay usable. A toast floats over the content and never moves it. "Registrar" keeps
 them over the header on short phones and with large text, where they would hide the amount.
 

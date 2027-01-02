@@ -94,6 +94,12 @@ export type AccountState = typeof AccountState.Type;
 export const isSending = ({ login }: Pick<AccountState, "login">): boolean =>
   Option.exists(login, ({ step }) => Predicate.isTagged(step, "Sending"));
 
+export const isBusy = ({
+  login,
+  withdrawal,
+}: Pick<AccountState, "login" | "withdrawal">): boolean =>
+  Option.isSome(login) || withdrawal === "Sending";
+
 export const isGranted = ({ value }: Pick<Part<Consent>, "value">): boolean =>
   Option.exists(value, ({ decisionReference }) => Option.isSome(decisionReference));
 

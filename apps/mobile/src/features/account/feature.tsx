@@ -15,7 +15,7 @@ import { Navigator } from "@/navigation/navigator";
 import { type AppRoute, EliminarCuenta, Privacidad, TuCuenta } from "@/navigation/routes";
 import { pausedAtom } from "@/session/owner";
 import { Toast } from "@/ui/toast";
-import type { AccountWindow, SensitiveAction } from "./contract";
+import { type AccountWindow, type SensitiveAction, isSending } from "./contract";
 import { EraseScreen, ErasedScreen, PausedScreen } from "./ending-screens";
 import type { FreshLoginActions } from "./fresh-login";
 import { AccountModel, type ChosenLogin, accountAtom } from "./model";
@@ -36,6 +36,9 @@ const go = (route: AppRoute): void =>
   );
 
 const goBack = (): void => router.back();
+
+const leaveErasure = (isPaused: boolean): void =>
+  router.canGoBack() ? router.back() : router.replace(isPaused ? "/login" : "/");
 
 const openAccount = (): void => go(TuCuenta.make({}));
 
@@ -131,6 +134,7 @@ export const PrivacyFeature = (): JSX.Element => (
 
 export const WithdrawalToastFeature = (): JSX.Element => {
   const { withdrawalFailure } = useAtomValue(accountViewAtom);
+  const canRetry = !isSending(useAtomValue(accountAtom));
 
   if (!useIsFocused()) return <></>;
 
@@ -143,7 +147,9 @@ export const WithdrawalToastFeature = (): JSX.Element => {
         tone,
         title,
         body: Option.none(),
-        retry: Option.some({ testID: "retry-withdrawal", onPress: retryWithdrawal }),
+        retry: canRetry
+          ? Option.some({ testID: "retry-withdrawal", onPress: retryWithdrawal })
+          : Option.none(),
         onHide: hideWithdrawalFailure,
       }))}
       hiddenFailures={0}
@@ -151,14 +157,18 @@ export const WithdrawalToastFeature = (): JSX.Element => {
   );
 };
 
-export const EraseFeature = (): JSX.Element => (
-  <EraseScreen
-    state={useAtomValue(accountAtom)}
-    view={useAtomValue(accountViewAtom)}
-    actions={actions}
-    onBack={goBack}
-  />
-);
+export const EraseFeature = (): JSX.Element => {
+  const isPaused = Option.isSome(useAtomValue(pausedAtom));
+
+  return (
+    <EraseScreen
+      state={useAtomValue(accountAtom)}
+      view={useAtomValue(accountViewAtom)}
+      actions={actions}
+      onBack={() => leaveErasure(isPaused)}
+    />
+  );
+};
 
 const PausedFeature = (): JSX.Element => (
   <PausedScreen

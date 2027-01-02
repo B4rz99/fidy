@@ -15,7 +15,7 @@ import type {
   LoginTexts,
   SensitiveAction,
 } from "./contract";
-import { accountRecordAtom } from "./state";
+import { accountAtom } from "./state";
 
 const dayOf = (instant: DateTime.Utc): string => dayAt({ instant, timeZone: "America/Bogota" });
 
@@ -161,7 +161,7 @@ const trialOf = (
 
 const codeValidityAtom = codeValidityOf(
   Atom.make((get) =>
-    get(accountRecordAtom).login.pipe(
+    get(accountAtom).login.pipe(
       Option.map(({ step }) => step),
       Option.filter((step) => Predicate.isTagged(step, "WaitingForWhatsApp"))
     )
@@ -169,7 +169,7 @@ const codeValidityAtom = codeValidityOf(
 );
 
 export const accountViewAtom = Atom.make((get): AccountView => {
-  const { user, consent, login, failure, withdrawal } = get(accountRecordAtom);
+  const { user, consent, login, failure, withdrawal } = get(accountAtom);
   const today = get(bogotaTodayAtom);
   const logins = Option.match(user.value, { onNone: () => [], onSome: (read) => read.logins });
   const texts = logins.map(textsOf);

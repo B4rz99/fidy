@@ -25,7 +25,7 @@ export type SensitiveActions = Readonly<{
   ) => Effect.Effect<void, SessionFailure | ActionFailure>;
 }>;
 
-type Session = AtomRegistry.AtomRegistry;
+type Registry = AtomRegistry.AtomRegistry;
 
 type Deps = Readonly<{
   custody: BearerCustody["Service"];
@@ -36,12 +36,12 @@ type Deps = Readonly<{
   revokeAbandoned: (bearer: StoredBearer) => Effect.Effect<void>;
   settleStored: Effect.Effect<void, SessionFailure>;
   projectErased: (stored: StoredBearer) => Effect.Effect<void>;
-  currentSession: Effect.Effect<Session>;
-  whilePaused: <E>(session: Session, effect: Effect.Effect<void, E>) => Effect.Effect<boolean, E>;
-  leavePause: (session: Session) => Effect.Effect<unknown, SessionFailure>;
+  currentSession: Effect.Effect<Registry>;
+  whilePaused: <E>(session: Registry, effect: Effect.Effect<void, E>) => Effect.Effect<boolean, E>;
+  leavePause: (session: Registry) => Effect.Effect<unknown, SessionFailure>;
 }>;
 
-type Proven = Readonly<{ session: Session; stored: StoredBearer; fresh: StoredBearer }>;
+type Proven = Readonly<{ session: Registry; stored: StoredBearer; fresh: StoredBearer }>;
 
 const unavailable = SessionFailure.make({ reason: "Unavailable" });
 

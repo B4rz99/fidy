@@ -7,7 +7,7 @@ import {
   type PATRevocationProtection,
 } from "~/consent/declarations";
 import { PATRevocationAuthority } from "~/tokens/declarations";
-import { openWithdrawals } from "./open-withdrawals";
+import { hasNoOpenWithdrawal } from "./open-withdrawals";
 
 const subjectExpression = (subject: ConsentSubject): string =>
   ConsentSubject.$is("User")(subject) ? "?" : subject.column;
@@ -29,9 +29,7 @@ export const consentConditions = ({
   const params = [...subjectBindings(subject)];
 
   if (requirement === "active") {
-    conditions.push(
-      `NOT EXISTS (SELECT 1 FROM (${openWithdrawals}) AS consent_user_revocations WHERE user_id = ${subjectExpression(subject)})`
-    );
+    conditions.push(hasNoOpenWithdrawal(subjectExpression(subject)));
     params.push(...subjectBindings(subject));
   }
 

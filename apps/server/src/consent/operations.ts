@@ -20,6 +20,7 @@ import {
   revokeAllPairingConsentsStatement,
   revokeOnePATConsentStatement,
 } from "~/consent/internal/pat-evidence";
+import { hasNoOpenWithdrawal } from "~/consent/internal/open-withdrawals";
 import { consentConditions, revocationEvidence } from "~/consent/internal/protected-actions";
 import {
   type ConsentAuthority,
@@ -164,6 +165,11 @@ export const grantManualPATConsent = (input: ManualPATConsentInput): OwnedStatem
 
 export const grantPairedPATConsent = (input: PairedPATConsentInput): OwnedStatement =>
   grantPairedPATConsentStatement({ ...input, revision: "pat-pairing-grant-2026-09" });
+
+export const withoutOpenWithdrawal = (user: UserId): OwnedStatement => ({
+  sql: hasNoOpenWithdrawal("?"),
+  params: [user],
+});
 
 export const laterProcessingRenewal = ({
   user,

@@ -75,21 +75,22 @@ const Standalone = ({
   const insets = useSafeAreaInsets();
 
   return (
-    <RevealingScroll
-      testID={id}
-      style={{ flex: 1, backgroundColor: usePalette().canvas }}
-      contentContainerStyle={{
-        flexGrow: 1,
-        gap: spacing.md,
-        paddingTop: insets.top + spacing.lg,
-        paddingHorizontal: screenPadding,
-        paddingBottom: insets.bottom + spacing.lg,
-      }}
-    >
-      <Image source={mascot} {...decorative} style={{ width: mascotSize, height: mascotSize }} />
-      <EntryHeading title={title} />
-      {children}
-    </RevealingScroll>
+    <View style={{ flex: 1, paddingTop: insets.top, backgroundColor: usePalette().canvas }}>
+      <RevealingScroll
+        testID={id}
+        contentContainerStyle={{
+          flexGrow: 1,
+          gap: spacing.md,
+          paddingTop: spacing.lg,
+          paddingHorizontal: screenPadding,
+          paddingBottom: insets.bottom + spacing.lg,
+        }}
+      >
+        <Image source={mascot} {...decorative} style={{ width: mascotSize, height: mascotSize }} />
+        <EntryHeading title={title} />
+        {children}
+      </RevealingScroll>
+    </View>
   );
 };
 

@@ -12,7 +12,7 @@ import {
 import { Notice } from "~/notices/model.pure";
 import { WhatsAppProviderMessageId } from "~/provider-evidence/model.pure";
 import type { WebSessionId } from "~/web-session/model.pure";
-import { openWithdrawals, recordWhatsAppGrant } from "~/consent/operations";
+import { recordWhatsAppGrant, withoutOpenWithdrawal } from "~/consent/operations";
 import {
   PhoneSuffix,
   WhatsAppConnectionDecided,
@@ -566,8 +566,11 @@ export const repairWhatsAppConnectionSettlements = Effect.fn(function* (
 const requireWrite = (written: boolean): Effect.Effect<void, ConnectionUnavailable> =>
   written ? Effect.void : Effect.fail(new ConnectionUnavailable({ cause: "refused" }));
 
-const consents = (sql: SqliteClient, user: UserId): Statement.Fragment =>
-  sql`NOT EXISTS(SELECT 1 FROM (${sql.literal(openWithdrawals)}) WHERE user_id=${user})`;
+const consents = (sql: SqliteClient, user: UserId): Statement.Fragment => {
+  const condition = withoutOpenWithdrawal(user);
+
+  return sql.unsafe(condition.sql, condition.params);
+};
 
 const attach = Effect.fn(function* (user: UserId, pending: Pending, storage: DurableObjectStorage) {
   const sql = yield* SqliteClient;

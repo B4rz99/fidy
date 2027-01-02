@@ -80,6 +80,12 @@ export const sessionEndedAtom = Atom.make(false).pipe(Atom.keepAlive);
 
 export const accountErasedAtom = Atom.make(false).pipe(Atom.keepAlive);
 
+export const userRegistryAtom: Atom.Writable<AtomRegistry.AtomRegistry, AtomRegistry.AtomRegistry> =
+  Atom.writable(
+    () => AtomRegistry.make(),
+    (context, registry: AtomRegistry.AtomRegistry) => context.setSelf(registry)
+  ).pipe(Atom.keepAlive);
+
 export const startedByLoginAtom = Atom.make(false).pipe(Atom.keepAlive);
 
 export const loggingOutAtom = Atom.make(false).pipe(Atom.keepAlive);
@@ -152,6 +158,7 @@ const successorOf = (
 
   registry.set(sessionAtom, session);
   registry.set(startedByLoginAtom, current.get(startedByLoginAtom));
+  registry.set(userRegistryAtom, current.get(userRegistryAtom));
 
   return registry;
 };

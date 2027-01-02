@@ -425,25 +425,21 @@ export const PrivacyScreen = (props: PrivacyScreenProps): JSX.Element => {
   return (
     <Page id="privacidad" title="Privacidad" variant="sectionTitle" onBack={onBack}>
       <Loading part={state.consent} subject="tu autorización" onRetry={onRetry} />
-      {Option.isSome(state.consent.value) ? (
-        <>
-          <Authorization {...props} />
-          <Outcome view={view} />
-          {isGranted(state.consent) && !isBusy ? (
-            <View style={{ gap: spacing.sm }}>
-              <Text variant="body" tone="secondary">
-                Si la retiras, Fidy deja de registrar y de responderte. A los 30 días eliminamos tu
-                cuenta, a menos que vuelvas a autorizar.
-              </Text>
-              <Button
-                testID="withdraw"
-                kind="destructiveOutline"
-                label="Retirar autorización"
-                onPress={() => onOpenWindow(Option.some("withdraw"))}
-              />
-            </View>
-          ) : null}
-        </>
+      {Option.isSome(state.consent.value) ? <Authorization {...props} /> : null}
+      <Outcome view={view} />
+      {isGranted(state.consent) && !isBusy ? (
+        <View style={{ gap: spacing.sm }}>
+          <Text variant="body" tone="secondary">
+            Si la retiras, Fidy deja de registrar y de responderte. A los 30 días eliminamos tu
+            cuenta, a menos que vuelvas a autorizar.
+          </Text>
+          <Button
+            testID="withdraw"
+            kind="destructiveOutline"
+            label="Retirar autorización"
+            onPress={() => onOpenWindow(Option.some("withdraw"))}
+          />
+        </View>
       ) : null}
       <PrivacyWindow {...props} />
     </Page>
